@@ -156,6 +156,7 @@ def _receipt(dispatches: list[dict], verifications: list[dict]) -> dict | None:
         "ticket_id": dispatch["ticket_id"],
         "dispatch_id": dispatch["id"],
         "state": verification["state"] if verification else "missing",
+        "reported_by": "node" if verification else "",
         "command": verification["command"] if verification else "",
         "exit_code": verification["exit_code"] if verification else None,
         "log_tail": verification["log_tail"] if verification else "",

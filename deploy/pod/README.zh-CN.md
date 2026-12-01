@@ -44,7 +44,7 @@ git -C ~/repos/<平台> push --dry-run origin HEAD:refs/heads/_pushcheck   # 验
 
 ```ini
 CONTROLLER_URL=wss://skein.example.com/api/agent/channel
-NODE_TOKEN=<控制面的 SKEIN_NODE_TOKEN>
+NODE_TOKEN=<为 node-1 签发的 snt_… 令牌>
 NODE_ID=node-1
 NODE_NAME=节点一
 REPO_TARGETS=my-service,another-service

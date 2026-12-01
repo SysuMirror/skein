@@ -40,7 +40,7 @@ class Config:
     db_path: str = "data/skein.db"
     blob_root: str = "data/blobs"
     token: str = ""
-    node_token: str = ""
+    node_tokens: dict[str, str] = field(default_factory=dict)
     host: str = "127.0.0.1"
     port: int = 7800
     control_url: str = ""
@@ -48,11 +48,15 @@ class Config:
     # Router: off / rules / model
     router_mode: str = "off"
     router_model: str = ""
+    router_max_per_source_per_day: int = 50
+    router_max_active: int = 20
     llm_base: str = ""
     llm_key: str = ""
 
     # Worker sessions are retained through review by default; set 0 to release on result.
     retain_workers: bool = True
+    # A ticket can only be approved after the latest verification passed.
+    review_require_verification: bool = True
 
     # Code hosting
     forge: str = "github"
@@ -117,6 +121,15 @@ class Config:
             if isinstance(connectors_raw, list)
             else []
         )
+        node_tokens = _json(source, "SKEIN_NODE_TOKENS")
+        if not all(
+            isinstance(node_id, str)
+            and node_id.strip()
+            and isinstance(token, str)
+            and token.strip()
+            for node_id, token in node_tokens.items()
+        ):
+            raise ValueError("SKEIN_NODE_TOKENS must map node ids to non-empty token strings")
         mode = (source.get("SKEIN_ROUTER", base.router_mode) or "off").strip().lower()
         if mode not in ROUTER_MODES:
             raise ValueError(f"SKEIN_ROUTER must be one of {', '.join(ROUTER_MODES)}")
@@ -152,15 +165,24 @@ class Config:
             db_path=source.get("SKEIN_DB", base.db_path),
             blob_root=source.get("SKEIN_BLOB_ROOT", base.blob_root),
             token=source.get("SKEIN_TOKEN", base.token),
-            node_token=source.get("SKEIN_NODE_TOKEN", base.node_token),
+            node_tokens={str(k): str(v) for k, v in node_tokens.items()},
             host=source.get("SKEIN_HOST", base.host),
             port=int(source.get("SKEIN_PORT", base.port)),
             control_url=source.get("SKEIN_CONTROL_URL", base.control_url),
             router_mode=mode,
             router_model=source.get("SKEIN_ROUTER_MODEL", base.router_model),
+            router_max_per_source_per_day=max(
+                0, int(source.get("SKEIN_ROUTER_MAX_PER_SOURCE_PER_DAY", base.router_max_per_source_per_day) or 0)
+            ),
+            router_max_active=max(
+                0, int(source.get("SKEIN_ROUTER_MAX_ACTIVE", base.router_max_active) or 0)
+            ),
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
+            review_require_verification=_flag(
+                source, "SKEIN_REVIEW_REQUIRE_VERIFICATION", True
+            ),
             forge=source.get("SKEIN_FORGE", base.forge),
             github_token=source.get("SKEIN_GITHUB_TOKEN", base.github_token),
             github_repos=github_repos,

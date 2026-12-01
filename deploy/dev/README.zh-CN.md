@@ -17,7 +17,7 @@ node deploy/dev/mock-auth.mjs          # http://localhost:13099/login
 cd services/control
 PYTHONPATH=src \
 SKEIN_DB=data/dev.db SKEIN_BLOB_ROOT=data/blobs SKEIN_TOKEN=dev-token \
-SKEIN_NODE_TOKEN=dev-node \
+SKEIN_NODE_TOKENS='{"node-local":"dev-node"}' \
 SKEIN_AUTH_PROVIDER=http \
 SKEIN_AUTH_SESSION_COOKIE=dev_sid \
 SKEIN_AUTH_VERIFY_URL=http://127.0.0.1:13099/session/verify \
@@ -47,8 +47,8 @@ admin / member / outsider 即可。假服务没有真实密码，只用于本地
 
 ```bash
 CONTROLLER_URL=ws://127.0.0.1:7800/api/agent/channel \
-SKEIN_NODE_TOKEN=dev-node SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
-NODE_ID=dev-node REPO_TARGETS=demo REPO_MAP='{"demo":"/path/to/your/repo"}' \
+NODE_TOKEN=dev-node SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
+NODE_ID=node-local REPO_TARGETS=demo REPO_MAP='{"demo":"/path/to/your/repo"}' \
 node services/node-agent/node-agent.mjs
 ```
 

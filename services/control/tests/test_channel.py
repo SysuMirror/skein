@@ -1,11 +1,13 @@
 import asyncio
 import json
+import time
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from skein import db, store
 from skein.channel import ChannelHub
+from skein.node_tokens import NodeTokenStore
 
 
 class FakeWS:
@@ -34,7 +36,9 @@ class FakeWS:
 def rig(tmp_path):
     conn = db.connect(tmp_path / "c.db")
     db.migrate(conn)
-    hub = ChannelHub(conn, "node-token", {"app": "/srv/app"}, retain_workers=True)
+    tokens = NodeTokenStore(conn)
+    tokens.declare("n1", "node-token")
+    hub = ChannelHub(conn, tokens, {"app": "/srv/app"}, retain_workers=True)
     yield conn, hub
     conn.close()
 
@@ -227,3 +231,123 @@ def test_cancel_returns_the_ticket_to_staged(rig):
     assert ticket["status"] == "staged"
     dispatch = conn.execute("SELECT state FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
     assert dispatch["state"] == "failed"
+
+
+def test_reconcile_orphans_a_missing_worker(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    hub._reconcile_workers("n1", [])
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    dispatch = conn.execute("SELECT state FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
+    worker = conn.execute("SELECT state FROM workers WHERE id = ?", (result["worker_id"],)).fetchone()
+    assert (ticket["status"], dispatch["state"], worker["state"]) == (
+        "staged",
+        "failed",
+        "released",
+    )
+
+
+def test_late_steer_does_not_rewrite_a_final_dispatch(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    now = time.time()
+    conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, text, state, ticket_id, created_at, updated_at)"
+        " SELECT 'trg-late', 'community', 'late-1', thread_id, 'late', 'delivering', id, ?, ?"
+        " FROM tickets WHERE id = ?",
+        (now, now, ticket_id),
+    )
+    conn.execute("UPDATE dispatches SET state = 'done', head_sha = 'old' WHERE id = ?", (result["dispatch_id"],))
+    asyncio.run(
+        hub._on_steer(
+            {
+                "t": "steer_applied",
+                "worker_id": result["worker_id"],
+                "trigger_id": "trg-late",
+                "result": {"ok": True, "head_sha": "new", "pushed": True, "branch": "late"},
+            },
+            "steer_applied",
+        )
+    )
+    trigger = conn.execute("SELECT state, reason FROM triggers WHERE id = 'trg-late'").fetchone()
+    dispatch = conn.execute("SELECT head_sha FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
+    assert (trigger["state"], trigger["reason"], dispatch["head_sha"]) == (
+        "routed",
+        "steer_late",
+        "old",
+    )
+    assert any(item["t"] == "steer.ack" for item in ws.sent)
+
+
+def test_result_is_acked_to_the_node(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, result = dispatched(conn, hub, ws)
+    worker = conn.execute("SELECT * FROM workers WHERE id = ?", (result["worker_id"],)).fetchone()
+    asyncio.run(
+        hub._on_result(
+            {
+                "t": "result",
+                "worker_id": result["worker_id"],
+                "result": {"ok": False, "summary": "failed"},
+            },
+            worker,
+        )
+    )
+    assert any(
+        item.get("t") == "result.ack" and item.get("dispatch_id") == result["dispatch_id"]
+        for item in ws.sent
+    )
+
+
+def test_second_active_connection_and_token_mismatch_are_rejected(rig):
+    _conn, hub = rig
+    first = FakeWS()
+    assert register(hub, first, node_id="n1") == "n1"
+    second = FakeWS()
+    assert register(hub, second, node_id="n1") is None
+    assert second.sent[-1]["reason"] == "node_already_connected"
+    other = FakeWS()
+    assert register(hub, other, node_id="n2") is None
+    assert other.sent[-1]["reason"] == "token_node_mismatch"
+
+
+def test_reconcile_replays_the_dispatch_to_an_idle_worker(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, result = dispatched(conn, hub, ws)
+    unknown, replay = hub._reconcile_workers(
+        "n1",
+        [
+            {
+                "worker_id": result["worker_id"],
+                "busy": False,
+                "session_id": "session-1",
+            }
+        ],
+    )
+    assert unknown == []
+    assert replay == [(result["worker_id"], result["dispatch_id"])]
+    asyncio.run(hub._send_dispatch(result["worker_id"], result["dispatch_id"], ws))
+    assert any(
+        item.get("t") == "dispatch" and item.get("dispatch_id") == result["dispatch_id"]
+        for item in ws.sent
+    )
+
+
+def test_revoking_a_token_closes_the_live_connection(rig):
+    _conn, hub = rig
+    ws = FakeWS()
+    assert register(hub, ws, node_id="n1") == "n1"
+    for token in hub._node_tokens.list():
+        hub._node_tokens.revoke(token.id)
+    asyncio.run(hub._handle({"t": "node.heartbeat"}, "n1", ws))
+    assert ws.sent[-1]["reason"] == "node_token_revoked"
+    assert ws.closed is True

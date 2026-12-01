@@ -19,11 +19,13 @@ from skein.auth_providers import build as build_authenticator
 from skein.config import Config
 from skein.connectors import ConnectorStore
 from skein.forge import PullRequestService, build_forges
+from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
 
 USAGE = """usage: python -m skein [COMMAND]
 
   serve            run the control plane (default when no command is given)
+  node …           issue, rotate and revoke per-node tokens
   connector …      manage connector credentials for the public API
   version          print the version
 """
@@ -51,6 +53,10 @@ def build(cfg: Config | None = None) -> tuple:
     declared = connectors.declare(cfg.connectors)
     if declared:
         log.info("connector credentials declared in env: %s", ", ".join(declared))
+    node_tokens = NodeTokenStore(conn)
+    for node_id, token in cfg.node_tokens.items():
+        if node_tokens.declare(node_id, token):
+            log.info("node token declared in env for %s", node_id)
 
     forges = build_forges(cfg)
     pr_service = None
@@ -65,7 +71,7 @@ def build(cfg: Config | None = None) -> tuple:
         conn,
         cfg.blob_root,
         cfg.token,
-        node_token=cfg.node_token,
+        node_tokens=node_tokens,
         pr_service=pr_service,
         authenticator=authenticator,
         connectors=connectors,
@@ -78,8 +84,11 @@ def build(cfg: Config | None = None) -> tuple:
         llm_key=cfg.llm_key,
         router_model=cfg.router_model,
         router_mode=cfg.router_mode,
+        router_max_per_source_per_day=cfg.router_max_per_source_per_day,
+        router_max_active=cfg.router_max_active,
         console_dir=cfg.console_dir or None,
         retain_workers=cfg.retain_workers,
+        review_require_verification=cfg.review_require_verification,
     )
     return app, cfg, conn
 
@@ -100,8 +109,8 @@ def serve() -> None:
             "SKEIN_AUTH_PROVIDER is empty: no human can sign in; configure an external"
             " authenticator to open the console"
         )
-    if not cfg.node_token:
-        log.warning("SKEIN_NODE_TOKEN is empty: no node can register")
+    if not app.state.node_tokens.list():
+        log.warning("no node token exists: issue one with `skein node issue --node-id …`")
     if cfg.router_mode == "off":
         log.info("router is off; tickets must be dispatched by a person")
     elif not (cfg.llm_base and cfg.llm_key):
@@ -115,7 +124,7 @@ def main(argv: list[str] | None = None) -> None:
         serve()
     elif args[0] in ("version", "--version", "-V"):
         print(f"skein {__version__}")
-    elif args[0] in ("connector",):
+    elif args[0] in ("connector", "node"):
         raise SystemExit(cli.run(args))
     elif args[0] in ("-h", "--help", "help"):
         print(USAGE, end="")

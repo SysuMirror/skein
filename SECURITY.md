@@ -29,7 +29,7 @@ file outside the repository (mode 600), listed here so operators know what exist
 | What | Where it lives | Scope it should have |
 | --- | --- | --- |
 | `SKEIN_TOKEN` | control plane env file | the master machine credential: machine calls to `/internal/*` and the management CLI. It is not a human login. |
-| `SKEIN_NODE_TOKEN` | control plane and node env files | node registration and transcript upload only |
+| `SKEIN_NODE_TOKENS` / `skein node issue` | control plane env file and each node | one token per node, bound to its node id; can be revoked without touching other nodes |
 | `SKEIN_GITHUB_TOKEN` | control plane env file | fine-grained token: `Contents: Read`, `Pull requests: Read and write` on the repositories Skein opens PRs against |
 | `SKEIN_AUTH_CLIENT_SECRET` | control plane env file | the external identity service's client secret, if its verify/revoke API needs one |
 | `SKEIN_AUTH_PROXY_SECRET` | control plane and ingress config | proves identity headers came from the trusted proxy |
@@ -53,6 +53,12 @@ are stored as SHA-256 only, so rotate them with `skein connector rotate <name>`.
 - **No password store.** Skein stores no passwords and issues no login sessions. The
   external identity system owns credentials, expiry and sign-out; configure `http`,
   `headers` or a plugin as described in `docs/authentication.md`.
+- **Node tokens are per-node.** A token is bound to one node id, a second active connection
+  for that node is refused, and transcript uploads are checked against the worker's node.
+  The master token is still powerful: rotate it if it leaks.
+- **Verification is node-reported.** The receipt is labeled as such; approval is refused
+  without a passed verification, but the control plane does not yet rerun the command
+  independently. Treat a green receipt as evidence, not proof.
 - **Trusted headers need a trusted proxy.** With `SKEIN_AUTH_PROVIDER=headers`, only expose
   the control plane behind an ingress that strips client-supplied identity headers and
   sends `X-Skein-Auth-Secret`; otherwise anyone could impersonate a user.

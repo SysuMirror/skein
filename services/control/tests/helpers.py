@@ -12,9 +12,11 @@ from skein.api import create_app
 from skein.auth import Authenticator, Principal
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.config import Config
+from skein.node_tokens import NodeTokenStore
 
 TOKEN = "unit-token"
 NODE_TOKEN = "unit-node-token"
+NODE_ID = "n1"
 DEFAULT = object()
 
 ADMIN = Principal(sub="u1", name="张三", email="a@example.com", role="admin")
@@ -60,11 +62,15 @@ def make_app(
     db.migrate(conn)
     if authenticator is DEFAULT:
         authenticator = default_authenticator()
+    node_tokens = kwargs.pop("node_tokens", None)
+    if node_tokens is None:
+        node_tokens = NodeTokenStore(conn)
+        node_tokens.declare(NODE_ID, kwargs.pop("node_token", NODE_TOKEN))
     app = create_app(
         conn,
         str(tmp_path / "blobs"),
         kwargs.pop("token", TOKEN),
-        node_token=kwargs.pop("node_token", NODE_TOKEN),
+        node_tokens=node_tokens,
         authenticator=authenticator,
         **kwargs,
     )

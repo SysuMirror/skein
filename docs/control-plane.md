@@ -20,6 +20,8 @@ connectors and configuration.
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one middleware, HTTP session verifier, trusted headers, plugins |
+| `node_tokens.py`, `node_tokens_api.py` | Per-node, revocable tokens bound to one node id |
+| `repair.py` | Converges orphaned dispatches back to `staged` and frees worker slots |
 | `api.py` | HTTP surface and app wiring |
 | `ui_api.py` | Console read API, snapshots and SSE |
 | `forge.py` | Draft PRs through a pluggable code-hosting client |
@@ -28,7 +30,7 @@ connectors and configuration.
 | `llm_trace.py` | Model-call records |
 | `metrics.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, log ring, same-site guard |
 | `config.py` | Every environment key, read in one place |
-| `__main__.py`, `cli.py` | `python -m skein [serve | connector | version]` |
+| `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
 
 ## Routes
 
@@ -52,7 +54,9 @@ connectors and configuration.
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
 | POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router |
-| POST | `/internal/worker/turn` | node token | Transcript turns |
+| POST | `/internal/worker/turn` | node token | Transcript turns; the worker must belong to that node |
+| GET/POST/DELETE | `/internal/node-tokens*` | `node.manage` | Per-node tokens |
+| GET/POST | `/internal/router/state` | `read` / `router.chat` (signed-in) | Pause or resume auto-dispatch |
 | GET/POST/PATCH/DELETE | `/internal/connectors*` | `connector.manage` | Connector credentials |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
@@ -67,8 +71,9 @@ database is rejected at startup and must be replaced.
 
 ## Known limitations
 
-- **Verification** is a command the node runs (`VERIFY_COMMAND`); there is no per-PR
-  ephemeral environment backend yet.
+- **Verification** is a command the node runs (`VERIFY_COMMAND`); the receipt labels it as
+  node-reported and review refuses without a passed verification. There is no independent
+  runner or per-PR environment backend yet.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
 - **Multi-repo ChangeSets** are not implemented; one ticket is one repository.

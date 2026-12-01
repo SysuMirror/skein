@@ -19,8 +19,8 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from skein import db, scheduler, store
-from skein.auth import token_matches
 from skein.forge import PullRequestService
+from skein.node_tokens import NodeTokenStore
 
 log = logging.getLogger("skein.channel")
 
@@ -31,17 +31,18 @@ class ChannelHub:
     def __init__(
         self,
         conn: sqlite3.Connection,
-        node_token: str,
+        node_tokens: NodeTokenStore,
         repo_targets: dict[str, str] | None = None,
         pr_service: PullRequestService | None = None,
         retain_workers: bool = True,
     ) -> None:
         self._conn = conn
-        self._node_token = node_token
+        self._node_tokens = node_tokens
         self._repos = repo_targets or {}
         self._pr = pr_service
         self._retain = retain_workers
         self._sockets: dict[str, WebSocket] = {}
+        self._credentials: dict[str, str] = {}
 
     # ---------------- connection ----------------
 
@@ -75,16 +76,34 @@ class ChannelHub:
         finally:
             if node_id and self._sockets.get(node_id) is ws:
                 self._sockets.pop(node_id, None)
+                self._credentials.pop(node_id, None)
                 scheduler.set_status(self._conn, node_id, "offline")
 
     async def _register(self, msg: dict, ws: WebSocket) -> str | None:
-        if not self._node_token or not token_matches(msg.get("token"), self._node_token):
+        token_node = self._node_tokens.authenticate(msg.get("token"))
+        if token_node is None:
             await ws.send_json({"t": "error", "reason": "unauthorized"})
             return None
         node_id = str(msg.get("node_id") or "")
         if not node_id:
             await ws.send_json({"t": "error", "reason": "missing node_id"})
             return None
+        if node_id != token_node:
+            await ws.send_json({"t": "error", "reason": "token_node_mismatch"})
+            return None
+        existing = self._sockets.get(node_id)
+        if existing is not None and existing is not ws:
+            last_seen = self._conn.execute(
+                "SELECT last_seen FROM nodes WHERE id = ?", (node_id,)
+            ).fetchone()
+            stale = last_seen is None or float(last_seen["last_seen"]) < time.time() - 60
+            if not stale:
+                await ws.send_json({"t": "error", "reason": "node_already_connected"})
+                return None
+            try:
+                await existing.close()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("closing stale node socket failed: %s", exc)
         repo_targets = [str(item) for item in (msg.get("repo_targets") or []) if item]
         capabilities = [str(item) for item in (msg.get("capabilities") or []) if item]
         scheduler.upsert_node(
@@ -97,13 +116,16 @@ class ChannelHub:
             max_workers=int(msg.get("max_workers") or 3),
         )
         self._sockets[node_id] = ws
-        unknown = await asyncio.to_thread(
+        self._credentials[node_id] = str(msg.get("token") or "")
+        unknown, replay = await asyncio.to_thread(
             self._reconcile_workers, node_id, msg.get("workers") or []
         )
         for worker_id in unknown:
             await ws.send_json(
                 {"t": "worker.release", "worker_id": worker_id, "reason": "unknown_worker"}
             )
+        for worker_id, dispatch_id in replay:
+            await self._send_dispatch(worker_id, dispatch_id, ws)
         db.record_audit(
             self._conn,
             "node",
@@ -113,8 +135,11 @@ class ChannelHub:
         await ws.send_json({"t": "node.registered", "node_id": node_id})
         return node_id
 
-    def _reconcile_workers(self, node_id: str, reported: list) -> list[str]:
+    def _reconcile_workers(
+        self, node_id: str, reported: list
+    ) -> tuple[list[str], list[tuple[str, str]]]:
         unknown: list[str] = []
+        replay: list[tuple[str, str]] = []
         seen = {
             str(item.get("worker_id"))
             for item in reported
@@ -126,7 +151,7 @@ class ChannelHub:
         ).fetchall()
         for row in rows:
             if str(row["id"]) not in seen:
-                self._release_worker_rows(str(row["id"]), "node_reconnected_without_worker")
+                self._orphan_worker(str(row["id"]), "node_reconnected_without_worker")
         for item in reported:
             if not isinstance(item, dict):
                 continue
@@ -147,15 +172,28 @@ class ChannelHub:
                 " agent_session_id), last_seen = ?, updated_at = ? WHERE id = ?",
                 (state, session_id, time.time(), time.time(), worker_id),
             )
+            if not item.get("busy"):
+                dispatch = self._conn.execute(
+                    "SELECT id FROM dispatches WHERE worker_id = ?"
+                    " AND state IN ('pending', 'created', 'dispatched')"
+                    " ORDER BY updated_at DESC LIMIT 1",
+                    (worker_id,),
+                ).fetchone()
+                if dispatch is not None:
+                    replay.append((worker_id, str(dispatch["id"])))
         self._conn.execute(
             "UPDATE nodes SET last_seen = ?, status = 'online' WHERE id = ?",
             (time.time(), node_id),
         )
-        return unknown
+        return unknown, replay
 
     # ---------------- frames ----------------
 
     async def _handle(self, msg: dict, node_id: str, ws: WebSocket) -> None:
+        if self._node_tokens.authenticate(self._credentials.get(node_id)) is None:
+            await ws.send_json({"t": "error", "reason": "node_token_revoked"})
+            await ws.close()
+            return
         kind = msg.get("t")
         if kind == "node.heartbeat":
             scheduler.touch(self._conn, node_id)
@@ -169,6 +207,22 @@ class ChannelHub:
                 "channel.reject",
                 {"node_id": node_id, "t": kind, "worker_id": worker_id},
             )
+            if kind == "result":
+                await ws.send_json(
+                    {
+                        "t": "result.ack",
+                        "worker_id": worker_id,
+                        "dispatch_id": str(msg.get("dispatch_id") or ""),
+                    }
+                )
+            elif kind == "steer_applied":
+                await ws.send_json(
+                    {
+                        "t": "steer.ack",
+                        "worker_id": worker_id,
+                        "trigger_id": str(msg.get("trigger_id") or ""),
+                    }
+                )
             return
         if kind == "worker.created":
             await self._on_worker_created(msg, node_id, worker, ws)
@@ -291,6 +345,14 @@ class ChannelHub:
         )
         if dispatch is None:
             return
+        if str(dispatch["state"]) in scheduler.FINAL_STATES:
+            db.record_audit(
+                self._conn,
+                "node",
+                "worker.created_after_final",
+                {"dispatch_id": dispatch["id"], "worker_id": worker["id"]},
+            )
+            return
         session_id = str(msg.get("session_id") or "")
         now = time.time()
         self._conn.execute(
@@ -314,10 +376,23 @@ class ChannelHub:
             " ticket_id = excluded.ticket_id, state = 'active', released_at = NULL",
             (ticket["thread_id"], worker["id"], ticket["id"], now),
         )
+        await self._send_dispatch(str(worker["id"]), str(dispatch["id"]), ws)
+
+    async def _send_dispatch(
+        self, worker_id: str, dispatch_id: str, ws: WebSocket
+    ) -> None:
+        dispatch = self._dispatch(dispatch_id)
+        if dispatch is None:
+            return
+        ticket = self._conn.execute(
+            "SELECT * FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
+        ).fetchone()
+        if ticket is None:
+            return
         await ws.send_json(
             {
                 "t": "dispatch",
-                "worker_id": worker["id"],
+                "worker_id": worker_id,
                 "dispatch_id": dispatch["id"],
                 "ticket": {
                     "id": ticket["id"],
@@ -334,7 +409,7 @@ class ChannelHub:
 
     def _on_ack(self, msg: dict, worker: sqlite3.Row) -> None:
         dispatch = self._latest_dispatch(str(worker["id"]))
-        if dispatch is None:
+        if dispatch is None or str(dispatch["state"]) in scheduler.FINAL_STATES:
             return
         scheduler.update_dispatch(self._conn, str(dispatch["id"]), state="dispatched", keep_final=True)
         store.transition_ticket(
@@ -379,6 +454,7 @@ class ChannelHub:
                 "result.late",
                 {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
             )
+            await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=str(dispatch["id"]))
             return
         result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
         now = time.time()
@@ -414,6 +490,7 @@ class ChannelHub:
                 "result.failed",
                 {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
             )
+            await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=str(dispatch["id"]))
             return
         pushed = 1 if result.get("pushed") else 0
         push_error = str(result.get("push_error") or "")
@@ -460,6 +537,7 @@ class ChannelHub:
                 {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
             )
         await self._open_pr(dispatch, result)
+        await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=str(dispatch["id"]))
 
     async def _open_pr(self, dispatch: sqlite3.Row, result: dict) -> None:
         if self._pr is None or not result.get("pushed") or not result.get("branch"):
@@ -564,39 +642,67 @@ class ChannelHub:
 
     async def _on_steer(self, msg: dict, kind: str) -> None:
         trigger_id = str(msg.get("trigger_id") or "")
+        worker_id = str(msg.get("worker_id") or "")
         if not trigger_id:
             return
-        state = "delivering" if kind == "steer_accepted" else "done"
+        if kind == "steer_applied":
+            result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+            dispatch = self._latest_dispatch(worker_id)
+            if dispatch is None or str(dispatch["state"]) in scheduler.FINAL_STATES:
+                self._conn.execute(
+                    "UPDATE triggers SET state = 'routed', reason = 'steer_late', updated_at = ?"
+                    " WHERE id = ?",
+                    (time.time(), trigger_id),
+                )
+                db.record_audit(
+                    self._conn,
+                    "node",
+                    "trigger.steer_late",
+                    {
+                        "trigger_id": trigger_id,
+                        "worker_id": worker_id,
+                        "dispatch_id": str(dispatch["id"]) if dispatch else "",
+                    },
+                )
+                await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
+                return
+            if result:
+                self._conn.execute(
+                    "UPDATE dispatches SET result = ?, head_sha = ?, pushed = ?, push_error = ?,"
+                    " updated_at = ? WHERE id = ?",
+                    (
+                        json.dumps(result, ensure_ascii=False),
+                        str(result.get("head_sha") or ""),
+                        1 if result.get("pushed") else 0,
+                        str(result.get("push_error") or ""),
+                        time.time(),
+                        dispatch["id"],
+                    ),
+                )
+                self._record_verification(dispatch, result)
+                await self._open_pr(dispatch, result)
+            self._conn.execute(
+                "UPDATE triggers SET state = 'done', updated_at = ? WHERE id = ?",
+                (time.time(), trigger_id),
+            )
+            db.record_audit(
+                self._conn,
+                "node",
+                "trigger.steer_applied",
+                {"trigger_id": trigger_id, "worker_id": worker_id},
+            )
+            await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
+            return
         self._conn.execute(
-            "UPDATE triggers SET state = ?, updated_at = ? WHERE id = ?",
-            (state, time.time(), trigger_id),
+            "UPDATE triggers SET state = 'delivering', updated_at = ? WHERE id = ?",
+            (time.time(), trigger_id),
         )
         db.record_audit(
             self._conn,
             "node",
-            f"trigger.{kind}",
-            {"trigger_id": trigger_id, "worker_id": msg.get("worker_id")},
+            "trigger.steer_accepted",
+            {"trigger_id": trigger_id, "worker_id": worker_id},
         )
-        if kind != "steer_applied":
-            return
-        result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
-        dispatch = self._latest_dispatch(str(msg.get("worker_id") or ""))
-        if dispatch is None or not result:
-            return
-        self._conn.execute(
-            "UPDATE dispatches SET result = ?, head_sha = ?, pushed = ?, push_error = ?,"
-            " updated_at = ? WHERE id = ?",
-            (
-                json.dumps(result, ensure_ascii=False),
-                str(result.get("head_sha") or ""),
-                1 if result.get("pushed") else 0,
-                str(result.get("push_error") or ""),
-                time.time(),
-                dispatch["id"],
-            ),
-        )
-        self._record_verification(dispatch, result)
-        await self._open_pr(dispatch, result)
 
     def _on_out_of_scope(self, msg: dict) -> None:
         trigger_id = str(msg.get("trigger_id") or "")
@@ -687,6 +793,31 @@ class ChannelHub:
             "worker.release",
             {"worker_id": worker_id, "reason": reason},
         )
+
+    def _orphan_worker(self, worker_id: str, reason: str) -> None:
+        dispatch = self._conn.execute(
+            "SELECT id FROM dispatches WHERE worker_id = ?"
+            " AND state IN ('pending', 'created', 'dispatched')"
+            " ORDER BY updated_at DESC LIMIT 1",
+            (worker_id,),
+        ).fetchone()
+        if dispatch is not None:
+            self._fail_dispatch(str(dispatch["id"]), reason)
+        self._release_worker_rows(worker_id, reason)
+
+    async def _ack_worker(self, worker_id: str, kind: str, **fields: object) -> None:
+        row = self._conn.execute(
+            "SELECT node_id FROM workers WHERE id = ?", (worker_id,)
+        ).fetchone()
+        if row is None:
+            return
+        ws = self._sockets.get(str(row["node_id"]))
+        if ws is None:
+            return
+        try:
+            await ws.send_json({"t": kind, "worker_id": worker_id, **fields})
+        except Exception as exc:  # noqa: BLE001
+            log.debug("ack %s send failed: %s", kind, exc)
 
     # ---------------- cancel and helpers ----------------
 

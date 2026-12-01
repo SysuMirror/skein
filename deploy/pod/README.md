@@ -52,7 +52,7 @@ copied into it.
 ```ini
 CONTROLLER_URL=wss://skein.example.com/api/agent/channel
 SKEIN_CONTROL_URL=https://skein.example.com
-NODE_TOKEN=<the control plane's SKEIN_NODE_TOKEN>   # not the master token
+NODE_TOKEN=<the snt_… token issued for node-1>   # not the master token
 NODE_ID=node-1
 NODE_NAME=node one
 REPO_TARGETS=my-service,another-service

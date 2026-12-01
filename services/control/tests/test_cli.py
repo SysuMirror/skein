@@ -100,6 +100,23 @@ def test_connector_commands_talk_to_the_control_plane(control, monkeypatch):
     assert "revoked" in printer.errors[-1]
 
 
+def test_node_token_commands_talk_to_the_control_plane(control, monkeypatch):
+    monkeypatch.setenv("SKEIN_TOKEN", TOKEN)
+    monkeypatch.setenv("SKEIN_CONTROL_URL", control)
+    printer = Printer()
+    assert run(printer, "node", "issue", "--node-id", "n9") == 0
+    issued = printer.last()
+    assert issued["token"].startswith("snt_")
+    assert issued["node_id"] == "n9"
+    assert run(printer, "node", "list") == 0
+    assert any(item["node_id"] == "n9" for item in printer.last())
+    assert run(printer, "node", "rotate", "--node-id", "n9") == 0
+    rotated = printer.last()
+    assert rotated["token"] != issued["token"]
+    assert run(printer, "node", "revoke", rotated["id"]) == 0
+    assert printer.last()["revoked"] is True
+
+
 def test_cli_needs_the_master_token(monkeypatch):
     monkeypatch.delenv("SKEIN_TOKEN", raising=False)
     printer = Printer()

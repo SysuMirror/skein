@@ -17,7 +17,6 @@ def rig(tmp_path):
         conn,
         str(tmp_path / "blobs"),
         TOKEN,
-        node_token="node-token",
         connectors=connectors,
     )
     yield TestClient(app), conn, issued.key

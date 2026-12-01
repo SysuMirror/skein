@@ -54,11 +54,13 @@ bash deploy/pod/setup.sh
 # 2. clone the repository the node will fix, with a deploy key that can push
 git clone git@github.com:example-org/example-app.git ~/repos/app
 
-# 3. point the agent at the control plane
+# 3. on the control plane, issue a token bound to this node id:
+#    skein node issue --node-id node-1
+# 4. point the agent at the control plane
 cat > ~/node-agent.env <<'ENV'
 CONTROLLER_URL=wss://skein.example.com/api/agent/channel
 SKEIN_CONTROL_URL=https://skein.example.com
-NODE_TOKEN=<the control plane's SKEIN_NODE_TOKEN>
+NODE_TOKEN=<the snt_… token issued for node-1>
 NODE_ID=node-1
 REPO_TARGETS=app
 REPO_MAP={"app":"/home/agent/repos/app"}
@@ -67,7 +69,7 @@ PUSH_BRANCH=1
 VERIFY_COMMAND=make test
 ENV
 
-# 4. keep it running across reboots and crashes
+# 5. keep it running across reboots and crashes
 bash deploy/pod/install-supervisor.sh
 ```
 

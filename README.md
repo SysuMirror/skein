@@ -148,10 +148,11 @@ touch:
 | Key | What for |
 | --- | --- |
 | `SKEIN_TOKEN` | The master token: machines and the CLI; **not** a human login |
+| `SKEIN_NODE_TOKENS` / `skein node issue` | Per-node, revocable tokens bound to one node id |
 | `SKEIN_AUTH_*` | External identity: HTTP session verify (UniSSO-style), trusted headers, or a plugin |
 | `SKEIN_GITHUB_TOKEN` + `SKEIN_GITHUB_REPOS` | Open draft PRs after a worker pushes |
 | `SKEIN_CONNECTORS`, `SKEIN_PUBLIC_URL` | Connector credentials and their ticket links |
-| `SKEIN_ROUTER`, `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | The Router's rules-first loop and optional model chat |
+| `SKEIN_ROUTER`, `SKEIN_ROUTER_MAX_*`, `SKEIN_LLM_*` | Rules-first auto-dispatch, its pause/budgets, and optional model chat |
 | `SKEIN_WATCHDOG*` | The optional external control loop |
 
 The annotated list is [`.env.example`](.env.example); the reference is

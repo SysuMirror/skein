@@ -99,6 +99,7 @@ export interface Receipt {
   ticket_id: string;
   dispatch_id: string;
   state: string;
+  reported_by?: string;
   command: string;
   exit_code: number | null;
   log_tail: string;
@@ -518,5 +519,31 @@ export function sendRouterMessage(message: string, sessionId = "primary"): Promi
   return request<RouterChatResp>("/internal/router/chat", {
     method: "POST",
     body: JSON.stringify({ session_id: sessionId, message }),
+  });
+}
+
+export interface RouterBlocked {
+  source?: string;
+  reason?: string;
+  at?: number;
+}
+
+export interface RouterState {
+  mode: string;
+  paused: boolean;
+  max_per_source_per_day: number;
+  max_active: number;
+  active_dispatches: number;
+  blocked?: RouterBlocked | null;
+}
+
+export function fetchRouterState(): Promise<RouterState> {
+  return request<RouterState>("/internal/router/state");
+}
+
+export function setRouterPaused(paused: boolean): Promise<RouterState> {
+  return request<RouterState>("/internal/router/state", {
+    method: "POST",
+    body: JSON.stringify({ paused }),
   });
 }

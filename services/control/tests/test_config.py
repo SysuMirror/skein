@@ -8,7 +8,7 @@ from skein.config import Config
 def test_zero_config_defaults():
     cfg = Config.from_env({})
     assert cfg.token == ""
-    assert cfg.node_token == ""
+    assert cfg.node_tokens == {}
     assert cfg.router_mode == "off"
     assert cfg.retain_workers is True
     assert cfg.connectors == []
@@ -18,11 +18,26 @@ def test_zero_config_defaults():
 
 def test_node_token_and_router_mode():
     cfg = Config.from_env(
-        {"SKEIN_NODE_TOKEN": "node", "SKEIN_ROUTER": "rules", "SKEIN_WORKER_RETAIN": "0"}
+        {
+            "SKEIN_NODE_TOKENS": '{"n1":"snt_token"}',
+            "SKEIN_ROUTER": "rules",
+            "SKEIN_WORKER_RETAIN": "0",
+            "SKEIN_ROUTER_MAX_PER_SOURCE_PER_DAY": "3",
+            "SKEIN_ROUTER_MAX_ACTIVE": "4",
+            "SKEIN_REVIEW_REQUIRE_VERIFICATION": "0",
+        }
     )
-    assert cfg.node_token == "node"
+    assert cfg.node_tokens == {"n1": "snt_token"}
     assert cfg.router_mode == "rules"
     assert cfg.retain_workers is False
+    assert cfg.router_max_per_source_per_day == 3
+    assert cfg.router_max_active == 4
+    assert cfg.review_require_verification is False
+
+
+def test_node_tokens_must_be_a_string_map():
+    with pytest.raises(ValueError, match="SKEIN_NODE_TOKENS"):
+        Config.from_env({"SKEIN_NODE_TOKENS": '{"n1": 2}'})
 
 
 def test_invalid_router_mode_is_rejected():

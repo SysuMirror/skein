@@ -34,7 +34,7 @@ services:
     environment:
       # demo credentials — replace before exposing anything
       SKEIN_TOKEN: demo-master-token
-      SKEIN_NODE_TOKEN: demo-node-token
+      SKEIN_NODE_TOKENS: '{"demo-node":"demo-node-token"}'
       SKEIN_PUBLIC_URL: http://localhost:7800
       SKEIN_ROUTER: off
       # Human login is external; this demo calls the mock-auth service.

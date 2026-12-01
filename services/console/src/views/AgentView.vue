@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
 import {
+  fetchRouterState,
   fetchRouterThread,
   sendRouterMessage,
+  setRouterPaused,
   type RouterMessageRecord,
+  type RouterState,
 } from "../api";
 import ErrorBar from "../components/ErrorBar.vue";
 import { useConsoleStore } from "../store";
@@ -22,6 +25,28 @@ const draft = ref("");
 const loading = ref(false);
 const error = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
+const routerState = ref<RouterState | null>(null);
+const pauseBusy = ref(false);
+
+async function loadState() {
+  try {
+    routerState.value = await fetchRouterState();
+  } catch {
+    routerState.value = null;
+  }
+}
+
+async function togglePause() {
+  if (!routerState.value || pauseBusy.value) return;
+  pauseBusy.value = true;
+  try {
+    routerState.value = await setRouterPaused(!routerState.value.paused);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : "无法切换自动派工";
+  } finally {
+    pauseBusy.value = false;
+  }
+}
 
 function stamp(value?: number): string {
   if (!value) return "";
@@ -72,6 +97,7 @@ async function send(text?: string) {
 
 onMounted(() => {
   void loadThread();
+  void loadState();
 });
 </script>
 
@@ -93,6 +119,32 @@ onMounted(() => {
         <p class="agent__sub">
           一个连续的 Agent：查工单、节点、运行和模型调用；派工/取消只在明确要求时执行。
         </p>
+      </div>
+      <div v-if="routerState" class="router-state">
+        <span class="router-state__label">
+          <span
+            class="router-state__dot"
+            :class="{ 'is-paused': routerState.paused || routerState.mode === 'off' }"
+            aria-hidden="true"
+          ></span>
+          自动派工
+          {{ routerState.mode === "off" ? "未启用" : routerState.paused ? "已暂停" : "运行中" }}
+        </span>
+        <span class="router-state__meta mono">
+          在途 {{ routerState.active_dispatches }}/{{ routerState.max_active || "∞" }}
+        </span>
+        <span v-if="routerState.blocked?.reason" class="router-state__blocked">
+          {{ routerState.blocked.reason === "active_cap" ? "全局并发已满" : "来源日预算已满" }}
+        </span>
+        <button
+          v-if="store.can('router.chat')"
+          type="button"
+          class="router-state__toggle"
+          :disabled="pauseBusy || routerState.mode === 'off'"
+          @click="togglePause"
+        >
+          {{ routerState.paused ? "恢复" : "暂停" }}
+        </button>
       </div>
     </header>
 
@@ -178,6 +230,64 @@ onMounted(() => {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.router-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.router-state__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.router-state__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
+}
+
+.router-state__dot.is-paused {
+  background: var(--warn);
+  box-shadow: 0 0 8px var(--warn);
+}
+
+.router-state__meta {
+  color: var(--muted);
+}
+
+.router-state__blocked {
+  color: var(--warn);
+}
+
+.router-state__toggle {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.router-state__toggle:hover:not(:disabled) {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.router-state__toggle:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .agent__body {

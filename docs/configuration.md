@@ -16,7 +16,7 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*` and the CLI. It is **not** a human login. Empty means machine callers cannot authenticate. |
-| `SKEIN_NODE_TOKEN` | empty | The node token: nodes use it to register and upload transcripts. It is not the master token. |
+| `SKEIN_NODE_TOKENS` | `{}` | JSON map of node id → token. Per-node and bound; issue/rotate with `skein node issue`. No shared node token. |
 | `SKEIN_DB` | `data/skein.db` | SQLite database |
 | `SKEIN_BLOB_ROOT` | `data/blobs` | Content-addressed transcript and evidence files |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
@@ -93,8 +93,16 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | --- | --- | --- |
 | `SKEIN_ROUTER` | `off` | `off`, `rules`, or `model`. `rules` auto-dispatches staged tickets when exactly one repo target is online; `model` also lets chat choose actions |
 | `SKEIN_ROUTER_MODEL` | empty | Model name for the Router |
+| `SKEIN_ROUTER_MAX_PER_SOURCE_PER_DAY` | `50` | Auto-dispatch budget per source over a rolling 24h; `0` = unlimited |
+| `SKEIN_ROUTER_MAX_ACTIVE` | `20` | Global cap on non-terminal dispatches; `0` = unlimited |
 | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | OpenAI-compatible gateway; without them, chat reports state and never calls a model |
 | `SKEIN_WORKER_RETAIN` | `1` | Retain a worker's worktree/HOME through review so a follow-up reaches the same worker; `0` releases on result |
+
+## Review
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_REVIEW_REQUIRE_VERIFICATION` | `1` | Approve only when the latest verification passed; `0` is for demos without a verification command |
 
 ## Watchdog
 
@@ -113,4 +121,6 @@ The node has its own file:
 [`deploy/pod/node-agent.env.example`](../deploy/pod/node-agent.env.example). It uses
 `NODE_TOKEN`, `REPO_TARGETS`, `REPO_MAP`, `MAX_WORKERS`, `CLAUDE_BIN`, `PUSH_BRANCH`,
 `VERIFY_COMMAND`, `SANDBOX_ENABLED`, `WORKER_ALLOWED_TOOLS`, `IS_SANDBOX` and
-`WORKER_FULL_BYPASS`. `PLATFORMS` and the master token are not node keys.
+`WORKER_FULL_BYPASS`. `PLATFORMS` is not a node key. The node's `NODE_TOKEN` must be one of
+the per-node tokens on the control plane; its node id is encoded in the token and cannot be
+changed by editing the node env.

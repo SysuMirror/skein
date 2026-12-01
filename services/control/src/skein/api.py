@@ -29,6 +29,7 @@ from skein import (
     logbuf,
     metrics,
     public_api,
+    repair,
     store,
     triggers,
     watchdog,
@@ -46,7 +47,6 @@ from skein.auth import (
     Authenticator,
     AuthUnavailable,
     Principal,
-    token_matches,
 )
 from skein.auth_middleware import AuthMiddleware
 from skein.channel import ChannelHub
@@ -54,6 +54,8 @@ from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
 from skein.llm import OpenAICompatModel
 from skein.middlewares import SameSiteOnly
+from skein.node_tokens import NodeTokenStore
+from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
 from skein.router import Router
 from skein.session_store import TranscriptStore, TurnConflict
@@ -95,6 +97,10 @@ class RouterChatIn(BaseModel):
     message: str
 
 
+class RouterStateIn(BaseModel):
+    paused: bool
+
+
 class InternalTriggerIn(BaseModel):
     source: str
     external_id: str
@@ -110,7 +116,7 @@ def create_app(
     blob_root: str,
     token: str,
     *,
-    node_token: str = "",
+    node_tokens: NodeTokenStore | None = None,
     repo_targets: dict[str, str] | None = None,
     pr_service: Any | None = None,
     authenticator: Authenticator | None = None,
@@ -124,8 +130,11 @@ def create_app(
     llm_key: str = "",
     router_model: str = "",
     router_mode: str = "off",
+    router_max_per_source_per_day: int = 50,
+    router_max_active: int = 20,
     console_dir: str | None = None,
     retain_workers: bool = True,
+    review_require_verification: bool = True,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -135,9 +144,10 @@ def create_app(
         openapi_url="/openapi.json" if docs else None,
     )
     transcripts = TranscriptStore(conn, blob_root)
+    node_token_store = node_tokens or NodeTokenStore(conn)
     hub = ChannelHub(
         conn,
-        node_token,
+        node_token_store,
         repo_targets or {},
         pr_service=pr_service,
         retain_workers=retain_workers,
@@ -149,6 +159,8 @@ def create_app(
         model_client=model,
         model=router_model,
         mode=router_mode,
+        max_per_source_per_day=router_max_per_source_per_day,
+        max_active=router_max_active,
     )
 
     if connectors is None:
@@ -175,10 +187,11 @@ def create_app(
 
     async def authenticate_node(
         x_skein_node_token: str = Header(default="")
-    ) -> Principal:
-        if not node_token or not token_matches(x_skein_node_token, node_token):
+    ) -> str:
+        node_id = await asyncio.to_thread(node_token_store.authenticate, x_skein_node_token)
+        if node_id is None:
             raise HTTPException(status_code=401, detail="invalid_node_token")
-        return Principal.machine()
+        return node_id
 
     node_only = Depends(authenticate_node)
 
@@ -247,15 +260,38 @@ def create_app(
         machine_token=token,
     )
     app.state.authenticator = authenticator
+    app.state.node_tokens = node_token_store
+
+    async def recovery_loop() -> None:
+        while True:
+            try:
+                changed = await asyncio.to_thread(repair.converge, conn)
+                for item in changed:
+                    log.warning("orphaned dispatch %s (%s)", item["dispatch_id"], item["reason"])
+                    await hub.release_worker(str(item["worker_id"]), str(item["reason"]))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("dispatch recovery failed")
+            await asyncio.sleep(15)
+
+    @app.on_event("startup")
+    async def start_recovery() -> None:
+        app.state.recovery_task = asyncio.create_task(recovery_loop())
 
     @app.on_event("shutdown")
     async def close_authenticator() -> None:
+        task = getattr(app.state, "recovery_task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         close = getattr(authenticator, "aclose", None)
         if callable(close):
             await close()
 
     app.include_router(create_ui_router(conn, blob_root, require(READ)))
     app.include_router(create_manage_router(connectors, require))
+    app.include_router(create_node_token_router(node_token_store, require))
     public_api.install(
         app,
         conn,
@@ -312,6 +348,17 @@ def create_app(
         ).fetchall()
         return {"session_id": session_id[:64], "messages": [dict(row) for row in rows]}
 
+    @app.get("/internal/router/state", dependencies=[require(READ)])
+    def router_state() -> dict:
+        return router.state()
+
+    @app.post("/internal/router/state")
+    async def set_router_state(
+        body: RouterStateIn, principal: Principal = signed_in
+    ) -> dict:
+        router.set_paused(body.paused, actor=principal.label)
+        return router.state()
+
     @app.get("/internal/signals", dependencies=[require(READ)])
     def list_signals() -> dict:
         return {"signals": watchdog.signals(conn)}
@@ -342,11 +389,16 @@ def create_app(
         delivered = False
         if result.direct:
             delivered = await hub.steer(result.worker_id, result.trigger_id, body.text)
+            if not delivered:
+                triggers.fallback_followup(conn, result.trigger_id, body.text)
+        state, reason = result.state, result.reason
+        if result.direct and not delivered:
+            state, reason = "routed", "steer_unavailable"
         return {
             "created": result.created,
             "trigger_id": result.trigger_id,
-            "state": result.state,
-            "reason": result.reason,
+            "state": state,
+            "reason": reason,
             "ticket_id": result.ticket_id,
             "direct": delivered,
         }
@@ -393,6 +445,14 @@ def create_app(
     ) -> dict:
         if body.decision not in ("approve", "reject"):
             raise HTTPException(status_code=400, detail="decision must be approve or reject")
+        if review_require_verification:
+            verification = conn.execute(
+                "SELECT state FROM verifications WHERE ticket_id = ?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (ticket_id,),
+            ).fetchone()
+            if verification is None or str(verification["state"]) != "passed":
+                raise HTTPException(status_code=409, detail="verification_required")
         status = "done" if body.decision == "approve" else "rejected"
         if not store.transition_ticket(conn, ticket_id, ("review",), status):
             raise HTTPException(status_code=409, detail="ticket_not_in_review")
@@ -411,8 +471,17 @@ def create_app(
             await hub.release_worker(str(row["id"]), f"review:{body.decision}")
         return {"ticket_id": ticket_id, "status": status}
 
-    @app.post("/internal/worker/turn", dependencies=[node_only])
-    def upload_turn(body: TurnIn) -> dict:
+    @app.post("/internal/worker/turn")
+    def upload_turn(body: TurnIn, node_id: str = node_only) -> dict:
+        worker = conn.execute(
+            "SELECT node_id, ticket_id FROM workers WHERE id = ?", (body.worker_id,)
+        ).fetchone()
+        if (
+            worker is None
+            or str(worker["node_id"]) != node_id
+            or str(worker["ticket_id"] or "") != body.ticket_id
+        ):
+            raise HTTPException(status_code=403, detail="worker_not_owned")
         try:
             data = base64.b64decode(body.data, validate=True)
         except (binascii.Error, ValueError):

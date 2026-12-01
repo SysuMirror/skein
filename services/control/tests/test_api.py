@@ -71,6 +71,25 @@ def test_review_is_human_only(rig):
         ).status_code
         == 403
     )
+    blocked = rig.client.post(
+        f"/internal/tickets/{ticket_id}/review",
+        json={"decision": "approve"},
+        headers=signed_in("u1", "admin"),
+    )
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "verification_required")
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
+        " VALUES ('d-review', ?, 'n1', 'w-review', 'app', 'done', ?, ?)",
+        (ticket_id, now, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO verifications"
+        " (id, ticket_id, dispatch_id, state, command, exit_code, log_tail, created_at)"
+        " VALUES ('v-review', ?, 'd-review', 'passed', 'make test', 0, 'ok', ?)",
+        (ticket_id, now),
+    )
     approved = rig.client.post(
         f"/internal/tickets/{ticket_id}/review",
         json={"decision": "approve"},

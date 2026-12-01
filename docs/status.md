@@ -45,7 +45,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | `module:` authenticator plugins | Implemented | `auth_providers/__init__.py` |
 | Built-in human login (token/local/password) | Removed | No login form, user table or Skein-issued session |
 | Connector key scoped to a source | Implemented | `connectors.py`, `public_api.py`; `tests/test_public_api.py` |
-| Per-node revocable tokens | Prototype | `node_tokens` table exists; the node uses one shared `SKEIN_NODE_TOKEN` today |
+| Per-node revocable tokens | Implemented | `node_tokens.py`; token is bound to one node id and checked on worker uploads; `tests/test_node_tokens.py` |
 | Human-only review and Router chat | Implemented | `access.py`; `tests/test_access.py` |
 
 ## Router
@@ -55,7 +55,10 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Persistent Router session | Implemented | `router_sessions` / `router_messages` / `router_turns` |
 | Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway; offline reports state |
 | Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online |
+| Router pause + budgets | Implemented | `GET/POST /internal/router/state`; per-source daily and global active caps; Agent page toggle |
 | Trigger batching | Roadmap | The loop dispatches one ticket at a time today |
+| Orphaned dispatch recovery | Implemented | `repair.py`; offline/timeout dispatches return tickets to `staged` and release workers |
+| Durable result / steer delivery | Implemented | Node outbox + control acks; replayed after reconnect (`services/node-agent/outbox.mjs`) |
 
 ## Isolation and credentials
 
@@ -64,7 +67,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | L0: node / container boundary | Implemented; the default | A dedicated node/container is required |
 | L1: `systemd-run` sandbox | Implemented, off by default (`SANDBOX_ENABLED=1`) | Not available in most containers |
 | Worker environment allowlist | Implemented | `worker-env.mjs`; `tests/node-agent/test/worker-env.test.mjs` |
-| Node token separate from the master token | Implemented | `SKEIN_NODE_TOKEN`, `X-Skein-Node-Token` |
+| Node token separate from the master token | Implemented | Per-node `snt_…` tokens via `SKEIN_NODE_TOKENS` / `skein node`; `X-Skein-Node-Token` |
 | Container/Kubernetes worker by default | Roadmap | No gVisor or Kubernetes Job backend yet |
 | Host egress allowlist | Roadmap | No proxy or nftables enforcement in the agent |
 
@@ -72,7 +75,9 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 
 | Capability | Status | Notes |
 |---|---|---|
-| Per-change receipt | Implemented | Node `VERIFY_COMMAND`; control plane stores `verifications` |
+| Per-change receipt | Implemented | Node `VERIFY_COMMAND`; the receipt is labeled node-reported |
+| Independent verification runner | Roadmap | The control plane does not rerun the command or check a SHA independently |
+| Review gate on verification | Implemented | `SKEIN_REVIEW_REQUIRE_VERIFICATION=1` blocks approval without a passed verification |
 | Per-PR ephemeral environment | Roadmap | No preview backend yet |
 | Multi-repo ChangeSets | Roadmap | One ticket = one repository |
 | Retrying outbox for callbacks | Roadmap | Callbacks are best-effort; the read API is the source of truth |

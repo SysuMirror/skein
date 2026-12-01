@@ -236,6 +236,36 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
     return _result(row, created=True)
 
 
+def fallback_followup(conn: sqlite3.Connection, trigger_id: str, text: str) -> bool:
+    """The direct-through delivery failed: keep the message on the ticket, never ``delivering``."""
+    row = conn.execute(
+        "SELECT state, ticket_id, text FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    if row is None or str(row["state"]) != "delivering":
+        return False
+    now = time.time()
+    conn.execute(
+        "UPDATE triggers SET state = 'routed', reason = 'steer_unavailable', updated_at = ?"
+        " WHERE id = ?",
+        (now, trigger_id),
+    )
+    ticket_id = str(row["ticket_id"] or "")
+    if ticket_id and text.strip():
+        addition = f"\n\n[followup] {text.strip()[:2000]}"
+        conn.execute(
+            "UPDATE tickets SET summary = substr(summary || ?, -16000), updated_at = ?"
+            " WHERE id = ?",
+            (addition, now, ticket_id),
+        )
+    db.record_audit(
+        conn,
+        "skein",
+        "trigger.steer_unavailable",
+        {"trigger_id": trigger_id, "ticket_id": ticket_id},
+    )
+    return True
+
+
 def _title(envelope: TriggerIn) -> str:
     if envelope.title:
         return envelope.title

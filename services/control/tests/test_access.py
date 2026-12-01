@@ -31,6 +31,9 @@ def test_member_can_read_only():
 def test_admin_can_operate_and_manage_connectors():
     assert access.allows(access.SESSION, access.ADMIN, access.TICKET_OPERATE)
     assert access.allows(access.SESSION, access.ADMIN, access.CONNECTOR_MANAGE)
+    assert access.allows(access.SESSION, access.ADMIN, access.NODE_MANAGE)
+    assert not access.allows(access.SESSION, access.MEMBER, access.NODE_MANAGE)
+    assert access.allows(access.MACHINE, None, access.NODE_MANAGE)
 
 
 def test_owner_has_everything():

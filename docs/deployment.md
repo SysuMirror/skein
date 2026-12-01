@@ -27,7 +27,8 @@ sudo bash /opt/skein/deploy/scripts/install-control.sh
 
 1. creates the data directory (`/var/lib/skein`, mode 700);
 2. writes the environment file (`/etc/skein/env`, mode 600, previous copy kept as
-   `.bak-<ts>`), generating `SKEIN_TOKEN` if you did not supply one;
+   `.bak-<ts>`), generating `SKEIN_TOKEN` and a per-node token for `node-1` if you did not
+   supply them;
 3. installs `skein-control.service` from `deploy/systemd/` and starts it, and installs the
    management CLI as `/usr/local/bin/skein`;
 4. adds the daily backup cron (03:17, 7 days kept);
@@ -116,6 +117,7 @@ curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes   
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" 'http://127.0.0.1:7800/internal/logs?level=warning&limit=20'
 node deploy/scripts/console-smoke.mjs          # console smoke test
 SKEIN_TOKEN=$SKEIN_TOKEN skein connector list   # connector credentials
+SKEIN_TOKEN=$SKEIN_TOKEN skein node list        # per-node tokens (never shows secrets)
 ```
 
 ## What one real deployment looks like

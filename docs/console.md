@@ -11,7 +11,7 @@
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
 | `/today` | Today | `/internal/stream` | The deck, the loop ribbon, approve/reject, see what is stuck |
-| `/agent` | Agent | `/internal/router/chat`, `/internal/router/thread/primary` | Talk to the one continuous Router; ask about state, dispatch or cancel when it is clear |
+| `/agent` | Agent | `/internal/router/chat`, `/internal/router/thread/primary`, `/internal/router/state` | Talk to the one continuous Router; pause/resume auto-dispatch and see its budgets |
 | `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; dispatch; accept/reject; receipt, triggers, workers and verifications in the drawer |
 | `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / workers) and the recent-dispatch table |
 | `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, repository targets, capabilities, capacity, last heartbeat |
@@ -26,7 +26,9 @@ Interaction conventions:
 
 - **The delivery receipt** (ticket drawer) shows the verification command, exit code, log
   tail, head SHA, branch, whether the branch was pushed, the base branch and the draft PR when
-  one exists. An unpushed branch is stated plainly; there is no shared test environment.
+  one exists. The verification is labeled **node-reported**, and approval is refused unless
+  the latest verification passed. An unpushed branch is stated plainly; there is no shared
+  test environment.
 - **Recent dispatches** (operations overview) lists time, ticket, repository target, node,
   state and detail, with failed rows highlighted — a failed dispatch has to be visible without
   asking.
@@ -51,6 +53,7 @@ The console hides what a role cannot do; the server enforces it regardless.
 | Approve / reject a delivery | | ✓ | ✓ |
 | Agent (Router chat) | | ✓ | ✓ |
 | Connectors page | | ✓ | ✓ |
+| Node tokens (`skein node`) | | ✓ | ✓ |
 
 The machine token can do everything except actions reserved for people: approving/rejecting a
 delivery and talking to the Router.

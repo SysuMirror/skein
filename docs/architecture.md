@@ -257,7 +257,6 @@ the domain database. When enabled, it turns a new signal into a trigger through
   ticket at a time.
 - **Per-PR ephemeral verification** — the node runs one command; there is no preview backend.
 - **Multi-repo ChangeSets** — one ticket is one repository.
-- **Per-node revocable tokens** — the node token is one shared `SKEIN_NODE_TOKEN`.
 - **Strong worker isolation** — the node/container is the default boundary; the
   `systemd-run` sandbox is opt-in.
 - **A second coding-agent adapter and a second forge.**

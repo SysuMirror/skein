@@ -29,6 +29,7 @@ TRIGGER_INGEST = "trigger.ingest"
 ROUTER_CHAT = "router.chat"
 OPS_INGEST = "ops.ingest"
 CONNECTOR_MANAGE = "connector.manage"
+NODE_MANAGE = "node.manage"
 
 # Public API (connector key)
 API_TRIGGER_CREATE = "api.trigger.create"
@@ -44,6 +45,7 @@ ROLE_GRANTS: dict[str, str] = {
     ROUTER_CHAT: ADMIN,
     OPS_INGEST: ADMIN,
     CONNECTOR_MANAGE: ADMIN,
+    NODE_MANAGE: ADMIN,
 }
 
 # Actions a machine token may never perform on a person's behalf.
@@ -60,6 +62,7 @@ DESCRIPTIONS = {
     ROUTER_CHAT: "Talk to the Router as a person (signed-in only)",
     OPS_INGEST: "Upload worker transcripts and model-call records",
     CONNECTOR_MANAGE: "Issue, rotate and revoke connector credentials",
+    NODE_MANAGE: "Issue, rotate and revoke per-node tokens",
 }
 
 

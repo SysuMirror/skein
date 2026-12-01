@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -102,3 +103,45 @@ def test_model_chat_can_dispatch_an_existing_ticket(conn):
     router = Router(conn, hub, model_client=model, model="test", mode="model")
     asyncio.run(router.chat(Principal(sub="u1"), "primary", "dispatch it"))
     assert hub.dispatched == [(ticket_id, "app")]
+
+
+def test_router_pause_is_persisted_and_stops_dispatch(conn):
+    make_ticket(conn)
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=None, mode="rules")
+    router.set_paused(True, actor="test")
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    assert router.state()["paused"] is True
+    router.set_paused(False, actor="test")
+    assert asyncio.run(router.tick())
+    assert hub.dispatched
+
+
+def test_router_source_budget_and_active_cap(conn):
+    make_ticket(conn)
+    now = time.time()
+    conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
+        " SELECT 'd-old', id, 'n1', 'w-old', 'app', 'failed', ?, ? FROM tickets LIMIT 1",
+        (now, now),
+    )
+    hub = FakeHub()
+    router = Router(
+        conn,
+        hub,
+        model_client=None,
+        mode="rules",
+        max_per_source_per_day=1,
+        max_active=10,
+    )
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    assert router.state()["blocked"]["reason"] == "source_daily_cap"
+
+    router = Router(conn, hub, model_client=None, mode="rules", max_active=1)
+    conn.execute("UPDATE dispatches SET state = 'dispatched' WHERE id = 'd-old'")
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    assert router.state()["blocked"]["reason"] == "active_cap"

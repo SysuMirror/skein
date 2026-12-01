@@ -40,7 +40,7 @@ SKEIN_HOST=127.0.0.1
 SKEIN_PORT=7800
 SKEIN_CONTROL_URL=https://skein.example.com
 SKEIN_TOKEN=<32 random bytes>
-SKEIN_NODE_TOKEN=<another 32 random bytes>
+SKEIN_NODE_TOKENS={"node-1":"snt_…"}   # issue with: skein node issue --node-id node-1
 
 # External identity. This example calls the team's existing session-verify API.
 SKEIN_AUTH_PROVIDER=http
@@ -113,7 +113,7 @@ The node is a long-lived container (no systemd) with `~/node-agent.env`:
 ```ini
 CONTROLLER_URL=wss://skein.example.com/api/agent/channel
 SKEIN_CONTROL_URL=https://skein.example.com
-NODE_TOKEN=<the same SKEIN_NODE_TOKEN as the control plane>
+NODE_TOKEN=<the snt_… token issued for node-1>
 NODE_ID=node-1
 NODE_NAME=primary node
 REPO_TARGETS=web,web-alerts,api,worker

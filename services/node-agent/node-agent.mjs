@@ -12,6 +12,7 @@ import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TranscriptSync } from './transcript-sync.mjs';
+import { PendingFrames } from './outbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
 import { workerEnvironment } from './worker-env.mjs';
 
@@ -55,7 +56,17 @@ if (!state.workers || typeof state.workers !== 'object') state = { workers: {} }
 for (const [workerId, worker] of Object.entries(state.workers)) {
   if (!worker.worktree || !worker.home || !existsSync(worker.home)) delete state.workers[workerId];
 }
-const saveState = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
+const steerQueues = new Map(
+  Object.entries(state.steers && typeof state.steers === 'object' ? state.steers : {}),
+);
+for (const workerId of steerQueues.keys()) {
+  if (!state.workers[workerId]) steerQueues.delete(workerId);
+}
+const saveState = () => {
+  state.steers = Object.fromEntries(steerQueues);
+  writeFileSync(stateFile, JSON.stringify(state, null, 2));
+};
+const pendingFrames = new PendingFrames(join(stateDir, 'pending-frames.json'));
 
 const transcriptSync = CONTROL_URL
   ? new TranscriptSync({
@@ -72,7 +83,6 @@ if (transcriptSync) {
 }
 
 const busy = new Map(); // worker_id -> child process
-const steerQueues = new Map(); // worker_id -> [{trigger_id, text}]
 const cancelled = new Set(); // ticket_id
 let ws = null;
 let backoff = 1000;
@@ -100,6 +110,15 @@ const sandboxed = env.IS_SANDBOX === '1' || existsSync('/.dockerenv') || !!env.P
 
 function send(message) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
+
+function sendQueued(id, message) {
+  pendingFrames.add(id, message);
+  send(message);
+}
+
+function flushPending() {
+  for (const message of pendingFrames.all()) send(message);
 }
 
 function killGroup(child, signal) {
@@ -170,6 +189,7 @@ function cleanupWorker(workerId) {
   removeWorktree(workerId, worker.repo);
   removeHome(workerId, worker.repo);
   delete state.workers[workerId];
+  steerQueues.delete(workerId);
   saveState();
   console.log(`[node] worker ${workerId} released`);
 }
@@ -367,6 +387,7 @@ async function createWorker(message) {
   state.workers[workerId] = {
     session_id: '',
     ticket_id: '',
+    dispatch_id: dispatchId,
     repo_target: repoTarget,
     repo,
     worktree,
@@ -388,6 +409,8 @@ async function runTask(message) {
     send({ t: 'nack', ticket_id: ticket.id, worker_id: workerId, reason: 'worker does not exist' });
     return;
   }
+  worker.dispatch_id = dispatchId;
+  saveState();
   if (busy.has(workerId)) {
     send({ t: 'nack', ticket_id: ticket.id, worker_id: workerId, reason: 'worker is busy' });
     return;
@@ -452,7 +475,13 @@ Complete this ticket.`;
   }
   const collected = collectResult(worker, ticket, base, branch);
   collected.summary = result.summary;
-  send({ t: 'result', ticket_id: ticket.id, worker_id: workerId, result: collected });
+  sendQueued(`result:${dispatchId}`, {
+    t: 'result',
+    dispatch_id: dispatchId,
+    ticket_id: ticket.id,
+    worker_id: workerId,
+    result: collected,
+  });
   if (transcriptSync) {
     transcriptSync
       .syncTurn({
@@ -474,8 +503,8 @@ async function processSteers(workerId) {
   if (!queue.length || busy.has(workerId)) return;
   const worker = state.workers[workerId];
   if (!worker) return;
-  steerQueues.set(workerId, []);
-  const text = queue.map((item) => `- ${item.text}`).join('\n');
+  const batch = [...queue];
+  const text = batch.map((item) => `- ${item.text}`).join('\n');
   const prompt = `Follow-up on ticket ${worker.ticket_id}:\n${text}\nStay on branch ${worker.branch}; commit and verify the change.`;
   const result = await runAgent(worker.worktree, prompt, {
     resume: worker.session_id,
@@ -488,14 +517,19 @@ async function processSteers(workerId) {
   const collected = collectResult(worker, { id: worker.ticket_id }, base, worker.branch);
   collected.summary = result.summary;
   collected.ok = result.ok;
-  for (const item of queue) {
-    send({
+  for (const item of batch) {
+    sendQueued(`steer:${item.trigger_id}`, {
       t: 'steer_applied',
       worker_id: workerId,
       trigger_id: item.trigger_id,
       result: collected,
     });
   }
+  const remaining = (steerQueues.get(workerId) || []).filter(
+    (item) => !batch.some((done) => done.trigger_id === item.trigger_id),
+  );
+  if (remaining.length) steerQueues.set(workerId, remaining);
+  else steerQueues.delete(workerId);
   saveState();
 }
 
@@ -530,7 +564,9 @@ function connect() {
         worker_id: id,
         session_id: worker.session_id,
         repo_target: worker.repo_target,
-        busy: busy.has(id),
+        busy:
+          busy.has(id) ||
+          (!!worker.dispatch_id && pendingFrames.hasPrefix(`result:${worker.dispatch_id}`)),
       })),
     });
     clearInterval(heartbeat);
@@ -545,6 +581,12 @@ function connect() {
     }
     if (message.t === 'node.registered') {
       console.log(`[node] ${NODE_ID} registered (${REPO_TARGETS.join(',') || 'no repo targets'})`);
+      flushPending();
+      for (const workerId of steerQueues.keys()) maybeProcessSteers(workerId);
+    } else if (message.t === 'result.ack') {
+      pendingFrames.ack(`result:${message.dispatch_id}`);
+    } else if (message.t === 'steer.ack') {
+      pendingFrames.ack(`steer:${message.trigger_id}`);
     } else if (message.t === 'worker.create') {
       createWorker(message).catch((error) =>
         send({ t: 'worker.create_failed', worker_id: message.worker_id, reason: error.message }),
@@ -552,8 +594,9 @@ function connect() {
     } else if (message.t === 'dispatch') {
       runTask(message).catch((error) => {
         busy.delete(message.worker_id);
-        send({
+        sendQueued(`result:${message.dispatch_id || message.worker_id}`, {
           t: 'result',
+          dispatch_id: message.dispatch_id || '',
           ticket_id: message.ticket.id,
           worker_id: message.worker_id,
           result: { ok: false, summary: `node error: ${error.message}` },
@@ -563,6 +606,7 @@ function connect() {
       const queue = steerQueues.get(message.worker_id) || [];
       queue.push({ trigger_id: message.trigger_id, text: message.text });
       steerQueues.set(message.worker_id, queue);
+      saveState();
       send({ t: 'steer_accepted', worker_id: message.worker_id, trigger_id: message.trigger_id });
       maybeProcessSteers(message.worker_id);
     } else if (message.t === 'worker.release') {

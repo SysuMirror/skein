@@ -20,6 +20,9 @@ from skein.llm import ChatModel, ModelError, parse_json_object
 
 log = logging.getLogger("skein.router")
 
+PAUSED_KEY = "router:paused"
+BLOCKED_KEY = "router:blocked"
+
 SYSTEM = """You are Skein's Router, the only agent a person talks to.
 You do not write code, run shell commands, open pull requests, or merge. The control plane
 enforces permissions; a worker does the code change.
@@ -47,6 +50,8 @@ class Router:
         model: str = "",
         mode: str = "off",
         max_batch: int = 8,
+        max_per_source_per_day: int = 50,
+        max_active: int = 20,
     ) -> None:
         self._conn = conn
         self._hub = hub
@@ -54,6 +59,8 @@ class Router:
         self._model = model
         self._mode = (mode or "off").strip().lower()
         self._max_batch = max(1, min(max_batch, 32))
+        self._max_per_source_per_day = max(0, max_per_source_per_day)
+        self._max_active = max(0, max_active)
 
     # ---------------- chat ----------------
 
@@ -178,6 +185,79 @@ class Router:
 
     # ---------------- proactive loop ----------------
 
+    def paused(self) -> bool:
+        row = self._conn.execute(
+            "SELECT value FROM kv WHERE key = ?", (PAUSED_KEY,)
+        ).fetchone()
+        return bool(row and row["value"] == "1")
+
+    def set_paused(self, paused: bool, actor: str = "human") -> None:
+        self._conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (PAUSED_KEY, "1" if paused else "0"),
+        )
+        db.record_audit(
+            self._conn, actor, "router.pause" if paused else "router.resume", {}
+        )
+
+    def state(self) -> dict:
+        row = self._conn.execute(
+            "SELECT value FROM kv WHERE key = ?", (BLOCKED_KEY,)
+        ).fetchone()
+        try:
+            blocked = json.loads(row["value"]) if row else {}
+        except (TypeError, json.JSONDecodeError):
+            blocked = {}
+        return {
+            "mode": self._mode,
+            "paused": self.paused(),
+            "max_per_source_per_day": self._max_per_source_per_day,
+            "max_active": self._max_active,
+            "active_dispatches": self._active_dispatches(),
+            "blocked": blocked,
+        }
+
+    def _active_dispatches(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM dispatches"
+            " WHERE state IN ('pending', 'created', 'dispatched')"
+        ).fetchone()
+        return int(row[0])
+
+    def _dispatched_today(self, source: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM dispatches AS d"
+            " JOIN tickets AS t ON t.id = d.ticket_id"
+            " WHERE t.source = ? AND d.created_at >= ?",
+            (source, time.time() - 86400),
+        ).fetchone()
+        return int(row[0])
+
+    def _block(self, source: str, reason: str) -> None:
+        now = time.time()
+        row = self._conn.execute(
+            "SELECT value FROM kv WHERE key = ?", (BLOCKED_KEY,)
+        ).fetchone()
+        previous: dict = {}
+        try:
+            previous = json.loads(row["value"]) if row else {}
+        except (TypeError, json.JSONDecodeError):
+            previous = {}
+        if (
+            previous.get("source") == source
+            and previous.get("reason") == reason
+            and now - float(previous.get("at") or 0) < 60
+        ):
+            return
+        payload = {"source": source, "reason": reason, "at": now}
+        self._conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (BLOCKED_KEY, json.dumps(payload, ensure_ascii=False)),
+        )
+        db.record_audit(self._conn, "router", "router.blocked", payload)
+
     async def run_forever(self) -> None:
         if self._mode == "off":
             return
@@ -193,21 +273,39 @@ class Router:
         """Auto-dispatch staged tickets when exactly one repository target is available.
 
         This is the rules-first proactive step. It never guesses between multiple targets;
-        it leaves that decision to a person or the next Router turn.
+        it leaves that decision to a person or the next Router turn. A persisted pause and
+        per-source/global budgets are checked before every dispatch.
         """
+        if self.paused():
+            return []
         targets = self._hub.available_repo_targets()
         if len(targets) != 1:
             return []
+        active = self._active_dispatches()
+        if self._max_active and active >= self._max_active:
+            self._block("*", "active_cap")
+            return []
         self._ensure_session("primary")
         rows = self._conn.execute(
-            "SELECT id, code FROM tickets WHERE status = 'staged'"
+            "SELECT id, code, source FROM tickets WHERE status = 'staged'"
             " ORDER BY created_at LIMIT ?",
             (self._max_batch,),
         ).fetchall()
         dispatched: list[dict] = []
         for row in rows:
+            if self._max_active and active >= self._max_active:
+                self._block("*", "active_cap")
+                break
+            source = str(row["source"])
+            if (
+                self._max_per_source_per_day
+                and self._dispatched_today(source) >= self._max_per_source_per_day
+            ):
+                self._block(source, "source_daily_cap")
+                continue
             result = await self._hub.dispatch_ticket(str(row["id"]), targets[0])
             if result.get("ok"):
+                active += 1
                 self._save("primary", "assistant", f"Dispatched {row['code']} to {targets[0]}.")
                 dispatched.append({"ticket": row["code"], **result})
         if dispatched:

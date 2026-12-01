@@ -69,6 +69,18 @@ def test_followup_appends_to_the_active_ticket(conn):
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
 
 
+def test_failed_direct_through_keeps_the_message_on_the_ticket(conn):
+    first = ingest(conn)
+    conn.execute("UPDATE triggers SET state = 'delivering' WHERE id = ?", (first.trigger_id,))
+    assert triggers.fallback_followup(conn, first.trigger_id, "Please also cover logout.")
+    trigger = conn.execute("SELECT state, reason FROM triggers WHERE id = ?", (first.trigger_id,)).fetchone()
+    summary = conn.execute("SELECT summary FROM tickets WHERE id = ?", (first.ticket_id,)).fetchone()["summary"]
+    assert (trigger["state"], trigger["reason"]) == ("routed", "steer_unavailable")
+    assert "Please also cover logout." in summary
+    assert triggers.fallback_followup(conn, first.trigger_id, "Please also cover logout.") is False
+    assert conn.execute("SELECT summary FROM tickets WHERE id = ?", (first.ticket_id,)).fetchone()["summary"].count("Please also cover logout.") == 1
+
+
 def test_active_subscription_takes_the_direct_path(conn):
     thread_id = store.ensure_thread(conn, "community", "thread-1")
     ticket_id = store.create_ticket(

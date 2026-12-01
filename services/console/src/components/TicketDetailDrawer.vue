@@ -175,6 +175,8 @@ function textOrEmpty(value: string | null | undefined): string {
           <dl class="kv">
             <dt>状态</dt>
             <dd><status-tag :status="delivery.state" /></dd>
+            <dt>证据来源</dt>
+            <dd>{{ delivery.reported_by === "node" ? "节点自报" : "—" }}</dd>
             <dt>分支</dt>
             <dd class="mono">{{ delivery.branch || "—" }}</dd>
             <dt>目标分支</dt>

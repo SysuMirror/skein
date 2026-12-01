@@ -219,11 +219,10 @@ def install(
         if result.direct:
             delivered = await hub.steer(result.worker_id, result.trigger_id, text)
             if not delivered:
-                conn.execute(
-                    "UPDATE triggers SET state = 'routed', reason = 'steer_unavailable',"
-                    " updated_at = ? WHERE id = ?",
-                    (time.time(), result.trigger_id),
-                )
+                triggers.fallback_followup(conn, result.trigger_id, text)
+        state, reason = result.state, result.reason
+        if result.direct and not delivered:
+            state, reason = "routed", "steer_unavailable"
         ticket = (
             conn.execute("SELECT * FROM tickets WHERE id = ?", (result.ticket_id,)).fetchone()
             if result.ticket_id
@@ -233,8 +232,8 @@ def install(
             "created": result.created,
             "trigger": {
                 "id": result.trigger_id,
-                "state": result.state if delivered or not result.direct else "routed",
-                "reason": result.reason,
+                "state": state,
+                "reason": reason,
             },
             "direct": delivered,
             "ticket": _ticket_view(ticket, public_url) if ticket else None,

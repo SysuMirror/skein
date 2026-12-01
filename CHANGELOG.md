@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format follows
 - One authentication middleware with external identity only: `http` (session verify API,
   UniSSO-style), `headers` (trusted reverse proxy), and `module:` plugins.
 - Mock external SSO for the local preview and the docker compose demo.
+- Per-node tokens bound to one node id, with issue/rotate/revoke commands.
+- Orphaned-dispatch recovery: offline or timed-out dispatches return tickets to `staged`
+  and release worker slots.
+- Router pause and per-source/global dispatch budgets; the Agent page has a pause control.
+- Node outbox for results and steer acknowledgements, replayed after reconnect.
+- Review requires a passed verification, and receipts label evidence as node-reported.
 
 ### Changed
 

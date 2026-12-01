@@ -5,7 +5,9 @@ export PYTHONPATH=src
 export SKEIN_DB="${SKEIN_DB:-data/console-preview.db}"
 export SKEIN_BLOB_ROOT="${SKEIN_BLOB_ROOT:-data/blobs}"
 export SKEIN_TOKEN="${SKEIN_TOKEN:-dev}"
-export SKEIN_NODE_TOKEN="${SKEIN_NODE_TOKEN:-dev-node}"
+if [ -z "${SKEIN_NODE_TOKENS:-}" ]; then
+  export SKEIN_NODE_TOKENS='{"node-local":"dev-node"}'
+fi
 export SKEIN_PUBLIC_URL="${SKEIN_PUBLIC_URL:-http://127.0.0.1:7800}"
 export SKEIN_AUTH_PROVIDER="${SKEIN_AUTH_PROVIDER:-http}"
 export SKEIN_AUTH_VERIFY_URL="${SKEIN_AUTH_VERIFY_URL:-http://127.0.0.1:13099/session/verify}"

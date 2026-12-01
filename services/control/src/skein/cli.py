@@ -1,4 +1,4 @@
-"""Command line: ``python -m skein [serve | connector … | version]``.
+"""Command line: ``python -m skein [serve | node … | connector … | version]``.
 
 Management commands are HTTP clients for the control plane; the master token authenticates
 them. Human sign-in is owned by the deployment's external authenticator, so there are no
@@ -90,6 +90,34 @@ def _resolve(client: Control, ref: str) -> str:
     raise ClientError(f"no such connector: {ref}")
 
 
+def node_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="skein node",
+        description="Manage per-node tokens. The token is printed exactly once.",
+    )
+    sub = parser.add_subparsers(dest="verb", required=True)
+    sub.add_parser("list", help="List node tokens (never shows the secret)")
+    issue = sub.add_parser("issue", help="Issue a token bound to one node id")
+    issue.add_argument("--node-id", required=True)
+    rotate = sub.add_parser("rotate", help="Revoke a node's active tokens and issue a new one")
+    rotate.add_argument("--node-id", required=True)
+    revoke = sub.add_parser("revoke", help="Revoke one token by its id")
+    revoke.add_argument("token_id")
+    return parser
+
+
+def _node(client: Control, args: argparse.Namespace) -> Any:
+    if args.verb == "list":
+        return client.call("GET", "/internal/node-tokens")["tokens"]
+    if args.verb == "issue":
+        return client.call("POST", "/internal/node-tokens", {"node_id": args.node_id})
+    if args.verb == "rotate":
+        return client.call("POST", f"/internal/node-tokens/{args.node_id}/rotate")
+    if args.verb == "revoke":
+        return client.call("DELETE", f"/internal/node-tokens/{args.token_id}")
+    raise ClientError(f"unknown command: {args.verb}")  # pragma: no cover
+
+
 def connector_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="skein connector",
@@ -156,12 +184,17 @@ def run(
     """Execute one management command. Return the process exit code."""
     fail = err or (lambda message: print(f"error: {message}", file=sys.stderr))
     try:
-        if argv[:1] != ["connector"]:
-            raise ClientError("expected 'connector …' (run: python -m skein --help)")
+        if argv[:1] not in (["connector"], ["node"]):
+            raise ClientError("expected 'connector …' or 'node …' (run: python -m skein --help)")
         if argv[:2] == ["connector", "key"]:
             out(new_key())
             return 0
-        out(_connector(_client(), connector_parser().parse_args(argv[1:])))
+        parser, action = (
+            (connector_parser(), _connector)
+            if argv[0] == "connector"
+            else (node_parser(), _node)
+        )
+        out(action(_client(), parser.parse_args(argv[1:])))
     except ClientError as exc:
         fail(str(exc))
         return 1
