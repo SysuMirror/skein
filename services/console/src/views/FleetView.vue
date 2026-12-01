@@ -146,19 +146,19 @@ onUnmounted(() => {
 
     <div v-if="summary" class="metrics">
       <div class="metric metric--attention">
-        <span class="metric__label">待你验收</span>
+        <span class="metric__label">待验收</span>
         <span class="metric__value mono">{{ reviewCount }}</span>
         <span class="metric__hint">需要人做决定</span>
       </div>
       <div class="metric">
         <span class="metric__label">进行中</span>
         <span class="metric__value mono">{{ activeCount }}</span>
-        <span class="metric__hint">暂存 / 已派 / 执行中</span>
+        <span class="metric__hint">待派 / 已派 / 正在做</span>
       </div>
       <div class="metric">
         <span class="metric__label">已结束</span>
         <span class="metric__value mono">{{ finishedCount }}</span>
-        <span class="metric__hint">完成或驳回</span>
+        <span class="metric__hint">已验收或已驳回</span>
       </div>
       <div class="metrics__aside">
         <span>触发 <b class="mono">{{ summary.triggers.total }}</b></span>

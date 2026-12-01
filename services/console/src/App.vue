@@ -147,9 +147,9 @@ const themeOverrides: GlobalThemeOverrides = {
 // 导航只显示当前账号用得上的入口；服务端仍会再判一次权限
 const navItems = computed(() =>
   [
-    { label: "工作台", key: "/today", show: true },
+    { label: "今日", key: "/inbox", show: true },
     { label: "Agent", key: "/agent", show: store.can("router.chat") },
-    { label: "需求", key: "/tickets", show: true },
+    { label: "工单", key: "/tickets", show: true },
     { label: "运行", key: "/fleet", show: true },
   ].filter((item) => item.show),
 );
@@ -372,7 +372,10 @@ onMounted(() => {
               </n-button>
               <div v-if="store.user" class="whoami">
                 <span class="whoami__name">{{ store.user.name || store.user.email }}</span>
-                <span v-if="store.roleLabel" class="whoami__role">{{ store.roleLabel }}</span>
+                <span
+                  v-if="store.roleLabel && store.roleLabel !== (store.user.name || store.user.email)"
+                  class="whoami__role"
+                >{{ store.roleLabel }}</span>
                 <button type="button" class="whoami__out" @click="applyLogout">退出</button>
               </div>
             </div>

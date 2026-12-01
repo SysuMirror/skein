@@ -10,9 +10,9 @@
 
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
-| `/today` | Today | `/internal/stream` | The deck, the loop ribbon, approve/reject, see what is stuck |
+| `/inbox` (`/today` redirects here) | Today | `/internal/stream` | Live formation (nodes on two wings, the human review gate at the apex), a situation line, counters, the review/staged/stuck lanes, activity, fleet health and the review ledger |
 | `/agent` | Agent | `/internal/router/chat`, `/internal/router/thread/primary`, `/internal/router/state` | Talk to the one continuous Router; pause/resume auto-dispatch and see its budgets |
-| `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; dispatch; accept/reject; receipt, triggers, workers and verifications in the drawer |
+| `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; the ticket page dispatches, cancels, accepts/rejects, and holds the receipt, triggers, workers and verifications |
 | `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / workers) and the recent-dispatch table |
 | `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, repository targets, capabilities, capacity, last heartbeat |
 | `/workers`, `/workers/:id` | Operations · workers | `/internal/workers`, `/internal/workers/{id}` | Worker list; current dispatch; transcript turns uploaded by the node |
@@ -24,7 +24,7 @@
 
 Interaction conventions:
 
-- **The delivery receipt** (ticket drawer) shows the verification command, exit code, log
+- **The delivery receipt** (ticket page) shows the verification command, exit code, log
   tail, head SHA, branch, whether the branch was pushed, the base branch and the draft PR when
   one exists. The verification is labeled **node-reported**, and approval is refused unless
   the latest verification passed. An unpushed branch is stated plainly; there is no shared
@@ -32,9 +32,9 @@ Interaction conventions:
 - **Recent dispatches** (operations overview) lists time, ticket, repository target, node,
   state and detail, with failed rows highlighted — a failed dispatch has to be visible without
   asking.
-- **Dispatch asks for a repository target** the first time; the choice is remembered per
-  ticket for the session. `repo_target_required`, `no_node`, `already_dispatched` and
-  `node_not_connected` are reported instead of silently doing nothing.
+- **Dispatch asks for a repository target** when several online targets are available;
+  `repo_target_required`, `no_node`, `already_dispatched` and `node_not_connected` are
+  reported instead of silently doing nothing.
 - **Filing a ticket** writes a trigger with source `manual` through the same admission path as
   every other source. The `(source, external_id)` pair is the idempotency key.
 - **Review is a person's decision.** A machine token cannot approve or reject, and nothing is
@@ -101,13 +101,14 @@ returns a `logout_url`. See [authentication.md](authentication.md).
 
 ## Visual and motion
 
-Restrained, with one exception: the Today page may visualise the whole state (the radar and
-the loop ribbon) because it is the one page that must be understood at a glance. Every dot
-and every stage maps to a real object. No 3D, particles or parallax anywhere else; motion
-only where state changes.
+Restrained, with one display centrepiece: the home is a live formation map, not a generic
+dashboard. Nodes sit on two wings, review tickets ring the human gate at the apex, and active
+dispatches draw arcs toward it. Every mark maps to a real node, worker, ticket or dispatch;
+empty wings stay empty and say so.
 
+- Every ticket shown in the lanes maps to a real staged, review or stuck object; empty lanes
+  say what is missing instead of showing demo data.
 - All looping animation respects `prefers-reduced-motion: reduce`.
-- With no data the radar and ribbon degrade quietly (empty rings, zeros) — never demo data.
 - UI copy is Chinese for now; identifiers appear only where they help troubleshooting. Making
   the copy translatable (i18n extraction) is a known follow-up.
 

@@ -8,8 +8,8 @@ const router = useRouter();
   <section class="about">
     <header class="about__head">
       <h2>Skein 是什么</h2>
-      <button type="button" class="ghost" @click="router.push('/today')">
-        回到工作台 →
+      <button type="button" class="ghost" @click="router.push('/inbox')">
+        回到今日 →
       </button>
     </header>
 
@@ -34,8 +34,8 @@ const router = useRouter();
     <section class="about__block">
       <h3>三个工作面</h3>
       <dl class="areas">
-        <dt>工作台</dt><dd>现在要我做什么：待验收、卡住的派工、正在跑的任务。</dd>
-        <dt>需求</dt><dd>每张工单从哪来、谁在做、走到哪一步。</dd>
+        <dt>今日</dt><dd>现在要我做什么：编队图、待验收、待派、卡住的工单。</dd>
+        <dt>工单</dt><dd>每张工单从哪来、谁在做、走到哪一步。</dd>
         <dt>运行</dt><dd>总览拓扑、节点、Worker 会话、事件流、信号。</dd>
       </dl>
     </section>

@@ -10,8 +10,6 @@ export interface FlowStage {
 </script>
 
 <script setup lang="ts">
-// 闭环流水线：反馈 → 准入 → 工单 → 派工 → 交付 → 验收。
-// 每一段都是真实计数，点进去就是那一段的列表。
 import { useRouter } from "vue-router";
 import CountUp from "./CountUp.vue";
 
@@ -29,14 +27,14 @@ const router = useRouter();
       <i class="flow__comet"></i>
     </div>
     <button
-      v-for="(stage, i) in stages"
+      v-for="(stage, index) in stages"
       :key="stage.key"
       type="button"
       class="stage"
       :class="`stage--${stage.tone}`"
       @click="router.push(stage.to)"
     >
-      <span class="stage__idx">{{ String(i + 1).padStart(2, "0") }}</span>
+      <span class="stage__idx">{{ String(index + 1).padStart(2, "0") }}</span>
       <span class="stage__label">{{ stage.label }}</span>
       <b class="stage__value"><count-up :value="stage.value" /></b>
       <span class="stage__sub">{{ stage.sub }}</span>
@@ -48,10 +46,9 @@ const router = useRouter();
 .flow {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 8px;
   min-width: 0;
-  margin-bottom: 12px;
   padding: 14px 12px 10px;
   background: linear-gradient(180deg, rgba(79, 216, 235, 0.04), transparent 60%),
     var(--bg-elevated);
@@ -146,12 +143,12 @@ const router = useRouter();
 }
 
 .stage__sub {
+  max-width: 100%;
+  overflow: hidden;
   color: var(--muted);
   font-size: 10px;
-  white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
+  white-space: nowrap;
 }
 
 .stage--cyan {
@@ -195,20 +192,13 @@ const router = useRouter();
   }
 }
 
-@media (max-width: 1080px) {
-  .flow {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    row-gap: 10px;
-  }
-
+@media (max-width: 720px) {
   .flow__rail {
     display: none;
   }
-}
 
-@media (max-width: 620px) {
-  .flow {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .stage {
+    padding: 4px 8px 4px;
   }
 }
 </style>

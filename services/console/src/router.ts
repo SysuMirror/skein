@@ -1,9 +1,10 @@
 import { createRouter, createWebHashHistory } from "vue-router";
-import TodayView from "./views/TodayView.vue";
+import HomeView from "./views/HomeView.vue";
 import AboutView from "./views/AboutView.vue";
 import AgentView from "./views/AgentView.vue";
 import ConnectorsView from "./views/ConnectorsView.vue";
 import TicketsView from "./views/TicketsView.vue";
+import TicketDetailView from "./views/TicketDetailView.vue";
 import SignalsView from "./views/SignalsView.vue";
 import FleetView from "./views/FleetView.vue";
 import WorkersView from "./views/WorkersView.vue";
@@ -14,12 +15,13 @@ import CallsView from "./views/CallsView.vue";
 export const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
   routes: [
-    { path: "/", redirect: "/today" },
-    { path: "/today", component: TodayView },
+    { path: "/", redirect: "/inbox" },
+    { path: "/today", redirect: "/inbox" },
+    { path: "/inbox", component: HomeView },
     { path: "/agent", component: AgentView },
     { path: "/about", component: AboutView },
     { path: "/tickets", component: TicketsView },
-    { path: "/tickets/:id", component: TicketsView },
+    { path: "/tickets/:id", component: TicketDetailView },
     { path: "/signals", component: SignalsView },
     { path: "/fleet", component: FleetView },
     { path: "/workers", component: WorkersView },

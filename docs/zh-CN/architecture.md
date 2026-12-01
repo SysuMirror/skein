@@ -107,7 +107,7 @@ flowchart TB
 
 ### 控制台（`services/console`）
 
-Vue 3 单页应用，由控制面托管在 `/console/`。三个工作面：工作台、需求、运行。
+Vue 3 单页应用，由控制面托管在 `/console/`。一级导航：今日、工单、运行；管理员另有 Agent。
 数据靠 SSE 实时快照（`/internal/stream`），断流时退回轮询。
 
 ## 4. 三份权威

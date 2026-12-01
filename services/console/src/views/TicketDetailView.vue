@@ -1,0 +1,977 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { NSkeleton, useDialog, useMessage } from "naive-ui";
+import {
+  cancelTicket,
+  fetchTicket,
+  fetchTopology,
+  request,
+  reviewTicket,
+  type Receipt,
+  type TicketDetailResponse,
+} from "../api";
+import {
+  dispatchStatusLabel,
+  sourceLabel,
+  ticketStatusLabel,
+  triggerStatusLabel,
+  verificationLabel,
+  workerStatusLabel,
+} from "../labels";
+import ErrorBar from "../components/ErrorBar.vue";
+import StatusTag from "../components/StatusTag.vue";
+import { useLiveStore } from "../live";
+import { useConsoleStore } from "../store";
+
+interface DispatchResult {
+  ok: boolean;
+  reason?: string;
+  repo_targets?: string[];
+}
+
+const DISPATCH_ERRORS: Record<string, string> = {
+  no_node: "没有在线机器能接这个仓库",
+  repo_target_required: "请选择仓库",
+  node_not_connected: "机器刚才掉线了，稍后再试",
+  already_dispatched: "这张单已经在做了",
+  ticket_not_found: "工单不存在",
+};
+
+const route = useRoute();
+const router = useRouter();
+const dialog = useDialog();
+const message = useMessage();
+const store = useConsoleStore();
+const live = useLiveStore();
+
+const detail = ref<TicketDetailResponse | null>(null);
+const repoTargets = ref<string[]>([]);
+const loading = ref(true);
+const error = ref<string | null>(null);
+const actionError = ref<string | null>(null);
+const acting = ref<"approve" | "reject" | "dispatch" | "cancel" | null>(null);
+const picker = ref<{ targets: string[] } | null>(null);
+let alive = true;
+let loadSeq = 0;
+let poll: number | undefined;
+
+const ticket = computed(() => detail.value?.ticket ?? null);
+const delivery = computed<Receipt | null>(() => detail.value?.receipt ?? null);
+const status = computed(() => ticket.value?.status ?? "");
+const mode = computed<"review" | "dispatch" | "cancel" | "none">(() => {
+  if (status.value === "review") return "review";
+  if (status.value === "staged") return "dispatch";
+  if (status.value === "assigned" || status.value === "running") return "cancel";
+  return "none";
+});
+const canOperate = computed(() => store.can("ticket.operate"));
+const canReview = computed(() => store.can("ticket.review"));
+const canApprove = computed(() => delivery.value?.state === "passed");
+const prUrl = computed(
+  () =>
+    delivery.value?.pr_url ||
+    detail.value?.dispatches.find((row) => row.pr_url)?.pr_url ||
+    "",
+);
+const prBase = computed(
+  () =>
+    delivery.value?.pr_base ||
+    detail.value?.dispatches.find((row) => row.pr_url)?.pr_base ||
+    "",
+);
+const triggerTimeline = computed(() => detail.value?.triggers ?? []);
+
+function formatStamp(ts: number | null | undefined): string {
+  if (ts == null || !Number.isFinite(ts)) return "无";
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "无";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function jsonText(value: unknown): string {
+  if (value == null) return "无";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return "无";
+    try {
+      return JSON.stringify(JSON.parse(trimmed) as unknown, null, 2);
+    } catch {
+      return value;
+    }
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+async function load() {
+  const id = typeof route.params.id === "string" ? route.params.id : "";
+  if (!id) return;
+  const seq = ++loadSeq;
+  loading.value = true;
+  error.value = null;
+  try {
+    const [body, topology] = await Promise.all([fetchTicket(id), fetchTopology()]);
+    if (!alive || seq !== loadSeq) return;
+    detail.value = body;
+    const targets = new Set<string>();
+    for (const node of topology.nodes) {
+      if (node.status !== "online") continue;
+      for (const target of node.repo_targets ?? []) targets.add(target);
+    }
+    repoTargets.value = [...targets].sort();
+  } catch (err) {
+    if (!alive || seq !== loadSeq) return;
+    error.value = err instanceof Error && err.message ? err.message : "读取工单失败";
+  } finally {
+    if (alive && seq === loadSeq) loading.value = false;
+  }
+}
+
+async function sendDispatch(target: string) {
+  if (!ticket.value || acting.value) return;
+  acting.value = "dispatch";
+  actionError.value = null;
+  try {
+    const result = await request<DispatchResult>(
+      `/internal/tickets/${encodeURIComponent(ticket.value.id)}/dispatch?repo_target=${encodeURIComponent(target)}`,
+      { method: "POST" },
+    );
+    if (!result.ok) {
+      if (result.reason === "repo_target_required" && result.repo_targets?.length) {
+        picker.value = { targets: result.repo_targets };
+        return;
+      }
+      throw new Error(DISPATCH_ERRORS[result.reason ?? ""] ?? result.reason ?? "派工失败");
+    }
+    message.success(`已派给 ${target}，正在做`);
+    await load();
+  } catch (err) {
+    actionError.value = err instanceof Error && err.message ? err.message : "派工失败";
+  } finally {
+    acting.value = null;
+  }
+}
+
+function dispatch() {
+  if (acting.value) return;
+  if (!repoTargets.value.length) {
+    actionError.value = "还没有在线机器，先接入一台机器再派工。";
+    return;
+  }
+  if (repoTargets.value.length === 1) {
+    void sendDispatch(repoTargets.value[0]);
+    return;
+  }
+  picker.value = { targets: repoTargets.value };
+}
+
+function pickTarget(target: string | null) {
+  picker.value = null;
+  if (target) void sendDispatch(target);
+}
+
+function approve() {
+  if (!ticket.value || !canApprove.value || acting.value) return;
+  dialog.warning({
+    title: "标为已验收？",
+    content: "这只会把工单标成已验收，不会合入代码；PR 仍然是草稿。",
+    positiveText: "标为已验收",
+    negativeText: "取消",
+    showIcon: false,
+    onPositiveClick: () => runReview("approve"),
+  });
+}
+
+function reject() {
+  if (!ticket.value || acting.value) return;
+  dialog.warning({
+    title: "驳回这张工单？",
+    content: "状态会变为已驳回，分支留在机器上，不会自动删除。",
+    positiveText: "驳回这张",
+    negativeText: "取消",
+    showIcon: false,
+    positiveButtonProps: { type: "error" },
+    onPositiveClick: () => runReview("reject"),
+  });
+}
+
+async function runReview(decision: "approve" | "reject") {
+  if (!ticket.value || acting.value) return;
+  acting.value = decision;
+  actionError.value = null;
+  try {
+    await reviewTicket(ticket.value.id, decision);
+    message.success(decision === "approve" ? "已验收，未合入" : "已驳回");
+    await load();
+  } catch (err) {
+    actionError.value = err instanceof Error && err.message ? err.message : "操作失败";
+  } finally {
+    acting.value = null;
+  }
+}
+
+function cancel() {
+  if (!ticket.value || acting.value) return;
+  dialog.warning({
+    title: "取消这次执行？",
+    content: "工单会回到待派；已经写出的分支还在机器上。",
+    positiveText: "取消这次执行",
+    negativeText: "返回",
+    showIcon: false,
+    positiveButtonProps: { type: "error" },
+    onPositiveClick: async () => {
+      if (!ticket.value || acting.value) return;
+      acting.value = "cancel";
+      actionError.value = null;
+      try {
+        await cancelTicket(ticket.value.id);
+        message.success("已取消，工单回到待派");
+        await load();
+      } catch (err) {
+        actionError.value = err instanceof Error && err.message ? err.message : "取消失败";
+      } finally {
+        acting.value = null;
+      }
+    },
+  });
+}
+
+watch(
+  () => route.params.id,
+  () => void load(),
+  { immediate: true },
+);
+
+watch(
+  () => live.snapshot,
+  (snapshot) => {
+    const current = ticket.value;
+    if (!snapshot || !current) return;
+    const fresh = snapshot.tickets.find((item) => item.id === current.id);
+    if (!fresh) return;
+    if (fresh.status !== current.status || fresh.updated_at !== current.updated_at) {
+      void load();
+    }
+  },
+);
+
+onMounted(() => {
+  poll = window.setInterval(() => {
+    if (live.state !== "open" && (status.value === "assigned" || status.value === "running")) {
+      void load();
+    }
+  }, 10000);
+});
+
+onUnmounted(() => {
+  alive = false;
+  if (poll !== undefined) window.clearInterval(poll);
+});
+
+function back() {
+  void router.push("/inbox");
+}
+</script>
+
+<template>
+  <section class="ticket-page">
+    <button type="button" class="back" @click="back">← 今日</button>
+
+    <div v-if="loading && !detail" class="state" aria-busy="true">
+      <n-skeleton text :repeat="8" :animated="false" />
+    </div>
+    <error-bar v-if="error" :message="error" @retry="load" />
+
+    <template v-if="detail && ticket">
+      <header class="head">
+        <div class="head__code mono">{{ ticket.code }}</div>
+        <div class="head__title">
+          <span class="head__state">
+            <status-tag :status="ticket.status" :label="ticketStatusLabel(ticket.status)" />
+          </span>
+          <h2>{{ ticket.title }}</h2>
+          <p class="head__meta">
+            来自 {{ sourceLabel(ticket.source) }}
+            <span v-if="ticket.requester"> · 提出人 {{ ticket.requester }}</span>
+            <span> · 更新 {{ formatStamp(ticket.updated_at) }}</span>
+          </p>
+        </div>
+      </header>
+
+      <section class="decision" :class="`decision--${mode}`">
+        <div class="decision__copy">
+          <p class="decision__eyebrow">
+            {{
+              mode === "review"
+                ? canReview
+                  ? "这一步由你决定"
+                  : "等管理员验收"
+                : mode === "dispatch"
+                  ? "还没派出去"
+                  : mode === "cancel"
+                    ? "正在做"
+                    : "已经结束"
+            }}
+          </p>
+          <template v-if="mode === 'review'">
+            <h3>
+              {{
+                !canReview
+                  ? canApprove
+                    ? "这次交付已通过检查"
+                    : "这次交付等着验收"
+                  : canApprove
+                    ? "验收这次交付"
+                    : "还不能验收：没有一次通过的检查"
+              }}
+            </h3>
+            <p>
+              {{
+                !canReview
+                  ? "验收由管理员完成；通过不会合入代码，PR 仍是草稿。"
+                  : canApprove
+                    ? "通过只代表你接受这次交付，不会合入代码；PR 仍是草稿。"
+                    : "等机器完成一次通过检查后，再回来验收。"
+              }}
+            </p>
+          </template>
+          <template v-else-if="mode === 'dispatch'">
+            <h3>把这张工单派给一个仓库</h3>
+            <p>
+              {{ repoTargets.length === 1 ? `现在只有 ${repoTargets[0]} 在线。` : repoTargets.length ? "选择一个在线的仓库目标。" : "还没有在线机器能接这个仓库。" }}
+            </p>
+          </template>
+          <template v-else-if="mode === 'cancel'">
+            <h3>机器正在做这张工单</h3>
+            <p>可以取消这次执行；工单回到待派，已经写出的分支会留在机器上。</p>
+          </template>
+          <template v-else>
+            <h3>{{ ticket.status === "done" ? "已验收，未合入" : "已驳回" }}</h3>
+            <p>这是最终状态。代码不会由雁阵合入；PR 仍由人在代码托管平台上处理。</p>
+          </template>
+          <p v-if="!canReview && mode === 'review'" class="decision__note">你的角色不能验收，请联系管理员。</p>
+          <p v-if="!canOperate && (mode === 'dispatch' || mode === 'cancel')" class="decision__note">
+            你的角色不能派工或取消。
+          </p>
+          <p v-if="actionError" class="decision__error" role="alert">{{ actionError }}</p>
+        </div>
+
+        <div class="decision__actions">
+          <template v-if="mode === 'review' && canReview">
+            <button
+              type="button"
+              class="primary"
+              :disabled="!canApprove || acting != null"
+              @click="approve"
+            >
+              {{ acting === "approve" ? "处理中" : "标为已验收" }}
+            </button>
+            <button type="button" class="danger" :disabled="acting != null" @click="reject">
+              驳回这张
+            </button>
+          </template>
+          <template v-else-if="mode === 'dispatch' && canOperate">
+            <button
+              v-if="repoTargets.length"
+              type="button"
+              class="primary"
+              :disabled="acting != null"
+              @click="dispatch"
+            >
+              {{
+                acting === "dispatch"
+                  ? "派工中"
+                  : repoTargets.length === 1
+                    ? `派给 ${repoTargets[0]}`
+                    : "选择仓库并派工"
+              }}
+            </button>
+            <button v-else type="button" class="primary" @click="router.push('/nodes')">先接入一台机器</button>
+          </template>
+          <template v-else-if="mode === 'cancel' && canOperate">
+            <button type="button" class="danger" :disabled="acting != null" @click="cancel">
+              {{ acting === "cancel" ? "取消中" : "取消这次执行" }}
+            </button>
+          </template>
+        </div>
+      </section>
+
+      <section class="block">
+        <div class="block__head">
+          <h3>交付证据</h3>
+          <span v-if="delivery && mode !== 'cancel'" class="muted">控制面没有重跑检查</span>
+        </div>
+        <p v-if="mode === 'cancel'" class="muted">机器正在做，交付之后证据会出现在这里。</p>
+        <p v-else-if="!delivery" class="muted">
+          {{
+            mode === "dispatch"
+              ? "还没有交付证据。先把这张工单派出去。"
+              : "这次没有留下交付证据。"
+          }}
+        </p>
+        <template v-else>
+          <div class="evidence">
+            <div class="evidence__state">
+              <status-tag
+                :status="delivery.state === 'passed' && delivery.reported_by === 'node' ? 'warn' : delivery.state"
+                :label="delivery.reported_by === 'node' && delivery.state === 'passed' ? '节点声称通过' : verificationLabel(delivery.state)"
+              />
+              <span class="muted">{{ delivery.reported_by === "node" ? "节点上报，控制面未复核" : "" }}</span>
+            </div>
+            <dl class="kv">
+              <dt>检查命令</dt>
+              <dd class="mono">{{ delivery.command || "未配置" }}</dd>
+              <dt>退出码</dt>
+              <dd class="mono">{{ delivery.exit_code ?? "—" }}</dd>
+              <dt>变更</dt>
+              <dd><pre class="diff">{{ delivery.diffstat || "无" }}</pre></dd>
+              <dt>分支</dt>
+              <dd class="mono">{{ delivery.branch || "—" }}</dd>
+              <dt>目标分支</dt>
+              <dd class="mono">{{ delivery.pr_base || prBase || "—" }}</dd>
+              <dt>推送</dt>
+              <dd>{{ delivery.pushed ? "已推送" : "未推送" }}</dd>
+            </dl>
+            <div v-if="delivery.log_tail" class="logs">
+              <details>
+                <summary>日志尾</summary>
+                <pre class="diff">{{ delivery.log_tail }}</pre>
+              </details>
+            </div>
+            <p v-if="delivery.push_error" class="bad">{{ delivery.push_error }}</p>
+            <p v-if="prUrl" class="pr-line">
+              <a :href="prUrl" target="_blank" rel="noreferrer">打开 PR ↗</a>
+            </p>
+            <p v-else-if="!delivery.pushed" class="muted">分支未推送，所以没有 PR。</p>
+          </div>
+        </template>
+      </section>
+
+      <section class="block">
+        <div class="block__head">
+          <h3>这条线索上的话</h3>
+          <span class="muted">{{ triggerTimeline.length }} 条</span>
+        </div>
+        <p v-if="!triggerTimeline.length" class="muted">这条线索还没有消息。</p>
+        <ol v-else class="timeline">
+          <li v-for="item in triggerTimeline" :key="item.id">
+            <div class="timeline__meta">
+              <span>{{ sourceLabel(item.source) }}</span>
+              <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
+              <time class="mono">{{ formatStamp(item.created_at) }}</time>
+            </div>
+            <p>{{ item.text || "无正文" }}</p>
+          </li>
+        </ol>
+      </section>
+
+      <details class="technical">
+        <summary>执行、派工与原始记录</summary>
+        <div class="technical__body">
+          <h4>执行</h4>
+          <p v-if="!detail.workers.length" class="muted">还没有执行记录。</p>
+          <table v-else class="dense">
+            <thead>
+              <tr><th>执行</th><th>机器</th><th>仓库</th><th>状态</th><th>分支</th><th>更新</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="worker in detail.workers" :key="worker.id">
+                <td class="mono">{{ worker.id.slice(0, 8) }}</td>
+                <td class="mono">{{ worker.node_id }}</td>
+                <td class="mono">{{ worker.repo_target }}</td>
+                <td>{{ workerStatusLabel(worker.state) }}</td>
+                <td class="mono">{{ worker.branch || "—" }}</td>
+                <td class="mono">{{ formatStamp(worker.updated_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4>派工</h4>
+          <p v-if="!detail.dispatches.length" class="muted">还没有派工记录。</p>
+          <table v-else class="dense">
+            <thead>
+              <tr><th>派工</th><th>机器</th><th>仓库</th><th>状态</th><th>说明</th><th>更新</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="dispatch in detail.dispatches" :key="dispatch.id">
+                <td class="mono">{{ dispatch.id.slice(0, 8) }}</td>
+                <td class="mono">{{ dispatch.node_id }}</td>
+                <td class="mono">{{ dispatch.repo_target }}</td>
+                <td>{{ dispatchStatusLabel(dispatch.state) }}</td>
+                <td>{{ dispatch.detail || "—" }}</td>
+                <td class="mono">{{ formatStamp(dispatch.updated_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4>验证</h4>
+          <p v-if="!detail.verifications.length" class="muted">还没有验证记录。</p>
+          <table v-else class="dense">
+            <thead>
+              <tr><th>状态</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in detail.verifications" :key="item.id">
+                <td>{{ verificationLabel(item.state) }}</td>
+                <td class="mono">{{ item.command || "—" }}</td>
+                <td class="mono">{{ item.exit_code ?? "—" }}</td>
+                <td class="mono">{{ item.head_sha || "—" }}</td>
+                <td class="mono">{{ formatStamp(item.created_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <details class="raw">
+            <summary>原始结果</summary>
+            <pre class="diff">{{ jsonText(detail.dispatches[0]?.result) }}</pre>
+          </details>
+        </div>
+      </details>
+    </template>
+
+    <div v-if="picker" class="picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+      <div class="picker__panel">
+        <h3 id="picker-title">把 {{ ticket?.code }} 派到哪个仓库？</h3>
+        <div class="picker__options">
+          <button
+            v-for="target in picker.targets"
+            :key="target"
+            type="button"
+            class="picker__option mono"
+            @click="pickTarget(target)"
+          >
+            {{ target }}
+          </button>
+        </div>
+        <button type="button" class="picker__cancel" @click="pickTarget(null)">取消</button>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.ticket-page {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 14px;
+}
+
+.back {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.back:hover {
+  color: var(--cyan);
+}
+
+.head {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.head__code {
+  color: var(--muted);
+  font-size: 12px;
+  padding-top: 4px;
+}
+
+.head__title {
+  min-width: 0;
+}
+
+.head__state {
+  display: inline-flex;
+  margin-bottom: 5px;
+}
+
+.head h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.head__meta {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.decision {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  background: rgba(8, 12, 26, 0.8);
+}
+
+.decision--review {
+  border-top: 2px solid var(--warn);
+}
+
+.decision--dispatch {
+  border-top: 2px solid var(--cyan);
+}
+
+.decision--cancel {
+  border-top: 2px solid var(--bad);
+}
+
+.decision__copy {
+  min-width: 0;
+}
+
+.decision__eyebrow {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font: 11px/1 var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.decision h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.decision p {
+  max-width: 42em;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.decision__note {
+  color: var(--warn) !important;
+}
+
+.decision__error {
+  color: var(--bad) !important;
+}
+
+.decision__actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.primary,
+.danger {
+  padding: 8px 14px;
+  border: 1px solid var(--cyan);
+  background: var(--cyan);
+  color: #041018;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.primary:hover:not(:disabled) {
+  background: #7ae6f4;
+}
+
+.primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.danger {
+  border-color: rgba(242, 109, 125, 0.6);
+  background: transparent;
+  color: var(--bad);
+}
+
+.danger:hover:not(:disabled) {
+  background: rgba(242, 109, 125, 0.08);
+}
+
+.block {
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  background: rgba(8, 12, 26, 0.55);
+}
+
+.block__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.block h3,
+.technical summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.block__head .muted {
+  font-size: 11px;
+}
+
+.evidence__state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 7px 14px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.kv dt {
+  color: var(--muted);
+}
+
+.kv dd {
+  margin: 0;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.diff {
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid rgba(48, 58, 84, 0.55);
+  background: rgba(4, 6, 14, 0.8);
+  color: var(--text);
+  font: 11px/1.6 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.logs {
+  margin-top: 10px;
+}
+
+.logs summary,
+.raw summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.logs .diff {
+  margin-top: 8px;
+}
+
+.bad {
+  color: var(--bad);
+}
+
+.pr-line {
+  margin: 10px 0 0;
+}
+
+.pr-line a {
+  color: var(--cyan);
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline li {
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(48, 58, 84, 0.55);
+}
+
+.timeline li:last-child {
+  border-bottom: 0;
+}
+
+.timeline__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.timeline p {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.technical {
+  border: 1px solid var(--line);
+  background: rgba(8, 12, 26, 0.4);
+}
+
+.technical summary {
+  padding: 13px 20px;
+  cursor: pointer;
+}
+
+.technical__body {
+  padding: 0 20px 18px;
+}
+
+.technical h4 {
+  margin: 16px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+table.dense {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+table.dense th,
+table.dense td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(48, 58, 84, 0.55);
+  text-align: left;
+  vertical-align: top;
+}
+
+table.dense th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.raw {
+  margin-top: 14px;
+}
+
+.raw .diff {
+  margin-top: 8px;
+}
+
+.picker {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 6, 14, 0.72);
+}
+
+.picker__panel {
+  width: min(420px, 90vw);
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+}
+
+.picker__panel h3 {
+  margin: 0 0 14px;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.picker__options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.picker__option,
+.picker__cancel {
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.picker__option:hover,
+.picker__cancel:hover {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.picker__cancel {
+  margin-top: 14px;
+  color: var(--muted);
+}
+
+@media (max-width: 760px) {
+  .head {
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .head h2 {
+    font-size: 20px;
+  }
+
+  .decision {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .decision__actions {
+    justify-content: flex-start;
+  }
+
+  .kv {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .kv dd {
+    margin-bottom: 8px;
+  }
+
+  .block {
+    padding: 14px;
+  }
+
+  table.dense {
+    display: block;
+    overflow-x: auto;
+  }
+}
+</style>
