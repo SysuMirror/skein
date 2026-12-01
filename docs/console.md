@@ -51,7 +51,6 @@ The console hides what a role cannot do; the server enforces it regardless.
 | Approve / reject a delivery | | ✓ | ✓ |
 | Agent (Router chat) | | ✓ | ✓ |
 | Connectors page | | ✓ | ✓ |
-| User management (CLI) | | | ✓ |
 
 The machine token can do everything except actions reserved for people: approving/rejecting a
 delivery and talking to the Router.
@@ -62,11 +61,10 @@ delivery and talking to the Router.
 tickets, topology, the last 20 triggers) and compares it with the previous frame: a change is
 sent as `event: snapshot`, silence as `event: ping` every 15 seconds.
 
-- The client reads the stream with `fetch` (not `EventSource`) so the session cookie and
-  the abort signal work; identity comes only from the HttpOnly cookie, no token is stored
-  in the browser.
-- Reconnects back off 1s → 2s → … → 15s; a 401 clears the connection and shows the sign-in
-  form.
+- The client reads the stream with `fetch` (not `EventSource`) so the cookie set by the
+  deployment's auth system and the abort signal work; no token is stored in the browser.
+- Reconnects back off 1s → 2s → … → 15s; a 401 clears the connection and shows the landing
+  page with the external login link.
 - The header shows the state of this connection: “realtime” when open, “polling” when not
   (pages then poll every 10–15 s).
 - Every connection starts with a full snapshot, so a reload never depends on a REST
@@ -74,17 +72,19 @@ sent as `event: snapshot`, silence as `event: ping` every 15 seconds.
 
 ## Sign-in
 
-The app asks `GET /api/session` what this deployment uses and renders that form:
+The console has **no login form**. It asks `GET /api/session` for the provider and the
+external URLs:
 
-| Response | Mode | What the landing page shows |
-| --- | --- | --- |
-| `{"mode": "token"}` | token | a field for the master token; it is exchanged for a session cookie and forgotten |
-| `{"mode": "local"}` | local accounts | email + password |
-| `{"mode": "sso", "provider": "…"}` | external provider | email + password |
-| 503 | provider unreachable | keeps the signed-in state it already had; shows a degraded banner |
-| 403 with `not_internal` / `not_admin` / `account_disabled` | policy | a message naming the reason |
+| Response | What the landing page shows |
+| --- | --- |
+| `{"provider": "http", "login_url": "…"}` | a button to the deployment's SSO login page |
+| `{"provider": "headers"}` without a login URL | “login is handled by the deployment's auth gateway” |
+| `{"provider": ""}` | “authentication is not configured” |
+| 503 | keeps the signed-in state it already had; shows a degraded banner |
 
-An expired session is treated as signed out. See [authentication.md](authentication.md).
+After the external login sets its cookie, reloading the console resolves the identity.
+`POST /api/session/logout` revokes the upstream session when the provider supports it and
+returns a `logout_url`. See [authentication.md](authentication.md).
 
 ## Tech choices
 
@@ -116,4 +116,5 @@ node deploy/scripts/console-smoke.mjs               # smoke test (control plane 
 ```
 
 On Windows, `services\control\preview.bat` starts a control plane on `127.0.0.1:7800` with a
-fresh local database and token `dev`; open `/console/` and sign in with that token.
+fresh local database, a mock external SSO, and the token `dev` for machine calls; open
+`/console/` and use the external login button.

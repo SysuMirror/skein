@@ -95,27 +95,21 @@ The person who approves or rejects the receipt and the draft pull request. Skein
 merges and never approves on its own. The human gate is the product boundary, not a
 temporary limitation.
 
-## Current behavior (0.1.0)
+## Current behavior (0.2.0)
 
-The concepts above are the stable vocabulary; not all of them exist as objects yet. The
-current release behaves like this:
-
-- The public API creates a ticket with `thread_id = NULL`. Idempotency is
-  `(credential, source, external_id)`.
-- The `threads` table exists. It is written by `/internal/intake` and the optional chat proxy;
-  the public API does not attach a Thread.
-- `/internal/intake` writes a Thread origin of `forum` for every source except `chat`. That is
-  a defect, not a contract; a connector should not rely on it.
-- A follow-up is appended to `tickets.summary` only for two legacy sources and only through
-  `/internal/intake`; it does not reach a running worker.
-- `admission.decide` is not on the intake path. Only the optional chat proxy calls it, and its
-  verdict is recorded, not acted on.
-- The delivery card is not a receipt. The diffstat and summary come from the worker; the PR
-  URL comes from the control plane. A receipt is roadmap.
-- Review uses `ticket.operate` today; the machine token can review. `ticket.review` and
-  human-only review are a P0 fix.
-- The console Agent is an administrator Q&A tool, not the Router.
-- Router, Trigger queue, WorkItem, ChangeSet, Verification and Receipt have no objects yet.
+- Connectors submit triggers; `(source, external_id)` is the idempotency key and a Thread is
+  keyed by `(source, thread_key)`.
+- Admission is deterministic (`ignore`, `record`, `process`) and runs before any ticket is
+  created. An active worker subscription makes a follow-up trigger direct-through; otherwise
+  it joins the Thread's active ticket or creates a new one.
+- Tickets move through `staged → assigned → running → review → done/rejected`. A machine
+  token can dispatch and cancel, but review and Router chat are human-only.
+- The Router is a real, persistent object: it can report state with no model, use
+  rules-first auto-dispatch, or use a model for chat actions. It never merges.
+- A worker result becomes a receipt: command, exit code, log tail and head SHA. The branch and
+  draft PR are recorded only when the node truthfully reports a push.
+- Not implemented yet: per-PR ephemeral verification, multi-repo ChangeSets, strong worker
+  isolation by default, and a retrying outbox for callbacks.
 
 [status.md](status.md) is the authority for each row.
 
@@ -124,12 +118,7 @@ current release behaves like this:
 These are not implemented today. They are named here so the documentation and the code can
 grow in the same direction.
 
-- **Router** — a persistent, human-facing agent that consumes triggers that are not already
-  routed to a worker, decides what to do, dispatches work and replies. It has no Bash and no
-  repository write. It is **not** the administrator Q&A page in the console.
-- **WorkItem** — one repository-scoped unit of execution inside a ticket or change set. One
-  work item = one repository + one worker + one branch.
-- **ChangeSet** — a group of work items and pull requests across repositories that must be
+- **ChangeSet** — a group of repository-scoped work items and pull requests that must be
   reviewed and verified together. It is **not** a branch and not a single pull request.
 - **Deployment profile** — a named bundle of sources, connectors, repository targets,
   policies and verification backends for one deployment. A community forum is one profile;
@@ -137,10 +126,9 @@ grow in the same direction.
 
 ## Repository targets, not "platforms"
 
-The code and older docs use **platform** for "a repository a node serves". That name
-collides with "the source platform" (a forum, a chat). In documentation, prefer **repo
-target**: the repository, its forge slug, its base branch and the local clone on a node. The
-code keeps `platform` for compatibility; a rename is not required to understand the model.
+Older docs use **platform** for "a repository a node serves". That name collides with "the
+source platform" (a forum, a chat). Current code and documentation use **repo target**: the
+repository, its forge slug, its base branch and the local clone on a node.
 
 ## A worked example
 

@@ -28,12 +28,13 @@ make test             # pytest
 make lint             # ruff
 cd services/node-agent && npm ci && npm test
 make build-console    # vue-tsc typecheck + vite build
-make run-control      # zero-config token mode on http://127.0.0.1:7800
+make run-control      # local control plane + mock external SSO on http://127.0.0.1:7800
 ```
 
 The control plane serves the console at `/console/` itself, so build it once and open
-<http://127.0.0.1:7800/console/>; in token mode the sign-in "token" is `dev-token`.
-Every deployment switch is listed with an explanation in `.env.example`.
+<http://127.0.0.1:7800/console/>; `make run-control` starts a mock SSO so you can sign in.
+There is no built-in login. Every deployment switch is listed with an explanation in
+`.env.example`.
 
 For local work against a fake identity provider, see `deploy/dev/README.md`.
 
@@ -77,9 +78,9 @@ make build-console
   gateway, webhooks) is tested against a fake. **Tests must pass without network access**,
   and CI has none beyond the checkout.
 - Node agent: `node --test`, no cluster required.
-- Schema changes: bump `SCHEMA_VERSION` in `skein/db.py`, keep migrations additive (new
-  tables, new columns with defaults), and add a test that upgrades a previous schema with
-  data in it.
+- Schema changes: bump `SCHEMA_VERSION` in `skein/db.py`. This pre-release keeps a clean
+  baseline: an older database is rejected at startup, not migrated. Add a test that the
+  previous schema version is rejected.
 
 ## Documentation
 

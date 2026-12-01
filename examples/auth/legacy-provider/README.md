@@ -1,50 +1,74 @@
-# Example: UniSSO provider
+# Example: calling a UniSSO-style auth API
 
-> **Status: example. Not the core contract.** The core login contract is
-> `IdentityProvider`; a generic OIDC provider is roadmap. This in-tree provider is kept for
-> compatibility with existing deployments. It is **not OIDC**.
+> **Status: example. Not the core contract.** The core ships no login protocol and no UniSSO
+> code. The built-in `http` authenticator calls your own session-verify API; this page shows
+> the shape for a UniSSO deployment. Every host and credential below is a placeholder.
 
-## Protocol
+## How it works
 
-Three plain POST endpoints on the provider's base URL:
-
-- `POST /api/oauth/password/verify` (JSON): credentials → user + `sso_session` + cookie
-  parameters.
-- `POST /api/oauth/session/verify` (form: `session`, `client_id`, `client_secret`): session →
-  user.
-- `POST /api/oauth/session/revoke` (form, same fields): logout.
-
-The session cookie value is not self-verifying; the provider must be asked. `401`/`403` mean
-"not signed in / session invalid"; `429`/`5xx`/timeout mean "provider temporarily
-unavailable" — keep those two apart.
-
-The default cookie name is `unisso_sid`; the legacy name `sse_sso` is also accepted. A
-deployment can override the cookie name and domain with `SKEIN_SSO_COOKIE_NAME` and
-`SKEIN_COOKIE_DOMAIN`.
-
-## Configuration
+The browser holds the central SSO's session cookie (for example `unisso_sid`). Skein sends
+that value to the deployment's verify endpoint on every request that is not cached and
+turns the response into a `Principal`. No user, password or session is stored in Skein.
 
 ```ini
-SKEIN_SSO_PROVIDER=unisso
-SKEIN_SSO_BASE=https://sso.example.com
-SKEIN_SSO_CLIENT_ID=…
-SKEIN_SSO_CLIENT_SECRET=…
-# SKEIN_SSO_COOKIE_NAME=
-# SKEIN_COOKIE_DOMAIN=host
-# SKEIN_SSO_REQUIRE_INTERNAL=1
+SKEIN_AUTH_PROVIDER=http
+SKEIN_AUTH_SESSION_COOKIE=unisso_sid
+SKEIN_AUTH_VERIFY_URL=https://sso.example.com/api/oauth/session/verify
+SKEIN_AUTH_REVOKE_URL=https://sso.example.com/api/oauth/session/revoke
+SKEIN_AUTH_VERIFY_FORMAT=form
+SKEIN_AUTH_CLIENT_ID=<client id>
+SKEIN_AUTH_CLIENT_SECRET=<client secret>
+SKEIN_AUTH_LOGIN_URL=https://sso.example.com/login
+SKEIN_AUTH_LOGOUT_URL=https://sso.example.com/logout
+SKEIN_AUTH_REQUIRE_INTERNAL=1
+SKEIN_AUTH_DEFAULT_ROLE=member
 ```
 
-Setting the client id and secret enables the provider. `SKEIN_SSO_REQUIRE_INTERNAL=1`
-requires the provider's "internal member" flag; set it to `0` for a deployment that also
-serves the public. The default `1` is a compatibility leftover.
+The control plane sends:
 
-## Why this is an example
+```
+POST /api/oauth/session/verify
+Content-Type: application/x-www-form-urlencoded
 
-- It is a proprietary password-verify + shared-cookie protocol, not OIDC.
-- It carries legacy cookie names and parent-domain heuristics.
-- The core only needs `IdentityProvider`: `login`, `verify`, `revoke`, `name`,
-  `cookie_names`. A generic OIDC provider can implement the same interface without any of
-  this provider's details.
+session=<cookie value>&client_id=…&client_secret=…
+```
 
-Do not copy these endpoint names or cookie names into the core. If you are starting fresh,
-use token mode or local accounts; add a generic OIDC provider when it lands.
+## Accepted responses
+
+A `200` response may be the user object directly or `{"user": {…}}`:
+
+```json
+{
+  "user": {
+    "sub": "u-123",
+    "name": "Ada",
+    "email": "ada@example.com",
+    "internal": true,
+    "is_admin": true
+  }
+}
+```
+
+Role mapping:
+
+- `role` (`owner` / `admin` / `member`) wins when present.
+- Otherwise `is_super_admin` → `owner`, `is_admin` → `admin`.
+- Otherwise `groups` are checked against `SKEIN_AUTH_OWNER_GROUPS` and
+  `SKEIN_AUTH_ADMIN_GROUPS`.
+- Otherwise `SKEIN_AUTH_DEFAULT_ROLE` applies; set it empty to deny.
+- `SKEIN_AUTH_REQUIRE_INTERNAL=1` rejects `internal: false`.
+
+`401` / `403` / `404` mean “not signed in”; `429` / `5xx` / timeout means “auth service
+unavailable” and Skein answers `503` instead of logging the person out.
+
+## Signing out
+
+`POST /api/session/logout` posts the session to `SKEIN_AUTH_REVOKE_URL`, clears the cookie as
+a best effort, and the console navigates to `SKEIN_AUTH_LOGOUT_URL`. The central SSO's logout
+page is authoritative: it owns the parent-domain cookie.
+
+## If your system is not HTTP-session-shaped
+
+Use `SKEIN_AUTH_PROVIDER=headers` behind an authenticating reverse proxy, or write a
+`module:<module>:<factory>` plugin. The plugin contract is in
+[`docs/authentication.md`](../../../docs/authentication.md).

@@ -55,7 +55,8 @@ def test_llm_api_requires_token_and_lists(tmp_path):
     db.migrate(conn)
     app = create_app(conn, str(tmp_path / "b"), TOKEN)
     with TestClient(app) as client:
-        assert client.get("/internal/llm/sessions").status_code == 401
+        refused = client.get("/internal/llm/sessions")
+        assert (refused.status_code, refused.json()["detail"]) == (503, "auth_not_configured")
         created = client.post(
             "/internal/llm/calls",
             headers={"X-Skein-Token": TOKEN},

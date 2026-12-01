@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- One authentication middleware with external identity only: `http` (session verify API,
+  UniSSO-style), `headers` (trusted reverse proxy), and `module:` plugins.
+- Mock external SSO for the local preview and the docker compose demo.
+
+### Changed
+
+- The master token is now a machine credential only; it is no longer a console login.
+- Roles come from the external identity response (direct role, admin flags, or groups).
+- Database schema version 2; databases from 0.1.0 are rejected.
+
+### Removed
+
+- Token login, local password accounts, user management CLI/API, scrypt password storage,
+  Skein-issued login sessions, and the console login form.
+- The shared test-environment link (`SKEIN_TEST_ENVS`); verification is the worker receipt.
+
 ## [0.1.0] - 2026-11-23
 
 First public release.

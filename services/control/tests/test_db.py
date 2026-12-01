@@ -37,6 +37,7 @@ def test_schema_has_only_the_new_core(tmp_path):
     assert "events" not in tables
     assert "assignments" not in tables
     assert "prompt_revisions" not in tables
+    assert {"users", "identities", "login_sessions"}.isdisjoint(tables)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 

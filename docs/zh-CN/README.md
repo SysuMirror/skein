@@ -8,14 +8,14 @@ Docker 演示）不会自动出现在这里。
 
 | 文档 | 状态 |
 | --- | --- |
-| [architecture.md](architecture.md) | 译文，对应开源前的版本；英文版新增了身份层、助手与通知 |
+| [architecture.md](architecture.md) | 译文，对应开源前的版本；登录鉴权、助手与通知均已重写，见英文版 |
 | `authentication.md` | 暂无译文；英文版见 [../authentication.md](../authentication.md) |
 | `assistants.md` | 暂无译文；英文版见 [../assistants.md](../assistants.md) |
 | [console.md](console.md) | 译文，对应开源前的版本；已被英文版取代，仅作历史参考（登录方式与页面均已改变） |
 | `configuration.md` | 暂无译文；英文版见 [../configuration.md](../configuration.md) |
 | [control-plane.md](control-plane.md) | 译文，对应开源前的版本（模块与路由已有更新） |
 | [deploy-case-study.md](deploy-case-study.md) | 译文 |
-| [deployment.md](deployment.md) | 译文（安装脚本与部署方式已有更新） |
+| [deployment.md](deployment.md) | 译文（安装、登录鉴权与部署方式已有更新） |
 | `extending.md` | 暂无译文；英文版见 [../extending.md](../extending.md) |
 | [llm-trace.md](llm-trace.md) | 译文 |
 | [permission-model.md](permission-model.md) | 译文（已被英文版 authentication.md 取代，仅作历史参考） |

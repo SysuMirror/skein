@@ -2,16 +2,13 @@ import { defineStore } from "pinia";
 import {
   ApiError,
   fetchSummary,
-  loginRequest,
   logoutRequest,
   probeSession,
-  type LoginPayload,
+  type SessionInfo,
   type SessionUser,
 } from "./api";
 
 let rerun = false;
-
-type AuthMode = "" | "sso" | "local" | "token";
 
 export const useConsoleStore = defineStore("console", {
   state: () => ({
@@ -21,13 +18,15 @@ export const useConsoleStore = defineStore("console", {
     lastRefreshAt: null as number | null,
     error: null as string | null,
     refreshing: false,
-    authMode: "" as AuthMode,
+    authProvider: "",
+    authLoginUrl: "",
+    authLogoutUrl: "",
     user: null as SessionUser | null,
     permissions: [] as string[],
-    ssoDown: false,
+    authDown: false,
   }),
   getters: {
-    /** 当前账号能不能做某件事（服务端仍会再判一次；这里只决定控件显隐） */
+    /** Whether the current account may do something; the server checks again. */
     can(): (permission: string) => boolean {
       return (permission: string) => this.permissions.includes(permission);
     },
@@ -68,33 +67,26 @@ export const useConsoleStore = defineStore("console", {
         this.booted = true;
       }
     },
-    apply(session: { authMode: AuthMode; user?: SessionUser; permissions?: string[] }) {
-      this.authMode = session.authMode;
+    apply(session: SessionInfo) {
+      this.authProvider = session.provider ?? "";
+      this.authLoginUrl = session.login_url ?? "";
+      this.authLogoutUrl = session.logout_url ?? "";
       this.user = session.user ?? null;
       this.permissions = session.permissions ?? [];
       this.connected = this.user != null;
       this.unauthorized = this.user == null;
-      this.ssoDown = false;
+      this.authDown = false;
       this.lastRefreshAt = Date.now();
     },
     async probe() {
       this.error = null;
       try {
         const session = await probeSession();
-        this.authMode = session.mode;
-        if (session.user) {
-          this.apply({ authMode: session.mode, user: session.user, permissions: session.permissions });
-          return;
-        }
-        // 令牌模式下还没登录：落到登录页；其他模式下没会话也是 401，走下面
-        this.user = null;
-        this.permissions = [];
-        this.connected = false;
-        this.unauthorized = true;
+        this.apply(session);
       } catch (err) {
         if (err instanceof ApiError && err.status === 503) {
-          // 登录上游不可达：保留本地身份，不当登出处理
-          this.ssoDown = true;
+          // The external auth service is unreachable: keep the identity we already had.
+          this.authDown = true;
           this.error = null;
           if (this.user == null) {
             this.connected = false;
@@ -113,20 +105,19 @@ export const useConsoleStore = defineStore("console", {
         this.error = err instanceof Error && err.message ? err.message : "网络错误";
       }
     },
-    async login(payload: LoginPayload) {
-      const session = await loginRequest(payload);
-      this.apply({ authMode: session.mode, user: session.user, permissions: session.permissions });
-    },
     async logout() {
       try {
-        await logoutRequest();
+        const result = await logoutRequest();
+        this.clearConnection();
+        if (result.logout_url) {
+          window.location.assign(result.logout_url);
+          return;
+        }
       } catch {
-        // 登录上游不可达也要把本地状态清掉
+        this.clearConnection();
       }
-      this.clearConnection();
     },
     async ensureFresh() {
-      // 某些页面打开前顺手验一下会话，避免展示一个已经过期的界面
       if (!this.connected) return;
       try {
         await fetchSummary();

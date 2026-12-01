@@ -39,9 +39,11 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 
 | Capability | Status | Where |
 |---|---|---|
-| Token sign-in (zero configuration) | Implemented | `auth_providers/builtin.py`; `tests/test_auth.py` |
-| Local accounts (scrypt) | Implemented | `auth_providers/builtin.py`, `passwords.py`; `tests/test_auth.py` |
-| `IdentityProvider` extension point | Implemented | `auth.py`, `auth_providers/__init__.py` |
+| Single authentication middleware | Implemented | `auth_middleware.py`; `tests/test_auth.py` |
+| External HTTP session verifier (UniSSO-style) | Implemented | `auth_providers/http.py`; `tests/test_auth.py` |
+| Trusted reverse-proxy headers | Implemented | `auth_providers/headers.py`; `tests/test_auth.py` |
+| `module:` authenticator plugins | Implemented | `auth_providers/__init__.py` |
+| Built-in human login (token/local/password) | Removed | No login form, user table or Skein-issued session |
 | Connector key scoped to a source | Implemented | `connectors.py`, `public_api.py`; `tests/test_public_api.py` |
 | Per-node revocable tokens | Prototype | `node_tokens` table exists; the node uses one shared `SKEIN_NODE_TOKEN` today |
 | Human-only review and Router chat | Implemented | `access.py`; `tests/test_access.py` |
@@ -81,7 +83,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 |---|---|---|
 | Docker compose demo with a mock agent | Implemented | `docker-compose.yml`; `deploy/docker/*` |
 | Console on the new API | Implemented | Today, Tickets, Events, Workers, Nodes, Fleet, Connectors, Signals and the Router chat all use triggers, dispatches, receipts and verifications |
-| Zero-configuration token mode | Implemented | `make run-control`; token `dev-token` |
+| External login by default | Implemented | No built-in login; configure `SKEIN_AUTH_PROVIDER`; mock SSO in the demo |
 | Wheel that includes the console | Roadmap | The console is served from `services/console/dist` today |
 | Tagged release with checksums | Roadmap | No release tag exists yet |
 | English-first console | Roadmap | The console is Chinese-only today |

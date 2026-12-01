@@ -1,212 +1,170 @@
-# Authentication and authorization
+# Authentication
 
-Two questions are kept apart on purpose:
+Skein has **no built-in human login**. There is no token login, no local password account and
+no login form in the console. An external authenticator resolves each request to a
+`Principal`; Skein only decides what that person may do with the permission matrix in
+`skein/access.py`. This lets every deployment connect its own SSO, gateway or auth service.
 
-- **Who is this?** — answered by one login method. The provider only reports an identity.
-- **What may they do?** — answered by Skein's own accounts and roles, in one permission
-  matrix (`services/control/src/skein/access.py`).
+The master token (`SKEIN_TOKEN`) is a **machine** credential for `/internal/*` and the CLI.
+It is not accepted as a human sign-in.
 
-That split is what lets a deployment switch login methods without touching authorization,
-and what keeps the matrix reviewable: it is one table, and the table below is generated
-from it (a test fails if they drift).
+## The request pipeline
 
-## Kinds of caller
+`AuthMiddleware` (`skein/auth_middleware.py`) runs before the routes:
 
-| Kind | Credential | Where it may go |
-| --- | --- | --- |
-| **Session** (a signed-in person) | HttpOnly cookie | The console and `/internal/*`, limited by role |
-| **Machine** | the master token `SKEIN_TOKEN` in the `X-Skein-Token` header | `/internal/*` as automation, node registration, the CLI; never acts as a person |
-| **Assistant** | its own key, `Authorization: Bearer skein_at_…` | Only `/api/v1/*` (see [assistants.md](assistants.md)) |
+1. Public paths pass through: `/health`, `/metrics`, `/api/v1/*` (connector keys),
+   `/api/agent/channel` (node registration), `/internal/worker/turn` (node token), and the
+   static `/console` bundle.
+2. A valid `X-Skein-Token` becomes the machine principal.
+3. Otherwise the configured authenticator resolves the request. No identity means `401`;
+   an unreachable auth service means `503`.
+4. The resolved principal is put in `request.state.principal`; every route declares its
+   permission with `require(...)`.
 
-The master token is a machine identity even in token mode, where a person trades it for a
-browser session at the sign-in form — after that the browser holds only the session cookie,
-never the token. In every mode the master token is refused where an action must be
-attributed to a person (the console Agent).
+The console is static and loads without a session; `/api/session` returns the provider,
+`login_url`, `logout_url` and, when signed in, the user and permissions. The landing page
+links to the deployment's login URL.
 
-## Permission matrix
+## Providers
 
-Roles are ordered: `member` < `admin` < `owner`. A permission names the lowest role that
-has it, so every higher role includes it.
+Set exactly one `SKEIN_AUTH_PROVIDER`:
 
-<!-- matrix:start -->
-| Permission | member | admin | owner | machine token | What it covers |
-| --- | --- | --- | --- | --- | --- |
-| `read` | yes | yes | yes | yes | Read everything the console shows: triggers, tickets, workers, nodes, receipts |
-| `trigger.ingest` | no | yes | yes | yes | Submit a trigger through the internal API |
-| `ticket.operate` | no | yes | yes | yes | Dispatch or cancel a ticket |
-| `ticket.review` | no | yes | yes | signed-in only | Approve or reject a delivered change (signed-in only) |
-| `router.chat` | no | yes | yes | signed-in only | Talk to the Router as a person (signed-in only) |
-| `ops.ingest` | no | yes | yes | yes | Upload worker transcripts and model-call records |
-| `connector.manage` | no | yes | yes | yes | Issue, rotate and revoke connector credentials |
-| `user.read` | no | yes | yes | yes | List users and their roles |
-| `user.manage` | no | no | yes | yes | Create users, set roles and passwords, disable accounts, link identities |
-<!-- matrix:end -->
+| Value | What it does |
+| --- | --- |
+| `http` | Posts the browser's session cookie value to an external verify endpoint. This is the UniSSO-style integration. |
+| `headers` | Trusts identity headers injected by an authenticating reverse proxy (oauth2-proxy, Authelia, Cloudflare Access, an internal gateway). |
+| `module:<module>:<factory>` | Imports your Python factory and uses the object it returns. |
+| empty | No human login. The console and `/internal/*` remain closed; machines still work. |
 
-Each route declares what it needs (`require("ticket.operate")`); there is no second place
-where roles are checked.
+### `http`: call your existing auth API
 
-## Login methods
+This is for a deployment whose auth system already owns a session cookie and exposes a
+verify/revoke API. The contract is small:
 
-Exactly one **human** login method is active at a time. Configuration decides which, and a
-contradictory configuration refuses to start with a message naming the variables:
+```http
+POST /session/verify
+Content-Type: application/json
 
-| Rule | Method | What the console asks for |
-| --- | --- | --- |
-| `SKEIN_SSO_CLIENT_ID` + `SKEIN_SSO_CLIENT_SECRET` set | `sso` — an external identity provider | email and password |
-| otherwise `SKEIN_LOCAL_LOGIN=1` | `local` — accounts in Skein's own database | email and password |
-| otherwise (the default) | `token` — nothing to configure | the master token |
-
-`GET /api/session` says which one: `{"mode": "token" | "local" | "sso"}`, and with a valid
-session it also returns the user (`sub`, `role`) and the permissions to show or hide
-controls. An expired or unknown session is reported as signed out, not as an error.
-
-### Token mode (zero configuration)
-
-Whoever holds the master token is the owner of the deployment — the environment file is in
-their hands anyway. Sign in with it once; Skein issues a session cookie. There is no user
-table to manage; machine callers keep using the header.
-
-### Local accounts
-
-Accounts are created by an owner, from the command line (the control plane is the only
-writer, so the CLI talks to its management API):
-
-```bash
-skein user create --email you@example.com --role owner --password-stdin
-skein user list
-skein user role you@example.com admin
-skein user passwd you@example.com --password-stdin     # also signs them out everywhere
-skein user disable former@example.com
+{"session":"<cookie value>","client_id":"…","client_secret":"…"}
 ```
 
-Passwords are stored as **scrypt** hashes (`N=2^15, r=8, p=1` — OWASP's minimum
-parameters, 32 MiB and some tens of milliseconds per hash) with a per-hash salt; the hash
-format carries its own parameters so raising them later keeps old hashes valid. Passwords
-never appear in `argv` (use `--password-stdin` or the interactive prompt). Login attempts
-are rate limited per source address (10/min) and, for local accounts, per account
-(20 failures are enough to lock it for 15 minutes); an unknown account costs the same as a
-wrong password because a dummy hash is computed either way.
+- `200` → the user object, either directly or under `{"user": …}`.
+- `401` / `403` / `404` → no valid session.
+- `429` / `5xx` / timeout → auth service unavailable (Skein answers `503`, not a logout).
 
-Sessions are Skein's own: a 256-bit random token, stored only as its SHA-256, delivered as
-an `HttpOnly`, `SameSite=Lax` cookie (add `Secure` unless you deliberately run plain HTTP
-by setting `SKEIN_SESSION_COOKIE_SECURE=0`). They expire after `SKEIN_SESSION_TTL_HOURS`
-(default 168), are revoked on logout, password change, or disabling the account, and role
-changes take effect on the next request. Cross-site write requests that carry the cookie
-are refused (`sec-fetch-site: cross-site` → 403).
+The user object needs a subject and can carry a direct role, admin flags, or groups:
 
-**First admin.** After enabling local login the account table is empty and nobody can sign
-in. Create the first owner from the host before handing out the URL:
-
-```bash
-skein user create --email you@example.com --role owner --password-stdin
+```json
+{
+  "sub": "u-123",
+  "name": "Ada",
+  "email": "ada@example.com",
+  "role": "owner",
+  "groups": ["staff", "ops"]
+}
 ```
 
-If you forget, nothing is broken: the master token still reaches the management API from
-the host (the same `skein …` commands), and the console simply shows the sign-in form.
+UniSSO's `session/verify` response works as-is: `{"user": {"sub": "...", "internal": true,
+"is_admin": true}}`. Set `SKEIN_AUTH_VERIFY_FORMAT=form` if the endpoint expects form fields
+instead of JSON; `session`, `client_id` and `client_secret` are sent in both formats.
 
-### External identity provider
+A UniSSO-shaped configuration:
 
-Setting `SKEIN_SSO_CLIENT_ID` and `SKEIN_SSO_CLIENT_SECRET` (plus `SKEIN_SSO_BASE`) turns on
-the provider named by `SKEIN_SSO_PROVIDER`. The provider only answers "who is this"; Skein
-keeps its own session cookie and its own role matrix.
-
-The in-tree example provider is a deployment-specific password-verify + shared-cookie
-protocol. It is **not OIDC** and it is kept for compatibility; the open-source core treats it
-as an example. Its protocol, cookie names and configuration live in
-[examples/auth/legacy-provider/README.md](../examples/auth/legacy-provider/README.md). A
-generic OIDC provider is on the roadmap. The default provider name is a compatibility
-leftover; a future major version will make it empty and require an explicit provider.
-
-`SKEIN_SSO_REQUIRE_INTERNAL` (default `1`) is also a compatibility default: it requires the
-example provider's "internal member" flag. Set it to `0` for a deployment that also serves
-the public. Nothing about a provider's host, cookie name or cookie domain is in the core:
-`SKEIN_SSO_COOKIE_NAME` and `SKEIN_COOKIE_DOMAIN` override what the response says, and
-`SKEIN_COOKIE_DOMAIN=host` keeps the cookie host-only for plain-HTTP debugging.
-
-**Sessions are still Skein's**: the provider's session is used once at sign-in; what the
-browser keeps is the session cookie, so a provider outage does not log anyone out. An
-outage does answer `503 sso_unavailable` to someone who is not signed in yet, and the
-console keeps showing what it already loaded.
-
-## Accounts, identities and roles
-
-One `users` row per person; a login method is an **identity** attached to that row
-(`identities(provider, subject)`), which is why one person can have several login methods
-and why changing the login method later does not lose accounts.
-
-- **First sight of an identity**: if the provider says the person is an admin
-  (`is_admin` → `admin`, `is_super_admin` → `owner`), an account is created with that role
-  — an upgrade must not lock out the people who already administer the deployment.
-  Everybody else is not provisioned unless the deployment sets
-  `SKEIN_AUTH_AUTO_ROLE=member`.
-- **Never merged by email.** An email reported by a provider is unverified; it is a display
-  attribute, not a key. To attach a second login method to an existing person, link it
-  explicitly: `skein user link usr_… --provider <provider> --subject …`.
-- **What the provider grants is a ceiling for elevated roles** (providers that authoritatively
-  report admin flags, i.e. `admin_claims`): `member` is Skein's own grant and unaffected,
-  but `admin` and `owner` are only effective while the provider still says so. The check is
-  live on every request (the identity itself is cached for at most a minute), so revoking
-  someone upstream takes effect like it always did, and a provider hiccup that clears the
-  flag for a moment heals by itself instead of demoting everyone permanently.
-- **An owner can always lower a role** and it stays lowered — the provider cannot push
-  someone back up that an owner demoted to `member`. The last enabled owner cannot be
-  demoted or disabled.
-
-## Adding a login method
-
-A login method is a module implementing one protocol:
-
-```python
-class IdentityProvider(Protocol):
-    name: str
-    cookie_names: tuple[str, ...]          # cookies this provider accepts (newest first)
-
-    def login(self, identifier: str, secret: str) -> tuple[Principal, dict]:
-        """Return (identity, session info). Session info carries at least `session`;
-        optionally cookie_name / cookie_domain / cookie_max_age."""
-
-    def verify(self, session: str) -> Principal | None: ...   # None = invalid
-    def revoke(self, session: str) -> None: ...
+```ini
+SKEIN_AUTH_PROVIDER=http
+SKEIN_AUTH_SESSION_COOKIE=unisso_sid
+SKEIN_AUTH_VERIFY_URL=https://sso.example.com/api/oauth/session/verify
+SKEIN_AUTH_REVOKE_URL=https://sso.example.com/api/oauth/session/revoke
+SKEIN_AUTH_VERIFY_FORMAT=form
+SKEIN_AUTH_CLIENT_ID=<client id>
+SKEIN_AUTH_CLIENT_SECRET=<client secret>
+SKEIN_AUTH_LOGIN_URL=https://sso.example.com/login
+SKEIN_AUTH_LOGOUT_URL=https://sso.example.com/logout
+SKEIN_AUTH_REQUIRE_INTERNAL=1
+SKEIN_AUTH_DEFAULT_ROLE=member
 ```
 
-Optionally declare two attributes: `admin_claims = True` when the provider's admin flag is
-authoritative (see above), and `cached = False` when verification is a local lookup (Skein's
-own sessions do this, so revocation is immediate).
+Use `https://` for the verify and revoke URLs outside local development: the client secret
+travels in that request. Successful identities are cached for `SKEIN_AUTH_CACHE_TTL` seconds;
+revoking the browser session upstream takes effect at the next cache miss.
 
-1. Add a module under `services/control/src/skein/auth_providers/` implementing the
-   protocol, with a `build(config) -> IdentityProvider | None` (None when not configured).
-2. Register the name in `PROVIDERS` in `auth_providers/__init__.py`.
-3. Select it with `SKEIN_SSO_PROVIDER`.
+See [examples/auth/legacy-provider/README.md](../examples/auth/legacy-provider/README.md)
+for the complete recipe and the security notes.
 
-Nothing in `api.py`, `auth.py` or the matrix changes. Skeletons for OIDC and GitHub are not
-implemented; [extending.md](extending.md) sketches how each would map onto the protocol.
+### `headers`: terminate authentication at the proxy
 
-## Rejection codes
+```ini
+SKEIN_AUTH_PROVIDER=headers
+SKEIN_AUTH_HEADER_USER=X-Forwarded-User
+SKEIN_AUTH_HEADER_EMAIL=X-Forwarded-Email
+SKEIN_AUTH_HEADER_GROUPS=X-Forwarded-Groups
+SKEIN_AUTH_HEADER_ROLE=X-Forwarded-Role
+SKEIN_AUTH_OWNER_GROUPS=owners
+SKEIN_AUTH_ADMIN_GROUPS=admins
+SKEIN_AUTH_PROXY_SECRET=<shared secret>
+```
 
-The console shows text for these; they are part of the contract:
+Only enable this when the ingress strips client-supplied versions of those headers and is
+the only way to reach the control plane. The optional shared secret must arrive as
+`X-Skein-Auth-Secret`; without it, anyone who can reach the port could impersonate a user.
+
+### `module:<module>:<factory>`: connect an arbitrary system
+
+Install a Python package next to the control plane and point at its factory:
+
+```ini
+SKEIN_AUTH_PROVIDER=module:my_company_auth:build
+SKEIN_AUTH_SETTINGS={"tenant":"acme"}
+```
+
+The factory receives the `Config` and returns an object with `name` and
+`async authenticate(request) -> Principal | None`. It may also expose `login_url`,
+`logout_url`, `session_cookie`, `async logout(request)` and `async aclose()`. Raise
+`skein.auth.AuthRejected(code, status)` to deny and `AuthUnavailable` when the upstream is
+down. `skein.auth.Principal` carries `sub`, `name`, `email`, `groups`, `role` and `kind`.
+
+## Roles
+
+Roles are always external:
+
+- `role` (configurable field, default `role`) may be `owner`, `admin` or `member`.
+- Otherwise `super_admin` / `is_super_admin` maps to `owner`, and `admin` / `is_admin` to
+  `admin`; `roles` lists and groups are checked too.
+- Groups map through `SKEIN_AUTH_OWNER_GROUPS` and `SKEIN_AUTH_ADMIN_GROUPS`.
+- `SKEIN_AUTH_DEFAULT_ROLE` (default `member`) catches everything else; set it empty to
+  deny authenticated users who do not match.
+- `SKEIN_AUTH_REQUIRE_INTERNAL=1` rejects identities whose response says `internal: false`.
+
+There is no user table and no role override inside Skein. Changing someone's groups in the
+identity system changes their access on the next request. The permission matrix itself does
+not change: a member can read and file a manual ticket; an admin can dispatch, review, use
+the Router and manage connectors.
+
+## Console sign-in and sign-out
+
+The console has no login form. When `/api/session` returns no user, the landing page shows a
+button to `SKEIN_AUTH_LOGIN_URL`. After the external login sets its cookie, reloading the
+console resolves the session.
+
+`POST /api/session/logout` calls the provider's revoke endpoint when configured, clears the
+configured session cookie as a best effort, and returns `logout_url`; the console navigates
+there. Some providers own a parent-domain cookie that Skein cannot clear; the upstream
+logout page is the authoritative sign-out.
+
+## Failure codes
 
 | Code | HTTP | Meaning |
 | --- | --- | --- |
-| `no_sso` | 401 | no session cookie on a route that needs one |
-| `invalid_sso` | 401 | the session is unknown, expired or revoked |
-| `invalid_token` | 401 | the `X-Skein-Token` header is present but wrong |
-| `not_internal` | 403 | the identity is not an internal member and the deployment requires it |
-| `not_admin` | 403 | no account (or not eligible) — or, in the older wording, not an admin |
-| `account_disabled` | 403 | the account exists but is disabled |
-| `invalid_credentials` | 401 | wrong email/password |
-| `password_verify_forbidden` | 403 | the provider refuses password verification for this application |
-| `too_many_attempts` | 429 | login rate limit (per source address or per account) |
-| `sso_unavailable` | 503 | the provider is unreachable or failing — a person is *not* logged out by this |
-| `sign_in_required` | 403 | a machine tried an action that must be attributed to a person |
-| `cross_site_request` | 403 | a write request carrying a session cookie was made cross-site |
+| `sign_in_required` | 401 | No identity on a protected route |
+| `auth_not_configured` | 503 | `SKEIN_AUTH_PROVIDER` is empty |
+| `auth_unavailable` | 503 | The external auth service failed or timed out |
+| `not_internal` | 403 | `SKEIN_AUTH_REQUIRE_INTERNAL=1` and the identity is external |
+| `not_authorized` | 403 | The identity did not map to a Skein role |
+| `invalid_token` | 401 | `X-Skein-Token` is present but wrong (machine path) |
+| `connector_key_not_allowed` | 403 | A connector key was used on an internal route |
 
-## Checking a deployment
+## What was removed
 
-```bash
-curl -s https://skein.example.com/api/session                 # {"mode": "sso", "provider": "<provider>"}
-curl -s -H "Cookie: <provider>_sid=…" https://skein.example.com/api/session   # role and permissions
-skein user list                                               # who has what
-```
-
-A provider that answers "invalid" and a provider that does not answer are different: the
-first logs the person out, the second must not.
+The previous token login, local email/password accounts, user-management CLI/API, password
+hashing and Skein-issued login sessions are gone. A v1 database is rejected; start with a
+fresh data directory. The only management CLI left is `skein connector`.

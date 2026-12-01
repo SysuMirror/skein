@@ -75,7 +75,7 @@ export function openLiveStream(handlers: Handlers): () => void {
     handlers.onState("connecting");
     try {
       const response = await fetch("/internal/stream", {
-        // 身份来自同站 Cookie（HttpOnly），不再往前端存任何令牌
+        // 身份来自部署方鉴权系统种下的 Cookie；前端不保存任何令牌
         headers: { Accept: "text/event-stream" },
         signal: controller.signal,
         cache: "no-store",

@@ -15,7 +15,7 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*`, the CLI, and the sign-in token in token mode. Empty means nobody can authenticate. |
+| `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*` and the CLI. It is **not** a human login. Empty means machine callers cannot authenticate. |
 | `SKEIN_NODE_TOKEN` | empty | The node token: nodes use it to register and upload transcripts. It is not the master token. |
 | `SKEIN_DB` | `data/skein.db` | SQLite database |
 | `SKEIN_BLOB_ROOT` | `data/blobs` | Content-addressed transcript and evidence files |
@@ -24,24 +24,47 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 
-## Login
+## Authentication
 
-Exactly one human login method is active. With none configured, the deployment runs in token
-mode (the master token is exchanged for a browser session).
+Skein ships no human login. An external authenticator resolves every browser request; when
+none is configured the console and `/internal/*` stay closed, while machine credentials
+(master token, node token, connector keys) keep working. Roles come from the external
+identity system through the mapping below.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_LOCAL_LOGIN` | `0` | Enable local accounts |
-| `SKEIN_SSO_PROVIDER` | empty | Name of a provider registered in `auth_providers/__init__.py`. No external provider ships in the core; the example is compatibility-only. |
-| `SKEIN_SSO_BASE` | empty | Provider base URL |
-| `SKEIN_SSO_CLIENT_ID` / `SKEIN_SSO_CLIENT_SECRET` | empty | Provider credentials; both set enables the provider |
-| `SKEIN_SSO_COOKIE_NAME` | empty | Session cookie name; empty = the provider's default |
-| `SKEIN_COOKIE_DOMAIN` | empty | `host` = host-only; unset = from the provider; otherwise an explicit domain |
-| `SKEIN_SSO_REQUIRE_INTERNAL` | `1` | Require the provider's "internal member" flag; set `0` for public deployments |
-| `SKEIN_AUTH_AUTO_ROLE` | empty | Provision unknown identities as this role; empty = don't (`member` is the only value) |
-| `SKEIN_SESSION_TTL_HOURS` | `168` | Lifetime of a Skein-issued session |
-| `SKEIN_SESSION_COOKIE_NAME` | `skein_session` | Session cookie name |
-| `SKEIN_SESSION_COOKIE_SECURE` | `1` | `Secure` flag; set `0` only for plain-HTTP demos |
+| `SKEIN_AUTH_PROVIDER` | empty | `http`, `headers`, or `module:<module>:<factory>`. Empty = no human login. |
+| `SKEIN_AUTH_LOGIN_URL` | empty | Where the console sends an unauthenticated browser (usually the SSO login page) |
+| `SKEIN_AUTH_LOGOUT_URL` | empty | Where the console goes after logout; the provider's logout page |
+| `SKEIN_AUTH_SESSION_COOKIE` | empty | The browser cookie owned by the external auth system; required for `http` |
+| `SKEIN_AUTH_VERIFY_URL` | empty | `http`: POST a session to this URL; required |
+| `SKEIN_AUTH_REVOKE_URL` | empty | `http`: POST the session here on logout |
+| `SKEIN_AUTH_VERIFY_FORMAT` | `json` | `http` request body: `json` or `form` |
+| `SKEIN_AUTH_CLIENT_ID` / `SKEIN_AUTH_CLIENT_SECRET` | empty | Optional credentials sent with verify/revoke |
+| `SKEIN_AUTH_TIMEOUT` | `5` | Seconds before the auth service is considered unavailable |
+| `SKEIN_AUTH_CACHE_TTL` | `60` | Seconds a successful identity is cached |
+| `SKEIN_AUTH_DEFAULT_ROLE` | `member` | Role for authenticated users with no role/group match; empty denies them |
+| `SKEIN_AUTH_ROLE_FIELD` | `role` | Field carrying `owner`, `admin`, or `member` directly |
+| `SKEIN_AUTH_GROUPS_FIELD` | `groups` | Field carrying a list or comma-separated group names |
+| `SKEIN_AUTH_OWNER_GROUPS` | empty | Comma-separated groups that map to `owner` |
+| `SKEIN_AUTH_ADMIN_GROUPS` | empty | Comma-separated groups that map to `admin` |
+| `SKEIN_AUTH_REQUIRE_INTERNAL` | `0` | Require the identity response's `internal` flag |
+| `SKEIN_AUTH_HEADER_USER` | `X-Forwarded-User` | `headers`: identity header; its presence enables the provider |
+| `SKEIN_AUTH_HEADER_EMAIL` / `_NAME` / `_GROUPS` / `_ROLE` | `X-Forwarded-Email` / `…-Name` / `…-Groups` / `…-Role` | Additional trusted headers |
+| `SKEIN_AUTH_PROXY_SECRET` | empty | `headers`: require this value in `X-Skein-Auth-Secret` |
+| `SKEIN_AUTH_SETTINGS` | `{}` | JSON object passed to a `module:` plugin as `config.auth_settings` |
+
+**HTTP contract.** The `http` provider reads `SKEIN_AUTH_SESSION_COOKIE` and POSTs
+`{"session": "...", "client_id": "...", "client_secret": "..."}` (JSON, or form when
+`SKEIN_AUTH_VERIFY_FORMAT=form`) to `SKEIN_AUTH_VERIFY_URL`. A `200` returns the user object
+directly or under `{"user": …}`; `401/403/404` mean not signed in; `429/5xx/network` mean
+the auth service is unavailable. The default is exactly the UniSSO
+`/api/oauth/session/verify` shape, so that integration needs no new protocol.
+
+**Plugin contract.** A `module:<module>:<factory>` provider's factory receives the `Config`
+and returns an object with `name` and `async authenticate(request) -> Principal | None`.
+It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(request)` and
+`async aclose()`. The built-in classes live in `skein.auth_providers`.
 
 ## Connectors and the public API
 

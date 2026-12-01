@@ -28,32 +28,34 @@ file outside the repository (mode 600), listed here so operators know what exist
 
 | What | Where it lives | Scope it should have |
 | --- | --- | --- |
-| `SKEIN_TOKEN` | control plane env file | the master credential: machine calls to `/internal/*`, node registration, the management CLI |
+| `SKEIN_TOKEN` | control plane env file | the master machine credential: machine calls to `/internal/*` and the management CLI. It is not a human login. |
+| `SKEIN_NODE_TOKEN` | control plane and node env files | node registration and transcript upload only |
 | `SKEIN_GITHUB_TOKEN` | control plane env file | fine-grained token: `Contents: Read`, `Pull requests: Read and write` on the repositories Skein opens PRs against |
-| `SKEIN_SSO_CLIENT_SECRET` | control plane env file | the identity provider's client credentials |
-| `SKEIN_LLM_KEY` | control plane env file | the model gateway key used by the console Agent |
-| assistant keys (`skein_at_…`) | the assistant's own environment | only what the public API offers; one key per assistant |
+| `SKEIN_AUTH_CLIENT_SECRET` | control plane env file | the external identity service's client secret, if its verify/revoke API needs one |
+| `SKEIN_AUTH_PROXY_SECRET` | control plane and ingress config | proves identity headers came from the trusted proxy |
+| `SKEIN_LLM_KEY` | control plane env file | the model gateway key used by the Router |
+| connector keys (`skein_ct_…`) | each connector's own environment | only what the public API offers; one key per connector |
 | node deploy keys | each node, one per repository | write access to that one repository only |
 
-If a credential leaks: rotate it, then rewrite history if it was committed. Assistant keys
-are stored as SHA-256 only, so rotate them with `skein connector rotate <name>`; local
-passwords are stored as scrypt hashes.
+If a credential leaks: rotate it, then rewrite history if it was committed. Connector keys
+are stored as SHA-256 only, so rotate them with `skein connector rotate <name>`.
 
 ## What the platform protects
 
 - **Separate credentials per job.** Workers on a node never see `SKEIN_TOKEN`; they get
-  their own HOME and worktree and cannot call the control plane. Assistants get their own
-  key and cannot use the master token, dispatch, review, cancel, or read other assistants'
+  their own HOME and worktree and cannot call the control plane. Connectors get their own
+  key and cannot use the master token, dispatch, review, cancel, or read other connectors'
   tickets.
-- **Humans and machines are distinct.** A signed-in person has an account and a role
-  (member < admin < owner); the shared token is a machine identity and cannot act as a
-  person where attribution matters (the console Agent).
-- **Least privilege by default.** Unknown identities are not provisioned unless the
-  deployment opts in; local accounts are created by an owner; when the identity provider
-  stops reporting an admin flag, admin rights stop too (see `docs/authentication.md`).
-- **Password storage.** Local accounts use scrypt (N=2^15, r=8, p=1 — the OWASP minimum,
-  32 MiB per hash). Login attempts are rate limited per source and per account; sessions
-  are HttpOnly cookies with same-site protection and expire.
+- **Humans and machines are distinct.** A signed-in person is resolved by the deployment's
+  external authenticator and carries a role (member < admin < owner); the master token is a
+  machine identity and cannot act as a person where attribution matters (review and the
+  Router chat).
+- **No password store.** Skein stores no passwords and issues no login sessions. The
+  external identity system owns credentials, expiry and sign-out; configure `http`,
+  `headers` or a plugin as described in `docs/authentication.md`.
+- **Trusted headers need a trusted proxy.** With `SKEIN_AUTH_PROVIDER=headers`, only expose
+  the control plane behind an ingress that strips client-supplied identity headers and
+  sends `X-Skein-Auth-Secret`; otherwise anyone could impersonate a user.
 - **Optional routes stay off.** Integrations and trace ingestion are mounted only when
   configured.
 

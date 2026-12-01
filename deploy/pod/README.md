@@ -52,10 +52,10 @@ copied into it.
 ```ini
 CONTROLLER_URL=wss://skein.example.com/api/agent/channel
 SKEIN_CONTROL_URL=https://skein.example.com
-SKEIN_TOKEN=<the control plane's SKEIN_TOKEN>   # also the registration token by default
+NODE_TOKEN=<the control plane's SKEIN_NODE_TOKEN>   # not the master token
 NODE_ID=node-1
 NODE_NAME=node one
-PLATFORMS=my-service,another-service
+REPO_TARGETS=my-service,another-service
 REPO_MAP='{"my-service":"/home/me/repos/my-service","another-service":"/home/me/repos/another-service"}'
 MAX_WORKERS=2                 # concurrency cap (not session count: idle sessions hold no process)
 CLAUDE_BIN=/home/me/.local/node/bin/claude
@@ -67,9 +67,9 @@ Notes:
   once the JSON's quotes are eaten the node agent will not start. Change it with a whole-line
   `sed`, not by hand:
   `sed -i "s|^REPO_MAP=.*|REPO_MAP='{\"my-service\":\"/path\"}'|" ~/node-agent.env`
-- Which platforms can be dispatched to = the union of online nodes' `PLATFORMS`. Adding a
-  platform requires restarting the node agent.
-- One repository may serve several platform names (two keys in `REPO_MAP` pointing at the
+- Which repository targets can be dispatched to = the union of online nodes' `REPO_TARGETS`.
+  Adding a target requires restarting the node agent.
+- One repository may serve several target names (two keys in `REPO_MAP` pointing at the
   same directory).
 
 ### 4. Start it

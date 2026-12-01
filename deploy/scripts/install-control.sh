@@ -2,13 +2,15 @@
 # Skein control plane installer: data dir → env file → systemd units → start → checks.
 # Idempotent: re-running overwrites the env file and units (each keeps a .bak-<ts> copy).
 #
-# Zero configuration works: with no SKEIN_* variables at all this is "token mode" — the
-# console signs in with the shared token. Put any of the variables below in the calling
-# environment to enable more; they are written to the env file verbatim. The full list
-# with explanations lives in .env.example at the repository root:
-#   login:      SKEIN_LOCAL_LOGIN, SKEIN_SSO_PROVIDER / _BASE / _CLIENT_ID / _CLIENT_SECRET,
-#               SKEIN_SSO_COOKIE_NAME, SKEIN_COOKIE_DOMAIN, SKEIN_SSO_REQUIRE_INTERNAL,
-#               SKEIN_SESSION_TTL_HOURS, SKEIN_SESSION_COOKIE_SECURE, SKEIN_AUTH_AUTO_ROLE
+# No built-in login: with no SKEIN_AUTH_* variables the console stays closed (the generated
+# master token still authenticates machines). Configure an external authenticator below to
+# open it. Put any of the variables in the calling environment; they are written to the env
+# file verbatim. The full list with explanations lives in .env.example at the repository root:
+#   auth:       SKEIN_AUTH_PROVIDER, SKEIN_AUTH_LOGIN_URL / _LOGOUT_URL,
+#               SKEIN_AUTH_SESSION_COOKIE, SKEIN_AUTH_VERIFY_URL / _REVOKE_URL,
+#               SKEIN_AUTH_VERIFY_FORMAT, SKEIN_AUTH_CLIENT_ID / _CLIENT_SECRET,
+#               SKEIN_AUTH_DEFAULT_ROLE, SKEIN_AUTH_OWNER_GROUPS / _ADMIN_GROUPS,
+#               SKEIN_AUTH_REQUIRE_INTERNAL, SKEIN_AUTH_PROXY_SECRET, SKEIN_AUTH_SETTINGS
 #   connectors:  SKEIN_CONNECTORS (JSON), SKEIN_PUBLIC_URL, SKEIN_API_RATE_LIMIT,
 #               SKEIN_API_TRACE, SKEIN_API_DOCS
 #   repos/PRs:  SKEIN_FORGE, SKEIN_GITHUB_TOKEN, SKEIN_GITHUB_REPOS, SKEIN_GITHUB_BASE
@@ -29,10 +31,14 @@ TS=$(date +%Y%m%d%H%M%S)
 
 # 可选变量：调用环境里有才写入。格式：变量名|是否需要 shell 引号
 OPTIONAL=(
-  "SKEIN_SSO_PROVIDER" "SKEIN_SSO_BASE" "SKEIN_SSO_CLIENT_ID" "SKEIN_SSO_CLIENT_SECRET"
-  "SKEIN_SSO_COOKIE_NAME" "SKEIN_COOKIE_DOMAIN" "SKEIN_SSO_REQUIRE_INTERNAL"
-  "SKEIN_LOCAL_LOGIN" "SKEIN_AUTH_AUTO_ROLE" "SKEIN_SESSION_TTL_HOURS"
-  "SKEIN_SESSION_COOKIE_NAME" "SKEIN_SESSION_COOKIE_SECURE"
+  "SKEIN_AUTH_PROVIDER" "SKEIN_AUTH_LOGIN_URL" "SKEIN_AUTH_LOGOUT_URL"
+  "SKEIN_AUTH_SESSION_COOKIE" "SKEIN_AUTH_VERIFY_URL" "SKEIN_AUTH_REVOKE_URL"
+  "SKEIN_AUTH_VERIFY_FORMAT" "SKEIN_AUTH_CLIENT_ID" "SKEIN_AUTH_CLIENT_SECRET"
+  "SKEIN_AUTH_TIMEOUT" "SKEIN_AUTH_CACHE_TTL" "SKEIN_AUTH_DEFAULT_ROLE"
+  "SKEIN_AUTH_ROLE_FIELD" "SKEIN_AUTH_GROUPS_FIELD" "SKEIN_AUTH_OWNER_GROUPS"
+  "SKEIN_AUTH_ADMIN_GROUPS" "SKEIN_AUTH_REQUIRE_INTERNAL" "SKEIN_AUTH_PROXY_SECRET"
+  "SKEIN_AUTH_HEADER_USER" "SKEIN_AUTH_HEADER_EMAIL" "SKEIN_AUTH_HEADER_NAME"
+  "SKEIN_AUTH_HEADER_GROUPS" "SKEIN_AUTH_HEADER_ROLE" "SKEIN_AUTH_SETTINGS"
   "SKEIN_CONNECTORS" "SKEIN_PUBLIC_URL" "SKEIN_API_RATE_LIMIT" "SKEIN_API_TRACE"
   "SKEIN_API_DOCS" "SKEIN_LOG_FORMAT" "SKEIN_FORGE"
   "SKEIN_GITHUB_TOKEN" "SKEIN_GITHUB_BASE" "SKEIN_LLM_BASE" "SKEIN_LLM_KEY"
@@ -40,7 +46,7 @@ OPTIONAL=(
   "SKEIN_WATCHDOG" "SKEIN_WATCHDOG_INTERVAL" "SKEIN_WATCHDOG_TICKETS"
 )
 # JSON 类变量：值里有引号/空格，必须整体加单引号
-JSON_VARS=" SKEIN_GITHUB_REPOS SKEIN_CONNECTORS "
+JSON_VARS=" SKEIN_GITHUB_REPOS SKEIN_CONNECTORS SKEIN_AUTH_SETTINGS "
 
 emit_optional() {
   local name="$1"
@@ -103,13 +109,11 @@ echo "== 4/5 自检 =="
 sleep 2
 curl -fsS "http://$LISTEN/health/live"
 echo
-mode=$(curl -s "http://$LISTEN/api/session" | sed -n 's/.*"mode":"\([a-z]*\)".*/\1/p')
-case "${mode:-unknown}" in
-  token) echo "login: token mode — sign in with SKEIN_TOKEN from $SKEIN_ENV" ;;
-  local) echo "login: local accounts — create the first one: skein user create --email you@example.com --role owner --password-stdin" ;;
-  sso)   echo "login: external login provider configured" ;;
-  *)     echo "login: unknown (check: journalctl -u skein-control)" ;;
+provider=$(curl -s "http://$LISTEN/api/session" | sed -n 's/.*"provider":"\([^"]*\)".*/\1/p')
+case "${provider:-}" in
+  "")  echo "auth: no human login configured — set SKEIN_AUTH_* and restart" ;;
+  *)   echo "auth: external provider '$provider' configured" ;;
 esac
 
 echo "== 5/5 完成 =="
-echo "查看令牌：grep '^SKEIN_TOKEN=' $SKEIN_ENV"
+echo "机器令牌在 $SKEIN_ENV；人类登录由外部鉴权系统负责。"

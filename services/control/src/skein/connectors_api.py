@@ -1,7 +1,7 @@
-"""管理接口：人（账号与角色）与连接器凭证。给命令行（``python -m skein user …``）和控制台用。
+"""Connector credentials for the public API.
 
-都挂在 /internal 下，要主令牌或相应角色的会话。写操作全部记审计：谁、对谁、改了什么。
-目录层用 ValueError / LookupError 表达「输入不对 / 找不到」，这里翻成 400 / 404。
+Mounted under ``/internal`` and protected by ``connector.manage``. Human identity and roles
+come from the external authentication system; this module no longer manages users.
 """
 
 from __future__ import annotations
@@ -13,33 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from skein import access
-from skein.accounts import ROLES, Directory
 from skein.connectors import ConnectorStore
-
-
-class UserIn(BaseModel):
-    email: str = ""
-    name: str = ""
-    role: str = "member"
-    # 给了就能本地登录
-    password: str = ""
-    # 预先给一个外部身份留位（provider + subject 成对出现）
-    provider: str = ""
-    subject: str = ""
-
-
-class UserPatch(BaseModel):
-    role: str | None = None
-    disabled: bool | None = None
-
-
-class PasswordIn(BaseModel):
-    password: str
-
-
-class IdentityIn(BaseModel):
-    provider: str = Field(min_length=1)
-    subject: str = Field(min_length=1)
 
 
 class ConnectorIn(BaseModel):
@@ -51,9 +25,9 @@ class ConnectorIn(BaseModel):
 
 class ConnectorPatch(BaseModel):
     purpose: str | None = None
-    # 空串 = 清掉回调
+    # Empty string clears the callback.
     callback_url: str | None = None
-    # 配了回调地址时是否顺手换一把签名密钥
+    # Rotate the callback signing secret when a callback URL is configured.
     new_callback_secret: bool = False
 
 
@@ -66,71 +40,12 @@ def _guard(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _check_role(role: str) -> None:
-    if role not in ROLES:
-        raise HTTPException(status_code=400, detail=f"role must be one of {', '.join(ROLES)}")
-
-
-def _user_view(directory: Directory, sub: str) -> dict:
-    user = directory.get(sub)
-    assert user is not None
-    return {**user.as_dict(), "identities": directory.identities(sub)}
-
-
 def create_manage_router(
-    directory: Directory,
     connectors: ConnectorStore,
     require: Callable[..., Any],
 ) -> APIRouter:
-    """``require`` 是 create_app 里的权限依赖工厂。"""
     router = APIRouter(prefix="/internal")
-    read_users = require(access.USER_READ)
-    manage_users = require(access.USER_MANAGE)
     manage_connectors = require(access.CONNECTOR_MANAGE)
-
-    # ---------------- 人 ----------------
-
-    @router.get("/users")
-    def list_users(_: Any = read_users) -> dict:
-        return {
-            "users": [_user_view(directory, user.sub) for user in directory.list()]
-        }
-
-    @router.post("/users", status_code=201)
-    def create_user(body: UserIn, principal: Any = manage_users) -> dict:
-        _check_role(body.role)
-        user = _guard(
-            directory.create,
-            email=body.email,
-            name=body.name,
-            role=body.role,
-            password=body.password,
-            provider=body.provider,
-            subject=body.subject,
-            actor=principal.label,
-        )
-        return _user_view(directory, user.sub)
-
-    @router.patch("/users/{sub}")
-    def patch_user(sub: str, body: UserPatch, principal: Any = manage_users) -> dict:
-        if body.role is not None:
-            _check_role(body.role)
-            _guard(directory.set_role, sub, body.role, actor=principal.label)
-        if body.disabled is not None:
-            _guard(directory.set_disabled, sub, body.disabled, actor=principal.label)
-        return _user_view(directory, sub)
-
-    @router.post("/users/{sub}/password")
-    def set_password(sub: str, body: PasswordIn, principal: Any = manage_users) -> dict:
-        _guard(directory.set_password, sub, body.password, actor=principal.label)
-        return _user_view(directory, sub)
-
-    @router.post("/users/{sub}/identities")
-    def link_identity(sub: str, body: IdentityIn, principal: Any = manage_users) -> dict:
-        _guard(directory.link, sub, body.provider, body.subject, actor=principal.label)
-        return _user_view(directory, sub)
-
-    # ---------------- 连接器凭证 ----------------
 
     @router.get("/connectors")
     def list_connectors(_: Any = manage_connectors) -> dict:
@@ -150,7 +65,6 @@ def create_manage_router(
 
     @router.post("/connectors/{ref}/rotate")
     def rotate_connector(ref: str, principal: Any = manage_connectors) -> dict:
-        # 路径里可能是名字（带连字符），用 path 参数原样接
         return _issued_view(_guard(connectors.rotate, ref, actor=principal.label))
 
     @router.delete("/connectors/{ref}")
@@ -186,7 +100,6 @@ def create_manage_router(
 
 
 def _issued_view(issued: Any) -> dict:
-    """签发类接口的响应：凭证本身 + 只出现这一次的密钥（有才带）。"""
     data = {"connector": issued.connector.as_dict()}
     if issued.key:
         data["key"] = issued.key

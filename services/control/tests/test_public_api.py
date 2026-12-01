@@ -1,6 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
-from helpers import TOKEN, make_login
+from helpers import TOKEN
 
 from skein import db, store
 from skein.api import create_app
@@ -11,7 +11,6 @@ from skein.connectors import ConnectorStore
 def rig(tmp_path):
     conn = db.connect(tmp_path / "api.db")
     db.migrate(conn)
-    login, directory = make_login(conn)
     connectors = ConnectorStore(conn)
     issued = connectors.issue("inbox", purpose="test", source="community")
     app = create_app(
@@ -19,8 +18,6 @@ def rig(tmp_path):
         str(tmp_path / "blobs"),
         TOKEN,
         node_token="node-token",
-        login=login,
-        directory=directory,
         connectors=connectors,
     )
     yield TestClient(app), conn, issued.key

@@ -44,15 +44,14 @@ git -C ~/repos/<平台> push --dry-run origin HEAD:refs/heads/_pushcheck   # 验
 
 ```ini
 CONTROLLER_URL=wss://skein.example.com/api/agent/channel
-AGENT_TOKEN=<控制面的 SKEIN_TOKEN>
+NODE_TOKEN=<控制面的 SKEIN_NODE_TOKEN>
 NODE_ID=node-1
 NODE_NAME=节点一
-PLATFORMS=my-service,another-service
+REPO_TARGETS=my-service,another-service
 REPO_MAP='{"my-service":"/home/me/repos/my-service","another-service":"/home/me/repos/another-service"}'
 MAX_WORKERS=2                 # 并发上限（不是会话数；空闲会话不占进程）
 CLAUDE_BIN=/home/me/.local/node/bin/claude
 SKEIN_CONTROL_URL=https://skein.example.com
-SKEIN_TOKEN=<同一个 SKEIN_TOKEN>
 ```
 
 注意：
@@ -60,8 +59,8 @@ SKEIN_TOKEN=<同一个 SKEIN_TOKEN>
 - `REPO_MAP` 的值要**带单引号**。`set -a; . env` 会剥掉裸引号，JSON 里的引号一旦被吃掉
   node-agent 就起不来。改它时用 `sed` 整行替换，别手工编辑：
   `sed -i "s|^REPO_MAP=.*|REPO_MAP='{\"my-service\":\"/path\"}'|" ~/node-agent.env`
-- 控制面能派哪些平台 = 在线节点上报的 `PLATFORMS`。加平台后必须重启 node-agent 才生效。
-- 同一个仓库可以服务多个平台名（`REPO_MAP` 里两个名字指向同一目录）。
+- 控制面能派哪些仓库目标 = 在线节点上报的 `REPO_TARGETS`。加目标后必须重启 node-agent 才生效。
+- 同一个仓库可以服务多个目标名（`REPO_MAP` 里两个名字指向同一目录）。
 
 ### 4. 启动
 

@@ -4,6 +4,26 @@
 name: skein-demo
 
 services:
+  mock-auth:
+    image: node:22-alpine
+    working_dir: /auth
+    volumes:
+      - ./deploy/dev/mock-auth.mjs:/auth/mock-auth.mjs:ro
+    environment:
+      MOCK_AUTH_HOST: 0.0.0.0
+    ports:
+      - "13099:13099"
+    command: ["node", "/auth/mock-auth.mjs"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:13099/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   control:
     build:
       context: .
@@ -17,12 +37,23 @@ services:
       SKEIN_NODE_TOKEN: demo-node-token
       SKEIN_PUBLIC_URL: http://localhost:7800
       SKEIN_ROUTER: off
+      # Human login is external; this demo calls the mock-auth service.
+      SKEIN_AUTH_PROVIDER: http
+      SKEIN_AUTH_SESSION_COOKIE: dev_sid
+      SKEIN_AUTH_VERIFY_URL: http://mock-auth:13099/session/verify
+      SKEIN_AUTH_REVOKE_URL: http://mock-auth:13099/session/revoke
+      SKEIN_AUTH_LOGIN_URL: http://localhost:13099/login
+      SKEIN_AUTH_LOGOUT_URL: http://localhost:13099/logout
+      SKEIN_AUTH_DEFAULT_ROLE: member
       # A connector is declared here instead of issued from the console.
       SKEIN_CONNECTORS: '[{"name":"demo","purpose":"the docker compose demo","source":"demo","key":"skein_ct_demo0000000000000000000000000000000000000000"}]'
     ports:
       - "7800:7800"
     volumes:
       - control-data:/data
+    depends_on:
+      mock-auth:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD

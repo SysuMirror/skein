@@ -2,7 +2,7 @@ import base64
 import time
 
 import pytest
-from helpers import TOKEN, machine, make_app
+from helpers import machine, make_app, signed_in
 
 
 @pytest.fixture()
@@ -10,27 +10,24 @@ def rig(tmp_path):
     return make_app(tmp_path)
 
 
-def login(client):
-    response = client.post("/api/session/login", json={"token": TOKEN})
-    assert response.status_code == 200, response.text
-    return client
-
-
 def test_health_and_session_probe(rig):
     assert rig.client.get("/health/live").json() == {"status": "ok"}
-    assert rig.client.get("/api/session").json()["mode"] == "token"
+    session = rig.client.get("/api/session").json()
+    assert session["provider"] == "headers"
+    assert "user" not in session
 
 
-def test_token_login_and_logout(rig):
-    client = rig.client
-    assert login(client).get("/api/session").json()["user"]["role"] == "owner"
-    assert client.post("/api/session/logout").status_code == 200
-    assert client.get("/api/session").json() == {"mode": "token", "provider": "token"}
+def test_header_identity_is_resolved(rig):
+    session = rig.client.get("/api/session", headers=signed_in("u9", "owner")).json()
+    assert session["user"]["sub"] == "u9"
+    assert session["permissions"]
+    assert rig.client.post("/api/session/logout").status_code == 200
 
 
 def test_internal_routes_require_a_credential(rig):
     assert rig.client.get("/internal/summary").status_code == 401
     assert rig.client.get("/internal/summary", headers=machine()).status_code == 200
+    assert rig.client.get("/internal/summary", headers=signed_in("u2")).status_code == 200
 
 
 def test_create_trigger_and_read_the_ticket(rig):
@@ -74,9 +71,10 @@ def test_review_is_human_only(rig):
         ).status_code
         == 403
     )
-    login(rig.client)
     approved = rig.client.post(
-        f"/internal/tickets/{ticket_id}/review", json={"decision": "approve"}
+        f"/internal/tickets/{ticket_id}/review",
+        json={"decision": "approve"},
+        headers=signed_in("u1", "admin"),
     )
     assert approved.status_code == 200
     assert approved.json()["status"] == "done"
@@ -89,13 +87,16 @@ def test_router_chat_is_the_human_interface(rig):
         ).status_code
         == 403
     )
-    login(rig.client)
     reply = rig.client.post(
-        "/internal/router/chat", json={"session_id": "primary", "message": "hi"}
+        "/internal/router/chat",
+        json={"session_id": "primary", "message": "hi"},
+        headers=signed_in("u1", "admin"),
     )
     assert reply.status_code == 200
     assert "No model is configured" in reply.json()["reply"]
-    thread = rig.client.get("/internal/router/thread/primary").json()["messages"]
+    thread = rig.client.get(
+        "/internal/router/thread/primary", headers=signed_in("u2", "member")
+    ).json()["messages"]
     assert [item["role"] for item in thread] == ["user", "assistant"]
 
 

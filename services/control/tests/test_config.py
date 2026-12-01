@@ -13,7 +13,7 @@ def test_zero_config_defaults():
     assert cfg.retain_workers is True
     assert cfg.connectors == []
     assert cfg.github_repos == {}
-    assert cfg.local_login is False
+    assert cfg.auth_provider == ""
 
 
 def test_node_token_and_router_mode():
@@ -54,9 +54,52 @@ def test_github_repos_are_parsed():
     assert cfg.github_repos["api"].slug == "acme/api"
 
 
-def test_cookie_domain_host_means_host_only():
-    assert Config.from_env({"SKEIN_COOKIE_DOMAIN": "host"}).sso_cookie_domain == ""
-    assert Config.from_env({"SKEIN_COOKIE_DOMAIN": ".example.com"}).sso_cookie_domain == ".example.com"
+def test_http_auth_requires_a_verify_url_and_cookie():
+    cfg = Config.from_env(
+        {
+            "SKEIN_AUTH_PROVIDER": "http",
+            "SKEIN_AUTH_VERIFY_URL": "https://auth.example.com/verify",
+            "SKEIN_AUTH_SESSION_COOKIE": "sid",
+            "SKEIN_AUTH_OWNER_GROUPS": "owners, staff",
+            "SKEIN_AUTH_DEFAULT_ROLE": "member",
+        }
+    )
+    assert cfg.auth_provider == "http"
+    assert cfg.auth_session_cookie == "sid"
+    assert cfg.auth_owner_groups == ("owners", "staff")
+
+
+def test_http_auth_rejects_incomplete_configuration():
+    with pytest.raises(ValueError, match="SKEIN_AUTH_VERIFY_URL"):
+        Config.from_env(
+            {
+                "SKEIN_AUTH_PROVIDER": "http",
+                "SKEIN_AUTH_SESSION_COOKIE": "sid",
+            }
+        )
+    with pytest.raises(ValueError, match="SKEIN_AUTH_SESSION_COOKIE"):
+        Config.from_env(
+            {
+                "SKEIN_AUTH_PROVIDER": "http",
+                "SKEIN_AUTH_VERIFY_URL": "https://auth.example.com/verify",
+            }
+        )
+    with pytest.raises(ValueError, match="SKEIN_AUTH_PROVIDER"):
+        Config.from_env({"SKEIN_AUTH_PROVIDER": "magic"})
+
+
+def test_auth_role_and_format_are_validated():
+    with pytest.raises(ValueError, match="SKEIN_AUTH_VERIFY_FORMAT"):
+        Config.from_env(
+            {
+                "SKEIN_AUTH_PROVIDER": "http",
+                "SKEIN_AUTH_VERIFY_URL": "https://auth.example.com/verify",
+                "SKEIN_AUTH_SESSION_COOKIE": "sid",
+                "SKEIN_AUTH_VERIFY_FORMAT": "yaml",
+            }
+        )
+    with pytest.raises(ValueError, match="SKEIN_AUTH_DEFAULT_ROLE"):
+        Config.from_env({"SKEIN_AUTH_DEFAULT_ROLE": "root"})
 
 
 def test_rate_limit_and_log_format():

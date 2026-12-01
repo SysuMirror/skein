@@ -15,7 +15,7 @@ import uvicorn
 
 from skein import __version__, cli, db, logbuf
 from skein.api import create_app
-from skein.auth_providers import build as build_login
+from skein.auth_providers import build as build_authenticator
 from skein.config import Config
 from skein.connectors import ConnectorStore
 from skein.forge import PullRequestService, build_forges
@@ -24,7 +24,6 @@ from skein.notify import Notifier
 USAGE = """usage: python -m skein [COMMAND]
 
   serve            run the control plane (default when no command is given)
-  user …           manage who can sign in and what they may do
   connector …      manage connector credentials for the public API
   version          print the version
 """
@@ -39,12 +38,15 @@ def build(cfg: Config | None = None) -> tuple:
         Path(cfg.blob_root).mkdir(parents=True, exist_ok=True)
         conn = db.connect(cfg.db_path)
         db.migrate(conn)
-        login, directory, _ = build_login(cfg, conn)
+        authenticator = build_authenticator(cfg)
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc
 
     log = logging.getLogger("skein")
-    log.info("login method: %s (%s)", login.mode, login.provider.name)
+    log.info(
+        "human auth: %s",
+        getattr(authenticator, "name", "none"),
+    )
     connectors = ConnectorStore(conn)
     declared = connectors.declare(cfg.connectors)
     if declared:
@@ -65,8 +67,7 @@ def build(cfg: Config | None = None) -> tuple:
         cfg.token,
         node_token=cfg.node_token,
         pr_service=pr_service,
-        login=login,
-        directory=directory,
+        authenticator=authenticator,
         connectors=connectors,
         notifier=Notifier(conn, connectors.callback_target, public_url=cfg.public_url),
         api_rate_limit=cfg.api_rate_limit,
@@ -93,7 +94,12 @@ def serve() -> None:
     app, cfg, _ = build(cfg)
     log.info("control plane started db=%s port=%s", cfg.db_path, cfg.port)
     if not cfg.token:
-        log.warning("SKEIN_TOKEN is empty: the console and scripts cannot authenticate")
+        log.warning("SKEIN_TOKEN is empty: the internal API and CLI cannot authenticate")
+    if not cfg.auth_provider:
+        log.warning(
+            "SKEIN_AUTH_PROVIDER is empty: no human can sign in; configure an external"
+            " authenticator to open the console"
+        )
     if not cfg.node_token:
         log.warning("SKEIN_NODE_TOKEN is empty: no node can register")
     if cfg.router_mode == "off":
@@ -109,7 +115,7 @@ def main(argv: list[str] | None = None) -> None:
         serve()
     elif args[0] in ("version", "--version", "-V"):
         print(f"skein {__version__}")
-    elif args[0] in ("user", "connector"):
+    elif args[0] in ("connector",):
         raise SystemExit(cli.run(args))
     elif args[0] in ("-h", "--help", "help"):
         print(USAGE, end="")

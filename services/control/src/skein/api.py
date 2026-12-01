@@ -41,34 +41,26 @@ from skein.access import (
     TICKET_OPERATE,
     TICKET_REVIEW,
 )
-from skein.accounts import Directory
 from skein.auth import (
     CURRENT_PRINCIPAL,
-    AuthRejected,
+    Authenticator,
     AuthUnavailable,
     Principal,
-    SessionVerifier,
     token_matches,
 )
-from skein.auth_providers import MinimalConfig
-from skein.auth_providers import build as build_login
+from skein.auth_middleware import AuthMiddleware
 from skein.channel import ChannelHub
-from skein.connectors import ConnectorStore, valid_key_shape
+from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
 from skein.llm import OpenAICompatModel
 from skein.middlewares import SameSiteOnly
 from skein.notify import Notifier
-from skein.ratelimit import RateLimiter
 from skein.router import Router
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
 from skein.ui_api import create_ui_router, ticket_rows
 
 log = logging.getLogger("skein.api")
-
-LOGIN_PER_MINUTE = 10
-LOGIN_FAILURES = 20
-LOGIN_FAILURE_WINDOW_S = 900
 
 
 class TurnIn(BaseModel):
@@ -82,12 +74,6 @@ class TurnIn(BaseModel):
 
 class ReviewIn(BaseModel):
     decision: str
-
-
-class LoginIn(BaseModel):
-    email: str = ""
-    password: str = ""
-    token: str = ""
 
 
 class LLMCallIn(BaseModel):
@@ -127,8 +113,7 @@ def create_app(
     node_token: str = "",
     repo_targets: dict[str, str] | None = None,
     pr_service: Any | None = None,
-    login: SessionVerifier | None = None,
-    directory: Directory | None = None,
+    authenticator: Authenticator | None = None,
     connectors: ConnectorStore | None = None,
     notifier: Notifier | None = None,
     api_rate_limit: int = public_api.DEFAULT_RATE_LIMIT,
@@ -166,42 +151,16 @@ def create_app(
         mode=router_mode,
     )
 
-    if login is None:
-        login, directory, _ = build_login(MinimalConfig(token), conn)
-    if directory is None:
-        directory = Directory(conn)
     if connectors is None:
         connectors = ConnectorStore(conn)
     if notifier is None:
         notifier = Notifier(conn, connectors.callback_target, public_url=public_url)
 
-    login_limiter = RateLimiter(LOGIN_PER_MINUTE, 60)
-    account_limiter = RateLimiter(LOGIN_FAILURES, LOGIN_FAILURE_WINDOW_S)
-
-    async def _verify_in_thread(call: Any, *args: Any) -> Principal:
-        try:
-            return await asyncio.to_thread(call, *args)
-        except AuthRejected as error:
-            raise HTTPException(status_code=error.status, detail=error.code) from error
-        except AuthUnavailable as error:
-            raise HTTPException(status_code=503, detail="sso_unavailable") from error
-
-    async def authenticate(
-        request: Request, x_skein_token: str = Header(default="")
-    ) -> Principal:
-        if valid_key_shape(public_api.bearer(request)):
-            raise HTTPException(status_code=403, detail="connector_key_not_allowed")
-        if x_skein_token:
-            if token and token_matches(x_skein_token, token):
-                return Principal.machine()
-            raise HTTPException(status_code=401, detail="invalid_token")
-        return await _verify_in_thread(login.verify, request.cookies)
-
     def require(*permissions: str, human: bool = False) -> Any:
-        async def dependency(
-            request: Request, x_skein_token: str = Header(default="")
-        ) -> Principal:
-            principal = await authenticate(request, x_skein_token)
+        async def dependency(request: Request) -> Principal:
+            principal = getattr(request.state, "principal", None)
+            if principal is None:
+                raise HTTPException(status_code=401, detail="sign_in_required")
             if not all(principal.allows(permission) for permission in permissions):
                 detail = "sign_in_required" if human and principal.is_machine else "forbidden"
                 raise HTTPException(status_code=403, detail=detail)
@@ -225,8 +184,9 @@ def create_app(
 
     def session_payload(principal: Principal) -> dict:
         return {
-            "mode": login.mode,
-            "provider": login.provider.name,
+            "provider": getattr(authenticator, "name", ""),
+            "login_url": getattr(authenticator, "login_url", ""),
+            "logout_url": getattr(authenticator, "logout_url", ""),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
         }
@@ -246,94 +206,56 @@ def create_app(
 
     @app.get("/api/session")
     async def session_probe(request: Request) -> dict:
-        signed_out = {"mode": login.mode, "provider": login.provider.name}
-        if login.cookie_value(request.cookies) is None:
+        signed_out = {
+            "provider": getattr(authenticator, "name", ""),
+            "login_url": getattr(authenticator, "login_url", ""),
+            "logout_url": getattr(authenticator, "logout_url", ""),
+        }
+        principal = getattr(request.state, "principal", None)
+        if principal is None:
             return signed_out
-        try:
-            principal = await _verify_in_thread(login.verify, request.cookies)
-        except HTTPException as exc:
-            if exc.status_code == 401:
-                return signed_out
-            raise
         CURRENT_PRINCIPAL.set(principal)
         return session_payload(principal)
 
-    @app.post("/api/session/login")
-    async def session_login(request: Request, body: LoginIn) -> JSONResponse:
-        client_ip = request.client.host if request.client else "?"
-        allowed, retry_after = login_limiter.hit(client_ip)
-        if not allowed:
-            raise HTTPException(
-                status_code=429,
-                detail="too_many_attempts",
-                headers={"Retry-After": str(int(retry_after) + 1)},
-            )
-        if login.mode == "token":
-            if not body.token:
-                raise HTTPException(status_code=400, detail="token_required")
-            identifier, secret = body.token, ""
-        else:
-            identifier, secret = body.email.strip(), body.password
-        locked = account_limiter.retry_after(identifier) if login.mode == "local" else 0.0
-        if locked > 0:
-            raise HTTPException(
-                status_code=429,
-                detail="too_many_attempts",
-                headers={"Retry-After": str(int(locked) + 1)},
-            )
-        try:
-            principal, session = await asyncio.to_thread(
-                login.login, identifier, secret
-            )
-        except AuthRejected as error:
-            if login.mode == "local":
-                account_limiter.hit(identifier)
-            raise HTTPException(status_code=error.status, detail=error.code) from error
-        except AuthUnavailable as error:
-            raise HTTPException(status_code=503, detail="sso_unavailable") from error
-        db.record_audit(
-            conn,
-            principal.label,
-            "session.login",
-            {"provider": login.provider.name, "sub": principal.sub},
-        )
-        response = JSONResponse(session_payload(principal))
-        session_value = str(session.get("session") or "")
-        if session_value:
-            domain = login.cookie_domain_for(str(session.get("cookie_domain") or "") or None)
-            response.set_cookie(
-                key=str(session.get("cookie_name") or login.cookie_names[0]),
-                value=session_value,
-                domain=domain,
-                max_age=int(session.get("cookie_max_age") or login.cookie_max_age),
-                path="/",
-                httponly=True,
-                secure=login.cookie_secure,
-                samesite="lax",
-            )
-            login.note_login(session_value, domain)
-        CURRENT_PRINCIPAL.set(principal)
-        return response
-
     @app.post("/api/session/logout")
     async def session_logout(request: Request) -> JSONResponse:
-        session = login.cookie_value(request.cookies)
-        if session:
-            await asyncio.to_thread(login.revoke, session)
-        response = JSONResponse({"ok": True})
-        domain = login.logout_cookie_domain()
-        for name in login.cookie_names:
-            response.delete_cookie(key=name, domain=domain, path="/")
+        logout_url = ""
+        if authenticator is not None:
+            logout = getattr(authenticator, "logout", None)
+            if callable(logout):
+                try:
+                    logout_url = str(await logout(request) or "")
+                except AuthUnavailable:
+                    logout_url = ""
+            if not logout_url:
+                logout_url = str(getattr(authenticator, "logout_url", "") or "")
+        response = JSONResponse({"ok": True, "logout_url": logout_url})
+        cookie = str(getattr(authenticator, "session_cookie", "") or "")
+        if cookie:
+            response.delete_cookie(key=cookie, path="/")
         return response
 
+    if authenticator is not None and getattr(authenticator, "session_cookie", ""):
+        app.add_middleware(
+            SameSiteOnly,
+            cookie_name=str(authenticator.session_cookie),
+            enabled=True,
+        )
     app.add_middleware(
-        SameSiteOnly,
-        cookie_name=login.cookie_names[0],
-        enabled=login.mode != "sso",
+        AuthMiddleware,
+        authenticator=authenticator,
+        machine_token=token,
     )
+    app.state.authenticator = authenticator
+
+    @app.on_event("shutdown")
+    async def close_authenticator() -> None:
+        close = getattr(authenticator, "aclose", None)
+        if callable(close):
+            await close()
 
     app.include_router(create_ui_router(conn, blob_root, require(READ)))
-    app.include_router(create_manage_router(directory, connectors, require))
+    app.include_router(create_manage_router(connectors, require))
     public_api.install(
         app,
         conn,
@@ -535,7 +457,6 @@ def create_app(
 __all__ = [
     "InternalTriggerIn",
     "LLMCallIn",
-    "LoginIn",
     "ReviewIn",
     "RouterChatIn",
     "TurnIn",

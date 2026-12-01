@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -247,39 +247,6 @@ CREATE TABLE IF NOT EXISTS transcript_turns (
     created_at  REAL NOT NULL,
     PRIMARY KEY (worker_id, turn_index)
 );
-
-CREATE TABLE IF NOT EXISTS users (
-    sub            TEXT PRIMARY KEY,
-    email          TEXT NOT NULL DEFAULT '',
-    name           TEXT NOT NULL DEFAULT '',
-    picture        TEXT NOT NULL DEFAULT '',
-    role           TEXT NOT NULL DEFAULT 'member',
-    password_hash  TEXT NOT NULL DEFAULT '',
-    disabled       INTEGER NOT NULL DEFAULT 0,
-    created_at     REAL NOT NULL,
-    updated_at     REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS identities (
-    provider      TEXT NOT NULL,
-    subject       TEXT NOT NULL,
-    user_sub      TEXT NOT NULL REFERENCES users (sub),
-    attrs         TEXT NOT NULL DEFAULT '{}',
-    created_at    REAL NOT NULL,
-    last_login_at REAL,
-    PRIMARY KEY (provider, subject)
-);
-CREATE INDEX IF NOT EXISTS idx_identities_user ON identities (user_sub);
-
-CREATE TABLE IF NOT EXISTS login_sessions (
-    id            TEXT PRIMARY KEY,
-    user_sub      TEXT NOT NULL,
-    provider      TEXT NOT NULL,
-    created_at    REAL NOT NULL,
-    expires_at    REAL NOT NULL,
-    last_seen_at  REAL NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_login_sessions_user ON login_sessions (user_sub);
 
 CREATE TABLE IF NOT EXISTS connectors (
     id              TEXT PRIMARY KEY,

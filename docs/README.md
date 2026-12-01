@@ -27,8 +27,8 @@ may lag behind and say so.
 
 ## Examples
 
-- [examples/auth/legacy-provider/](../examples/auth/legacy-provider/README.md) — an in-tree
-  example login provider, marked example
+- [examples/auth/legacy-provider/](../examples/auth/legacy-provider/README.md) — a
+  UniSSO-style recipe for the built-in `http` authenticator
 - [examples/deployments/small-team/](../examples/deployments/small-team/README.md) — a full
   deployment profile
 
@@ -37,8 +37,8 @@ may lag behind and say so.
 - [deployment.md](deployment.md) — install (docker / systemd / K8s pod), upgrade and
   rollback, backup, self-checks
 - [configuration.md](configuration.md) — every environment key, its default and meaning
-- [authentication.md](authentication.md) — token / local / external login, roles, the
-  permission matrix, first admin, adding a provider
+- [authentication.md](authentication.md) — external identity, roles, the permission matrix,
+  HTTP/header/plugin authenticators
 - [connectors.md](connectors.md) — the public API and how to connect a source
 - [deploy/docker/README.md](../deploy/docker/README.md) — the docker compose demo
 - [deploy/pod/README.md](../deploy/pod/README.md) — the node side

@@ -45,17 +45,18 @@ Skein 不假设某一种来源。论坛、聊天、issue tracker、CI、监控�
 **内置 mock 编码 Agent，不需要模型 key：**
 
 ```bash
-git clone https://github.com/SysuMirror/skein.git && cd skein
+git clone https://github.com/OWNER/skein.git && cd skein
 docker compose up --build
-# 控制台：http://localhost:7800/console/   令牌：demo-master-token
+# 控制台：http://localhost:7800/console/   登录：在假 SSO 页选一个用户
 docker compose logs -f demo                  # 一张单走完整条流水线
 ```
 
 **或者从源码跑**（Python 3.10+、Node 22+）：
 
 ```bash
-make install && make build-console && make run-control
-# 控制台：http://127.0.0.1:7800/console/   令牌：dev-token
+make install && make build-console
+node deploy/dev/mock-auth.mjs &   # 假外部 SSO
+services/control/dev.sh           # 控制台：http://127.0.0.1:7800/console/
 ```
 
 **再接一个真正的节点**——一台装了编码 Agent（默认 Claude Code）并克隆了你的仓库的机器：
@@ -112,11 +113,11 @@ curl -s -X POST $SKEIN_URL/api/v1/triggers \
 
 ## 状态
 
-早期公开版本（`0.1.0`）。当前闭环——接入、工单、派工、隔离 Worker、交付、人工验收——已实现。它**还不是** Super Agent：Router、Trigger 生命周期、Thread 订阅直通、持久 Worker 会话、每 PR 验证和多仓变更集都在路线图上。能力矩阵见 [docs/status.md](docs/status.md)，计划见 [ROADMAP.md](ROADMAP.md)。
+早期公开版本（`0.1.0`）。当前闭环——外部鉴权、接入、工单、派工、隔离 Worker、交付回执、人工验收——已实现。Router、Trigger 生命周期、Thread 订阅直通和持久 Worker 会话也已实现；每 PR 验证和多仓变更集仍在路线图上。能力矩阵见 [docs/status.md](docs/status.md)，计划见 [ROADMAP.md](ROADMAP.md)。
 
 ## 安全
 
-凭据只放在仓库之外的环境文件里。Worker 看不到控制面主令牌；连接器密钥与控制面令牌分离；每个请求都经过权限检查。密码存储、限流、轮换和漏洞报告见 [SECURITY.md](SECURITY.md)；当前隔离级别和限制见 [docs/worker-runtime.md](docs/worker-runtime.md)。
+凭据只放在仓库之外的环境文件里。Worker 看不到控制面主令牌；连接器密钥与控制面令牌分离；每个请求都经过权限检查。核心不存密码、不签发登录会话；身份来自部署方配置的外部鉴权。限流、轮换和漏洞报告见 [SECURITY.md](SECURITY.md)；当前隔离级别和限制见 [docs/worker-runtime.md](docs/worker-runtime.md)。
 
 ## 贡献
 

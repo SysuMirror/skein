@@ -231,12 +231,17 @@ input {
   animation: rise 0.8s 0.6s ease backwards;
 }
 
-.landing__token {
-  width: 100%;
+.landing__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.9;
+  letter-spacing: 0.06em;
 }
 
 .landing__enter {
   position: relative;
+  display: inline-block;
   margin-top: 28px;
   padding: 8px 4px 12px;
   border: none;
@@ -244,6 +249,7 @@ input {
   color: var(--cyan);
   font-size: 17px;
   letter-spacing: 4px;
+  text-decoration: none;
   text-shadow: 0 0 8px rgba(79, 216, 235, 0.5);
   cursor: pointer;
   transition: color 0.18s, text-shadow 0.18s;
@@ -609,10 +615,6 @@ input {
   color: var(--bad);
 }
 
-.landing__stack {
-  margin-top: 10px;
-}
-
 .topbar__refresh {
   position: relative;
   flex: 0 0 auto;
@@ -642,21 +644,6 @@ input {
 .topbar__refresh:hover::after,
 .topbar__refresh:focus-visible::after {
   transform: scaleX(1);
-}
-
-.token-field .n-input__border,
-.token-field .n-input__state-border {
-  border-width: 0 0 1px;
-  border-style: solid;
-  border-color: rgba(125, 137, 184, 0.45);
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.token-field .n-input:hover .n-input__state-border,
-.token-field .n-input.n-input--focus .n-input__state-border {
-  border-bottom-color: var(--cyan);
-  box-shadow: 0 6px 12px -8px rgba(79, 216, 235, 0.65);
 }
 
 .main {

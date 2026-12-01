@@ -28,10 +28,9 @@ def test_member_can_read_only():
     }
 
 
-def test_admin_can_operate_but_not_manage_users():
+def test_admin_can_operate_and_manage_connectors():
     assert access.allows(access.SESSION, access.ADMIN, access.TICKET_OPERATE)
     assert access.allows(access.SESSION, access.ADMIN, access.CONNECTOR_MANAGE)
-    assert not access.allows(access.SESSION, access.ADMIN, access.USER_MANAGE)
 
 
 def test_owner_has_everything():
@@ -77,4 +76,3 @@ def test_matrix_table_lists_every_permission():
     assert "| `read` | yes | yes | yes | yes |" in table
     assert "| `ticket.review` | no | yes | yes | signed-in only |" in table
     assert "| `router.chat` | no | yes | yes | signed-in only |" in table
-    assert "| `user.manage` | no | no | yes | yes |" in table

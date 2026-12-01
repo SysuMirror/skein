@@ -38,9 +38,8 @@ by the control plane (`skein.__version__`), the console and the node agent; a te
 them equal. A release is a commit on `main` tagged `vX.Y.Z`, with the changelog section for
 that version.
 
-## Test environments
+## Verification
 
-`SKEIN_TEST_ENVS` maps a repository slug to the URL of the environment that `develop`
-deploys to. The console shows it as a link on the ticket's delivery card, so the reviewer
-knows where to look after the PR is merged. Deploying that environment is the deployment
-platform's job; Skein only links to it.
+The node runs the repository's `VERIFY_COMMAND` in the worker's worktree. The command, exit
+code, log tail and head SHA become the delivery receipt shown in the console. A per-PR
+ephemeral environment is roadmap; there is no shared test-environment URL in the core.

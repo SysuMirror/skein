@@ -1,55 +1,44 @@
 # 本地联调
 
-换机器或新同学上手时，按这里把控制面完整跑起来，不碰任何真实凭据。
+换机器或新同学上手时，按这里把控制面完整跑起来，不碰任何真实凭据。核心不内置登录，
+用一个本地假鉴权服务模拟部署方的 SSO。
 
-## 方式一：令牌模式（最省事）
+## 方式一：假外部鉴权（默认）
 
-什么都不配，只有一个共享令牌：
+终端 1，假身份系统（种 `dev_sid` Cookie，提供 `session/verify`）：
+
+```bash
+node deploy/dev/mock-auth.mjs          # http://localhost:13099/login
+```
+
+终端 2，把控制面指向它：
 
 ```bash
 cd services/control
 PYTHONPATH=src \
 SKEIN_DB=data/dev.db SKEIN_BLOB_ROOT=data/blobs SKEIN_TOKEN=dev-token \
+SKEIN_NODE_TOKEN=dev-node \
+SKEIN_AUTH_PROVIDER=http \
+SKEIN_AUTH_SESSION_COOKIE=dev_sid \
+SKEIN_AUTH_VERIFY_URL=http://127.0.0.1:13099/session/verify \
+SKEIN_AUTH_REVOKE_URL=http://127.0.0.1:13099/session/revoke \
+SKEIN_AUTH_LOGIN_URL=http://localhost:13099/login \
+SKEIN_AUTH_LOGOUT_URL=http://localhost:13099/logout \
 python -m skein
 ```
 
-打开控制台（见下），在登录页填 `dev-token` 即可。Agent 对话需要模型，再加
-`SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` / `SKEIN_AGENT_MODEL`；不配时 Agent 接口返回 503，其余功能不受影响。
+打开 `http://localhost:7800/console/`，点「使用外部账号登录」，在假 SSO 里选
+admin / member / outsider 即可。假服务没有真实密码，只用于本地联调。
 
-## 方式二：SSO 模式（用假 SSO）
+`services/control/dev.sh`（Linux/macOS）和 `services/control/preview.bat`（Windows）
+会同时启动这两个进程。
 
-想联调登录流程时，用一个实现了 UniSSO 三个接口的本地假服务：
+## 方式二：反向代理身份头
 
-```bash
-python deploy/dev/mock-sso.py          # 监听 127.0.0.1:13099
-```
-
-账号（密码都是 `right-pass`）：`admin@example.com`（管理员）、`member@example.com`（普通成员）、
-`outsider@example.com`（非内部成员，默认策略下被拒）。
-
-```bash
-cd services/control
-PYTHONPATH=src \
-SKEIN_DB=data/dev.db SKEIN_BLOB_ROOT=data/blobs SKEIN_TOKEN=dev-token \
-SKEIN_SSO_BASE=http://127.0.0.1:13099 \
-SKEIN_SSO_CLIENT_ID=dev-client SKEIN_SSO_CLIENT_SECRET=dev-secret \
-python -m skein
-```
-
-- 默认策略要求登录者是「内部成员」；想模拟面向公开用户的部署，加 `SKEIN_SSO_REQUIRE_INTERNAL=0`。
-- 假服务返回的是 host-only Cookie，本地 http 直接可用。真实部署里 Cookie 域来自 SSO 的响应，
-  也可以用 `SKEIN_COOKIE_DOMAIN=.example.com` 显式指定。
-
-## 控制台
-
-```bash
-cd services/console
-npm ci && npm run build
-cd ../..
-node deploy/dev/preview-proxy.mjs services/console/dist http://127.0.0.1:7800 5173
-```
-
-打开 `http://127.0.0.1:5173/console/`。
+如果已经有 oauth2-proxy、Authelia、Cloudflare Access 之类的入口，可以配置
+`SKEIN_AUTH_PROVIDER=headers`，由代理注入 `X-Forwarded-User` 等头。这个模式只能在
+「客户端无法直接访问控制面端口」时开启，否则任何人都能伪造身份。可再加
+`SKEIN_AUTH_PROXY_SECRET`，让代理同时发送 `X-Skein-Auth-Secret`。
 
 ## 一个本地节点（可选）
 
@@ -58,15 +47,28 @@ node deploy/dev/preview-proxy.mjs services/console/dist http://127.0.0.1:7800 51
 
 ```bash
 CONTROLLER_URL=ws://127.0.0.1:7800/api/agent/channel \
-AGENT_TOKEN=dev-token SKEIN_TOKEN=dev-token SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
-NODE_ID=dev-node PLATFORMS=demo REPO_MAP='{"demo":"/path/to/your/repo"}' \
+SKEIN_NODE_TOKEN=dev-node SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
+NODE_ID=dev-node REPO_TARGETS=demo REPO_MAP='{"demo":"/path/to/your/repo"}' \
 node services/node-agent/node-agent.mjs
 ```
 
 节点需要的其余准备（编码 Agent 的模型网关配置、可推送的 deploy key）见
-[deploy/pod/README.md](../pod/README.md)。
+[deploy/pod/README.md](../pod/README.md)。节点令牌与主令牌是两把不同的凭据。
+
+## 控制台
+
+控制面自己挂载 `services/console/dist`。改了 Vue 之后重新构建：
+
+```bash
+cd services/console && npm ci && npm run build
+```
+
+需要用独立静态服务器时，`node deploy/dev/preview-proxy.mjs <dist> http://127.0.0.1:7800 5173`
+会代理 API 并转发 `dev_sid` Cookie。
 
 ## 说明
 
 - 机器私有的启动脚本（含真实密钥）不要入库。
-- 正式部署见 [docs/deployment.md](../../docs/deployment.md)。
+- 测试不需要网络；外部鉴权用假实现。
+- 正式部署见 [docs/deployment.md](../../docs/deployment.md) 和
+  [docs/authentication.md](../../docs/authentication.md)。

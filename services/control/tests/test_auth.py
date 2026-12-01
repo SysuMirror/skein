@@ -1,141 +1,228 @@
-"""Authentication: token mode, local accounts, an external provider, and the human gate."""
+"""Auth middleware and the external authenticators. No built-in login remains."""
 
 from __future__ import annotations
 
-from helpers import (
-    A_PASSWORD,
-    OUTSIDER,
-    TOKEN,
-    machine,
-    make_app,
-    signed_in,
-    standard_provider,
-)
+import asyncio
+import json
+from types import SimpleNamespace
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from helpers import machine, make_app, signed_in
+
+from skein.auth import AuthRejected
+from skein.auth_providers import build
+from skein.auth_providers.headers import HeaderAuthenticator
+from skein.auth_providers.http import HTTPAuthenticator
+from skein.config import Config
 
 
-def login_local(rig, email: str, password: str = A_PASSWORD):
-    return rig.client.post(
-        "/api/session/login", json={"email": email, "password": password}
+def http_config(**overrides) -> Config:
+    env = {
+        "SKEIN_AUTH_PROVIDER": "http",
+        "SKEIN_AUTH_VERIFY_URL": "https://auth.example.com/session/verify",
+        "SKEIN_AUTH_REVOKE_URL": "https://auth.example.com/session/revoke",
+        "SKEIN_AUTH_SESSION_COOKIE": "ext_sid",
+        "SKEIN_AUTH_LOGIN_URL": "https://auth.example.com/login",
+        "SKEIN_AUTH_LOGOUT_URL": "https://auth.example.com/logout",
+        "SKEIN_AUTH_DEFAULT_ROLE": "member",
+        **overrides,
+    }
+    return Config.from_env(env)
+
+
+def mock_auth(handler):
+    return HTTPAuthenticator(
+        http_config(),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
 
 
-def test_token_mode_login_probe_and_logout(tmp_path):
+def test_middleware_requires_identity_and_accepts_machine_tokens(tmp_path):
     rig = make_app(tmp_path)
-    assert rig.client.get("/api/session").json() == {"mode": "token", "provider": "token"}
-    response = rig.client.post("/api/session/login", json={"token": TOKEN})
-    assert response.status_code == 200
-    assert response.json()["user"]["role"] == "owner"
-    header = response.headers["set-cookie"]
-    for attribute in ("HttpOnly", "SameSite=lax"):
-        assert attribute in header
-    assert rig.client.get("/api/session").json()["user"]["sub"] == "token-holder"
-    assert rig.client.post("/api/session/logout").status_code == 200
-    assert rig.client.get("/api/session").json()["mode"] == "token"
-
-
-def test_machine_token_cannot_chat_or_review(tmp_path):
-    rig = make_app(tmp_path)
+    assert rig.client.get("/internal/summary").status_code == 401
+    assert rig.client.get("/internal/summary", headers=machine()).status_code == 200
     assert (
-        rig.client.post(
-            "/internal/router/chat", json={"message": "hi"}, headers=machine()
+        rig.client.get(
+            "/internal/summary", headers={"Authorization": "Bearer skein_ct_bad"}
         ).status_code
         == 403
     )
-    ticket = rig.client.post(
-        "/internal/triggers",
-        json={
-            "source": "community",
-            "external_id": "event-1",
-            "title": "Fix it",
-            "text": "Fix it.",
-            "mentioned": True,
-        },
-        headers=machine(),
-    ).json()
-    rig.conn.execute(
-        "UPDATE tickets SET status = 'review' WHERE id = ?", (ticket["ticket_id"],)
+    assert rig.client.get("/health/live").status_code == 200
+
+
+def test_no_authenticator_closes_human_routes_but_not_machines(tmp_path):
+    rig = make_app(tmp_path, authenticator=None)
+    refused = rig.client.get("/internal/summary")
+    assert (refused.status_code, refused.json()["detail"]) == (503, "auth_not_configured")
+    assert rig.client.get("/internal/summary", headers=machine()).status_code == 200
+    assert rig.client.get("/api/session").json()["provider"] == ""
+
+
+def test_session_probe_and_logout_use_the_external_provider(tmp_path):
+    rig = make_app(tmp_path)
+    assert rig.client.get("/api/session").json()["provider"] == "headers"
+    session = rig.client.get("/api/session", headers=signed_in("u1", "admin")).json()
+    assert session["user"]["sub"] == "u1"
+    assert session["user"]["role"] == "admin"
+    assert rig.client.post("/api/session/logout").json() == {
+        "ok": True,
+        "logout_url": "",
+    }
+
+
+def header_principal(auth: HeaderAuthenticator, headers: dict[str, str]):
+    request = SimpleNamespace(headers=headers, cookies={})
+    return asyncio.run(auth.authenticate(request))
+
+
+def test_header_provider_requires_the_proxy_secret():
+    config = Config.from_env(
+        {
+            "SKEIN_AUTH_PROVIDER": "headers",
+            "SKEIN_AUTH_PROXY_SECRET": "proxy-secret",
+            "SKEIN_AUTH_DEFAULT_ROLE": "member",
+        }
+    )
+    auth = HeaderAuthenticator(config)
+    assert header_principal(auth, {"X-Forwarded-User": "u1"}) is None
+    principal = header_principal(
+        auth,
+        {"X-Forwarded-User": "u1", "X-Skein-Auth-Secret": "proxy-secret"},
+    )
+    assert principal is not None and principal.role == "member"
+
+
+def test_header_mapping_roles():
+    config = Config.from_env(
+        {
+            "SKEIN_AUTH_PROVIDER": "headers",
+            "SKEIN_AUTH_OWNER_GROUPS": "owners",
+            "SKEIN_AUTH_ADMIN_GROUPS": "admins",
+            "SKEIN_AUTH_DEFAULT_ROLE": "",
+        }
+    )
+    auth = HeaderAuthenticator(config)
+
+    assert (
+        header_principal(
+            auth, {"X-Forwarded-User": "u1", "X-Forwarded-Groups": "owners"}
+        ).role
+        == "owner"
     )
     assert (
-        rig.client.post(
-            f"/internal/tickets/{ticket['ticket_id']}/review",
-            json={"decision": "approve"},
-            headers=machine(),
-        ).status_code
-        == 403
+        header_principal(
+            auth, {"X-Forwarded-User": "u2", "X-Forwarded-Groups": "admins"}
+        ).role
+        == "admin"
     )
-
-
-def test_external_provider_requires_internal_members(tmp_path):
-    rig = make_app(tmp_path, standard_provider())
-    assert rig.client.get("/internal/summary", headers=signed_in("u1")).status_code == 200
-    refused = rig.client.get("/internal/summary", headers=signed_in("u3"))
-    assert (refused.status_code, refused.json()["detail"]) == (403, "not_internal")
-
-
-def test_external_provider_can_serve_public_members(tmp_path):
-    rig = make_app(tmp_path, standard_provider(), require_internal=False)
-    rig.directory.create(
-        email=OUTSIDER.email,
-        name=OUTSIDER.name,
-        role="member",
-        provider="fake",
-        subject="u3",
-        actor="test",
+    assert (
+        header_principal(
+            auth, {"X-Forwarded-User": "u3", "X-Forwarded-Role": "member"}
+        ).role
+        == "member"
     )
-    assert rig.client.get("/internal/summary", headers=signed_in("u3")).status_code == 200
+    with pytest.raises(AuthRejected) as rejected:
+        header_principal(auth, {"X-Forwarded-User": "u4"})
+    assert rejected.value.code == "not_authorized"
 
 
-def test_local_accounts_and_role_boundaries(tmp_path):
-    rig = make_app(tmp_path, "local")
-    created = rig.client.post(
-        "/internal/users",
-        json={"email": "owner@example.com", "role": "owner", "password": A_PASSWORD},
-        headers=machine(),
-    )
-    assert created.status_code == 201
-    assert login_local(rig, "owner@example.com").status_code == 200
+def test_http_provider_verifies_a_session_and_caches_it(tmp_path):
+    calls = []
 
-    for email, role in (("admin@example.com", "admin"), ("member@example.com", "member")):
-        response = rig.client.post(
-            "/internal/users",
-            json={"email": email, "role": role, "password": A_PASSWORD},
-            headers=machine(),
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        body = json.loads(request.content or b"{}")
+        if body.get("session") == "good":
+            return httpx.Response(
+                200,
+                json={"user": {"sub": "u1", "name": "Ada", "email": "ada@example.com",
+                                "is_admin": True, "internal": True}},
+            )
+        return httpx.Response(401)
+
+    auth = mock_auth(handler)
+    rig = make_app(tmp_path, authenticator=auth)
+    rig.client.cookies.set("ext_sid", "good")
+    assert rig.client.get("/internal/summary").status_code == 200
+    assert rig.client.get("/internal/summary").status_code == 200
+    assert len(calls) == 1
+    session = rig.client.get("/api/session").json()
+    assert session["user"]["role"] == "admin"
+    assert session["login_url"] == "https://auth.example.com/login"
+
+
+def test_http_provider_rejects_invalid_and_unavailable_sessions(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        if body.get("session") == "down":
+            return httpx.Response(503)
+        return httpx.Response(401)
+
+    auth = mock_auth(handler)
+    rig = make_app(tmp_path, authenticator=auth)
+    rig.client.cookies.set("ext_sid", "bad")
+    assert rig.client.get("/internal/summary").status_code == 401
+    rig.client.cookies.set("ext_sid", "down")
+    response = rig.client.get("/internal/summary")
+    assert (response.status_code, response.json()["detail"]) == (503, "auth_unavailable")
+
+
+def test_http_provider_can_require_internal_and_revoke_on_logout(tmp_path):
+    revoked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/revoke"):
+            revoked.append(request)
+            return httpx.Response(204)
+        body = (
+            parse_qs(request.content.decode())
+            if request.url.path.endswith("/verify")
+            else json.loads(request.content or b"{}")
         )
-        assert response.status_code == 201
+        if body.get("session") == ["outsider"]:
+            return httpx.Response(200, json={"user": {"sub": "u3", "internal": False}})
+        return httpx.Response(200, json={"user": {"sub": "u1", "internal": True}})
 
-    member = make_app(tmp_path, "local", name="member.db")
-    member.client.post(
-        "/internal/users",
-        json={"email": "m@example.com", "role": "member", "password": A_PASSWORD},
-        headers=machine(),
+    auth = HTTPAuthenticator(
+        http_config(SKEIN_AUTH_REQUIRE_INTERNAL="1", SKEIN_AUTH_VERIFY_FORMAT="form"),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
-    login_local(member, "m@example.com")
-    assert member.client.get("/internal/summary").status_code == 200
-    assert member.client.get("/internal/users").status_code == 403
-    assert member.client.post("/internal/triggers", json={}).status_code in (403, 422)
+    rig = make_app(tmp_path, authenticator=auth)
+    rig.client.cookies.set("ext_sid", "outsider")
+    response = rig.client.get("/internal/summary")
+    assert (response.status_code, response.json()["detail"]) == (403, "not_internal")
+    rig.client.cookies.set("ext_sid", "good")
+    assert rig.client.get("/internal/summary").status_code == 200
+    logout = rig.client.post("/api/session/logout").json()
+    assert logout["logout_url"] == "https://auth.example.com/logout"
+    assert revoked
 
 
-def test_admin_can_manage_connectors_but_not_users(tmp_path):
-    rig = make_app(tmp_path, "local")
-    rig.client.post(
-        "/internal/users",
-        json={"email": "admin@example.com", "role": "admin", "password": A_PASSWORD},
-        headers=machine(),
+def test_build_selects_builtins_and_rejects_unknown_providers(tmp_path, monkeypatch):
+    assert build(Config.from_env({})) is None
+    assert isinstance(
+        build(Config.from_env({"SKEIN_AUTH_PROVIDER": "headers"})), HeaderAuthenticator
     )
-    login_local(rig, "admin@example.com")
-    assert rig.client.get("/internal/users").status_code == 200
-    issued = rig.client.post(
-        "/internal/connectors",
-        json={"name": "inbox", "purpose": "test"},
+    assert isinstance(build(http_config()), HTTPAuthenticator)
+    with pytest.raises(ValueError, match="SKEIN_AUTH_PROVIDER"):
+        Config.from_env({"SKEIN_AUTH_PROVIDER": "nope"})
+
+
+def test_module_plugin_is_loaded(tmp_path, monkeypatch):
+    (tmp_path / "my_auth.py").write_text(
+        "from skein.auth import Principal\n"
+        "class Auth:\n"
+        "    name = 'custom'\n"
+        "    async def authenticate(self, request):\n"
+        "        return Principal(sub='p1', role='member', provider='custom')\n"
+        "def build(config):\n"
+        "    return Auth()\n",
+        encoding="utf-8",
     )
-    assert issued.status_code == 201
-    assert issued.json()["key"].startswith("skein_ct_")
-
-
-def test_login_rate_limit(tmp_path):
-    rig = make_app(tmp_path)
-    for _ in range(10):
-        rig.client.post("/api/session/login", json={"token": "wrong"})
-    blocked = rig.client.post("/api/session/login", json={"token": "wrong"})
-    assert blocked.status_code == 429
-    assert "Retry-After" in blocked.headers
+    monkeypatch.syspath_prepend(str(tmp_path))
+    authenticator = build(
+        Config.from_env({"SKEIN_AUTH_PROVIDER": "module:my_auth:build"})
+    )
+    assert authenticator is not None and authenticator.name == "custom"

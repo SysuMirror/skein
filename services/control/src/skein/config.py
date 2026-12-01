@@ -11,10 +11,12 @@ import json
 import os
 from dataclasses import dataclass, field
 
+from skein.access import ROLES
 from skein.forge import RepoTarget, normalize_repos
 
 _TRUE = ("1", "true", "yes")
 ROUTER_MODES = ("off", "rules", "model")
+AUTH_BUILTINS = ("http", "headers")
 
 
 def _flag(source: dict[str, str], key: str, default: bool) -> bool:
@@ -27,6 +29,10 @@ def _json(source: dict[str, str], key: str) -> dict:
     except json.JSONDecodeError:
         parsed = {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _csv(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in (value or "").split(",") if item.strip())
 
 
 @dataclass(frozen=True)
@@ -63,19 +69,32 @@ class Config:
     api_docs: bool = False
     connectors: list[dict] = field(default_factory=list)
 
-    # Human login
-    sso_provider: str = ""
-    sso_base: str = ""
-    sso_client_id: str = ""
-    sso_client_secret: str = ""
-    sso_cookie_name: str = ""
-    sso_cookie_domain: str | None = None
-    sso_require_internal: bool = True
-    local_login: bool = False
-    auth_auto_role: str = ""
-    session_ttl_hours: float = 168.0
-    session_cookie_name: str = ""
-    session_cookie_secure: bool = True
+    # Human authentication. Empty means no human login is configured; the console and
+    # internal API stay closed while machine credentials keep working.
+    auth_provider: str = ""
+    auth_login_url: str = ""
+    auth_logout_url: str = ""
+    auth_session_cookie: str = ""
+    auth_verify_url: str = ""
+    auth_revoke_url: str = ""
+    auth_verify_format: str = "json"
+    auth_client_id: str = ""
+    auth_client_secret: str = ""
+    auth_timeout_s: float = 5.0
+    auth_cache_ttl_s: float = 60.0
+    auth_default_role: str = "member"
+    auth_role_field: str = "role"
+    auth_groups_field: str = "groups"
+    auth_owner_groups: tuple[str, ...] = ()
+    auth_admin_groups: tuple[str, ...] = ()
+    auth_require_internal: bool = False
+    auth_proxy_secret: str = ""
+    auth_header_user: str = "X-Forwarded-User"
+    auth_header_email: str = "X-Forwarded-Email"
+    auth_header_name: str = "X-Forwarded-Name"
+    auth_header_groups: str = "X-Forwarded-Groups"
+    auth_header_role: str = "X-Forwarded-Role"
+    auth_settings: dict = field(default_factory=dict)
 
     # Deployment
     log_format: str = "text"
@@ -101,7 +120,33 @@ class Config:
         mode = (source.get("SKEIN_ROUTER", base.router_mode) or "off").strip().lower()
         if mode not in ROUTER_MODES:
             raise ValueError(f"SKEIN_ROUTER must be one of {', '.join(ROUTER_MODES)}")
-        hours = float(source.get("SKEIN_SESSION_TTL_HOURS", base.session_ttl_hours) or 0)
+        provider = (source.get("SKEIN_AUTH_PROVIDER", "") or "").strip()
+        if provider and provider not in AUTH_BUILTINS and not provider.startswith("module:"):
+            raise ValueError(
+                "SKEIN_AUTH_PROVIDER must be 'http', 'headers', 'module:<module>:<factory>'"
+                " or empty"
+            )
+        verify_format = (
+            source.get("SKEIN_AUTH_VERIFY_FORMAT", base.auth_verify_format) or "json"
+        ).strip().lower()
+        if verify_format not in ("json", "form"):
+            raise ValueError("SKEIN_AUTH_VERIFY_FORMAT must be 'json' or 'form'")
+        default_role = (
+            source.get("SKEIN_AUTH_DEFAULT_ROLE", base.auth_default_role) or ""
+        ).strip().lower()
+        if default_role and default_role not in ROLES:
+            raise ValueError("SKEIN_AUTH_DEFAULT_ROLE must be empty or owner, admin, member")
+        verify_url = source.get("SKEIN_AUTH_VERIFY_URL", base.auth_verify_url).strip()
+        session_cookie = source.get(
+            "SKEIN_AUTH_SESSION_COOKIE", base.auth_session_cookie
+        ).strip()
+        if provider == "http":
+            if not verify_url:
+                raise ValueError("SKEIN_AUTH_VERIFY_URL is required for the http provider")
+            if not session_cookie:
+                raise ValueError("SKEIN_AUTH_SESSION_COOKIE is required for the http provider")
+        timeout = float(source.get("SKEIN_AUTH_TIMEOUT", base.auth_timeout_s) or 0)
+        cache_ttl = float(source.get("SKEIN_AUTH_CACHE_TTL", base.auth_cache_ttl_s) or 0)
         rate = int(source.get("SKEIN_API_RATE_LIMIT", base.api_rate_limit) or 0)
         return cls(
             db_path=source.get("SKEIN_DB", base.db_path),
@@ -127,24 +172,46 @@ class Config:
             api_trace=_flag(source, "SKEIN_API_TRACE", False),
             api_docs=_flag(source, "SKEIN_API_DOCS", False),
             connectors=connectors,
-            sso_provider=source.get("SKEIN_SSO_PROVIDER", base.sso_provider),
-            sso_base=source.get("SKEIN_SSO_BASE", base.sso_base),
-            sso_client_id=source.get("SKEIN_SSO_CLIENT_ID", base.sso_client_id),
-            sso_client_secret=source.get("SKEIN_SSO_CLIENT_SECRET", base.sso_client_secret),
-            sso_cookie_name=source.get("SKEIN_SSO_COOKIE_NAME", base.sso_cookie_name),
-            sso_cookie_domain=cls._cookie_domain(
-                source.get("SKEIN_COOKIE_DOMAIN", base.sso_cookie_domain)
+            auth_provider=provider,
+            auth_login_url=source.get("SKEIN_AUTH_LOGIN_URL", base.auth_login_url),
+            auth_logout_url=source.get("SKEIN_AUTH_LOGOUT_URL", base.auth_logout_url),
+            auth_session_cookie=session_cookie,
+            auth_verify_url=verify_url,
+            auth_revoke_url=source.get("SKEIN_AUTH_REVOKE_URL", base.auth_revoke_url),
+            auth_verify_format=verify_format,
+            auth_client_id=source.get("SKEIN_AUTH_CLIENT_ID", base.auth_client_id),
+            auth_client_secret=source.get(
+                "SKEIN_AUTH_CLIENT_SECRET", base.auth_client_secret
             ),
-            sso_require_internal=_flag(source, "SKEIN_SSO_REQUIRE_INTERNAL", True),
-            local_login=_flag(source, "SKEIN_LOCAL_LOGIN", False),
-            auth_auto_role=source.get("SKEIN_AUTH_AUTO_ROLE", base.auth_auto_role)
-            .strip()
-            .lower(),
-            session_ttl_hours=hours if hours > 0 else base.session_ttl_hours,
-            session_cookie_name=source.get(
-                "SKEIN_SESSION_COOKIE_NAME", base.session_cookie_name
+            auth_timeout_s=timeout if timeout > 0 else base.auth_timeout_s,
+            auth_cache_ttl_s=cache_ttl if cache_ttl > 0 else base.auth_cache_ttl_s,
+            auth_default_role=default_role,
+            auth_role_field=source.get("SKEIN_AUTH_ROLE_FIELD", base.auth_role_field),
+            auth_groups_field=source.get(
+                "SKEIN_AUTH_GROUPS_FIELD", base.auth_groups_field
             ),
-            session_cookie_secure=_flag(source, "SKEIN_SESSION_COOKIE_SECURE", True),
+            auth_owner_groups=_csv(
+                source.get("SKEIN_AUTH_OWNER_GROUPS", ",".join(base.auth_owner_groups))
+            ),
+            auth_admin_groups=_csv(
+                source.get("SKEIN_AUTH_ADMIN_GROUPS", ",".join(base.auth_admin_groups))
+            ),
+            auth_require_internal=_flag(
+                source, "SKEIN_AUTH_REQUIRE_INTERNAL", base.auth_require_internal
+            ),
+            auth_proxy_secret=source.get(
+                "SKEIN_AUTH_PROXY_SECRET", base.auth_proxy_secret
+            ),
+            auth_header_user=source.get("SKEIN_AUTH_HEADER_USER", base.auth_header_user),
+            auth_header_email=source.get(
+                "SKEIN_AUTH_HEADER_EMAIL", base.auth_header_email
+            ),
+            auth_header_name=source.get("SKEIN_AUTH_HEADER_NAME", base.auth_header_name),
+            auth_header_groups=source.get(
+                "SKEIN_AUTH_HEADER_GROUPS", base.auth_header_groups
+            ),
+            auth_header_role=source.get("SKEIN_AUTH_HEADER_ROLE", base.auth_header_role),
+            auth_settings=_json(source, "SKEIN_AUTH_SETTINGS"),
             log_format=(source.get("SKEIN_LOG_FORMAT", base.log_format) or "text")
             .strip()
             .lower(),
@@ -155,11 +222,3 @@ class Config:
             ),
             watchdog_tickets=_flag(source, "SKEIN_WATCHDOG_TICKETS", False),
         )
-
-    @staticmethod
-    def _cookie_domain(value: str | None) -> str | None:
-        if value is None:
-            return None
-        if value.strip().lower() in ("", "host"):
-            return ""
-        return value

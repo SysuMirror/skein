@@ -82,8 +82,7 @@ a separate process and no longer opens the database; it only calls the HTTP API.
 | --- | --- |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
 | `api.py` | HTTP surface and app wiring |
-| `auth.py` + `auth_providers/` | Login: token / local / pluggable provider |
-| `accounts.py`, `sessions.py`, `passwords.py` | Users, identities, roles; Skein-issued sessions; scrypt |
+| `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins |
 | `connectors.py`, `connectors_api.py` | Connector credentials; management endpoints |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `triggers.py` | The single ingest path: dedup, Thread, deterministic admission, ticket/direct-through |

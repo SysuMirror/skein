@@ -1,15 +1,16 @@
 # Deployment
 
 Three parts: the control plane (required), execution nodes (needed to run workers), and
-optional integrations (on demand). The smallest useful deployment is the control plane and
-one shared token.
+optional integrations (on demand). The smallest useful deployment is the control plane, one
+node, and an external identity system for the console.
 
 ## Docker compose
 
 The demo stack in `docker-compose.yml` is a working deployment shape too: `control` (the API
-and the console) plus `node` (a real node agent). Replace the demo tokens, add your own
-environment (an env file with `SKEIN_SSO_*`, a forge token, …), and drop the `demo` service.
-See [deploy/docker/README.md](../deploy/docker/README.md).
+and the console), `node` (a real node agent), a `mock-auth` service, and a one-shot `demo`.
+Replace the demo tokens and the mock auth with your own environment (an env file with
+`SKEIN_AUTH_*`, a forge token, …), and drop the `demo` and `mock-auth` services. See
+[deploy/docker/README.md](../deploy/docker/README.md).
 
 ## systemd (recommended for a plain server)
 
@@ -17,7 +18,7 @@ Requirements: Python 3.10+ (either `pip install services/control` or point `PYTH
 `services/control/src`) and Node 22+ to build the console.
 
 ```bash
-git clone https://github.com/SysuMirror/skein.git /opt/skein
+git clone https://github.com/OWNER/skein.git /opt/skein
 cd /opt/skein/services/console && npm ci && npm run build
 sudo bash /opt/skein/deploy/scripts/install-control.sh
 ```
@@ -30,16 +31,27 @@ sudo bash /opt/skein/deploy/scripts/install-control.sh
 3. installs `skein-control.service` from `deploy/systemd/` and starts it, and installs the
    management CLI as `/usr/local/bin/skein`;
 4. adds the daily backup cron (03:17, 7 days kept);
-5. checks `/health/live` and prints which login method the deployment uses.
+5. checks `/health/live` and prints the configured authentication provider.
 
-**With no variables at all it is token mode**: open the console and sign in with the token
-from the environment file. To enable more, put the variables in the calling environment:
+**With no authentication variables the console is closed**: the master token still serves
+machines, but nobody can sign in. To open it, configure an external authenticator in the
+calling environment:
 
 ```bash
-sudo SKEIN_SSO_BASE=https://sso.example.com \
-     SKEIN_SSO_CLIENT_ID=… SKEIN_SSO_CLIENT_SECRET=… \
+sudo SKEIN_AUTH_PROVIDER=http \
+     SKEIN_AUTH_SESSION_COOKIE=unisso_sid \
+     SKEIN_AUTH_VERIFY_URL=https://sso.example.com/api/oauth/session/verify \
+     SKEIN_AUTH_REVOKE_URL=https://sso.example.com/api/oauth/session/revoke \
+     SKEIN_AUTH_VERIFY_FORMAT=form \
+     SKEIN_AUTH_CLIENT_ID=… SKEIN_AUTH_CLIENT_SECRET=… \
+     SKEIN_AUTH_LOGIN_URL=https://sso.example.com/login \
+     SKEIN_AUTH_LOGOUT_URL=https://sso.example.com/logout \
      bash /opt/skein/deploy/scripts/install-control.sh
 ```
+
+The HTTP provider calls your SSO's session-verify API directly; no login form or user table
+lives in Skein. `headers` and `module:` plugins are the other options. See
+[authentication.md](authentication.md).
 
 Not using systemd? Run `python -m skein` yourself with the same variables. The console is
 served by the control plane: if `services/console/dist` exists it is mounted at `/console/`
@@ -70,13 +82,13 @@ sudo systemctl restart skein-control
 curl -s http://127.0.0.1:7800/health/ready
 ```
 
-The database schema migrates itself at startup — additive only (new tables and new columns
-with defaults), so an upgrade does not delete anything. Roll back the code with git; if you
-ever need to roll back the database, stop the service and replace `SKEIN_DB` with a backup
-(and remove the `-wal` / `-shm` files next to it).
+The database schema is a clean baseline, not a migration chain. A database from an older
+schema version is rejected at startup; back it up, start from a fresh `SKEIN_DB`, and keep
+the blob directory. Roll back the code with git; to roll back the database, stop the service
+and replace `SKEIN_DB` with a backup (and remove the `-wal` / `-shm` files next to it).
 
-Console users sign in again after an upgrade if they were holding a session issued by an
-older version; nothing else is lost.
+Console sign-in is owned by the external identity system, so upgrading Skein does not expire
+anyone's SSO session.
 
 ## Backup
 
@@ -91,33 +103,19 @@ SKEIN_DB=/var/lib/skein/skein.db SKEIN_BACKUP_DIR=/var/lib/skein/backups \
 Restore: stop `skein-control`, replace `skein.db` (remove `-wal`/`-shm`), start. Back up
 `SKEIN_BLOB_ROOT` together with the database — the sessions reference it.
 
-## Scheduled jobs (optional)
-
-The driver runs commands on a cron schedule, deduplicated per (job, minute), and records
-outcomes in `runs`; failures become Watchdog signals. With a jobs file:
-
-```json
-{
-  "schedules": [{"job": "nightly-check", "cron": "15 3 * * *"}],
-  "commands": {"nightly-check": "/usr/local/bin/nightly-check.sh"}
-}
-```
-
-`SKEIN_DRIVER=1 SKEIN_JOBS_FILE=/etc/skein/jobs.json`.
-
 ## Self-checks
 
 ```bash
 curl -s http://127.0.0.1:7800/health/live      # process alive
 curl -s http://127.0.0.1:7800/health/ready     # database readable
-curl -s http://127.0.0.1:7800/api/session      # {"mode": "token" | "local" | "sso"}
+curl -s http://127.0.0.1:7800/api/session      # configured auth provider / login URL
 curl -s http://127.0.0.1:7800/metrics | head   # Prometheus counts
 . /etc/skein/env
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/summary
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes   # online
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" 'http://127.0.0.1:7800/internal/logs?level=warning&limit=20'
 node deploy/scripts/console-smoke.mjs          # console smoke test
-skein user list                                # who has an account
+SKEIN_TOKEN=$SKEIN_TOKEN skein connector list   # connector credentials
 ```
 
 ## What one real deployment looks like

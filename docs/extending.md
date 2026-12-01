@@ -7,23 +7,20 @@ touching the core.
 
 | Extension point | Interface | Register in | Selected by |
 | --- | --- | --- | --- |
-| Login method | `IdentityProvider` | `auth_providers/__init__.py` → `PROVIDERS` | `SKEIN_SSO_PROVIDER` (external) or `SKEIN_LOCAL_LOGIN` (built-in) |
+| Login / identity | `Authenticator` | `skein/auth_providers/` or a `module:` plugin | `SKEIN_AUTH_PROVIDER=http`, `headers`, or `module:<module>:<factory>` |
 | Code host (draft PRs) | `ForgeClient` | `forge.py` → `FORGES` | `SKEIN_FORGE` |
-| Model gateway (console Agent, Watchdog) | `ChatModel` | pass an instance to `create_app(model_client=…)` | — |
-| Connector (any source) | HTTP `POST /api/v1/tickets`; a Trigger API is roadmap | — | its own credential |
+| Model gateway (Router chat) | `ChatModel` | pass an instance to `create_app(model_client=…)` | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` |
+| Connector (any source) | HTTP `POST /api/v1/triggers` | — | its own credential |
 | Coding agent | a CLI process with the fixed stream-json contract | `services/node-agent` | `CLAUDE_BIN` |
 | Verification backend | `VerificationRequest` / `Verification`; roadmap | — | `SKEIN_VERIFY_BACKEND` (roadmap) |
 
 ## Login method
 
-See [authentication.md](authentication.md#adding-a-login-method) for the protocol. An OIDC
-provider would: (1) implement the authorization-code flow for `login` (redirect out and
-back; the console would need a button that starts it), (2) call the userinfo/introspection
-endpoint in `verify`, (3) `revoke` best-effort, `admin_claims = False` unless the provider
-carries a claim you trust, `cached = False` because verification is a network call you want
-to cache per request rather than per session… — the skeleton is a weekend project, and the
-interface was designed for it. A GitHub login would map `login(sub=github id)` and set
-`internal` from Org membership.
+See [authentication.md](authentication.md) for the plugin protocol. A plugin implements
+`async authenticate(request) -> Principal | None`; it may also expose `login_url`,
+`logout_url`, `session_cookie`, `async logout(request)` and `async aclose()`. An OIDC
+plugin would run the authorization-code flow itself and return a Principal; a GitHub plugin
+would map the provider's subject to a role.
 
 ## Code host
 
@@ -83,7 +80,7 @@ same envelope: `source`, `external_id`, `title`, `description`, `requester`, `la
 `links`. See [connectors.md](connectors.md) for the full contract, idempotency, retries and
 callbacks.
 
-`/internal/intake` (master token) is trusted internal automation, not a connector API. It
+`/internal/triggers` (master token) is trusted internal automation, not a connector API. It
 supports a forum-like thread and appends follow-ups to the active ticket; it is a
 compatibility path, not the open-source contract.
 

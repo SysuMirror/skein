@@ -15,12 +15,11 @@ connectors and configuration.
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `channel.py` | Node channel: registration, durable dispatch, progress/result, steering, release |
 | `scheduler.py` | Node registry, repo targets, capacity, dispatch state |
-| `connectors.py` | Connector credentials (the code still calls the record an assistant) |
-| `connectors_api.py` | Management endpoints for users and connector credentials |
+| `connectors.py` | Connector credentials for the public API |
+| `connectors_api.py` | Management endpoints for connector credentials |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
-| `auth.py` + `auth_providers/` | Login: token / local / pluggable provider |
-| `accounts.py`, `sessions.py`, `passwords.py` | Users, identities, roles; Skein-issued sessions; scrypt |
+| `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one middleware, HTTP session verifier, trusted headers, plugins |
 | `api.py` | HTTP surface and app wiring |
 | `ui_api.py` | Console read API, snapshots and SSE |
 | `forge.py` | Draft PRs through a pluggable code-hosting client |
@@ -29,7 +28,7 @@ connectors and configuration.
 | `llm_trace.py` | Model-call records |
 | `metrics.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, log ring, same-site guard |
 | `config.py` | Every environment key, read in one place |
-| `__main__.py`, `cli.py` | `python -m skein [serve | user | connector | version]` |
+| `__main__.py`, `cli.py` | `python -m skein [serve | connector | version]` |
 
 ## Routes
 
@@ -41,8 +40,8 @@ connectors and configuration.
 | --- | --- | --- | --- |
 | GET | `/health/live`, `/health/ready` | — | Liveness; database readable |
 | GET | `/metrics` | — | Prometheus counts (no content) |
-| GET | `/api/session` | — | Login mode; with a session, the user and permissions |
-| POST | `/api/session/login`, `/api/session/logout` | — | Sign in / revoke the session |
+| GET | `/api/session` | — | Configured provider, login/logout URLs; with a session, the user and permissions |
+| POST | `/api/session/logout` | — | Revoke the upstream session and return the logout URL |
 | POST | `/api/v1/triggers` | connector key | Submit an idempotent trigger |
 | GET | `/api/v1/tickets`, `/api/v1/tickets/{ref}`, `/api/v1/me` | connector key | Read the connector's own tickets |
 | POST | `/api/v1/llm/calls` | connector key | Model-call traces (only with `SKEIN_API_TRACE=1`) |
@@ -54,7 +53,6 @@ connectors and configuration.
 | POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router |
 | POST | `/internal/worker/turn` | node token | Transcript turns |
-| GET/POST/PATCH/DELETE | `/internal/users*` | `user.read` / `user.manage` | Users and roles |
 | GET/POST/PATCH/DELETE | `/internal/connectors*` | `connector.manage` | Connector credentials |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
@@ -62,8 +60,7 @@ connectors and configuration.
 
 `triggers`, `threads`, `tickets`, `workers`, `dispatches`, `subscriptions`, `verifications`,
 `router_sessions`, `router_messages`, `router_turns`, `outbox`, `audit`, `kv`, `nodes`,
-`node_tokens`, `llm_calls`, `transcript_turns`, `users`, `identities`, `login_sessions`,
-`connectors`.
+`node_tokens`, `llm_calls`, `transcript_turns`, `connectors`.
 
 The database is a clean baseline. There is no migration from older schema versions; an older
 database is rejected at startup and must be replaced.

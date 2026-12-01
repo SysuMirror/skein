@@ -5,7 +5,7 @@ help:
 	@echo "test            control plane tests (pytest)"
 	@echo "lint            ruff"
 	@echo "check-docs      verify relative links in Markdown"
-	@echo "run-control     run the control plane locally (zero-config token mode, token: dev-token)"
+	@echo "run-control     run the control plane locally with a mock external SSO"
 	@echo "run-agent       run the node agent (needs its environment variables, see deploy/pod/)"
 	@echo "test-agent      node agent tests"
 	@echo "build-console   typecheck and build the console"
@@ -24,10 +24,10 @@ lint:
 check-docs:
 	python3 deploy/scripts/check-links.py
 
-# Local development only: data under data/, the token is the public "dev-token". Never
-# expose this to a network.
+# Local development only: services/control/dev.sh also starts the mock external SSO.
+# Never expose this to a network.
 run-control:
-	cd services/control && PYTHONPATH=src SKEIN_DB=../data/skein.db SKEIN_BLOB_ROOT=../data/blobs SKEIN_TOKEN=dev-token python -m skein
+	cd services/control && ./dev.sh
 
 run-agent:
 	cd services/node-agent && node node-agent.mjs

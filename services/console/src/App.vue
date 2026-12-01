@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   darkTheme,
@@ -8,13 +8,11 @@ import {
   NButton,
   NConfigProvider,
   NDialogProvider,
-  NInput,
   NMessageProvider,
   type GlobalThemeOverrides,
 } from "naive-ui";
 import ErrorBar from "./components/ErrorBar.vue";
 import SkyCanvas from "./components/SkyCanvas.vue";
-import { ApiError } from "./api";
 import { useLiveStore } from "./live";
 import { useConsoleStore } from "./store";
 
@@ -22,16 +20,6 @@ const store = useConsoleStore();
 const live = useLiveStore();
 const route = useRoute();
 const router = useRouter();
-const tokenDraft = ref("");
-const submitted = ref(false);
-const emailDraft = ref("");
-const passwordDraft = ref("");
-const loginBusy = ref(false);
-const loginError = ref("");
-
-// 这个部署用哪种登录方式由控制面说了算（探测接口里的 mode）
-const tokenMode = computed(() => store.authMode === "token");
-const passwordMode = computed(() => store.authMode === "local" || store.authMode === "sso");
 
 const themeOverrides: GlobalThemeOverrides = {
   common: {
@@ -182,57 +170,8 @@ const booting = computed(() => !store.booted);
 
 const landing = computed(() => store.booted && !store.connected);
 
-// 503 降级：SSO 上游挂了但本地还有身份，继续用，顶部挂提示。
-const degraded = computed(() => store.booted && store.ssoDown && store.user != null);
-
-const LOGIN_REJECTIONS: Record<string, string> = {
-  not_internal: "该账号不是内部成员",
-  not_admin: "该账号没有访问控制台的权限",
-  account_disabled: "该账号已停用",
-  password_verify_forbidden: "应用未开通密码校验，请联系管理员",
-};
-
-function loginErrorText(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 503) return "登录服务暂时不可用，稍后再试";
-    if (err.status === 429) return "尝试次数过多，请稍后再试";
-    if (err.status === 403) return LOGIN_REJECTIONS[err.message] ?? "没有访问权限";
-    if (err.status === 401) return "邮箱或密码不正确";
-    if (err.status === 400) return "请输入登录信息";
-    return err.message || "登录失败";
-  }
-  return err instanceof Error && err.message ? err.message : "登录失败";
-}
-
-function tokenErrorText(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return "令牌无效";
-    if (err.status === 429) return "尝试次数过多，请稍后再试";
-    if (err.status === 400) return "请填写控制台令牌";
-    if (err.status === 503) return "控制面暂时不可用，稍后再试";
-    return err.message || "登录失败";
-  }
-  return err instanceof Error && err.message ? err.message : "登录失败";
-}
-
-async function applyLogin() {
-  if (loginBusy.value) return;
-  loginError.value = "";
-  const email = emailDraft.value.trim();
-  if (!email || !passwordDraft.value) {
-    loginError.value = "请输入邮箱和密码";
-    return;
-  }
-  loginBusy.value = true;
-  try {
-    await store.login({ email, password: passwordDraft.value });
-    passwordDraft.value = "";
-  } catch (err) {
-    loginError.value = loginErrorText(err);
-  } finally {
-    loginBusy.value = false;
-  }
-}
+// 503 from the external auth service: keep the last known identity and show a banner.
+const degraded = computed(() => store.booted && store.authDown && store.user != null);
 
 async function applyLogout() {
   await store.logout();
@@ -254,14 +193,6 @@ watch(
   { immediate: true },
 );
 
-// 401 会把 store.error 清掉，拒绝原因要在落地上单独说清楚。
-const gateMessage = computed(() => {
-  if (store.connected) return "";
-  if (store.error) return store.error;
-  if (store.refreshing) return "";
-  return "";
-});
-
 const refreshLabel = computed(() =>
   store.lastRefreshAt == null ? "尚未刷新" : formatStamp(store.lastRefreshAt),
 );
@@ -279,26 +210,6 @@ function formatStamp(ts: number): string {
   const minutes = pad(date.getMinutes());
   const seconds = pad(date.getSeconds());
   return `${date.getFullYear()}-${month}-${day} ${hours}:${minutes}:${seconds}`;
-}
-
-async function applyToken() {
-  if (loginBusy.value) return;
-  submitted.value = true;
-  loginError.value = "";
-  const value = tokenDraft.value.trim();
-  if (!value) {
-    loginError.value = "请填写控制台令牌";
-    return;
-  }
-  loginBusy.value = true;
-  try {
-    await store.login({ token: value });
-    tokenDraft.value = "";
-  } catch (err) {
-    loginError.value = tokenErrorText(err);
-  } finally {
-    loginBusy.value = false;
-  }
 }
 
 const section = computed<"runs" | null>(() => {
@@ -353,51 +264,26 @@ onMounted(() => {
             </h1>
             <p class="landing__pitch">把真实用户反馈，变成可验收的修复</p>
             <p class="landing__sub">需求即命令 · 会话即 Worker · 账本即阵型</p>
-            <form v-if="passwordMode" class="landing__form" @submit.prevent="applyLogin">
-              <n-input
-                v-model:value="emailDraft"
-                class="token-field landing__token"
-                placeholder="邮箱"
-                autocomplete="username"
-                :input-props="{ autocomplete: 'username', spellcheck: false, 'aria-label': '邮箱' }"
-                @keyup.enter="applyLogin"
-              />
-              <n-input
-                v-model:value="passwordDraft"
-                class="token-field landing__token landing__stack"
-                type="password"
-                placeholder="密码"
-                show-password-on="click"
-                autocomplete="current-password"
-                :input-props="{ autocomplete: 'current-password', spellcheck: false, 'aria-label': '密码' }"
-                @keyup.enter="applyLogin"
-              />
-              <button class="landing__enter" type="submit" :aria-busy="loginBusy">
-                登 录 →
-              </button>
-              <p v-if="loginError" class="landing__error" role="alert">{{ loginError }}</p>
-              <p v-else-if="store.ssoDown" class="landing__error" role="status">
-                登录服务暂时不可用，稍后再试
+            <div class="landing__form">
+              <a v-if="store.authLoginUrl" class="landing__enter" :href="store.authLoginUrl">
+                使 用 外 部 账 号 登 录 →
+              </a>
+              <p v-else-if="store.authProvider" class="landing__hint">
+                登录由部署方的
+                <span class="mono">{{ store.authProvider }}</span>
+                鉴权处理；完成登录后刷新此页。
               </p>
-            </form>
-            <form v-else-if="tokenMode" class="landing__form" @submit.prevent="applyToken">
-              <n-input
-                v-model:value="tokenDraft"
-                class="token-field landing__token"
-                type="password"
-                placeholder="控制面令牌"
-                autocomplete="off"
-                :input-props="{ autocomplete: 'off', spellcheck: false, 'aria-label': '控制面令牌' }"
-                @keyup.enter="applyToken"
-              />
-              <button class="landing__enter" type="submit" :aria-busy="loginBusy">
-                接 入 调 度 台 →
-              </button>
-              <p v-if="loginError || gateMessage" class="landing__error" role="alert">
-                {{ loginError || gateMessage }}
+              <p v-else class="landing__hint">
+                尚未配置登录鉴权。请让部署方设置
+                <span class="mono">SKEIN_AUTH_PROVIDER</span>。
               </p>
-            </form>
-            <p v-else-if="store.error" class="landing__error" role="alert">{{ store.error }}</p>
+              <p v-if="store.authDown" class="landing__error" role="status">
+                鉴权服务暂时不可用，稍后再试
+              </p>
+              <p v-else-if="store.error" class="landing__error" role="alert">
+                {{ store.error }}
+              </p>
+            </div>
             <router-link to="/about" class="landing__about">这是什么？</router-link>
           </div>
         </div>
@@ -462,7 +348,7 @@ onMounted(() => {
           <main class="main">
             <error-bar
               v-if="degraded"
-              message="登录服务暂时不可用，已保留本地登录状态"
+              message="鉴权服务暂时不可用，已保留上次身份"
               @retry="store.refresh()"
             />
             <error-bar v-if="store.error" :message="store.error" @retry="store.refresh()" />

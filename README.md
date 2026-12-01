@@ -63,17 +63,18 @@ See [docs/concepts.md](docs/concepts.md) for the full model and
 **Watch the whole loop**, with a mock coding agent and no model key:
 
 ```bash
-git clone https://github.com/SysuMirror/skein.git && cd skein
+git clone https://github.com/OWNER/skein.git && cd skein
 docker compose up --build
-# console: http://localhost:7800/console/   token: demo-master-token
+# console: http://localhost:7800/console/   login: click through the mock SSO
 docker compose logs -f demo                  # a ticket going through the whole pipeline
 ```
 
 **Or run it from source** (Python 3.10+, Node 22+):
 
 ```bash
-make install && make build-console && make run-control
-# console: http://127.0.0.1:7800/console/   token: dev-token
+make install && make build-console
+node deploy/dev/mock-auth.mjs &   # fake external SSO
+services/control/dev.sh           # console: http://127.0.0.1:7800/console/
 ```
 
 **Then connect a real node** — a machine with a coding agent (Claude Code by default) and a
@@ -140,17 +141,17 @@ Three sources of truth, never merged: the domain store (SQLite), the session sto
 
 ## Configuration overview
 
-Every switch is optional; with none set, the control plane runs in **token mode** (sign in
-with the master token) and the core loop works. The ones most deployments touch:
+Every switch is optional; with none set, machines can still authenticate but no human can
+sign in. Configure an external authenticator to open the console. The ones most deployments
+touch:
 
 | Key | What for |
 | --- | --- |
-| `SKEIN_TOKEN` | The master token: machines, nodes, the CLI; the sign-in token in token mode |
-| `SKEIN_SSO_*` / `SKEIN_LOCAL_LOGIN` | Sign-in with an external provider, or with local accounts |
+| `SKEIN_TOKEN` | The master token: machines and the CLI; **not** a human login |
+| `SKEIN_AUTH_*` | External identity: HTTP session verify (UniSSO-style), trusted headers, or a plugin |
 | `SKEIN_GITHUB_TOKEN` + `SKEIN_GITHUB_REPOS` | Open draft PRs after a worker pushes |
-| `SKEIN_TEST_ENVS` | Link the shared test environment on the delivery card (not per-PR verification) |
 | `SKEIN_CONNECTORS`, `SKEIN_PUBLIC_URL` | Connector credentials and their ticket links |
-| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | The console Agent's model gateway |
+| `SKEIN_ROUTER`, `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | The Router's rules-first loop and optional model chat |
 | `SKEIN_WATCHDOG*` | The optional external control loop |
 
 The annotated list is [`.env.example`](.env.example); the reference is
@@ -169,8 +170,8 @@ Start at [docs/README.md](docs/README.md). Good entry points:
 - [docs/status.md](docs/status.md) — implemented / prototype / roadmap
 - [docs/deployment-profiles/](docs/deployment-profiles/README.md) — a community forum, a
   GitHub-only team
-- [docs/authentication.md](docs/authentication.md) — login methods, roles, the permission
-  matrix
+- [docs/authentication.md](docs/authentication.md) — external identity, roles, the permission
+  matrix, HTTP/header/plugin authenticators
 - [docs/deployment.md](docs/deployment.md) — install, upgrade, backup, self-checks
 - [docs/configuration.md](docs/configuration.md) — every key
 - [docs/extending.md](docs/extending.md) — connectors, code hosts, model gateways,
@@ -185,15 +186,14 @@ Chinese translations live in [docs/zh-CN/](docs/zh-CN/README.md); English is aut
 Early public release (`0.1.0`). The current loop — trigger intake, threads, tickets, durable
 dispatch, isolated workers, verification receipts, human review — is implemented in the
 control plane and node agent. It is **not** a Super Agent yet: the Router is rules-first,
-per-PR verification and multi-repo ChangeSets are roadmap, and the console is still being
-migrated to the new API. See [docs/status.md](docs/status.md) for the capability matrix and
-[ROADMAP.md](ROADMAP.md) for the plan.
+per-PR verification and multi-repo ChangeSets are roadmap. See [docs/status.md](docs/status.md)
+for the capability matrix and [ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Security
 
 Credentials live in one environment file outside the repository. Workers never see the
 control plane's token; connector keys are separate from it; roles and permissions are
-enforced on every request. Password storage, rate limits, rotation and how to report a
+enforced on every request. External authentication, rotation and how to report a
 vulnerability: [SECURITY.md](SECURITY.md). The current isolation level and its limits are in
 [docs/worker-runtime.md](docs/worker-runtime.md).
 

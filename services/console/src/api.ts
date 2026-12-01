@@ -365,38 +365,28 @@ export interface SessionUser {
   sub: string;
   name: string;
   email: string;
-  internal: boolean;
   picture: string;
+  groups?: string[];
   admin?: boolean;
   role?: string | null;
 }
 
 export interface SessionInfo {
-  mode: "sso" | "local" | "token";
-  provider?: string;
+  provider: string;
+  login_url: string;
+  logout_url: string;
   user?: SessionUser;
   permissions?: string[];
-}
-
-export interface LoginPayload {
-  token?: string;
-  email?: string;
-  password?: string;
 }
 
 export async function probeSession(): Promise<SessionInfo> {
   return request<SessionInfo>("/api/session");
 }
 
-export async function loginRequest(payload: LoginPayload): Promise<SessionInfo> {
-  return request<SessionInfo>("/api/session/login", {
+export async function logoutRequest(): Promise<{ ok: boolean; logout_url?: string }> {
+  return request<{ ok: boolean; logout_url?: string }>("/api/session/logout", {
     method: "POST",
-    body: JSON.stringify(payload),
   });
-}
-
-export async function logoutRequest(): Promise<void> {
-  await request<{ ok: boolean }>("/api/session/logout", { method: "POST" });
 }
 
 export interface ConnectorRecord {
