@@ -1,0 +1,243 @@
+"""Trigger ingest: the single front door for external events.
+
+A trigger is an idempotent event from a source. It is either ignored, recorded, delivered to
+an existing worker subscription (direct-through), or turned into a ticket. The deterministic
+admission rules run before any model is asked.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from dataclasses import dataclass, field
+
+from skein import admission, db, store
+
+_SOURCE = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
+
+
+class TriggerConflict(RuntimeError):
+    """The same (source, external_id) arrived with different content."""
+
+
+@dataclass(frozen=True)
+class TriggerIn:
+    source: str
+    external_id: str
+    connector_id: str = ""
+    thread_key: str = ""
+    title: str = ""
+    actor: str = ""
+    text: str = ""
+    mentioned: bool = False
+    payload: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    trigger_id: str
+    created: bool
+    state: str
+    reason: str
+    ticket_id: str = ""
+    worker_id: str = ""
+    direct: bool = False
+
+
+def normalize(envelope: TriggerIn) -> TriggerIn:
+    source = envelope.source.strip().lower()
+    if _SOURCE.fullmatch(source) is None:
+        raise ValueError("source must be a lowercase slug of 1-64 characters")
+    external_id = envelope.external_id.strip()
+    if not external_id or len(external_id) > 256:
+        raise ValueError("external_id is required and at most 256 characters")
+    thread_key = envelope.thread_key.strip() or external_id
+    if len(thread_key) > 256:
+        raise ValueError("thread_key is at most 256 characters")
+    return TriggerIn(
+        source=source,
+        external_id=external_id,
+        connector_id=envelope.connector_id.strip()[:64],
+        thread_key=thread_key,
+        title=envelope.title.strip()[:200],
+        actor=envelope.actor.strip()[:256],
+        text=envelope.text[:20_000],
+        mentioned=bool(envelope.mentioned),
+        payload=envelope.payload if isinstance(envelope.payload, dict) else {},
+    )
+
+
+def _active_subscription(
+    conn: sqlite3.Connection, thread_id: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT s.worker_id, s.ticket_id FROM subscriptions AS s"
+        " JOIN workers AS w ON w.id = s.worker_id"
+        " WHERE s.thread_id = ? AND s.state = 'active' AND s.mode = 'write'"
+        "   AND w.state IN ('idle', 'busy')"
+        " ORDER BY s.created_at DESC LIMIT 1",
+        (thread_id,),
+    ).fetchone()
+
+
+def _existing(conn: sqlite3.Connection, source: str, external_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM triggers WHERE source = ? AND external_id = ?",
+        (source, external_id),
+    ).fetchone()
+
+
+def _result(row: sqlite3.Row, created: bool) -> IngestResult:
+    return IngestResult(
+        trigger_id=str(row["id"]),
+        created=created,
+        state=str(row["state"]),
+        reason=str(row["reason"]),
+        ticket_id=str(row["ticket_id"] or ""),
+        worker_id=str(row["worker_id"] or ""),
+        direct=str(row["state"]) == "delivering",
+    )
+
+
+def _check_replay(row: sqlite3.Row, envelope: TriggerIn) -> None:
+    try:
+        payload = json.loads(row["payload"] or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if str(row["text"]) != envelope.text or payload != envelope.payload:
+        raise TriggerConflict(
+            f"trigger {envelope.source}/{envelope.external_id} already exists with other content"
+        )
+
+
+def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
+    """Store a trigger and apply the deterministic fast path.
+
+    The caller delivers a ``direct`` result to the worker with ``worker_id``; a routed result
+    already has a ``ticket_id``. The trigger row is the idempotency record; submitting the
+    same ``(source, external_id)`` again returns it unchanged, while a different body is a
+    conflict.
+    """
+    envelope = normalize(envelope)
+    existing = _existing(conn, envelope.source, envelope.external_id)
+    if existing is not None:
+        _check_replay(existing, envelope)
+        return _result(existing, created=False)
+
+    event = admission.Event(
+        source=envelope.source,
+        origin_id=envelope.external_id,
+        text=envelope.text,
+        actor=envelope.actor or None,
+        mentioned=envelope.mentioned,
+        in_allowlist=True,
+        replies_to_agent=bool(envelope.payload.get("replies_to_agent")),
+        parent_id=envelope.thread_key,
+    )
+    policy = admission.policy_for(conn, envelope.source)
+    decision = admission.decide(event, policy)
+
+    trigger_id = db.new_id()
+    now = time.time()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        existing = _existing(conn, envelope.source, envelope.external_id)
+        if existing is not None:
+            _check_replay(existing, envelope)
+            conn.execute("COMMIT")
+            return _result(existing, created=False)
+
+        thread_id = store.ensure_thread(conn, envelope.source, envelope.thread_key)
+        state = "ignored" if decision.verdict is admission.Verdict.IGNORE else "recorded"
+        ticket_id = ""
+        worker_id = ""
+        if decision.verdict is admission.Verdict.PROCESS:
+            subscription = _active_subscription(conn, thread_id)
+            if subscription is not None:
+                state = "delivering"
+                worker_id = str(subscription["worker_id"])
+                ticket_id = str(subscription["ticket_id"])
+            else:
+                active = store.active_ticket_for_thread(conn, thread_id)
+                if active is not None:
+                    ticket_id = str(active["id"])
+                    addition = f"\n\n[followup] {envelope.text.strip()[:2000]}"
+                    conn.execute(
+                        "UPDATE tickets SET summary = substr(summary || ?, -16000),"
+                        " updated_at = ? WHERE id = ?",
+                        (addition, now, ticket_id),
+                    )
+                else:
+                    ticket_id = store.create_ticket(
+                        conn,
+                        title=_title(envelope),
+                        thread_id=thread_id,
+                        source=envelope.source,
+                        external_id=envelope.external_id,
+                        summary=envelope.text.strip(),
+                        requester=envelope.actor,
+                        connector_id=envelope.connector_id,
+                    )
+                state = "routed"
+
+        conn.execute(
+            "INSERT INTO triggers"
+            " (id, source, external_id, connector_id, thread_id, actor, text, mentioned,"
+            "  payload, state, reason, ticket_id, worker_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                trigger_id,
+                envelope.source,
+                envelope.external_id,
+                envelope.connector_id,
+                thread_id,
+                envelope.actor,
+                envelope.text,
+                int(envelope.mentioned),
+                json.dumps(envelope.payload, ensure_ascii=False),
+                state,
+                decision.reason,
+                ticket_id or None,
+                worker_id or None,
+                now,
+                now,
+            ),
+        )
+        db.record_audit(
+            conn,
+            "trigger",
+            "trigger.accept",
+            {
+                "trigger_id": trigger_id,
+                "source": envelope.source,
+                "external_id": envelope.external_id,
+                "state": state,
+                "reason": decision.reason,
+                "ticket_id": ticket_id,
+                "worker_id": worker_id,
+            },
+        )
+        conn.execute("COMMIT")
+    except sqlite3.IntegrityError:
+        conn.execute("ROLLBACK")
+        existing = _existing(conn, envelope.source, envelope.external_id)
+        if existing is None:
+            raise
+        return _result(existing, created=False)
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+    row = _existing(conn, envelope.source, envelope.external_id)
+    if row is None:
+        raise RuntimeError("trigger insert did not persist")
+    return _result(row, created=True)
+
+
+def _title(envelope: TriggerIn) -> str:
+    if envelope.title:
+        return envelope.title
+    text = " ".join(envelope.text.split())
+    return (text[:120] or f"Trigger {envelope.external_id}")[:200]

@@ -19,8 +19,7 @@ interface NodeCardModel {
   statusLabel: string;
   statusCode: string;
   host: string;
-  platforms: string[];
-  platformsInvalid: boolean;
+  repoTargets: string[];
   capacity: string;
   heartbeat: string;
   heartbeatStale: boolean;
@@ -67,39 +66,6 @@ function heartbeatAge(lastSeen: number, now: number): number | null {
   if (typeof lastSeen !== "number" || !Number.isFinite(lastSeen) || lastSeen <= 0) return null;
   if (!Number.isFinite(now)) return null;
   return now - lastSeen;
-}
-
-function tagText(value: unknown): string {
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (value == null) return "";
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return "";
-  }
-}
-
-function parsePlatforms(raw: unknown): { tags: string[]; invalid: boolean } {
-  if (Array.isArray(raw)) {
-    return { tags: raw.map(tagText).filter((tag) => tag.length > 0), invalid: false };
-  }
-  if (typeof raw !== "string") {
-    return { tags: [], invalid: raw != null && raw !== "" };
-  }
-  const text = raw.trim();
-  if (!text) return { tags: [], invalid: false };
-  try {
-    const value: unknown = JSON.parse(text);
-    if (Array.isArray(value)) {
-      return { tags: value.map(tagText).filter((tag) => tag.length > 0), invalid: false };
-    }
-    if (value == null) return { tags: [], invalid: false };
-    const single = tagText(value);
-    return { tags: single ? [single] : [], invalid: false };
-  } catch {
-    return { tags: [text], invalid: true };
-  }
 }
 
 function asText(value: unknown): string {
@@ -195,7 +161,7 @@ function toCard(node: NodeRecord, index: number, now: number): NodeCardModel {
     : rawStatus && statusLabel !== rawStatus
       ? rawStatus
       : "";
-  const parsed = parsePlatforms(node.platforms);
+  const repoTargets = Array.isArray(node.repo_targets) ? node.repo_targets : [];
   const capacity = Number.isFinite(node.max_workers) ? String(node.max_workers) : "—";
   return {
     key: `${nodeId || "node"}-${index}`,
@@ -205,8 +171,7 @@ function toCard(node: NodeRecord, index: number, now: number): NodeCardModel {
     statusLabel,
     statusCode: heartbeatStale && rawStatus ? rawStatus : "",
     host: asText(node.host).trim() || "—",
-    platforms: parsed.tags,
-    platformsInvalid: parsed.invalid,
+    repoTargets,
     capacity,
     heartbeat,
     heartbeatStale,
@@ -320,8 +285,7 @@ onBeforeUnmount(() => {
         :status-label="card.statusLabel"
         :status-code="card.statusCode"
         :host="card.host"
-        :platforms="card.platforms"
-        :platforms-invalid="card.platformsInvalid"
+        :repo-targets="card.repoTargets"
         :capacity="card.capacity"
         :heartbeat="card.heartbeat"
         :heartbeat-stale="card.heartbeatStale"

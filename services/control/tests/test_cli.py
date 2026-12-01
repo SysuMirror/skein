@@ -75,7 +75,7 @@ def run(printer: Printer, *args: str) -> int:
     return cli.run(list(args), out=printer.out, err=printer.err)
 
 
-def test_user_and_assistant_commands_talk_to_the_control_plane(control, monkeypatch):
+def test_user_and_connector_commands_talk_to_the_control_plane(control, monkeypatch):
     monkeypatch.setenv("SKEIN_TOKEN", TOKEN)
     monkeypatch.setenv("SKEIN_CONTROL_URL", control)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
@@ -83,8 +83,8 @@ def test_user_and_assistant_commands_talk_to_the_control_plane(control, monkeypa
     create_owner = ("user", "create", "--email", "owner@example.com", "--role", "owner", "--password-stdin")
 
     # 离线生成一把形状正确的钥匙，给 SKEIN_ASSISTANTS 声明用
-    assert run(printer, "assistant", "key") == 0
-    assert printer.last().startswith("skein_at_")
+    assert run(printer, "connector", "key") == 0
+    assert printer.last().startswith("skein_ct_")
 
     # 口令只从标准输入或终端读，不进命令行参数
     assert run(printer, *create_owner) == 1
@@ -111,21 +111,21 @@ def test_user_and_assistant_commands_talk_to_the_control_plane(control, monkeypa
     assert run(printer, "user", "disable", "nobody@example.com") == 1
     assert "no such user" in printer.errors[-1]
 
-    assert run(printer, "assistant", "issue", "--name", "Forum-Bot", "--purpose", "论坛前厅") == 0
+    assert run(printer, "connector", "issue", "--name", "Inbox-Bot", "--purpose", "webhook inbox") == 0
     issued = printer.last()
-    assert issued["assistant"]["name"] == "forum-bot"
-    assert issued["key"].startswith("skein_at_")
-    assert run(printer, "assistant", "list") == 0
+    assert issued["connector"]["name"] == "inbox-bot"
+    assert issued["key"].startswith("skein_ct_")
+    assert run(printer, "connector", "list") == 0
     assert "key" not in json.dumps(printer.last())
-    assert run(printer, "assistant", "rotate", "forum-bot") == 0
+    assert run(printer, "connector", "rotate", "inbox-bot") == 0
     rotated = printer.last()
     assert rotated["key"] != issued["key"]
-    assert rotated["assistant"]["id"] == issued["assistant"]["id"]
-    assert run(printer, "assistant", "callback", "forum-bot", "--url", "https://bot.example.com/hook") == 0
+    assert rotated["connector"]["id"] == issued["connector"]["id"]
+    assert run(printer, "connector", "callback", "inbox-bot", "--url", "https://bot.example.com/hook") == 0
     assert printer.last()["callback_secret"].startswith("whsec_")
-    assert run(printer, "assistant", "revoke", "forum-bot") == 0
-    assert printer.last()["assistant"]["revoked_at"] is not None
-    assert run(printer, "assistant", "rotate", "forum-bot") == 1
+    assert run(printer, "connector", "revoke", "inbox-bot") == 0
+    assert printer.last()["connector"]["revoked_at"] is not None
+    assert run(printer, "connector", "rotate", "inbox-bot") == 1
     assert "revoked" in printer.errors[-1]
 
 
@@ -150,7 +150,7 @@ def test_cli_reports_an_unreachable_control_plane(monkeypatch):
     monkeypatch.setenv("SKEIN_TOKEN", TOKEN)
     monkeypatch.setenv("SKEIN_CONTROL_URL", f"http://127.0.0.1:{free_port()}")
     printer = Printer()
-    assert run(printer, "assistant", "list") == 1
+    assert run(printer, "connector", "list") == 1
     assert printer.errors[-1].startswith("cannot reach the control plane at ")
 
 

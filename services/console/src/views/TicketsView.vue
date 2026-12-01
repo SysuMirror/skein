@@ -12,7 +12,16 @@ import {
   useMessage,
   type DataTableColumns,
 } from "naive-ui";
-import { fetchTicket, fetchTickets, request, type Ticket, type TicketDetailResponse } from "../api";
+import {
+  cancelTicket,
+  createTrigger,
+  fetchTicket,
+  fetchTickets,
+  request,
+  reviewTicket,
+  type Ticket,
+  type TicketDetailResponse,
+} from "../api";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
@@ -51,8 +60,8 @@ const store = useConsoleStore();
 // 能不能派单 / 验收 / 取消由权限矩阵决定：成员只读，控件直接不出现
 const canOperate = computed(() => store.can("ticket.operate"));
 
-// 派单要带平台。派过一次就记住，同一张单不再问
-const platformMemory = ref<Record<string, string>>({});
+// 派单要带仓库目标。派过一次就记住，同一张单不再问
+const repoTargetMemory = ref<Record<string, string>>({});
 
 // 建单：能看控制台的人都能提一张（派工仍然要管理员）
 const createOpen = ref(false);
@@ -62,36 +71,37 @@ const creating = ref(false);
 const picker = ref<{
   id: string;
   code: string;
-  platforms: string[];
-  resolve: (platform: string | null) => void;
+  repoTargets: string[];
+  resolve: (repoTarget: string | null) => void;
 } | null>(null);
 
 interface DispatchResult {
   ok: boolean;
   reason?: string;
-  platforms?: string[];
+  repo_targets?: string[];
   dispatch_id?: string;
   state?: string;
-  platform?: string;
+  repo_target?: string;
 }
 
 const DISPATCH_ERRORS: Record<string, string> = {
-  no_node: "没有在线节点能接这个平台",
+  no_node: "没有在线节点能接这个仓库目标",
+  repo_target_required: "请选择仓库目标",
   node_not_connected: "节点刚才掉线了，稍后重试",
   already_dispatched: "这张单已经有在途派工",
   ticket_not_found: "工单不存在（可能已被删除）",
 };
 
-function askPlatform(id: string, platforms: string[]): Promise<string | null> {
+function askRepoTarget(id: string, repoTargets: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    picker.value = { id, code: codeOf(id), platforms, resolve };
+    picker.value = { id, code: codeOf(id), repoTargets, resolve };
   });
 }
 
-function pickPlatform(platform: string | null): void {
+function pickRepoTarget(repoTarget: string | null): void {
   const current = picker.value;
   picker.value = null;
-  current?.resolve(platform);
+  current?.resolve(repoTarget);
 }
 
 const statusFilter = ref("");
@@ -338,9 +348,13 @@ async function submitCreate(): Promise<void> {
   }
   creating.value = true;
   try {
-    await request("/internal/tickets", {
-      method: "POST",
-      body: JSON.stringify({ title, summary: createSummary.value.trim() }),
+    await createTrigger({
+      source: "manual",
+      external_id: `console-${crypto.randomUUID()}`,
+      thread_key: `console-${crypto.randomUUID()}`,
+      title,
+      text: createSummary.value.trim() || title,
+      mentioned: true,
     });
     message.success("已建单，可以在列表里派单");
     createOpen.value = false;
@@ -356,20 +370,20 @@ async function submitCreate(): Promise<void> {
 
 async function dispatchTicket(id: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const platform = platformMemory.value[id];
-    const query = platform ? `?platform=${encodeURIComponent(platform)}` : "";
+    const repoTarget = repoTargetMemory.value[id];
+    const query = repoTarget ? `?repo_target=${encodeURIComponent(repoTarget)}` : "";
     const result = (await request<DispatchResult>(
       `/internal/tickets/${encodeURIComponent(id)}/dispatch${query}`,
       { method: "POST" },
     )) ?? { ok: true };
     if (result.ok) return;
-    if (result.reason !== "platform_required") {
+    if (result.reason !== "repo_target_required") {
       throw new Error(DISPATCH_ERRORS[result.reason ?? ""] ?? result.reason ?? "派单失败");
     }
-    const platforms = result.platforms ?? [];
-    const picked = await askPlatform(id, platforms);
+    const repoTargets = result.repo_targets ?? [];
+    const picked = await askRepoTarget(id, repoTargets);
     if (!picked) return; // 操作者点了取消
-    platformMemory.value = { ...platformMemory.value, [id]: picked };
+    repoTargetMemory.value = { ...repoTargetMemory.value, [id]: picked };
   }
 }
 
@@ -380,12 +394,9 @@ async function runAction(id: string, action: ActionName): Promise<void> {
     if (action === "dispatch") {
       await dispatchTicket(id);
     } else if (action === "cancel") {
-      await request(`/internal/tickets/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+      await cancelTicket(id);
     } else {
-      await request(`/internal/tickets/${encodeURIComponent(id)}/review`, {
-        method: "POST",
-        body: JSON.stringify({ decision: action }),
-      });
+      await reviewTicket(id, action);
     }
     await refreshAfter(id);
   } catch (err) {
@@ -625,19 +636,19 @@ void loadList("load");
     <div v-if="picker" class="picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
       <div class="picker__panel">
         <h3 id="picker-title">把 {{ picker.code }} 派到哪个平台？</h3>
-        <div v-if="picker.platforms.length" class="picker__options">
+        <div v-if="picker.repoTargets.length" class="picker__options">
           <button
-            v-for="name in picker.platforms"
+            v-for="name in picker.repoTargets"
             :key="name"
             type="button"
             class="picker__option mono"
-            @click="pickPlatform(name)"
+            @click="pickRepoTarget(name)"
           >
             {{ name }}
           </button>
         </div>
         <p v-else class="muted">现在没有在线节点登记任何平台。</p>
-        <button type="button" class="picker__cancel" @click="pickPlatform(null)">取消</button>
+        <button type="button" class="picker__cancel" @click="pickRepoTarget(null)">取消</button>
       </div>
     </div>
   </section>

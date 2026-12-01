@@ -1,73 +1,65 @@
 import json
 
+import pytest
+
 from skein.config import Config
-from skein.forge import RepoTarget
 
 
-def test_platform_repos_parsed() -> None:
-    config = Config.from_env({"SKEIN_PLATFORM_REPOS": '{"forum": "/srv/repo"}'})
-    assert config.platform_repos == {"forum": "/srv/repo"}
+def test_zero_config_defaults():
+    cfg = Config.from_env({})
+    assert cfg.token == ""
+    assert cfg.node_token == ""
+    assert cfg.router_mode == "off"
+    assert cfg.retain_workers is True
+    assert cfg.connectors == []
+    assert cfg.github_repos == {}
+    assert cfg.local_login is False
 
 
-def test_platform_repos_invalid_json_is_empty() -> None:
-    assert Config.from_env({"SKEIN_PLATFORM_REPOS": "not-json"}).platform_repos == {}
-
-
-def test_platform_repos_default_empty() -> None:
-    assert Config.from_env({}).platform_repos == {}
-
-
-def test_control_url_parsed() -> None:
-    config = Config.from_env({"SKEIN_CONTROL_URL": "http://127.0.0.1:7800"})
-    assert config.control_url == "http://127.0.0.1:7800"
-
-
-def test_github_config_parsed() -> None:
-    config = Config.from_env(
-        {
-            "SKEIN_GITHUB_TOKEN": "tok",
-            "SKEIN_GITHUB_REPOS": '{"skein": "o/r"}',
-            "SKEIN_GITHUB_BASE": "develop",
-            "SKEIN_GITHUB_PR_DRAFT": "0",
-        }
+def test_node_token_and_router_mode():
+    cfg = Config.from_env(
+        {"SKEIN_NODE_TOKEN": "node", "SKEIN_ROUTER": "rules", "SKEIN_WORKER_RETAIN": "0"}
     )
-    assert config.github_token == "tok"
-    assert config.github_repos == {"skein": RepoTarget(slug="o/r")}
-    assert config.github_base == "develop"
-    assert config.github_pr_draft is False
+    assert cfg.node_token == "node"
+    assert cfg.router_mode == "rules"
+    assert cfg.retain_workers is False
 
 
-def test_github_repos_dict_form_and_base() -> None:
-    config = Config.from_env(
+def test_invalid_router_mode_is_rejected():
+    with pytest.raises(ValueError, match="SKEIN_ROUTER"):
+        Config.from_env({"SKEIN_ROUTER": "sometimes"})
+
+
+def test_connectors_are_parsed():
+    cfg = Config.from_env(
         {
-            "SKEIN_GITHUB_REPOS": json.dumps(
-                {
-                    "market": {"slug": "example-org/example-service", "base": "develop"},
-                    "mirror": {"slug": "example-org/example-mirror"},
-                }
+            "SKEIN_CONNECTORS": json.dumps(
+                [{"name": "inbox", "purpose": "webhook", "key": "skein_ct_x"}]
             )
         }
     )
-    assert config.github_repos["market"] == RepoTarget(
-        slug="example-org/example-service", base="develop"
+    assert cfg.connectors == [{"name": "inbox", "purpose": "webhook", "key": "skein_ct_x"}]
+
+
+def test_github_repos_are_parsed():
+    cfg = Config.from_env(
+        {
+            "SKEIN_GITHUB_REPOS": json.dumps(
+                {"web": {"slug": "acme/web", "base": "develop"}, "api": "acme/api"}
+            )
+        }
     )
-    assert config.github_repos["mirror"] == RepoTarget(slug="example-org/example-mirror")
+    assert cfg.github_repos["web"].slug == "acme/web"
+    assert cfg.github_repos["web"].base == "develop"
+    assert cfg.github_repos["api"].slug == "acme/api"
 
 
-def test_github_base_defaults_to_auto() -> None:
-    assert Config.from_env({}).github_base == ""
+def test_cookie_domain_host_means_host_only():
+    assert Config.from_env({"SKEIN_COOKIE_DOMAIN": "host"}).sso_cookie_domain == ""
+    assert Config.from_env({"SKEIN_COOKIE_DOMAIN": ".example.com"}).sso_cookie_domain == ".example.com"
 
 
-def test_test_envs_parsed() -> None:
-    config = Config.from_env(
-        {"SKEIN_TEST_ENVS": json.dumps({"example-org/example-mirror": "https://mirror-test.example"})}
-    )
-    assert config.test_envs == {"example-org/example-mirror": "https://mirror-test.example"}
-
-
-def test_test_envs_invalid_json_is_empty() -> None:
-    assert Config.from_env({"SKEIN_TEST_ENVS": "nope"}).test_envs == {}
-
-
-def test_github_repos_invalid_json_is_empty() -> None:
-    assert Config.from_env({"SKEIN_GITHUB_REPOS": "nope"}).github_repos == {}
+def test_rate_limit_and_log_format():
+    cfg = Config.from_env({"SKEIN_API_RATE_LIMIT": "7", "SKEIN_LOG_FORMAT": "json"})
+    assert cfg.api_rate_limit == 7
+    assert cfg.log_format == "json"

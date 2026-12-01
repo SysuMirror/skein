@@ -1,15 +1,18 @@
 # Extending Skein
 
-There are five places a deployment can plug something in. Each has a small interface, a
-registry and a test with a fake; none of them requires touching the core.
+There are six places a deployment can plug something in. The first three are stable today;
+the last three are the target shape and are marked roadmap where they do not exist yet. Each
+has a small interface and, where it exists, a test with a fake; none of them requires
+touching the core.
 
 | Extension point | Interface | Register in | Selected by |
 | --- | --- | --- | --- |
 | Login method | `IdentityProvider` | `auth_providers/__init__.py` → `PROVIDERS` | `SKEIN_SSO_PROVIDER` (external) or `SKEIN_LOCAL_LOGIN` (built-in) |
 | Code host (draft PRs) | `ForgeClient` | `forge.py` → `FORGES` | `SKEIN_FORGE` |
 | Model gateway (console Agent, Watchdog) | `ChatModel` | pass an instance to `create_app(model_client=…)` | — |
-| Notification channel | `Channel` | `notify.py` → `CHANNELS` | (today: the signed webhook, used per assistant) |
-| Intake source | HTTP (`POST /internal/intake` or `/api/v1/tickets`) | — | — |
+| Connector (any source) | HTTP `POST /api/v1/tickets`; a Trigger API is roadmap | — | its own credential |
+| Coding agent | a CLI process with the fixed stream-json contract | `services/node-agent` | `CLAUDE_BIN` |
+| Verification backend | `VerificationRequest` / `Verification`; roadmap | — | `SKEIN_VERIFY_BACKEND` (roadmap) |
 
 ## Login method
 
@@ -71,18 +74,60 @@ store. A Slack/Matrix/email channel is a class with a `send` method; register it
 `CHANNELS` and select it where the notifier is assembled. Delivery is best-effort by
 design — the API (`GET /api/v1/tickets/{ref}`) is the source of truth.
 
-## Intake sources
+## Connectors
 
-Anything that can make an HTTP request is an intake source:
+A connector is a program outside the repository; there is no in-process connector type. The
+current contract is `POST /api/v1/tickets` with a scoped connector key (the code calls it an
+**assistant**). A chat, a forum, an issue tracker, a CI job and a monitoring alert all use the
+same envelope: `source`, `external_id`, `title`, `description`, `requester`, `labels`,
+`links`. See [connectors.md](connectors.md) for the full contract, idempotency, retries and
+callbacks.
 
-- **Assistants** (`/api/v1/tickets`) for external programs that act on behalf of users —
-  preferred for anything outside your own infrastructure; the key is scoped and audited.
-- **`/internal/intake`** (master token) for internal automation that models a
-  forum-like thread: it merges follow-up messages into the active ticket of a thread.
+`/internal/intake` (master token) is trusted internal automation, not a connector API. It
+supports a forum-like thread and appends follow-ups to the active ticket; it is a
+compatibility path, not the open-source contract.
 
-Both are idempotent; both end up as ordinary tickets. If your source needs to be told about
-status changes, either register a callback on an assistant credential or poll
-`/api/v1/tickets`.
+A connector should be small enough to read in one sitting. If it needs repository access, it
+is a worker, not a connector.
+
+## Coding agent
+
+Today the node starts a CLI (Claude Code by default) with a fixed contract:
+`-p <prompt> --output-format stream-json --verbose --resume <session>
+--permission-mode acceptEdits --allowedTools …`. The result fields are fixed: `ok`, `branch`,
+`commits`, `diffstat`, `pushed`, `summary`. `pushed` must be true only when `git push` exits
+0; a failed push is an error, not a result.
+
+A second implementation is not shipped. Do not claim "agent-agnostic" until there is one. The
+node-side `CodingAgent` interface is roadmap; until it exists, a new agent is a new CLI
+adapter behind the same flags, not a core change.
+
+## Verification backend
+
+Not implemented. The intended signature is deliberately small, so a prototype does not invent
+a second one:
+
+```python
+class VerificationRequest(TypedDict):
+    ticket_id: str
+    repo_target: str
+    head_sha: str
+
+class Verification(TypedDict):
+    id: str
+    state: str        # pending / running / passed / failed / error
+    head_sha: str
+    exit_code: int
+    log_tail: str
+
+class VerificationBackend(Protocol):
+    name: str
+    def start(self, request: VerificationRequest) -> Verification: ...
+    def status(self, verification_id: str) -> Verification: ...
+```
+
+Do not add a route, a console panel or a receipt field until a backend can return these
+fields. The worker's `summary` is not an implementation of this protocol.
 
 ## What not to do
 

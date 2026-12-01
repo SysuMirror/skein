@@ -4,52 +4,63 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**Skein** (雁阵, "the formation geese fly in"; Shenzhen is also the Chinese name for a *skein*
-of thread, which is what the core unit, a Thread, is named after — the platform keeps the
-English name) is a self-hosted control plane that turns tickets into agent-authored pull
-requests on your own nodes.
+**Every agent change ships with a reviewable delivery.**
 
-You give it a stream of real feedback — a forum post, a chat message, a monitoring alert —
-as **tickets** (工单, the unit of work). It dispatches each ticket to a coding agent running
-on a machine you control (a **node**), where an isolated **worker** edits a git worktree,
-commits, and pushes a fix branch. The control plane opens a draft pull request and puts the
-result in front of a person. A human accepts or rejects it. Nothing merges itself.
+Skein is a self-hosted control plane for coding agents. Any event — a chat message, an issue,
+a monitoring alert — can become a ticket. A worker fixes it in an isolated worktree and
+pushes a branch. The control plane opens a draft pull request with the branch, commits and
+diffstat. A human approves or rejects it. Nothing merges itself. The next milestone is a
+**receipt**: the command, exit code, log tail and head SHA, attached to the change.
 
-## The problem it solves
+Skein does not assume a particular source. A forum, a chat, an issue tracker, a CI job and a
+monitoring alert are all connected through a small **connector**; the core only sees a source
+label, an idempotent external id, a thread key and text. The same control plane works for a
+community forum, a GitHub-only team, or an internal monitoring system.
 
-- **Feedback scatters.** Requests and bugs live in forum threads, chat logs and someone's
-  memory. Copies drift, and the same problem is reported three times.
-- **Agent work is invisible.** Something edited your code — which branch, which commits,
-  what changed, did it even run? Without a record, you cannot accept it with confidence.
-- **Agents need to be somewhere.** They need a machine, a repository, credentials, an
-  isolated place to work, and a way to stop. Doing that by hand for every request does not
-  scale past the first afternoon.
+> **Super Agent is the roadmap, not the headline.** The long-term direction is one Router
+> across channels, so a follow-up reaches the same worker without a new session. Today the
+> ticket is the unit of continuity; the Router and subscription direct-through are on the
+> roadmap. See [ROADMAP.md](ROADMAP.md).
 
-Skein is the middle part: tickets with provenance, isolated execution, delivered results,
-and a human gate.
+## What it is, and is not
+
+| Skein is | Skein is not |
+| --- | --- |
+| A self-hosted, single-tenant control plane for coding agents | A multi-tenant SaaS or a hosted agent platform |
+| A source-agnostic intake and routing layer | A general workflow builder, RPA tool, or cron runner |
+| An orchestrator of isolated workers over git worktrees | A coding-agent harness, IDE, editor, or model |
+| A delivery layer with evidence, draft PRs, and a human gate | An autonomous merge/deploy system |
+| Model-agnostic through one LLM gateway | A model gateway or inference server |
+| Connector-friendly: bring your own source | Tied to one forum, chat, or issue tracker |
 
 ## How it works
 
 ```text
-feedback / events ──► ticket ──► dispatched to a coding agent on a node ──► fix branch + draft PR ──► human review
-        ▲                                                                                                   │
-        └────────────────────────────── assistants, the console, the watchdog ◄──────────────────────────────┘
+Source → Connector → Trigger → Thread → Ticket → Worker → Verification → Receipt → Human
 ```
 
-- **Ticket** — the unit of work, tied to where it came from (source + external id) and
-  deduplicated on retry.
-- **Node** — a machine that dials *out* to the control plane (no inbound port) and has clones
-  of the repositories it serves.
-- **Worker** — one coding-agent session per ticket, in its own `git worktree` and its own
-  HOME, killed and cleaned up when the ticket ends.
-- **Dispatch** — assigning a ticket to a platform (a repository a node serves); the control
-  plane picks a node with capacity, the worker does the rest.
-- **Draft PR** — the control plane opens it against the integration branch when the worker
-  pushes. Skein never merges.
+- **Source** — where the event came from: a forum, chat, issue tracker, CI, monitoring,
+  email. A source is a policy label, not a process.
+- **Connector** — a small adapter with its own scoped key. It verifies the source, normalizes
+  the event, and submits it. It has no repository write access and no control-plane token.
+- **Trigger** — one idempotent event: `source` + `external_id`, plus `thread_key` when
+  available. The current public API accepts it as a ticket request; a first-class Trigger
+  API is roadmap.
+- **Thread** — the conversation identity: a post, a pull request, a chat thread.
+- **Ticket** — the unit of work a person tracks: provenance, status, delivery.
+- **Worker** — one isolated coding-agent session on a node: one repository, one worktree,
+  one branch. It never talks to the end user and never merges.
+- **Verification / Receipt** — the control plane runs the repository's checks and records the
+  command, exit code, log tail and head SHA. Later versions add a preview URL and a sandbox
+  attestation, but only when they are real.
+- **Human** — approves or rejects. Skein never merges.
 
-## Quickstart
+See [docs/concepts.md](docs/concepts.md) for the full model and
+[docs/connectors.md](docs/connectors.md) for how to connect a source.
 
-**Watch the whole loop in five minutes**, with a mock coding agent and no model key:
+## Try it in five minutes
+
+**Watch the whole loop**, with a mock coding agent and no model key:
 
 ```bash
 git clone https://github.com/SysuMirror/skein.git && cd skein
@@ -76,40 +87,49 @@ bash deploy/pod/install-supervisor.sh     # keep the node agent running
 Full walkthrough: [docs/quickstart.md](docs/quickstart.md). Node details:
 [deploy/pod/README.md](deploy/pod/README.md).
 
-**Connect an assistant** so the loop does not start with someone typing:
+## Connect your source
+
+A connector is any program that can POST JSON with its own credential. The reference path is
+the public API ([docs/connectors.md](docs/connectors.md)); the first connector examples are a
+generic signed webhook, GitHub, chat, monitoring and a community forum. A forum is **one**
+example, not the default.
 
 ```bash
-skein assistant issue --name forum-bot --purpose "turns forum posts into tickets"
-curl -s -X POST $SKEIN_URL/api/v1/tickets \
-  -H "Authorization: Bearer $SKEIN_ASSISTANT_KEY" -H "Content-Type: application/json" \
-  -d '{"title":"Cannot upload avatars","source":"forum","external_id":"post:42"}'
+skein connector issue --name community-bot --purpose "turns community posts into tickets"
+curl -s -X POST $SKEIN_URL/api/v1/triggers \
+  -H "Authorization: Bearer $SKEIN_CONNECTOR_KEY" -H "Content-Type: application/json" \
+  -d '{"title":"Cannot upload avatars","source":"community","external_id":"post:42","mentioned":true}'
 ```
 
-Five-minute tutorial and the API reference: [docs/assistants.md](docs/assistants.md).
+The code still calls the credential an **assistant**; "connector" is the open-source name for
+the same thing. See [docs/connectors.md](docs/connectors.md) and the
+[deployment profiles](docs/deployment-profiles/README.md).
 
 ## Core concepts
 
 | Concept | What it is |
 | --- | --- |
-| **Ticket** | A request, with its source, requester, thread and status (`staged → assigned → running → review → done / rejected`). |
-| **Thread** | The conversation a ticket came from; follow-up messages merge into the active ticket. |
-| **Platform** | A repository a node serves. You choose the platform when you dispatch. |
-| **Node** | A machine with the node agent, repository clones and a coding agent. |
-| **Worker** | One agent session on a node, one ticket, own worktree and HOME, auto-cleanup. |
-| **Dispatch** | Ticket → node assignment; carries the platform, state, worker and (later) the PR. |
-| **Assistant** | An external program with its own key that submits tickets through `/api/v1`. |
-| **Watchdog** | An optional loop outside the control plane that turns facts (dispatch timeouts, failed jobs) into signals and, if you want, tickets. |
+| **Source** | A label for where an event came from, plus its trust policy. Not a process. |
+| **Connector** | A small adapter with its own key that verifies, normalizes and submits events. The code calls it an assistant. |
+| **Trigger** | One idempotent event. It may be ignored, recorded, or turned into a ticket. |
+| **Thread** | The conversation identity that groups triggers and tickets. |
+| **Ticket** | The work a person tracks (`staged → assigned → running → review → done / rejected`). |
+| **Repo target** | A repository a node serves. The code calls it a platform; docs prefer repo target. |
+| **Node** | A machine that dials out to the control plane and runs workers. No inbound port required. |
+| **Worker** | One isolated coding-agent session: one repo, one worktree, one branch. |
+| **Verification / Receipt** | The control-plane-run checks and the evidence attached to a change. |
+| **Human review** | Approve or reject. Skein never merges. |
 
 ## Architecture
 
 ```text
 services/control     control plane (Python/FastAPI, one process, the only writer)
-  ├─ tickets, threads, admission, audit        SQLite (one file) + content-addressed blobs
-  ├─ node channel (WebSocket)                  nodes dial in; dispatch, progress, results
-  ├─ /api/v1 (assistants), /internal (console) both authenticated, never interchangeable
+  ├─ intake, triggers, tickets, threads, audit   SQLite + content-addressed blobs
+  ├─ node channel (WebSocket)                    nodes dial in; dispatch, progress, results
+  ├─ /api/v1 (connectors), /internal (console)   both authenticated, never interchangeable
   └─ console served at /console/
-services/console     console (Vue 3 + naive-ui): Today, Tickets, Operations, Agent, Assistants
-services/node-agent  node agent (Node): reversed channel, worktree isolation, agent sessions
+services/console     console (Vue 3 + naive-ui)
+services/node-agent  node agent (Node): reverse channel, worktree isolation, agent sessions
 deploy/              systemd units, node installer, docker images, nginx template
 docs/                operator and design docs (English; translations in docs/zh-CN)
 ```
@@ -128,8 +148,8 @@ with the master token) and the core loop works. The ones most deployments touch:
 | `SKEIN_TOKEN` | The master token: machines, nodes, the CLI; the sign-in token in token mode |
 | `SKEIN_SSO_*` / `SKEIN_LOCAL_LOGIN` | Sign-in with an external provider, or with local accounts |
 | `SKEIN_GITHUB_TOKEN` + `SKEIN_GITHUB_REPOS` | Open draft PRs after a worker pushes |
-| `SKEIN_TEST_ENVS` | Link the test environment on the delivery card |
-| `SKEIN_ASSISTANTS`, `SKEIN_PUBLIC_URL` | Assistant credentials and their ticket links |
+| `SKEIN_TEST_ENVS` | Link the shared test environment on the delivery card (not per-PR verification) |
+| `SKEIN_CONNECTORS`, `SKEIN_PUBLIC_URL` | Connector credentials and their ticket links |
 | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | The console Agent's model gateway |
 | `SKEIN_WATCHDOG*` | The optional external control loop |
 
@@ -140,31 +160,42 @@ The annotated list is [`.env.example`](.env.example); the reference is
 
 Start at [docs/README.md](docs/README.md). Good entry points:
 
-- [docs/quickstart.md](docs/quickstart.md) — demo, source, a real node, an assistant
+- [docs/concepts.md](docs/concepts.md) — Source, Connector, Trigger, Thread, Ticket, Worker,
+  Verification, Receipt
+- [docs/connectors.md](docs/connectors.md) — connect any source; the public API, idempotency,
+  callbacks
+- [docs/quickstart.md](docs/quickstart.md) — demo, source, a real node, a connector
 - [docs/architecture.md](docs/architecture.md) — the parts and their boundaries
-- [docs/authentication.md](docs/authentication.md) — login methods, roles, the permission matrix
-- [docs/assistants.md](docs/assistants.md) — the public API
+- [docs/status.md](docs/status.md) — implemented / prototype / roadmap
+- [docs/deployment-profiles/](docs/deployment-profiles/README.md) — a community forum, a
+  GitHub-only team
+- [docs/authentication.md](docs/authentication.md) — login methods, roles, the permission
+  matrix
 - [docs/deployment.md](docs/deployment.md) — install, upgrade, backup, self-checks
 - [docs/configuration.md](docs/configuration.md) — every key
-- [docs/extending.md](docs/extending.md) — add a login provider, code host, model gateway, notifier
+- [docs/extending.md](docs/extending.md) — connectors, code hosts, model gateways,
+  notifiers
+- [ROADMAP.md](ROADMAP.md) — the public roadmap
+- [docs/implementation-plan.md](docs/implementation-plan.md) — the engineering plan
 
 Chinese translations live in [docs/zh-CN/](docs/zh-CN/README.md); English is authoritative.
 
 ## Status
 
-Early public release (`0.1.0`). The core loop — intake, tickets, dispatch, isolated workers,
-delivery, review — is implemented and runs in production deployments; so are assistant
-credentials with signed callbacks, the three login methods, and per-role access. Not yet
-implemented, and stated as such in the docs: wiring the Watchdog's prompt revisions into
-workers, gVisor-level isolation, cross-node session continuation, webhook retries. See
-[CHANGELOG.md](CHANGELOG.md) and the end of [docs/architecture.md](docs/architecture.md).
+Early public release (`0.1.0`). The current loop — trigger intake, threads, tickets, durable
+dispatch, isolated workers, verification receipts, human review — is implemented in the
+control plane and node agent. It is **not** a Super Agent yet: the Router is rules-first,
+per-PR verification and multi-repo ChangeSets are roadmap, and the console is still being
+migrated to the new API. See [docs/status.md](docs/status.md) for the capability matrix and
+[ROADMAP.md](ROADMAP.md) for the plan.
 
 ## Security
 
 Credentials live in one environment file outside the repository. Workers never see the
-control plane's token; assistant keys are separate from it; roles and permissions are
+control plane's token; connector keys are separate from it; roles and permissions are
 enforced on every request. Password storage, rate limits, rotation and how to report a
-vulnerability: [SECURITY.md](SECURITY.md).
+vulnerability: [SECURITY.md](SECURITY.md). The current isolation level and its limits are in
+[docs/worker-runtime.md](docs/worker-runtime.md).
 
 ## Contributing
 

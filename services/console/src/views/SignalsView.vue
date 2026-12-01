@@ -21,7 +21,7 @@ interface SignalGroup {
 
 const GROUP_ORDER = [
   "dispatch_timeout",
-  "run_failed",
+  "dispatch_failed",
   "node_offline_with_work",
 ] as const;
 
@@ -83,7 +83,7 @@ function kindOf(signal: Signal): string {
 
 function toneOf(kind: string): "bad" | "warn" | "muted" {
   if (kind === "dispatch_timeout") return "warn";
-  if (kind === "run_failed" || kind === "node_offline_with_work") {
+  if (kind === "dispatch_failed" || kind === "node_offline_with_work") {
     return "bad";
   }
   return "muted";
@@ -93,8 +93,8 @@ function titleOf(kind: string): string {
   switch (kind) {
     case "dispatch_timeout":
       return "派单超时";
-    case "run_failed":
-      return "作业失败";
+    case "dispatch_failed":
+      return "派工失败";
     case "node_offline_with_work":
       return "节点离线但有在途工单";
     default:
@@ -110,10 +110,10 @@ function fieldsOf(signal: Signal): SignalField[] {
         field("节点 id", signal.node_id, true),
         field("已等待", formatMinutes(signal.age_s), true),
       ];
-    case "run_failed":
+    case "dispatch_failed":
       return [
-        field("job", signal.job, true),
-        field("day", signal.day, true),
+        field("ticket_id", signal.ticket_id, true),
+        field("node_id", signal.node_id, true),
         field("detail", signal.detail, false, true),
       ];
     case "node_offline_with_work":
@@ -128,11 +128,7 @@ function unknownFields(signal: Signal): SignalField[] {
   if (signal.ticket_id) items.push(field("ticket_id", signal.ticket_id, true));
   if (signal.node_id) items.push(field("node_id", signal.node_id, true));
   if (typeof signal.age_s === "number") items.push(field("已等待", formatMinutes(signal.age_s), true));
-  if (signal.job) items.push(field("job", signal.job, true));
-  if (signal.day) items.push(field("day", signal.day, true));
   if (signal.detail) items.push(field("detail", signal.detail, false, true));
-  if (signal.effect_kind) items.push(field("effect_kind", signal.effect_kind, true));
-  if (signal.object) items.push(field("object", signal.object, true, true));
   if (items.length === 0) items.push(field("kind", signal.kind, true));
   return items;
 }

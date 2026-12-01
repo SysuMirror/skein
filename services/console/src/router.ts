@@ -2,7 +2,7 @@ import { createRouter, createWebHashHistory } from "vue-router";
 import TodayView from "./views/TodayView.vue";
 import AboutView from "./views/AboutView.vue";
 import AgentView from "./views/AgentView.vue";
-import AssistantsView from "./views/AssistantsView.vue";
+import ConnectorsView from "./views/ConnectorsView.vue";
 import TicketsView from "./views/TicketsView.vue";
 import SignalsView from "./views/SignalsView.vue";
 import FleetView from "./views/FleetView.vue";
@@ -28,6 +28,6 @@ export const router = createRouter({
     { path: "/nodes/:id", component: NodesView },
     { path: "/events", component: EventsView },
     { path: "/calls", component: CallsView },
-    { path: "/assistants", component: AssistantsView },
+    { path: "/connectors", component: ConnectorsView },
   ],
 });

@@ -16,3 +16,10 @@ __pycache__/
 *.egg-info/
 *.pyc
 .ruff_cache/
+
+# Local agent scratch (analysis reports, prompts). The launch config stays tracked.
+.claude/*
+!.claude/launch.json
+
+# Local backup of removed modules until the rebuild is reviewed.
+services/control/.legacy/

@@ -160,7 +160,7 @@ const themeOverrides: GlobalThemeOverrides = {
 const navItems = computed(() =>
   [
     { label: "工作台", key: "/today", show: true },
-    { label: "Agent", key: "/agent", show: store.can("agent.chat") },
+    { label: "Agent", key: "/agent", show: store.can("router.chat") },
     { label: "需求", key: "/tickets", show: true },
     { label: "运行", key: "/fleet", show: true },
   ].filter((item) => item.show),
@@ -174,7 +174,7 @@ const RUNS_NAV = computed(() =>
     { label: "事件", key: "/events", show: true },
     { label: "会话", key: "/calls", show: true },
     { label: "信号", key: "/signals", show: true },
-    { label: "助手", key: "/assistants", show: store.can("assistant.manage") },
+    { label: "连接器", key: "/connectors", show: store.can("connector.manage") },
   ].filter((item) => item.show),
 );
 
@@ -302,11 +302,8 @@ async function applyToken() {
 }
 
 const section = computed<"runs" | null>(() => {
-  if (
-    ["/fleet", "/nodes", "/workers", "/events", "/calls", "/signals", "/assistants"].includes(
-      route.path,
-    )
-  ) {
+  const roots = ["/fleet", "/nodes", "/workers", "/events", "/calls", "/signals", "/connectors"];
+  if (roots.some((root) => route.path === root || route.path.startsWith(`${root}/`))) {
     return "runs";
   }
   return null;

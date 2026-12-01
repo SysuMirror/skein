@@ -1,0 +1,98 @@
+import time
+
+import pytest
+
+from skein import db, store, triggers
+
+
+@pytest.fixture()
+def conn(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    db.migrate(conn)
+    yield conn
+    conn.close()
+
+
+def ingest(conn, **overrides):
+    fields = {
+        "source": "community",
+        "external_id": "event-1",
+        "thread_key": "thread-1",
+        "title": "Fix the button",
+        "text": "The button is off screen.",
+        "mentioned": True,
+    }
+    fields.update(overrides)
+    return triggers.ingest(conn, triggers.TriggerIn(**fields))
+
+
+def test_mentioned_trigger_creates_a_ticket(conn):
+    result = ingest(conn)
+    assert result.created
+    assert result.state == "routed"
+    assert result.ticket_id
+    row = conn.execute("SELECT * FROM tickets WHERE id = ?", (result.ticket_id,)).fetchone()
+    assert row["status"] == "staged"
+    assert row["source"] == "community"
+    assert row["external_id"] == "event-1"
+
+
+def test_same_external_id_is_idempotent(conn):
+    first = ingest(conn)
+    second = ingest(conn)
+    assert first.trigger_id == second.trigger_id
+    assert second.created is False
+    assert second.ticket_id == first.ticket_id
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
+
+
+def test_same_key_with_different_content_conflicts(conn):
+    ingest(conn)
+    with pytest.raises(triggers.TriggerConflict):
+        ingest(conn, text="A different body.")
+
+
+def test_unmentioned_trigger_is_recorded_without_a_ticket(conn):
+    result = ingest(conn, mentioned=False)
+    assert result.state == "recorded"
+    assert result.ticket_id == ""
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+
+
+def test_followup_appends_to_the_active_ticket(conn):
+    first = ingest(conn)
+    second = ingest(conn, external_id="event-2", text="A second message.")
+    assert second.created
+    assert second.ticket_id == first.ticket_id
+    row = conn.execute("SELECT summary FROM tickets WHERE id = ?", (first.ticket_id,)).fetchone()
+    assert "[followup]" in row["summary"]
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
+
+
+def test_active_subscription_takes_the_direct_path(conn):
+    thread_id = store.ensure_thread(conn, "community", "thread-1")
+    ticket_id = store.create_ticket(
+        conn,
+        title="Fix the button",
+        thread_id=thread_id,
+        source="community",
+        external_id="event-1",
+    )
+    now = time.time()
+    conn.execute(
+        "INSERT INTO workers"
+        " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen, created_at, updated_at)"
+        " VALUES ('w-1', 'n1', 'app', ?, ?, 'idle', ?, ?, ?)",
+        (ticket_id, thread_id, now, now, now),
+    )
+    conn.execute(
+        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+        " VALUES (?, 'w-1', ?, 'write', 'active', ?)",
+        (thread_id, ticket_id, now),
+    )
+    result = ingest(conn, external_id="event-2", text="A follow-up.")
+    assert result.direct is True
+    assert result.state == "delivering"
+    assert result.worker_id == "w-1"
+    assert result.ticket_id == ticket_id
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1

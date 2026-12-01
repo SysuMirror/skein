@@ -1,0 +1,329 @@
+"""The Router: the one human-facing agent, and the rules-first dispatcher.
+
+The Router does not write code, run shell commands, or merge. It can create a ticket from a
+conversation, dispatch a staged ticket, cancel a dispatch, and answer with the current state.
+In ``rules`` mode it can run without a model; in ``model`` mode the model chooses actions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+from typing import Any
+
+from skein import db, store, triggers
+from skein.channel import ChannelHub
+from skein.llm import ChatModel, ModelError, parse_json_object
+
+log = logging.getLogger("skein.router")
+
+SYSTEM = """You are Skein's Router, the only agent a person talks to.
+You do not write code, run shell commands, open pull requests, or merge. The control plane
+enforces permissions; a worker does the code change.
+
+Answer briefly and concretely. If the person asks for work, you may create a ticket and/or
+dispatch it. Never claim that something was merged.
+
+Reply with one JSON object:
+{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|dispatch|cancel|inspect", "args": {...}}]}
+Use an empty actions list when no action is needed.
+Tools:
+- create_ticket {"title": "...", "summary": "...", "thread_key": "..."}
+- dispatch {"ticket": "SK-... or id", "repo_target": "..."}
+- cancel {"ticket": "SK-... or id"}
+- inspect {"ticket": "SK-... or id"}
+"""
+
+
+class Router:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        hub: ChannelHub,
+        model_client: ChatModel | None = None,
+        model: str = "",
+        mode: str = "off",
+        max_batch: int = 8,
+    ) -> None:
+        self._conn = conn
+        self._hub = hub
+        self._model_client = model_client
+        self._model = model
+        self._mode = (mode or "off").strip().lower()
+        self._max_batch = max(1, min(max_batch, 32))
+
+    # ---------------- chat ----------------
+
+    async def chat(self, principal: Any, session_id: str, message: str) -> dict:
+        session_id = (session_id or "primary").strip()[:64] or "primary"
+        self._ensure_session(session_id)
+        self._save(session_id, "user", message)
+        history = self._history(session_id, limit=20)
+        state = self._state_context()
+        messages = [
+            {
+                "role": "system",
+                "content": SYSTEM + "\n\nCurrent state:\n" + json.dumps(state, ensure_ascii=False),
+            },
+            *history,
+        ]
+        if self._model_client is None or not self._model:
+            reply = self._offline_reply(state)
+            self._save(session_id, "assistant", reply)
+            return {"reply": reply, "actions": [], "tools": []}
+
+        turn_id = db.new_id()
+        started = time.monotonic()
+        try:
+            result = await self._model_client.complete(self._model, messages)
+            parsed = parse_json_object(result.content) or {}
+            reply = str(parsed.get("reply") or "").strip() or "I do not have a reply."
+            actions = parsed.get("actions")
+            actions = actions if isinstance(actions, list) else []
+            executed: list[dict] = []
+            for action in actions[:4]:
+                if not isinstance(action, dict):
+                    continue
+                executed.append(await self._execute(action, principal))
+            if any(item.get("error") for item in executed):
+                reply += "\n\nSome actions failed: " + "; ".join(
+                    str(item.get("error")) for item in executed if item.get("error")
+                )
+            self._save(session_id, "assistant", reply)
+            self._record_turn(
+                turn_id,
+                session_id,
+                "done",
+                0,
+                [],
+                executed,
+                self._model,
+                result.prompt_tokens,
+                result.completion_tokens,
+                int((time.monotonic() - started) * 1000),
+            )
+            return {"reply": reply, "actions": executed, "tools": [a.get("tool") for a in executed]}
+        except ModelError as exc:
+            self._save(session_id, "assistant", "The model gateway failed. Try again.")
+            self._record_turn(
+                turn_id,
+                session_id,
+                "failed",
+                0,
+                [],
+                [],
+                self._model,
+                0,
+                0,
+                int((time.monotonic() - started) * 1000),
+                str(exc),
+            )
+            return {"reply": "The model gateway failed. Try again.", "actions": [], "tools": []}
+
+    async def _execute(self, action: dict, principal: Any) -> dict:
+        name = str(action.get("tool") or action.get("name") or "")
+        args = action.get("args") if isinstance(action.get("args"), dict) else {}
+        try:
+            if name == "create_ticket":
+                title = str(args.get("title") or "").strip()
+                if not title:
+                    return {"tool": name, "error": "title is required"}
+                summary = str(args.get("summary") or "")
+                thread_key = str(args.get("thread_key") or "").strip() or f"chat:{db.new_id()[:8]}"
+                result = triggers.ingest(
+                    self._conn,
+                    triggers.TriggerIn(
+                        source="chat",
+                        external_id=f"chat:{db.new_id()}",
+                        thread_key=thread_key,
+                        actor=str(getattr(principal, "sub", "") or ""),
+                        text=summary or title,
+                        mentioned=True,
+                        payload={"title": title, "connector_id": ""},
+                    ),
+                )
+                return {"tool": name, "trigger_id": result.trigger_id, "ticket_id": result.ticket_id}
+            if name == "dispatch":
+                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
+                if ticket is None:
+                    return {"tool": name, "error": "ticket_not_found"}
+                repo_target = str(args.get("repo_target") or "")
+                if not repo_target:
+                    targets = self._hub.available_repo_targets()
+                    if len(targets) != 1:
+                        return {"tool": name, "error": "repo_target_required", "repo_targets": targets}
+                    repo_target = targets[0]
+                result = await self._hub.dispatch_ticket(str(ticket["id"]), repo_target)
+                return {"tool": name, **result}
+            if name == "cancel":
+                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
+                if ticket is None:
+                    return {"tool": name, "error": "ticket_not_found"}
+                return {"tool": name, "cancelled": await self._hub.cancel_ticket(str(ticket["id"]))}
+            if name == "inspect":
+                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
+                if ticket is None:
+                    return {"tool": name, "error": "ticket_not_found"}
+                return {"tool": name, "ticket": dict(ticket)}
+            return {"tool": name, "error": f"unknown tool: {name}"}
+        except Exception as exc:  # noqa: BLE001
+            return {"tool": name, "error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            db.record_audit(
+                self._conn, "router", "router.tool", {"tool": name, "args": args}
+            )
+
+    # ---------------- proactive loop ----------------
+
+    async def run_forever(self) -> None:
+        if self._mode == "off":
+            return
+        log.info("router loop started (mode=%s)", self._mode)
+        while True:
+            try:
+                await self.tick()
+            except Exception:
+                log.exception("router tick failed")
+            await asyncio.sleep(2.0)
+
+    async def tick(self) -> list[dict]:
+        """Auto-dispatch staged tickets when exactly one repository target is available.
+
+        This is the rules-first proactive step. It never guesses between multiple targets;
+        it leaves that decision to a person or the next Router turn.
+        """
+        targets = self._hub.available_repo_targets()
+        if len(targets) != 1:
+            return []
+        self._ensure_session("primary")
+        rows = self._conn.execute(
+            "SELECT id, code FROM tickets WHERE status = 'staged'"
+            " ORDER BY created_at LIMIT ?",
+            (self._max_batch,),
+        ).fetchall()
+        dispatched: list[dict] = []
+        for row in rows:
+            result = await self._hub.dispatch_ticket(str(row["id"]), targets[0])
+            if result.get("ok"):
+                self._save("primary", "assistant", f"Dispatched {row['code']} to {targets[0]}.")
+                dispatched.append({"ticket": row["code"], **result})
+        if dispatched:
+            self._record_turn(
+                db.new_id(),
+                "primary",
+                "done",
+                len(dispatched),
+                [],
+                dispatched,
+                "rules",
+                0,
+                0,
+                0,
+            )
+        return dispatched
+
+    # ---------------- storage ----------------
+
+    def _ensure_session(self, session_id: str) -> None:
+        now = time.time()
+        self._conn.execute(
+            "INSERT INTO router_sessions (id, summary, created_at, updated_at)"
+            " VALUES (?, '', ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at",
+            (session_id, now, now),
+        )
+
+    def _save(self, session_id: str, role: str, content: str) -> None:
+        self._conn.execute(
+            "INSERT INTO router_messages (id, session_id, role, content, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (db.new_id(), session_id, role, content[:16000], time.time()),
+        )
+
+    def _history(self, session_id: str, limit: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT role, content FROM router_messages WHERE session_id = ?"
+            " ORDER BY rowid DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+        return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+
+    def _record_turn(
+        self,
+        turn_id: str,
+        session_id: str,
+        state: str,
+        batch_size: int,
+        trigger_ids: list[str],
+        tool_calls: list[dict],
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+        error: str = "",
+    ) -> None:
+        now = time.time()
+        self._conn.execute(
+            "INSERT INTO router_turns"
+            " (id, session_id, state, batch_size, trigger_ids, tool_calls, model,"
+            "  prompt_tokens, completion_tokens, latency_ms, error, started_at, finished_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                turn_id,
+                session_id,
+                state,
+                batch_size,
+                json.dumps(trigger_ids, ensure_ascii=False),
+                json.dumps(tool_calls, ensure_ascii=False),
+                model,
+                prompt_tokens,
+                completion_tokens,
+                latency_ms,
+                error,
+                now,
+                now,
+            ),
+        )
+
+    def _state_context(self) -> dict:
+        statuses = {
+            str(row["status"]): int(row["n"])
+            for row in self._conn.execute(
+                "SELECT status, COUNT(*) AS n FROM tickets GROUP BY status"
+            )
+        }
+        recent = [
+            dict(row)
+            for row in self._conn.execute(
+                "SELECT code, title, status FROM tickets ORDER BY updated_at DESC LIMIT 5"
+            )
+        ]
+        nodes = [
+            dict(row)
+            for row in self._conn.execute(
+                "SELECT id, name, status, repo_targets, capabilities FROM nodes ORDER BY id"
+            )
+        ]
+        workers = {
+            str(row["state"]): int(row["n"])
+            for row in self._conn.execute(
+                "SELECT state, COUNT(*) AS n FROM workers GROUP BY state"
+            )
+        }
+        return {
+            "tickets": statuses,
+            "recent_tickets": recent,
+            "nodes": nodes,
+            "repo_targets": self._hub.available_repo_targets(),
+            "workers": workers,
+        }
+
+    def _offline_reply(self, state: dict) -> str:
+        tickets = ", ".join(f"{k}={v}" for k, v in sorted(state["tickets"].items())) or "none"
+        targets = ", ".join(state["repo_targets"]) or "none"
+        return (
+            "No model is configured, so I can only report state. "
+            f"Tickets: {tickets}. Online repository targets: {targets}."
+        )

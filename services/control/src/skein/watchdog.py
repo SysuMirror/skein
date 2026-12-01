@@ -1,6 +1,8 @@
-"""Watchdog 的信号：只统计领域库里已有真值的事实，不做模型判断。
+"""Watchdog facts: signals derived only from rows that already exist.
 
-每条信号都可以直接指向一行数据，供人复核或作为提示词修订的 signal_id。
+Every signal points at a concrete dispatch or node so a person can inspect it. The watchdog
+process is separate and may file tickets through the HTTP API; it must not write the domain
+database.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ import time
 def signals(
     conn: sqlite3.Connection,
     dispatch_timeout_s: float = 3600,
-    run_lookback_s: float = 86400,
+    failure_lookback_s: float = 86400,
     now: float | None = None,
 ) -> list[dict]:
     now = now if now is not None else time.time()
@@ -34,25 +36,36 @@ def signals(
             }
         )
 
-    since = now - run_lookback_s
+    since = now - failure_lookback_s
     for row in conn.execute(
-        "SELECT id, job, day, detail FROM runs WHERE status = 'failed' AND started_at >= ?", (since,)
+        "SELECT id, ticket_id, node_id, detail, updated_at FROM dispatches"
+        " WHERE state = 'failed' AND updated_at >= ?",
+        (since,),
     ):
         found.append(
-            {"kind": "run_failed", "id": row["id"], "job": row["job"], "day": row["day"],
-             "detail": row["detail"]}
+            {
+                "kind": "dispatch_failed",
+                "id": row["id"],
+                "ticket_id": row["ticket_id"],
+                "node_id": row["node_id"],
+                "detail": row["detail"],
+            }
         )
 
     for row in conn.execute(
-        "SELECT d.id, d.ticket_id, d.node_id FROM dispatches d"
-        " JOIN nodes n ON n.id = d.node_id"
+        "SELECT d.id, d.ticket_id, d.node_id FROM dispatches AS d"
+        " JOIN nodes AS n ON n.id = d.node_id"
         " WHERE d.state IN ('dispatched', 'created', 'pending')"
         "   AND (n.status = 'offline' OR n.last_seen < ?)",
         (now - 60,),
     ):
         found.append(
-            {"kind": "node_offline_with_work", "id": row["id"], "ticket_id": row["ticket_id"],
-             "node_id": row["node_id"]}
+            {
+                "kind": "node_offline_with_work",
+                "id": row["id"],
+                "ticket_id": row["ticket_id"],
+                "node_id": row["node_id"],
+            }
         )
 
     return found

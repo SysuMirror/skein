@@ -6,10 +6,31 @@ may lag behind and say so.
 ## Start here
 
 1. [../README.md](../README.md) — what Skein is, and the shortest path to seeing it work
-2. [quickstart.md](quickstart.md) — demo, from source, a real node, an assistant
+2. [quickstart.md](quickstart.md) — demo, from source, a real node, a connector
 3. [architecture.md](architecture.md) — the three parts, three sources of truth, and what
    is deliberately not implemented
 4. [product.md](product.md) — who it is for, the loop, the three work surfaces
+5. [status.md](status.md) — what is implemented, prototype, or roadmap
+6. [../ROADMAP.md](../ROADMAP.md) — the public roadmap: safe, honest, installable; then
+   continuity
+7. [implementation-plan.md](implementation-plan.md) — the engineering plan behind the
+   roadmap
+
+## Concepts and connectors
+
+- [concepts.md](concepts.md) — Source, Connector, Trigger, Thread, Ticket, Worker,
+  Verification, Receipt; the generic chain
+- [connectors.md](connectors.md) — how to connect any source; the public API, idempotency,
+  callbacks, retries
+- [deployment-profiles/](deployment-profiles/README.md) — examples of a specific
+  deployment mapping onto the generic concepts
+
+## Examples
+
+- [examples/auth/legacy-provider/](../examples/auth/legacy-provider/README.md) — an in-tree
+  example login provider, marked example
+- [examples/deployments/small-team/](../examples/deployments/small-team/README.md) — a full
+  deployment profile
 
 ## Operating it
 
@@ -18,12 +39,12 @@ may lag behind and say so.
 - [configuration.md](configuration.md) — every environment key, its default and meaning
 - [authentication.md](authentication.md) — token / local / external login, roles, the
   permission matrix, first admin, adding a provider
-- [assistants.md](assistants.md) — the public API and how to connect an external assistant
+- [connectors.md](connectors.md) — the public API and how to connect a source
 - [deploy/docker/README.md](../deploy/docker/README.md) — the docker compose demo
 - [deploy/pod/README.md](../deploy/pod/README.md) — the node side
 - [release-workflow.md](release-workflow.md) — `develop` and `main`, what deploys when
-- [deploy-case-study.md](deploy-case-study.md) — one real deployment's configuration,
-  with placeholders
+- [examples/deployments/small-team/](../examples/deployments/small-team/README.md) — one
+  example deployment's configuration, with placeholders
 - [../SECURITY.md](../SECURITY.md) — credentials, boundaries, how to report a problem
 
 ## Internals

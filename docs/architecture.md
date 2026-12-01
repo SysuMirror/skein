@@ -6,228 +6,260 @@
 
 ## One sentence
 
-Skein does not write code. It turns external feedback into tickets, dispatches them to
-isolated coding-agent sessions on nodes, and hands the result — a branch, commits, a draft
-pull request — back to a person to accept.
+Skein does not write code. It turns an event from any source into a ticket, dispatches it to
+an isolated coding-agent worker on a node, and hands the result — a branch, commits, a draft
+pull request and a receipt — back to a person to accept.
+
+## Concept layer
+
+The stable concepts are **Source, Connector, Trigger, Thread, Ticket, Worker, Verification,
+Receipt and Human**. [concepts.md](concepts.md) defines them; this page maps them to the
+code. A forum, a chat, an issue tracker, a CI job and a monitoring alert are all sources; a
+connector is the adapter that normalizes one into a trigger. The core does not know which
+source it is talking to.
+
+The code keeps three compatibility names: **assistant** for a connector credential,
+**platform** for a repository target, and **origin** for a source label. They are names, not
+separate concepts.
 
 ## Overview
 
 ```mermaid
 flowchart TB
   subgraph ext [Outside]
-    src[Community / product feedback / chat]
+    src[Sources: forum / chat / issue / CI / monitoring]
+    conn[Connectors]
     wd[Watchdog]
-    cron[Scheduled jobs]
-    bot[Assistants]
   end
   subgraph control [Control plane · one process]
-    pub[POST /api/v1/tickets<br/>assistant keys]
-    intake[POST /internal/intake]
-    adm[Admission]
-    dom[("Domain store (SQLite)<br/>tickets · threads · events · dispatches<br/>prompt revisions · audit · accounts")]
-    agentr[Console Agent]
-    forge[Delivery · draft PRs]
-    hooks[Signed webhooks]
+    triggers[Trigger ingest<br/>dedup + admission]
+    threads[Threads]
+    tickets[Tickets]
+    router[Router<br/>rules or model]
+    dispatch[Dispatch<br/>durable]
+    verify[Verification / receipt]
+    forge[Draft PRs]
+    outbox[Outbox]
+    dom[("Domain store (SQLite)<br/>triggers · threads · tickets · workers<br/>dispatches · subscriptions · verifications")]
   end
   subgraph node [Node · dials out]
     na[node-agent]
-    wt[Worker · own worktree + own HOME]
-    cc[Coding agent]
+    wt[Worker · worktree + HOME]
+    agent[Coding agent]
   end
-  sess[("Session store<br/>index rows + content-addressed blobs")]
+  sess[("Transcript store<br/>index rows + content-addressed blobs")]
 
-  src --> intake --> dom
-  bot --> pub --> dom
-  wd -->|workers' prompt revisions only| dom
-  cron --> dom
-  dom <-->|WebSocket| na
-  na --> wt --> cc
-  cc -->|pushes the fix branch| git[(Code hosting)]
+  src --> conn --> triggers
+  triggers --> threads
+  triggers --> tickets
+  triggers -->|active Thread| na
+  router --> tickets
+  tickets --> dispatch
+  dispatch <-->|WebSocket| na
+  na --> wt --> agent
+  agent -->|branch| git[(Code hosting)]
   git --> forge
-  cc -->|per-turn transcript| sess
-  agentr --> dom
-  dom --> hooks
+  agent --> verify
+  verify --> outbox
+  forge --> outbox
+  conn --> outbox
+  triggers <--> dom
+  tickets <--> dom
+  dispatch <--> dom
+  router <--> dom
+  wd -->|HTTP| triggers
+  na -->|per-turn transcript| sess
 ```
 
 ## Three parts
 
 ### Control plane (`services/control`)
 
-A single Python process and the **only writer** (SQLite in WAL mode, one process writes).
+A single Python process and the **intended** only writer (SQLite in WAL mode). The Watchdog is
+a separate process and no longer opens the database; it only calls the HTTP API.
 
 | Module | Responsibility |
 | --- | --- |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
-| `api.py` | HTTP surface: sessions, tickets, intake, Agent, transcripts, metrics, logs |
-| `auth.py` + `auth_providers/` | Login: token / local / external provider; pluggable |
+| `api.py` | HTTP surface and app wiring |
+| `auth.py` + `auth_providers/` | Login: token / local / pluggable provider |
 | `accounts.py`, `sessions.py`, `passwords.py` | Users, identities, roles; Skein-issued sessions; scrypt |
-| `assistants.py`, `public_api.py`, `assistants_api.py` | Assistant credentials, `/api/v1`, management endpoints |
-| `notify.py` | Status webhooks with per-assistant HMAC signatures |
-| `admission.py` | Admission: code decides ignore / record / process before any model is asked |
-| `channel.py` | Node channel: register, heartbeat, create worker, dispatch, report |
-| `scheduler.py` | Node selection, capacity, dispatch state |
-| `agent.py` | Console Agent: natural-language read, dispatch/cancel only when asked |
-| `forge.py` | Opens draft PRs through a pluggable code-hosting client |
-| `prompts.py` | Prompt revisions: stable and canary pointers separated |
-| `watchdog.py` / `watchdog_agent.py` | External control loop: facts → signals → tickets (optional) |
-| `driver.py` / `runs.py` | Scheduled jobs and their run records |
-| `session_store.py` | Transcript index rows + content-addressed files |
-| `metrics.py`, `logbuf.py` | Prometheus counts; in-process log ring and optional JSON logs |
-| `integrations/` | Optional integrations, mounted only when configured |
+| `connectors.py`, `connectors_api.py` | Connector credentials; management endpoints |
+| `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
+| `triggers.py` | The single ingest path: dedup, Thread, deterministic admission, ticket/direct-through |
+| `store.py` | Threads, tickets, guarded transitions |
+| `router.py` | Router chat and the rules-first dispatcher |
+| `llm.py` | One OpenAI-compatible model client |
+| `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release |
+| `scheduler.py` | Node registry, repo targets, capacity |
+| `forge.py` | Draft PRs through a pluggable code-hosting client |
+| `ui_api.py` | Console read API, snapshots and SSE |
+| `watchdog.py` / `watchdog_agent.py` | Facts and the optional external control loop (HTTP-only) |
+| `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
+| `llm_trace.py` | Model-call records |
+| `metrics.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, log ring, same-site guard |
+| `config.py` | Every environment key, read in one place |
+| `__main__.py`, `cli.py` | `python -m skein [serve | user | connector | version]` |
 
 ### Node agent (`services/node-agent`)
 
 A Node process that **dials out** to the control plane (WebSocket), so a node needs no
 inbound port and can sit behind NAT. On the node:
 
-- one worker per ticket: its own `git worktree` (`wt-<workerId>`) and its own HOME
-  (`home-<workerId>`);
-- a worker is a coding-agent session that edits code in its worktree, commits to a fix
-  branch and pushes it;
-- when the ticket finishes or is cancelled the worktree and HOME are removed — the **fix
-  branch stays in the shared repository** (the PR needs it);
-- cancelling kills the whole process group (SIGTERM, SIGKILL 10 seconds later): a stuck
-  worker keeps burning model budget otherwise;
-- workers do **not** inherit the control plane's token or URL (`worker-env.mjs`).
+- one worker per dispatch: its own `git worktree` (`wt-<workerId>`) and its own HOME
+  (`home-<workerId>`), created with a strict environment allowlist;
+- a worker is a coding-agent session that edits code, commits to a fix branch and pushes it;
+- the node runs `VERIFY_COMMAND` after the agent commits and returns the command, exit code,
+  log tail and head SHA; the control plane stores the receipt;
+- `pushed` is true only when `git push` exits 0; a failure is returned as `push_error` and the
+  control plane does not open a PR;
+- a worker is retained through review by default so a follow-up on the same Thread reaches
+  the same worker; `SKEIN_WORKER_RETAIN=0` releases it on result;
+- cancelling and releasing kill the whole process group (SIGTERM, SIGKILL 10 seconds later);
+- the worker never sees the node token or the control-plane master token.
 
-### Node channel protocol
+### Console (`services/console`)
+
+Vue 3 single-page app, served by the control plane at `/console/`. Three work surfaces:
+Today, Tickets, Operations — and a Router chat. Data arrives as SSE snapshots
+(`/internal/stream`) with polling as the fallback. The console is still Chinese-only; English
+is roadmap.
+
+## The trigger loop
+
+```text
+connector POST /api/v1/triggers
+  → (source, external_id) dedup
+  → Thread resolution (source + thread_key)
+  → deterministic admission: ignore / record / process
+  → process + active worker subscription: deliver to that worker (no new ticket)
+  → process + active ticket: append the follow-up
+  → process + no active ticket: create a ticket
+  → a person or the Router dispatches the ticket to a repo target
+  → node creates a worker, runs the agent, pushes the fix branch, runs VERIFY_COMMAND
+  → control plane stores the result, verification and draft PR
+  → a person reviews; review releases the worker and its subscription
+```
+
+The human gate is hard: `ticket.review` is signed-in only, and Skein never merges.
+
+## Node channel protocol
 
 One WebSocket between control plane and node (`/api/agent/channel`); messages are JSON
-distinguished by `t`. The node dials in and registers first:
+distinguished by `t`. No business frame is accepted before `node.register`.
 
 ```text
 node → control plane
-  node.register   {node_id, token, name, host, platforms[], max_workers, peer_url}
+  node.register   {node_id, token, name, host, repo_targets[], capabilities[], max_workers, workers[]}
   node.heartbeat  every 15 seconds
-  worker.created  {worker_id, session_id}
+  worker.created  {worker_id, dispatch_id, session_id}
   worker.create_failed {worker_id, reason}
   ack             {ticket_id, worker_id}
   nack            {ticket_id, worker_id, reason}
   progress        {ticket_id, worker_id, step, message, pct}
-  result          {ticket_id, worker_id, result{ok, branch, commits, diffstat, pushed, summary, …}}
+  result          {ticket_id, worker_id, result{ok, repo_target, branch, base_commit, commits,
+                   diffstat, pushed, push_error, summary, session_id, head_sha, verification}}
+  steer_accepted  {worker_id, trigger_id}
+  steer_applied   {worker_id, trigger_id, result{...}}
+  worker.out_of_scope {worker_id, trigger_id, reason}
+  worker.released {worker_id}
 
 control plane → node
   node.registered {node_id}
-  worker.create   {worker_id, platform, repo}
-  dispatch        {worker_id, ticket{id, code, title, summary, platform, …}}
+  worker.create   {worker_id, dispatch_id, repo_target, repo}
+  dispatch        {worker_id, dispatch_id, ticket{id, code, title, summary, source, thread_id, repo_target}}
+  worker.steer    {worker_id, trigger_id, text}
+  worker.release  {worker_id, reason}
   cancel          {ticket_id, worker_id}
   error           {reason}
 ```
 
 Conventions:
 
-- **One worker per ticket.** Every dispatch creates a fresh session; it is cleaned up at the
-  end. There is no cross-ticket continuation.
-- The control plane keeps no durable node state: no heartbeat for 60 seconds means offline;
-  a reconnecting node registers again.
-- `repo` may be empty — the node resolves the platform name with its own `REPO_MAP`, so
-  repository locations can live only on the node.
-- Nodes also have `peer.*` / `room.*` messages to discover and talk to each other directly
-  (worker-to-worker); the control plane only relays as a fallback.
-
-### Console (`services/console`)
-
-Vue 3 single-page app, served by the control plane at `/console/`. Three work surfaces:
-Today, Tickets, Operations — and an admin-facing Agent. Data arrives as SSE snapshots
-(`/internal/stream`) with polling as the fallback. Controls are shown or hidden from the
-permissions in `/api/session`; the server still enforces every call.
+- **One worker per dispatch.** The dispatch is persisted before `worker.create` is sent; the
+  in-memory pending map is gone.
+- **Frames are bound to the node.** A frame naming a worker that belongs to another node is
+  rejected and audited.
+- A result for a terminal dispatch is ignored; a late result cannot revive a cancelled or
+  accepted ticket.
+- A node without the `steer` capability keeps the old one-shot behavior; the control plane
+  falls back to a ticket follow-up.
 
 ## Three sources of truth
 
-Each owns one thing; they are never merged:
-
 | Source | Content | Where |
 | --- | --- | --- |
-| Domain | tickets, threads, events, dispatches, prompt revisions, audit, runs | SQLite (one file) |
+| Domain | triggers, threads, tickets, workers, dispatches, subscriptions, verifications, router, outbox, audit | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
 | Code | fix branches | the code-hosting platform; Skein reads state and opens PRs, never merges |
 
-Principles: transcripts (big bytes) never go into SQLite; tickets are not copied anywhere
-else; **Skein never merges code on anyone's behalf**.
+Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
+never merges code on anyone's behalf**.
 
 ## Admission before models
 
-External messages are classified by **code** (`admission.decide`), not by a model:
+`triggers.ingest` classifies an event by **code** before a model is asked:
 
 ```text
 source disabled        → IGNORE
-mention required, none → policy: drop, or record only
-mentioned, too short   → RECORD
-on the allow list      → PROCESS / RECORD
+mention required, none → RECORD (or IGNORE, depending on the source policy)
+too short              → RECORD
+on the allow list      → PROCESS
 ```
 
-The inputs are the source, whether the agent was mentioned, text length and the allow
-list — all deterministic. Model judgement is spent on "how to fix this ticket", not on "is
-this message worth answering". Admission policies are data (the `kv` table), not prompt
-text, and the Watchdog cannot change them.
+Model judgement is spent on "how to fix this", not "is this worth answering". The policy is
+data in `kv` (`admission:policies`), not prompt text.
 
-## The Watchdog's write access is a narrow slit
+## Router
 
-The Watchdog is a separate process (`skein.watchdog_agent`) that works through the control
-plane's HTTP API and has **no access to the domain store**. Its only write is to propose a
-prompt revision (`prompts.propose(…)`), constrained (validation lives in the control plane,
-not in the Watchdog):
+The Router is the one human-facing agent. It has a `primary` session, saves its messages in
+`router_messages`, and records turns in `router_turns`.
 
-| Constraint | Implementation |
-| --- | --- |
-| Only allow-listed parts | `runtime/worker`, `runtime/work`, `runtime/handoff/worker`, hard-coded |
-| Optimistic lock | `base_revision` must equal the current stable revision |
-| Bounded change | more than 2 000 characters of diff from stable is rejected |
-| Canary first | a new revision only moves the canary pointer |
-| Too many rollbacks freeze it | two rollbacks in 7 days freeze the part; only a human source unfreezes |
-| Signals must be facts | only facts already in the domain store (dispatch timeouts, failed runs) |
-| Fully audited | every propose/promote/rollback/freeze is an audit row |
+- `SKEIN_ROUTER=off`: no proactive loop; a person dispatches.
+- `rules`: a staged ticket is auto-dispatched only when exactly one repository target is
+  online; the Router records what it did.
+- `model`: chat can choose `create_ticket`, `dispatch`, `cancel` or `inspect`; the control
+  plane re-checks every action and enforces permissions.
 
-The point is the constraints: the Watchdog cannot change its own prompt, admission, or the
-tool allow list, and a bad suggestion goes to the canary at worst.
+The Router has no shell, no repository write and no merge. It is not the console's old
+administrator Q&A page; that page was removed.
 
-> **Status:** the revision machinery is **not wired to workers**. A worker's instructions
-> are built into the node agent (`WORKER_RULES`); it does not read the `prompts` table. With
-> `SKEIN_WATCHDOG_AUTO=1` the Watchdog will record revisions that change nothing.
-> Promote/rollback/unfreeze also have no entry point yet (no route, no CLI). Do not enable
-> `SKEIN_WATCHDOG_AUTO` until that is wired.
+## Worker lifecycle and receipt
 
-## Transcripts are synced per turn
+1. The control plane picks a node by repo target and capacity.
+2. It persists a worker and a dispatch, then sends `worker.create`.
+3. The node creates a worktree and HOME; no init model call.
+4. The control plane sends `dispatch`; the node runs the agent, pushes, verifies and returns
+   one result.
+5. The control plane moves the ticket to `review`, stores the verification and opens a draft
+   PR when the push succeeded.
+6. Review (or cancel) sends `worker.release` and releases the Thread subscription.
 
-When a worker finishes a turn, the node uploads that turn's transcript
-(`POST /internal/worker/turn`); the control plane stores it content-addressed and writes an
-index row.
+The receipt is the `verifications` row plus the dispatch result: command, exit code, log tail,
+head SHA, branch, commits and diffstat. It is generated by the control plane, not self-reported
+by the agent.
 
-- **Per turn, not per task** — a crash mid-task leaves completed turns on record.
-- **Idempotent**: the key is `(session_id, turn_index)` plus the content hash; the same hash
-  again is a no-op, a different hash for the same turn is `409`.
-- Upload failures queue on the node and retry; they never block the worker.
-- Credentials, dependency directories and the whole workspace are *not* synced — git owns
-  the code (it is on the branch), the transcript is the thing worth keeping.
+## Watchdog
 
-## The Agent's tool boundary
-
-The console Agent (`agent.py`) is a natural-language entry point for admins. Two
-boundaries:
-
-- **Read by default**: its tools are queries. Dispatch and cancel happen only on an explicit
-  request.
-- **Tool results go back to the model as text.** The model never executes anything; actions
-  run in control-plane code and pass the same checks as the HTTP API (platform must be
-  valid, ticket must exist, no double dispatch).
+The Watchdog is a separate process. It polls `GET /internal/signals` over HTTP and never opens
+the domain database. When enabled, it turns a new signal into a trigger through
+`POST /internal/triggers`; trigger idempotency makes repeated polls harmless.
 
 ## Explicitly not done
 
 - Not merging code or making release decisions for a person.
-- Not letting the Watchdog change admission, tool lists, outward wording or its own prompt.
-- Not using a model to decide whether a prompt revision got worse — rollbacks are driven by
-  facts.
+- Not using a model to decide whether a message is worth answering in the default path.
 - Not syncing credentials, dependency directories or whole workspaces.
 - Not binding the core to one identity provider, one code host or one deployment.
 
 ## Prototyped, not implemented
 
-- **Prompt revisions are not wired to workers** (see the status note above).
-- **Router-style direct answers** (the chat's first message restricted to `say | dispatch`)
-  — the chat path is an optional transparent proxy, without that wrapper.
-- **Cross-node session continuation** — every ticket gets a fresh worker, cleaned up at the
-  end.
-- **A general outbox and outward acknowledgements** — outward writes today are draft PRs
-  and signed status webhooks.
-- **Automatic canary observation windows and auto-rollback.**
-- **One-shot deploy as an execution backend** — nodes dialing in is the only shape.
+- **Router batching and a semantic slow path** — the Router is rules-first and dispatches one
+  ticket at a time.
+- **Per-PR ephemeral verification** — the node runs one command; there is no preview backend.
+- **Multi-repo ChangeSets** — one ticket is one repository.
+- **Per-node revocable tokens** — the node token is one shared `SKEIN_NODE_TOKEN`.
+- **Strong worker isolation** — the node/container is the default boundary; the
+  `systemd-run` sandbox is opt-in.
+- **A second coding-agent adapter and a second forge.**
+- **English-first console.**

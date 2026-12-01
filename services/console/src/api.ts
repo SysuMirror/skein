@@ -13,54 +13,122 @@ export class ApiError extends Error {
 export interface Ticket {
   id: string;
   code: string;
+  thread_id: string;
   title: string;
+  summary: string;
+  source: string;
+  external_id: string;
+  requester: string;
   status: string;
-  thread_id: string | null;
+  public_status: string;
+  created_at: number;
   updated_at: number;
 }
 
-export interface Assignment {
-  ticket_id: string;
-  worker_id: string;
+export interface TriggerRecord {
+  id: string;
+  source: string;
+  external_id: string;
+  connector_id: string;
+  thread_id: string;
+  actor: string;
+  text: string;
+  mentioned: number;
   state: string;
-  lease_until: number | null;
-  result: string | null;
+  reason: string;
+  ticket_id: string | null;
+  worker_id: string | null;
+  created_at: number;
   updated_at: number;
 }
+
+/** @deprecated use TriggerRecord */
+export type ControlEvent = TriggerRecord;
 
 export interface Dispatch {
   id: string;
   ticket_id: string;
   node_id: string;
-  worker_id: string | null;
+  worker_id: string;
+  repo_target: string;
   state: string;
-  platform?: string;
   attempt: number;
-  detail: unknown;
-  pr_url?: string;
-  pr_base?: string;
+  detail: string;
+  progress: unknown;
+  result: unknown;
+  session_id: string;
+  head_sha: string;
+  pushed: boolean;
+  push_error: string;
+  pr_url: string;
+  pr_base: string;
+  created_at: number;
   updated_at: number;
+}
+
+export interface WorkerRecord {
+  id: string;
+  node_id: string;
+  repo_target: string;
+  ticket_id: string | null;
+  thread_id: string | null;
+  agent_session_id: string;
+  branch: string;
+  head_sha: string;
+  state: string;
+  last_seen: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VerificationRecord {
+  id: string;
+  ticket_id: string;
+  dispatch_id: string;
+  head_sha: string;
+  state: string;
+  command: string;
+  exit_code: number | null;
+  log_tail: string;
+  started_at: number | null;
+  finished_at: number | null;
+  created_at: number;
+}
+
+export interface Receipt {
+  ticket_id: string;
+  dispatch_id: string;
+  state: string;
+  command: string;
+  exit_code: number | null;
+  log_tail: string;
+  head_sha: string;
+  branch: string;
+  base_commit: string;
+  commits: string;
+  diffstat: string;
+  pushed: boolean;
+  push_error: string;
+  pr_url: string;
+  pr_base: string;
 }
 
 export interface ThreadRecord {
   id: string;
-  origin: string;
-  origin_id: string;
+  source: string;
+  thread_key: string;
   created_at: number;
-}
-
-export interface TicketDetail extends Ticket {
-  dedup_key: string | null;
-  created_at: number;
+  updated_at: number;
 }
 
 export interface TicketDetailResponse {
-  ticket: TicketDetail;
+  ticket: Ticket;
   thread: ThreadRecord | null;
-  assignments: Assignment[];
+  triggers: TriggerRecord[];
   dispatches: Dispatch[];
-  sessions: SessionRecord[];
-  test_envs?: Record<string, string>;
+  workers: WorkerRecord[];
+  verifications: VerificationRecord[];
+  receipt: Receipt | null;
 }
 
 export interface Signal {
@@ -69,54 +137,31 @@ export interface Signal {
   ticket_id?: string;
   node_id?: string;
   age_s?: number;
-  job?: string;
-  day?: string;
   detail?: string | null;
-  effect_kind?: string;
-  object?: string;
 }
 
 export interface NodeRecord {
   id: string;
   name: string;
   host: string;
-  platforms: string;
+  repo_targets: string[];
+  capabilities: string[];
   status: string;
   max_workers: number;
   last_seen: number;
 }
 
 export interface Summary {
-  events: { total: number; by_verdict: Record<string, number> };
+  triggers: { total: number; by_state: Record<string, number> };
   threads: number;
   tickets: { total: number; by_status: Record<string, number> };
-  sessions: number;
-  runs: { by_status: Record<string, number> };
+  workers: { by_state: Record<string, number> };
+  verifications: { by_state: Record<string, number> };
+  router: { turns: number };
+  outbox: { by_state: Record<string, number> };
 }
 
-export interface ControlEvent {
-  id: string;
-  origin: string;
-  origin_id: string;
-  thread_id: string | null;
-  payload: unknown;
-  verdict: string;
-  created_at: number;
-}
-
-export interface SessionRecord {
-  id: string;
-  ticket_id: string | null;
-  node_id: string | null;
-  pinned: number;
-  created_at: number;
-  updated_at: number;
-  turn_count: number;
-  last_turn_at?: number | null;
-}
-
-export interface TurnRecord {
-  session_id: string;
+export interface WorkerTurn {
   turn_index: number;
   sha256: string;
   bytes: number;
@@ -126,14 +171,15 @@ export interface TurnRecord {
   text?: string;
 }
 
-export interface SessionTurnsResponse {
-  session: SessionRecord;
-  turns: TurnRecord[];
+export interface WorkerDetailResponse {
+  worker: WorkerRecord;
+  dispatch: Dispatch | null;
+  turns: WorkerTurn[];
 }
 
 export interface ThreadDetailResponse {
   thread: ThreadRecord;
-  events: ControlEvent[];
+  triggers: TriggerRecord[];
   tickets: Ticket[];
 }
 
@@ -141,11 +187,15 @@ export interface Topology {
   nodes: NodeRecord[];
   tickets: Ticket[];
   dispatches: Dispatch[];
-  sessions: SessionRecord[];
+  workers: WorkerRecord[];
 }
 
 export interface TicketList {
   tickets: Ticket[];
+}
+
+export interface TriggerList {
+  triggers: TriggerRecord[];
 }
 
 export interface SignalList {
@@ -156,12 +206,12 @@ export interface NodeList {
   nodes: NodeRecord[];
 }
 
-export interface EventList {
-  events: ControlEvent[];
+export interface WorkerList {
+  workers: WorkerRecord[];
 }
 
-export interface SessionList {
-  sessions: SessionRecord[];
+export interface VerificationList {
+  verifications: VerificationRecord[];
 }
 
 async function detailOf(response: Response): Promise<string> {
@@ -171,6 +221,10 @@ async function detailOf(response: Response): Promise<string> {
     if (body && typeof body === "object" && "detail" in body) {
       const detail = (body as { detail: unknown }).detail;
       if (typeof detail === "string" && detail.trim()) return detail;
+      if (detail && typeof detail === "object" && "message" in detail) {
+        const message = (detail as { message: unknown }).message;
+        if (typeof message === "string" && message.trim()) return message;
+      }
     }
   } catch {
     return fallback;
@@ -184,8 +238,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
   let response: Response;
   try {
-    // 身份只来自同站 Cookie（HttpOnly，脚本读不到），不在前端保存任何令牌
-    response = await fetch(path, { ...init, headers, cache: "no-store", credentials: "same-origin" });
+    response = await fetch(path, {
+      ...init,
+      headers,
+      cache: "no-store",
+      credentials: "same-origin",
+    });
   } catch {
     throw new ApiError(0, "网络错误：无法连接控制面");
   }
@@ -223,6 +281,30 @@ export function fetchTicket(id: string): Promise<TicketDetailResponse> {
   return request<TicketDetailResponse>(`/internal/tickets/${encodeURIComponent(id)}`);
 }
 
+export function fetchTriggers(params?: {
+  state?: string;
+  source?: string;
+  limit?: number;
+}): Promise<TriggerList> {
+  const query = new URLSearchParams();
+  if (params?.state) query.set("state", params.state);
+  if (params?.source) query.set("source", params.source);
+  if (params?.limit != null) query.set("limit", String(params.limit));
+  return request<TriggerList>(withQuery("/internal/triggers", query));
+}
+
+export function createTrigger(payload: {
+  source: string;
+  external_id: string;
+  thread_key?: string;
+  title: string;
+  text: string;
+  mentioned?: boolean;
+  actor?: string;
+}): Promise<{ created: boolean; trigger_id: string; state: string; ticket_id: string; direct: boolean }> {
+  return request("/internal/triggers", { method: "POST", body: JSON.stringify(payload) });
+}
+
 export function fetchSignals(): Promise<SignalList> {
   return request<SignalList>("/internal/signals");
 }
@@ -231,41 +313,27 @@ export function fetchNodes(): Promise<NodeList> {
   return request<NodeList>("/internal/nodes");
 }
 
-export function fetchEvents(params?: {
-  since?: number;
-  limit?: number;
-  verdict?: string;
-  origin?: string;
-}): Promise<EventList> {
-  const query = new URLSearchParams();
-  if (params?.since != null) query.set("since", String(params.since));
-  if (params?.limit != null) query.set("limit", String(params.limit));
-  if (params?.verdict) query.set("verdict", params.verdict);
-  if (params?.origin) query.set("origin", params.origin);
-  return request<EventList>(withQuery("/internal/events", query));
-}
-
-export function fetchSessions(params?: {
-  node_id?: string;
+export function fetchWorkers(params?: {
+  state?: string;
   ticket_id?: string;
   limit?: number;
-}): Promise<SessionList> {
+}): Promise<WorkerList> {
   const query = new URLSearchParams();
-  if (params?.node_id) query.set("node_id", params.node_id);
+  if (params?.state) query.set("state", params.state);
   if (params?.ticket_id) query.set("ticket_id", params.ticket_id);
   if (params?.limit != null) query.set("limit", String(params.limit));
-  return request<SessionList>(withQuery("/internal/sessions", query));
+  return request<WorkerList>(withQuery("/internal/workers", query));
 }
 
-export function fetchSessionTurns(
-  id: string,
-  includeText = false,
-): Promise<SessionTurnsResponse> {
+export function fetchWorker(id: string): Promise<WorkerDetailResponse> {
+  return request<WorkerDetailResponse>(`/internal/workers/${encodeURIComponent(id)}`);
+}
+
+export function fetchVerifications(ticketId = "", limit = 200): Promise<VerificationList> {
   const query = new URLSearchParams();
-  if (includeText) query.set("include_text", "true");
-  return request<SessionTurnsResponse>(
-    withQuery(`/internal/sessions/${encodeURIComponent(id)}/turns`, query),
-  );
+  if (ticketId) query.set("ticket_id", ticketId);
+  query.set("limit", String(limit));
+  return request<VerificationList>(withQuery("/internal/verifications", query));
 }
 
 export function fetchThread(id: string): Promise<ThreadDetailResponse> {
@@ -274,6 +342,23 @@ export function fetchThread(id: string): Promise<ThreadDetailResponse> {
 
 export function fetchTopology(): Promise<Topology> {
   return request<Topology>("/internal/topology");
+}
+
+export function dispatchTicket(id: string, repoTarget: string): Promise<{ ok: boolean; reason?: string }> {
+  return request(`/internal/tickets/${encodeURIComponent(id)}/dispatch?repo_target=${encodeURIComponent(repoTarget)}`, {
+    method: "POST",
+  });
+}
+
+export function cancelTicket(id: string): Promise<{ cancelled: boolean }> {
+  return request(`/internal/tickets/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+}
+
+export function reviewTicket(id: string, decision: "approve" | "reject"): Promise<{ ticket_id: string; status: string }> {
+  return request(`/internal/tickets/${encodeURIComponent(id)}/review`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
+  });
 }
 
 export interface SessionUser {
@@ -290,7 +375,6 @@ export interface SessionInfo {
   mode: "sso" | "local" | "token";
   provider?: string;
   user?: SessionUser;
-  kind?: "admin" | "market";
   permissions?: string[];
 }
 
@@ -315,13 +399,14 @@ export async function logoutRequest(): Promise<void> {
   await request<{ ok: boolean }>("/api/session/logout", { method: "POST" });
 }
 
-export interface AssistantRecord {
+export interface ConnectorRecord {
   id: string;
   name: string;
   purpose: string;
+  source: string;
   callback_url: string;
   callback_secret_set: boolean;
-  source: string;
+  created_via: string;
   created_by: string;
   created_at: number;
   last_used_at: number | null;
@@ -329,44 +414,45 @@ export interface AssistantRecord {
   rotated_at: number | null;
 }
 
-export interface IssuedAssistant {
-  assistant: AssistantRecord;
+export interface IssuedConnector {
+  connector: ConnectorRecord;
   key?: string;
   callback_secret?: string;
 }
 
-export function fetchAssistants(): Promise<{ assistants: AssistantRecord[] }> {
-  return request<{ assistants: AssistantRecord[] }>("/internal/assistants");
+export function fetchConnectors(): Promise<{ connectors: ConnectorRecord[] }> {
+  return request<{ connectors: ConnectorRecord[] }>("/internal/connectors");
 }
 
-export function issueAssistant(payload: {
+export function issueConnector(payload: {
   name: string;
   purpose?: string;
+  source?: string;
   callback_url?: string;
-}): Promise<IssuedAssistant> {
-  return request<IssuedAssistant>("/internal/assistants", {
+}): Promise<IssuedConnector> {
+  return request<IssuedConnector>("/internal/connectors", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export function rotateAssistant(id: string): Promise<IssuedAssistant> {
-  return request<IssuedAssistant>(`/internal/assistants/${encodeURIComponent(id)}/rotate`, {
+export function rotateConnector(id: string): Promise<IssuedConnector> {
+  return request<IssuedConnector>(`/internal/connectors/${encodeURIComponent(id)}/rotate`, {
     method: "POST",
   });
 }
 
-export function revokeAssistant(id: string): Promise<{ assistant: AssistantRecord }> {
-  return request<{ assistant: AssistantRecord }>(`/internal/assistants/${encodeURIComponent(id)}`, {
+export function revokeConnector(id: string): Promise<{ connector: ConnectorRecord }> {
+  return request<{ connector: ConnectorRecord }>(`/internal/connectors/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
 }
 
-export function updateAssistant(
+export function updateConnector(
   id: string,
   payload: { purpose?: string; callback_url?: string; new_callback_secret?: boolean },
-): Promise<IssuedAssistant> {
-  return request<IssuedAssistant>(`/internal/assistants/${encodeURIComponent(id)}`, {
+): Promise<IssuedConnector> {
+  return request<IssuedConnector>(`/internal/connectors/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
@@ -416,31 +502,31 @@ export function fetchLLMCalls(
   );
 }
 
-export interface AgentMessageRecord {
+export interface RouterMessageRecord {
   role: string;
   content: string;
   created_at?: number;
 }
 
-export interface AgentThread {
-  thread_id: string;
-  actor?: string;
-  messages: AgentMessageRecord[];
+export interface RouterThread {
+  session_id: string;
+  messages: RouterMessageRecord[];
 }
 
-export interface AgentChatResp {
-  thread_id: string;
+export interface RouterChatResp {
+  session_id: string;
   reply: string;
+  actions: unknown[];
   tools: string[];
 }
 
-export function fetchAgentThread(threadId: string): Promise<AgentThread> {
-  return request<AgentThread>(`/internal/agent/thread/${encodeURIComponent(threadId)}`);
+export function fetchRouterThread(sessionId = "primary"): Promise<RouterThread> {
+  return request<RouterThread>(`/internal/router/thread/${encodeURIComponent(sessionId)}`);
 }
 
-export function sendAgentMessage(threadId: string, message: string): Promise<AgentChatResp> {
-  return request<AgentChatResp>("/internal/agent/chat", {
+export function sendRouterMessage(message: string, sessionId = "primary"): Promise<RouterChatResp> {
+  return request<RouterChatResp>("/internal/router/chat", {
     method: "POST",
-    body: JSON.stringify({ thread_id: threadId, message }),
+    body: JSON.stringify({ session_id: sessionId, message }),
   });
 }

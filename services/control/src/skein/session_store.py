@@ -1,7 +1,8 @@
-"""Session 权威：索引行在领域库，正文是内容寻址文件。
+"""Transcript store: index rows in the domain database, bytes in content-addressed files.
 
-transcript 按轮追加。同一 (session_id, turn_index) 重复上传且哈希相同是幂等；
-哈希不同说明会话被另一台节点写过，必须拒绝，不能悄悄覆盖。
+A transcript turn is keyed by ``(worker_id, turn_index)``. Uploading the same turn with the
+same hash is idempotent; a different hash is a conflict, because it means two writers
+disagree about the worker's history.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ class TurnConflict(RuntimeError):
 
 @dataclass(frozen=True)
 class Turn:
-    session_id: str
+    worker_id: str
+    ticket_id: str
     turn_index: int
     sha256: str
     bytes: int
@@ -48,22 +50,15 @@ def get_blob(root: Path, sha256: str) -> bytes:
     return blob_path(root, sha256).read_bytes()
 
 
-class SessionStore:
+class TranscriptStore:
     def __init__(self, conn: sqlite3.Connection, root: str | Path) -> None:
         self._conn = conn
         self._root = Path(root)
 
-    def open(self, session_id: str, ticket_id: str | None = None, node_id: str | None = None) -> None:
-        t = time.time()
-        self._conn.execute(
-            "INSERT OR IGNORE INTO sessions (id, ticket_id, node_id, pinned, created_at, updated_at)"
-            " VALUES (?, ?, ?, 1, ?, ?)",
-            (session_id, ticket_id, node_id, t, t),
-        )
-
     def append_turn(
         self,
-        session_id: str,
+        worker_id: str,
+        ticket_id: str,
         turn_index: int,
         data: bytes,
         head_sha: str | None = None,
@@ -71,62 +66,59 @@ class SessionStore:
     ) -> Turn:
         sha, size = put_blob(self._root, data)
         row = self._conn.execute(
-            "SELECT sha256 FROM session_turns WHERE session_id = ? AND turn_index = ?",
-            (session_id, turn_index),
+            "SELECT sha256 FROM transcript_turns WHERE worker_id = ? AND turn_index = ?",
+            (worker_id, turn_index),
         ).fetchone()
         if row is not None:
             if row["sha256"] == sha:
-                return self._turn(session_id, turn_index)
+                return self._turn(worker_id, turn_index)
             raise TurnConflict(
-                f"turn {turn_index} of session {session_id} already has {row['sha256'][:12]}"
+                f"turn {turn_index} of worker {worker_id} already has {row['sha256'][:12]}"
             )
+        now = time.time()
         self._conn.execute(
-            "INSERT INTO session_turns"
-            " (session_id, turn_index, sha256, bytes, head_sha, branch, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, turn_index, sha, size, head_sha, branch, time.time()),
+            "INSERT INTO transcript_turns"
+            " (worker_id, ticket_id, turn_index, sha256, bytes, head_sha, branch, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (worker_id, ticket_id, turn_index, sha, size, head_sha, branch, now),
         )
         self._conn.execute(
-            "UPDATE sessions SET updated_at = ? WHERE id = ?", (time.time(), session_id)
+            "UPDATE workers SET last_seen = ?, updated_at = ? WHERE id = ?",
+            (now, now, worker_id),
         )
-        return Turn(session_id, turn_index, sha, size, head_sha, branch)
+        return Turn(worker_id, ticket_id, turn_index, sha, size, head_sha, branch)
 
-    def turns(self, session_id: str) -> list[Turn]:
+    def turns(self, worker_id: str) -> list[Turn]:
         rows = self._conn.execute(
-            "SELECT session_id, turn_index, sha256, bytes, head_sha, branch"
-            " FROM session_turns WHERE session_id = ? ORDER BY turn_index",
-            (session_id,),
+            "SELECT worker_id, ticket_id, turn_index, sha256, bytes, head_sha, branch"
+            " FROM transcript_turns WHERE worker_id = ? ORDER BY turn_index",
+            (worker_id,),
         ).fetchall()
         return [
-            Turn(r["session_id"], r["turn_index"], r["sha256"], r["bytes"], r["head_sha"], r["branch"])
-            for r in rows
+            Turn(
+                row["worker_id"],
+                row["ticket_id"],
+                row["turn_index"],
+                row["sha256"],
+                row["bytes"],
+                row["head_sha"],
+                row["branch"],
+            )
+            for row in rows
         ]
 
-    def pin(self, session_id: str, node_id: str) -> None:
-        self._conn.execute(
-            "UPDATE sessions SET node_id = ?, pinned = 1, updated_at = ? WHERE id = ?",
-            (node_id, time.time(), session_id),
-        )
-
-    def unpin(self, session_id: str) -> None:
-        self._conn.execute(
-            "UPDATE sessions SET pinned = 0, updated_at = ? WHERE id = ?",
-            (time.time(), session_id),
-        )
-
-    def is_pinned(self, session_id: str) -> bool:
+    def _turn(self, worker_id: str, turn_index: int) -> Turn:
         row = self._conn.execute(
-            "SELECT pinned FROM sessions WHERE id = ?", (session_id,)
-        ).fetchone()
-        return bool(row and row["pinned"])
-
-    def _turn(self, session_id: str, turn_index: int) -> Turn:
-        row = self._conn.execute(
-            "SELECT session_id, turn_index, sha256, bytes, head_sha, branch"
-            " FROM session_turns WHERE session_id = ? AND turn_index = ?",
-            (session_id, turn_index),
+            "SELECT worker_id, ticket_id, turn_index, sha256, bytes, head_sha, branch"
+            " FROM transcript_turns WHERE worker_id = ? AND turn_index = ?",
+            (worker_id, turn_index),
         ).fetchone()
         return Turn(
-            row["session_id"], row["turn_index"], row["sha256"], row["bytes"],
-            row["head_sha"], row["branch"],
+            row["worker_id"],
+            row["ticket_id"],
+            row["turn_index"],
+            row["sha256"],
+            row["bytes"],
+            row["head_sha"],
+            row["branch"],
         )

@@ -151,6 +151,7 @@ def make_app(tmp_path, provider=None, *, name: str = "app.db", **kwargs) -> Rig:
         conn,
         str(tmp_path / "blobs"),
         kwargs.pop("token", TOKEN),
+        node_token=kwargs.pop("node_token", "unit-node-token"),
         login=login,
         directory=directory,
         **kwargs,

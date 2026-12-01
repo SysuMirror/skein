@@ -36,7 +36,7 @@ file outside the repository (mode 600), listed here so operators know what exist
 | node deploy keys | each node, one per repository | write access to that one repository only |
 
 If a credential leaks: rotate it, then rewrite history if it was committed. Assistant keys
-are stored as SHA-256 only, so rotate them with `skein assistant rotate <name>`; local
+are stored as SHA-256 only, so rotate them with `skein connector rotate <name>`; local
 passwords are stored as scrypt hashes.
 
 ## What the platform protects

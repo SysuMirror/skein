@@ -11,4 +11,6 @@
 **/*.db-shm
 **/data
 **/*.log
+.claude
+**/.legacy
 services/node-agent/test

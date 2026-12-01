@@ -1,32 +1,27 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
 import {
-  fetchAgentThread,
-  sendAgentMessage,
-  type AgentMessageRecord,
+  fetchRouterThread,
+  sendRouterMessage,
+  type RouterMessageRecord,
 } from "../api";
 import ErrorBar from "../components/ErrorBar.vue";
 import { useConsoleStore } from "../store";
 
-const THREAD_KEY = "skein-agent-thread";
+const SESSION = "primary";
 const SUGGESTIONS = [
   "现在有什么要我处理？",
   "哪张单卡住了？",
   "节点都在吗？",
-  "最近有哪些模型调用失败？",
+  "把最老的一张 staged 工单派给可用的仓库目标",
 ];
 
 const store = useConsoleStore();
-const threadId = ref("");
-const messages = ref<AgentMessageRecord[]>([]);
+const messages = ref<RouterMessageRecord[]>([]);
 const draft = ref("");
 const loading = ref(false);
 const error = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
-
-function newThread(): string {
-  return `agent-${Date.now()}`;
-}
 
 function stamp(value?: number): string {
   if (!value) return "";
@@ -43,16 +38,11 @@ async function scrollBottom() {
 }
 
 async function loadThread() {
-  const stored = localStorage.getItem(THREAD_KEY);
-  threadId.value = stored || newThread();
-  localStorage.setItem(THREAD_KEY, threadId.value);
-  if (!stored) return;
   try {
-    const body = await fetchAgentThread(threadId.value);
+    const body = await fetchRouterThread(SESSION);
     messages.value = body.messages;
     await scrollBottom();
   } catch {
-    // 新线程或旧线程不存在：从空会话开始，不打扰用户。
     messages.value = [];
   }
 }
@@ -60,22 +50,16 @@ async function loadThread() {
 async function send(text?: string) {
   const message = (text ?? draft.value).trim();
   if (!message || loading.value) return;
-  if (!threadId.value) threadId.value = newThread();
-  localStorage.setItem(THREAD_KEY, threadId.value);
   error.value = null;
   messages.value.push({ role: "user", content: message });
   draft.value = "";
   loading.value = true;
   await scrollBottom();
   try {
-    const body = await sendAgentMessage(threadId.value, message);
+    const body = await sendRouterMessage(message, SESSION);
     messages.value.push({ role: "assistant", content: body.reply });
-    if (body.thread_id) {
-      threadId.value = body.thread_id;
-      localStorage.setItem(THREAD_KEY, body.thread_id);
-    }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : "Agent 调用失败";
+    error.value = err instanceof Error ? err.message : "Router 调用失败";
     messages.value.push({
       role: "assistant",
       content: "这次没连上模型或控制面，稍后再试。",
@@ -86,26 +70,18 @@ async function send(text?: string) {
   }
 }
 
-function reset() {
-  threadId.value = newThread();
-  localStorage.setItem(THREAD_KEY, threadId.value);
-  messages.value = [];
-  draft.value = "";
-  error.value = null;
-}
-
 onMounted(() => {
   void loadThread();
 });
 </script>
 
 <template>
-  <section v-if="!store.can('agent.chat')" class="agent">
+  <section v-if="!store.can('router.chat')" class="agent">
     <header class="agent__head">
       <div>
-        <h2>雁阵 Agent</h2>
+        <h2>雁阵 Router</h2>
         <p class="agent__sub">
-          当前账号没有使用 Agent 的权限：Agent 以你的名义查询和操作，只对管理员开放。
+          当前账号没有使用 Router 的权限：Router 以你的名义查询和操作，只对管理员开放。
         </p>
       </div>
     </header>
@@ -113,19 +89,18 @@ onMounted(() => {
   <section v-else class="agent">
     <header class="agent__head">
       <div>
-        <h2>雁阵 Agent</h2>
+        <h2>雁阵 Router</h2>
         <p class="agent__sub">
-          用自然语言查工单、节点、运行和模型调用；派工/取消只在明确要求时执行。
+          一个连续的 Agent：查工单、节点、运行和模型调用；派工/取消只在明确要求时执行。
         </p>
       </div>
-      <button type="button" class="ghost" @click="reset">新会话</button>
     </header>
 
     <ErrorBar v-if="error" :message="error" @retry="() => send()" />
 
     <div ref="scroller" class="agent__body">
       <div v-if="!messages.length" class="agent__welcome">
-        <p class="agent__eyebrow">后厂控制台</p>
+        <p class="agent__eyebrow">控制台</p>
         <h3>今天要处理什么？</h3>
         <p class="muted">
           我只读雁阵的真实状态；不会自动合入、不会自动验收、不会删资源。
@@ -149,14 +124,14 @@ onMounted(() => {
         :class="message.role === 'user' ? 'bubble--user' : 'bubble--agent'"
       >
         <div class="bubble__meta">
-          {{ message.role === "user" ? "你" : "雁阵 Agent" }}
+          {{ message.role === "user" ? "你" : "雁阵 Router" }}
           <span v-if="message.created_at">{{ stamp(message.created_at) }}</span>
         </div>
         <div class="bubble__text">{{ message.content }}</div>
       </article>
 
       <article v-if="loading" class="bubble bubble--agent">
-        <div class="bubble__meta">雁阵 Agent</div>
+        <div class="bubble__meta">雁阵 Router</div>
         <div class="bubble__text muted">查一下…</div>
       </article>
     </div>
@@ -165,7 +140,7 @@ onMounted(() => {
       <textarea
         v-model="draft"
         rows="2"
-        placeholder="例如：SK-xxxx 到哪了？ / 现在哪张单卡住了？ / 把 SK-xxxx 派给 n-cloud-skein"
+        placeholder="例如：现在哪张单卡住了？ / 把 SK-xxxx 派给 app"
         :disabled="loading"
         @keydown.enter.exact.prevent="send()"
       ></textarea>
@@ -220,18 +195,18 @@ onMounted(() => {
 }
 
 .agent__eyebrow {
-  margin: 0 0 8px;
-  color: var(--cyan);
-  font-size: 10px;
-  letter-spacing: 0.24em;
+  margin: 0 0 6px;
+  color: var(--accent);
+  font-size: 11px;
+  letter-spacing: 0.28em;
   text-transform: uppercase;
 }
 
 .agent__welcome h3 {
-  margin: 0;
+  margin: 0 0 8px;
   color: var(--text);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .agent__suggestions {
@@ -251,28 +226,22 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.agent__suggestions button:hover,
-.agent__suggestions button:focus-visible {
-  border-color: var(--cyan);
-  color: var(--cyan);
+.agent__suggestions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .bubble {
-  max-width: 78%;
-  margin-bottom: 14px;
-  padding: 10px 13px;
+  max-width: min(720px, 86%);
+  margin: 0 0 14px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
-  background: var(--bg-elevated);
+  background: rgba(10, 16, 36, 0.72);
 }
 
 .bubble--user {
   margin-left: auto;
-  border-color: rgba(79, 216, 235, 0.4);
-  background: rgba(79, 216, 235, 0.08);
-}
-
-.bubble--agent {
-  margin-right: auto;
+  border-color: rgba(79, 216, 235, 0.35);
 }
 
 .bubble__meta {
@@ -280,66 +249,53 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 6px;
-  color: var(--muted);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  color: var(--dim);
+  font-size: 11px;
 }
 
 .bubble__text {
   color: var(--text);
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .agent__compose {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
   gap: 10px;
-  align-items: end;
+  align-items: stretch;
 }
 
 .agent__compose textarea {
-  width: 100%;
-  resize: none;
+  flex: 1;
+  resize: vertical;
+  min-height: 54px;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  background: var(--bg-elevated);
+  background: rgba(4, 6, 14, 0.8);
   color: var(--text);
-  font-family: var(--sans);
+  font: inherit;
   font-size: 13px;
-  line-height: 1.5;
 }
 
 .agent__compose textarea:focus {
   outline: none;
-  border-color: var(--cyan);
+  border-color: var(--accent);
 }
 
 .agent__compose button {
-  padding: 10px 18px;
-  border: 1px solid rgba(79, 216, 235, 0.5);
-  background: rgba(79, 216, 235, 0.12);
-  color: var(--cyan);
+  min-width: 88px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 
 .agent__compose button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: default;
-}
-
-@media (max-width: 760px) {
-  .agent {
-    height: auto;
-  }
-  .agent__body {
-    min-height: 50vh;
-  }
-  .bubble {
-    max-width: 92%;
-  }
 }
 </style>

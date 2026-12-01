@@ -1,5 +1,5 @@
 # The full loop in one command: control plane + a node with a mock coding agent + a demo
-# assistant. Everything here is demo-only (the tokens are public on purpose); read
+# connector. Everything here is demo-only (the tokens are public on purpose); read
 # deploy/docker/README.md before reusing any of it for a real deployment.
 name: skein-demo
 
@@ -9,17 +9,16 @@ services:
       context: .
       dockerfile: deploy/docker/Dockerfile.control
       args:
-        # optional: an npm registry host when the default one is slow, e.g.
-        # NPM_REGISTRY=registry.example.com docker compose build
         NPM_REGISTRY: ${NPM_REGISTRY:-}
-        # optional: a PyPI index URL, e.g. PIP_INDEX_URL=https://pypi.example.com/simple
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
     environment:
       # demo credentials — replace before exposing anything
       SKEIN_TOKEN: demo-master-token
+      SKEIN_NODE_TOKEN: demo-node-token
       SKEIN_PUBLIC_URL: http://localhost:7800
-      # The demo assistant's key, declared here instead of issued from the console.
-      SKEIN_ASSISTANTS: '[{"name":"demo-assistant","purpose":"the docker compose demo","key":"skein_at_demo0000000000000000000000000000000000000000"}]'
+      SKEIN_ROUTER: off
+      # A connector is declared here instead of issued from the console.
+      SKEIN_CONNECTORS: '[{"name":"demo","purpose":"the docker compose demo","source":"demo","key":"skein_ct_demo0000000000000000000000000000000000000000"}]'
     ports:
       - "7800:7800"
     volumes:
@@ -39,16 +38,17 @@ services:
       context: .
       dockerfile: deploy/docker/Dockerfile.node
       args:
-        # optional: a Debian mirror host when the default one is slow, e.g.
-        # APT_MIRROR=mirrors.example.com docker compose build
         APT_MIRROR: ${APT_MIRROR:-}
     environment:
-      SKEIN_TOKEN: demo-master-token
+      SKEIN_CONTROL_URL: http://control:7800
+      NODE_TOKEN: demo-node-token
       NODE_ID: demo-node
       NODE_NAME: demo node
-      PLATFORMS: demo
+      REPO_TARGETS: demo
       REPO_MAP: '{"demo":"/srv/repos/app"}'
       MAX_WORKERS: '1'
+      PUSH_BRANCH: '1'
+      VERIFY_COMMAND: python3 -m py_compile calculator.py
     volumes:
       - node-repos:/srv/repos
     depends_on:
@@ -63,8 +63,8 @@ services:
     environment:
       CONTROL_URL: http://control:7800
       SKEIN_TOKEN: demo-master-token
-      SKEIN_ASSISTANT_KEY: skein_at_demo0000000000000000000000000000000000000000
-      PLATFORM: demo
+      SKEIN_CONNECTOR_KEY: skein_ct_demo0000000000000000000000000000000000000000
+      REPO_TARGET: demo
     command: ["node", "/demo/demo.mjs"]
     depends_on:
       control:

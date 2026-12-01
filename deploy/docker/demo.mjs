@@ -1,18 +1,18 @@
 #!/usr/bin/env node
-// The demo assistant for the docker compose stack.
+// The demo connector for the docker compose stack.
 //
-// It plays two roles that are separate in a real deployment: an external assistant that
-// submits a request through the public API with its own key, and the operator who
-// dispatches it (that would be a click in the console). Then it follows the ticket until
-// the worker's fix is waiting for review, and prints what happened.
+// It plays two roles that are separate in a real deployment: a connector that submits a
+// trigger through the public API with its own key, and the operator who dispatches the
+// resulting ticket (that would be a click in the console). Then it follows the ticket until
+// the worker's fix is waiting for review.
 //
-// Everything it uses is the real API; the only shortcut is that the assistant's key is
+// Everything it uses is the real API; the only shortcut is that the connector's key is
 // declared in the compose file instead of being issued from the console.
 
 const CONTROL = (process.env.CONTROL_URL || 'http://control:7800').replace(/\/+$/, '');
 const TOKEN = process.env.SKEIN_TOKEN || '';
-const KEY = process.env.SKEIN_ASSISTANT_KEY || '';
-const PLATFORM = process.env.PLATFORM || 'demo';
+const KEY = process.env.SKEIN_CONNECTOR_KEY || '';
+const REPO_TARGET = process.env.REPO_TARGET || 'demo';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -67,13 +67,13 @@ async function main() {
     );
   });
 
-  // 1. The assistant submits a request (idempotent: source + external_id).
+  // 1. The connector submits a trigger (idempotent on source + external_id).
   const externalId = `run-${Date.now()}`;
   say('');
-  say('1) the assistant submits a ticket through the public API (/api/v1)');
+  say('1) the connector submits a trigger through the public API (/api/v1)');
   const created = await call(
     'POST',
-    '/api/v1/tickets',
+    '/api/v1/triggers',
     {
       title: 'Fix add() in the demo app: it subtracts instead of adding',
       description:
@@ -81,6 +81,7 @@ async function main() {
       source: 'demo',
       external_id: externalId,
       requester: 'demo:visitor',
+      mentioned: true,
       category: 'bug',
       severity: 'normal',
       labels: ['demo'],
@@ -93,11 +94,11 @@ async function main() {
   const ticket = created.data.ticket;
   say(`   ${ticket.code} created (${ticket.status})`);
 
-  // 2. The operator dispatches it to the demo platform. Same API the console uses.
-  say('2) the operator dispatches it to the "demo" platform');
+  // 2. The operator dispatches it to the demo repo target. Same API the console uses.
+  say('2) the operator dispatches it to the "demo" repository target');
   const dispatched = await call(
     'POST',
-    `/internal/tickets/${encodeURIComponent(ticket.id)}/dispatch?platform=${encodeURIComponent(PLATFORM)}`,
+    `/internal/tickets/${encodeURIComponent(ticket.id)}/dispatch?repo_target=${encodeURIComponent(REPO_TARGET)}`,
     undefined,
     { 'X-Skein-Token': TOKEN }
   );
@@ -126,7 +127,7 @@ async function main() {
   say(`done: ${final.code} is now "${final.status}" (public status: ${final.public_status})`);
   say(`console: ${CONTROL.replace('control', 'localhost')}/console/#/tickets/${final.id}`);
   say('');
-  say('That is the whole loop: ticket → dispatch → worker commit → human review.');
+  say('That is the whole loop: trigger → ticket → dispatch → worker commit → receipt → human review.');
   say('Nothing merged itself: accepting the ticket is a click in the console.');
 
   if (final.status !== 'review' && final.status !== 'done') {

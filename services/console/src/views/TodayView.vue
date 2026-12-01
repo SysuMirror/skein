@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  fetchEvents,
+  fetchTriggers,
   fetchSignals,
   fetchSummary,
   fetchTickets,
   fetchTopology,
   request,
-  type ControlEvent,
+  type TriggerRecord,
   type Signal,
   type Summary,
   type Ticket,
@@ -29,7 +29,7 @@ const summary = ref<Summary | null>(null);
 const topology = ref<Topology | null>(null);
 const signals = ref<Signal[]>([]);
 const tickets = ref<Ticket[]>([]);
-const events = ref<ControlEvent[]>([]);
+const triggers = ref<TriggerRecord[]>([]);
 const loading = ref(true);
 const error = ref<string | null>(null);
 const acting = ref<string | null>(null);
@@ -62,7 +62,7 @@ const activeDispatches = computed(
 const onlineNodes = computed(
   () => topology.value?.nodes.filter((node) => node.status === "online").length ?? 0,
 );
-const sessionCount = computed(() => topology.value?.sessions.length ?? 0);
+const sessionCount = computed(() => topology.value?.workers.length ?? 0);
 
 const stalled = computed(() =>
   signals.value.filter((item) =>
@@ -74,24 +74,27 @@ const failures = computed(() =>
 );
 const topSignals = computed(() => stalled.value.concat(failures.value).slice(0, 5));
 
-const verdicts = computed(() => summary.value?.events.by_verdict ?? {});
+const states = computed(() => summary.value?.triggers.by_state ?? {});
+const processed = computed(
+  () => (states.value.routed ?? 0) + (states.value.delivering ?? 0) + (states.value.done ?? 0),
+);
 
 const stages = computed<FlowStage[]>(() => [
   {
     key: "intake",
     label: "反馈",
-    value: summary.value?.events.total ?? 0,
-    sub: `忽略 ${verdicts.value.ignore ?? 0} · 记录 ${verdicts.value.record ?? 0}`,
+    value: summary.value?.triggers.total ?? 0,
+    sub: `忽略 ${states.value.ignored ?? 0} · 记录 ${states.value.recorded ?? 0}`,
     tone: "cyan",
     to: "/events",
   },
   {
     key: "admission",
     label: "准入",
-    value: verdicts.value.process ?? 0,
+    value: processed.value,
     sub: "程序判定，不调模型",
     tone: "violet",
-    to: "/platform",
+    to: "/events",
   },
   {
     key: "ticket",
@@ -134,28 +137,31 @@ const recentDelivered = computed(() =>
     .slice(0, 4),
 );
 
-const feed = computed(() => events.value.slice(0, 8));
+const feed = computed(() => triggers.value.slice(0, 8));
 
 const ORIGIN: Record<string, string> = {
-  forum_post: "论坛帖",
-  forum_comment: "论坛评论",
-  im: "群消息",
-  rss: "订阅",
   manual: "手动",
+  chat: "聊天",
+  forum: "论坛",
+  monitoring: "监控",
+  watchdog: "Watchdog",
 };
 
-const VERDICT: Record<string, { label: string; tone: string }> = {
-  process: { label: "处理", tone: "ok" },
-  record: { label: "记录", tone: "muted" },
-  ignore: { label: "忽略", tone: "bad" },
+const STATE: Record<string, { label: string; tone: string }> = {
+  queued: { label: "排队", tone: "muted" },
+  routed: { label: "已建单", tone: "ok" },
+  delivering: { label: "直通", tone: "ok" },
+  recorded: { label: "记录", tone: "muted" },
+  ignored: { label: "忽略", tone: "bad" },
+  done: { label: "完成", tone: "ok" },
 };
 
-function originLabel(origin: string): string {
-  return ORIGIN[origin] ?? origin;
+function originLabel(source: string): string {
+  return ORIGIN[source] ?? source ?? "—";
 }
 
-function verdictOf(event: ControlEvent) {
-  return VERDICT[event.verdict] ?? { label: event.verdict, tone: "muted" };
+function stateOf(trigger: TriggerRecord) {
+  return STATE[trigger.state] ?? { label: trigger.state || "—", tone: "muted" };
 }
 
 function ago(ts: number): string {
@@ -171,8 +177,8 @@ function signalText(signal: Signal): string {
   switch (signal.kind) {
     case "dispatch_timeout":
       return `派单超时：工单 ${signal.ticket_id} 在节点 ${signal.node_id} 已等待 ${Math.round((signal.age_s ?? 0) / 60)} 分钟`;
-    case "run_failed":
-      return `作业失败：${signal.job} ${signal.day}`;
+    case "dispatch_failed":
+      return `派工失败：工单 ${signal.ticket_id} 在节点 ${signal.node_id}`;
     case "node_offline_with_work":
       return `节点离线且有在途工单：${signal.node_id} / 工单 ${signal.ticket_id}`;
     default:
@@ -183,20 +189,20 @@ function signalText(signal: Signal): string {
 async function load() {
   loading.value = true;
   error.value = null;
-  const [sum, topo, signalList, ticketList, eventList] = await Promise.allSettled([
+  const [sum, topo, signalList, ticketList, triggerList] = await Promise.allSettled([
     fetchSummary(),
     fetchTopology(),
     fetchSignals(),
     fetchTickets({ limit: 100 }),
-    fetchEvents({ limit: 12 }),
+    fetchTriggers({ limit: 12 }),
   ]);
   if (!alive) return;
   if (sum.status === "fulfilled") summary.value = sum.value;
   if (topo.status === "fulfilled") topology.value = topo.value;
   if (signalList.status === "fulfilled") signals.value = signalList.value.signals;
   if (ticketList.status === "fulfilled") tickets.value = ticketList.value.tickets;
-  if (eventList.status === "fulfilled") events.value = eventList.value.events;
-  const failed = [sum, topo, signalList, ticketList, eventList].filter(
+  if (triggerList.status === "fulfilled") triggers.value = triggerList.value.triggers;
+  const failed = [sum, topo, signalList, ticketList, triggerList].filter(
     (item) => item.status === "rejected",
   );
   error.value = failed.length
@@ -216,7 +222,7 @@ function applySnapshot(snap: Snapshot) {
   topology.value = snap.topology;
   signals.value = snap.signals;
   tickets.value = snap.tickets;
-  events.value = snap.events;
+  triggers.value = snap.triggers;
   loading.value = false;
   error.value = null;
 }
@@ -270,7 +276,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="today__meta">
         <span v-if="live.state === 'open'" class="live-tag">实时</span>
-        <span class="muted mono">{{ sessionCount }} 会话</span>
+        <span class="muted mono">{{ sessionCount }} workers</span>
         <button type="button" class="ghost" :disabled="loading" @click="load">
           {{ loading ? "刷新中" : "刷新" }}
         </button>
@@ -281,7 +287,7 @@ onBeforeUnmount(() => {
 
     <PulseDeck
       :nodes="topology?.nodes ?? []"
-      :sessions="topology?.sessions ?? []"
+      :workers="topology?.workers ?? []"
       :tickets="tickets"
       :dispatches="topology?.dispatches ?? []"
       :review="reviewCount"
@@ -371,12 +377,12 @@ onBeforeUnmount(() => {
         </header>
         <ol v-if="feed.length" class="feed">
           <li v-for="event in feed" :key="event.id" class="feed__item">
-            <span class="verdict" :class="`verdict--${verdictOf(event).tone}`">
-              {{ verdictOf(event).label }}
+            <span class="verdict" :class="`verdict--${stateOf(event).tone}`">
+              {{ stateOf(event).label }}
             </span>
             <span class="feed__text">
-              {{ originLabel(event.origin) }}
-              <span class="mono muted">{{ event.origin_id }}</span>
+              {{ originLabel(event.source) }}
+              <span class="mono muted">{{ event.external_id }}</span>
             </span>
             <span class="muted stamp">{{ ago(event.created_at) }}</span>
           </li>
@@ -384,7 +390,7 @@ onBeforeUnmount(() => {
         <empty-state
           v-else
           title="还没有反馈进来"
-          description="论坛帖、评论、群消息被采集后会在这里排成一条流。"
+          description="来自任何来源的 trigger 会在这里排成一条流。"
         />
       </article>
     </div>

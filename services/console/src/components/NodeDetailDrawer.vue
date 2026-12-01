@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  fetchSessions,
+  fetchWorkers,
   fetchTopology,
   type Dispatch,
   type NodeRecord,
-  type SessionRecord,
+  type WorkerRecord,
 } from "../api";
 import ErrorBar from "./ErrorBar.vue";
 import StatusTag from "./StatusTag.vue";
@@ -13,7 +13,7 @@ import StatusTag from "./StatusTag.vue";
 const props = defineProps<{ node: NodeRecord }>();
 const emit = defineEmits<{ (event: "close"): void }>();
 
-const sessions = ref<SessionRecord[]>([]);
+const workers = ref<WorkerRecord[]>([]);
 const dispatches = ref<Dispatch[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
@@ -28,26 +28,16 @@ function fmt(ts: number | null | undefined): string {
   )}`;
 }
 
-function platforms(raw: string): string {
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (Array.isArray(value)) return value.map(String).join(" · ") || "—";
-  } catch {
-    // 原始字符串直接展示
-  }
-  return raw || "—";
-}
-
 async function load() {
   loading.value = true;
   error.value = null;
   try {
-    const [sessionBody, topology] = await Promise.all([
-      fetchSessions({ node_id: props.node.id, limit: 100 }),
+    const [workerBody, topology] = await Promise.all([
+      fetchWorkers({ limit: 500 }),
       fetchTopology(),
     ]);
     if (!alive) return;
-    sessions.value = sessionBody.sessions;
+    workers.value = workerBody.workers.filter((worker) => worker.node_id === props.node.id);
     dispatches.value = topology.dispatches
       .filter((item) => item.node_id === props.node.id)
       .slice(0, 30);
@@ -94,8 +84,8 @@ onBeforeUnmount(() => {
         <dd><status-tag :status="node.status" :label="node.status" /></dd>
         <dt>主机</dt>
         <dd class="mono">{{ node.host || "—" }}</dd>
-        <dt>平台</dt>
-        <dd>{{ platforms(node.platforms) }}</dd>
+        <dt>仓库目标</dt>
+        <dd>{{ node.repo_targets.join(" · ") || "—" }}</dd>
         <dt>容量</dt>
         <dd class="mono">{{ node.max_workers }}</dd>
         <dt>最近心跳</dt>
@@ -104,17 +94,17 @@ onBeforeUnmount(() => {
     </section>
 
     <section class="block">
-      <h4>会话 <span class="muted">{{ sessions.length }}</span></h4>
-      <div v-if="sessions.length" class="rows">
-        <div v-for="session in sessions" :key="session.id" class="row">
-          <span class="mono">{{ session.id }}</span>
-          <span class="muted">工单 {{ session.ticket_id || "—" }}</span>
-          <span class="muted">{{ session.pinned ? "钉住" : "未钉住" }}</span>
-          <span class="muted">{{ session.turn_count }} 轮</span>
-          <span class="muted mono">{{ fmt(session.last_turn_at) }}</span>
+      <h4>Worker <span class="muted">{{ workers.length }}</span></h4>
+      <div v-if="workers.length" class="rows">
+        <div v-for="worker in workers" :key="worker.id" class="row">
+          <span class="mono">{{ worker.id }}</span>
+          <span class="muted">工单 {{ worker.ticket_id || "—" }}</span>
+          <span class="muted">{{ worker.state }}</span>
+          <span class="muted mono">{{ worker.branch || "无分支" }}</span>
+          <span class="muted mono">{{ fmt(worker.updated_at) }}</span>
         </div>
       </div>
-      <p v-else class="muted">该节点暂无会话</p>
+      <p v-else class="muted">该节点暂无 worker</p>
     </section>
 
     <section class="block">
@@ -124,6 +114,7 @@ onBeforeUnmount(() => {
           <span class="mono">{{ item.ticket_id }}</span>
           <span class="mono muted">{{ item.worker_id || "—" }}</span>
           <span class="state" :class="`state--${item.state}`">{{ item.state }}</span>
+          <span class="muted mono">{{ item.repo_target || "—" }}</span>
           <span class="muted mono">{{ fmt(item.updated_at) }}</span>
         </div>
       </div>

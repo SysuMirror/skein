@@ -37,24 +37,25 @@ test('syncTurn posts base64 transcript', async () => {
   const home = homeWithTranscript('s1', 'hello');
   const rec = recorder([200]);
   const sync = new TranscriptSync({
-    url: 'http://control', token: 'tok', queuePath: join(home, 'q.jsonl'), fetchImpl: rec.fetch, homeDir: home,
+    url: 'http://control', nodeToken: 'tok', queuePath: join(home, 'q.jsonl'), fetchImpl: rec.fetch, homeDir: home,
   });
-  const result = await sync.syncTurn({ sessionId: 's1', turnIndex: 0, headSha: 'abc', branch: 'fix/x' });
+  const result = await sync.syncTurn({ workerId: 'w1', ticketId: 't1', sessionId: 's1', turnIndex: 0, headSha: 'abc', branch: 'fix/x' });
   assert.equal(result.ok, true);
   const body = JSON.parse(rec.calls[0].options.body);
-  assert.equal(body.session_id, 's1');
+  assert.equal(body.worker_id, 'w1');
+  assert.equal(body.ticket_id, 't1');
   assert.equal(body.turn_index, 0);
   assert.equal(Buffer.from(body.data, 'base64').toString(), 'hello');
   assert.equal(body.head_sha, 'abc');
-  assert.equal(rec.calls[0].options.headers['X-Skein-Token'], 'tok');
+  assert.equal(rec.calls[0].options.headers['X-Skein-Node-Token'], 'tok');
 });
 
 test('failed upload is queued and flushed later', async () => {
   const home = homeWithTranscript('s2', 'later');
   const queuePath = join(home, 'q.jsonl');
   const failing = recorder([500]);
-  const sync = new TranscriptSync({ url: 'http://control', token: 't', queuePath, fetchImpl: failing.fetch, homeDir: home });
-  const result = await sync.syncTurn({ sessionId: 's2', turnIndex: 1 });
+  const sync = new TranscriptSync({ url: 'http://control', nodeToken: 't', queuePath, fetchImpl: failing.fetch, homeDir: home });
+  const result = await sync.syncTurn({ workerId: 'w2', ticketId: 't2', sessionId: 's2', turnIndex: 1 });
   assert.equal(result.ok, false);
   assert.equal(result.queued, true);
   assert.ok(existsSync(queuePath));
@@ -70,15 +71,15 @@ test('failed upload is queued and flushed later', async () => {
 test('409 counts as already synced', async () => {
   const home = homeWithTranscript('s3');
   const rec = recorder([409]);
-  const sync = new TranscriptSync({ url: 'http://c', token: 't', queuePath: join(home, 'q.jsonl'), fetchImpl: rec.fetch, homeDir: home });
-  const result = await sync.syncTurn({ sessionId: 's3', turnIndex: 0 });
+  const sync = new TranscriptSync({ url: 'http://c', nodeToken: 't', queuePath: join(home, 'q.jsonl'), fetchImpl: rec.fetch, homeDir: home });
+  const result = await sync.syncTurn({ workerId: 'w3', ticketId: 't3', sessionId: 's3', turnIndex: 0 });
   assert.equal(result.ok, true);
 });
 
 test('missing transcript is reported, not queued', async () => {
   const home = mkdtempSync(join(tmpdir(), 'skein-home-'));
-  const sync = new TranscriptSync({ url: 'http://c', token: 't', queuePath: join(home, 'q.jsonl'), fetchImpl: recorder([200]).fetch, homeDir: home });
-  const result = await sync.syncTurn({ sessionId: 'nope', turnIndex: 0 });
+  const sync = new TranscriptSync({ url: 'http://c', nodeToken: 't', queuePath: join(home, 'q.jsonl'), fetchImpl: recorder([200]).fetch, homeDir: home });
+  const result = await sync.syncTurn({ workerId: 'w4', ticketId: 't4', sessionId: 'nope', turnIndex: 0 });
   assert.deepEqual(result, { ok: false, reason: 'no_transcript' });
   assert.equal(existsSync(join(home, 'q.jsonl')), false);
 });

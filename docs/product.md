@@ -4,35 +4,38 @@
 
 ## One sentence
 
-**Turn real user feedback into fixes a person can accept.**
+**Turn an event from any source into a reviewed coding-agent change a person can accept.**
 
-Not "another agent platform", and not a ticket tracker. Skein does one thing: starting from
-real feedback, it dispatches coding agents on nodes to produce a fix, and delivers the
-branch back to a human.
+Not "another agent platform", and not a ticket tracker. Skein does one thing: starting from a
+real event — a chat message, an issue, a forum post, a monitoring alert — it turns the
+accepted ones into tickets, dispatches isolated coding workers, verifies the result, and
+delivers a draft pull request with evidence back to a human.
 
 ## Who it is for
 
 - Maintainers of a small team — typically one to three people.
 - Who answer three questions every day: **what needs me now? who is doing what? where is it
   stuck?**
+- Whose feedback is scattered across a forum, a chat, an issue tracker, CI and monitoring,
+  and who do not want to hand their code or their gate to a hosted agent.
 - Without assuming a dedicated SRE, multi-tenancy, or anyone with time to read long logs.
 
 ## The loop
 
 ```text
-external feedback (post / comment / chat / a monitoring signal)
+event from any source (chat / issue / forum / CI / monitoring / email / webhook)
       │
       ▼
-admission (ignore / record / process) — decided by code
+connector (verify, normalize, idempotent external id)
       │
       ▼
-ticket (threads merged, deduplicated)
+trigger → thread → ticket (deduplicated; a thread groups follow-ups)
       │
       ▼
-dispatched to an isolated coding-agent session on a node
+dispatched to an isolated coding-agent worker on a node
       │
       ▼
-delivery (branch, commits, diffstat, self-test summary, draft PR)
+delivery (branch, commits, diffstat, verification evidence)
       │
       ▼
 human acceptance (approve / reject)
@@ -40,6 +43,11 @@ human acceptance (approve / reject)
 
 The human gate is hard. The system may collect, judge and execute automatically; it does
 **not** merge code for anyone.
+
+**Current vs roadmap:** today the loop starts when a connector submits a ticket request
+through the public API, and a person dispatches it. A first-class Trigger API, a Router that
+opens tickets from accepted events, and Thread subscription direct-through are on the
+[roadmap](../ROADMAP.md).
 
 ## Three work surfaces
 
@@ -56,9 +64,13 @@ they are either data or need a more precise entry point than a page called "plat
 
 ## What it is not
 
-- Not a chatbot: chat is one optional intake; the main interface is tickets and state.
+- Not a chatbot: chat is one possible source; the main interface is tickets and state.
+- Not a coding-agent harness or an IDE: the worker is an adapter around an agent you
+  already use.
 - Not CI/CD: it does not merge or release for you.
 - Not a general multi-tenant agent platform.
+- Not tied to one forum, chat, or issue tracker. Those are connectors and deployment
+  profiles, not the core.
 - Not a dashboard: metrics exist only where they point at an action. The Today map is
   navigation — every point opens the object it represents.
 
@@ -72,11 +84,15 @@ they are either data or need a more precise entry point than a page called "plat
 6. **Failures are visible**: failed dispatches and failed PRs say why, on screen and in the
    audit trail.
 7. **Zero configuration works**: with nothing configured, the core loop still runs.
+8. **A source is an adapter, not a core assumption**: the same product works for a
+   community forum, a GitHub-only team, or an internal monitoring system.
 
 ## What success looks like
 
-- Time from feedback arriving to a human accepting the fix.
+- Time from an event arriving to a human accepting the change.
 - How long accepted-for-review items wait.
 - First-pass acceptance rate.
+- The share of events that should not have been opened as tickets.
 - How many things get stuck (dispatch timeouts, offline nodes).
 - How many times a day a person has to intervene.
+- Cross-repository change success (once ChangeSets exist).

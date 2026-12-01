@@ -1,0 +1,182 @@
+# Connectors
+
+> A **connector** turns an external source into Skein triggers. A forum, a chat, an issue
+> tracker, a CI job and a monitoring alert are all connectors. The core does not know which
+> one it is talking to.
+>
+> The code and older docs call a connector's credential an **assistant**. "Connector" is the
+> open-source name; the credential, the public API and the callback signature are the same
+> thing. The code keeps `assistant` for compatibility.
+
+## The contract in one picture
+
+```text
+Source (forum, chat, issue tracker, CI, monitoring, email, …)
+   │  the connector receives or observes an event
+   ▼
+Connector (a small adapter with its own scoped key)
+   │  verify authenticity, normalize, deduplicate
+   ▼
+POST /api/v1/triggers
+   │
+   ▼
+Trigger → Thread → Ticket → Worker → Verification → Receipt → Human
+```
+
+A connector is **not** the control plane and **not** a worker. It has no repository write
+access, no control-plane database access, and no cluster credentials.
+
+## What a connector may do
+
+- Submit a trigger idempotently with its own key.
+- Read the tickets its source produced.
+- Receive signed `ticket.status` callbacks, if it registers a callback URL.
+
+It may **not** dispatch, review, cancel, read another source's tickets, or call the
+control-plane management API. Those are separate credentials and permissions.
+
+## The envelope
+
+`POST /api/v1/triggers` accepts:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `title` | no | 1–200 characters; if empty, the first line of the description is used |
+| `description` | no | up to 20 000 characters; the ticket body |
+| `source` | yes | the source label, lowercase slug; it must equal the connector's declared source (or `*`) |
+| `external_id` | yes | the event's id in that source; `(source, external_id)` is the idempotency key |
+| `thread_key` | no | the conversation key; defaults to `external_id`. A follow-up uses the same key with a new `external_id`. |
+| `requester` | no | the person in the source system's own identifiers; Skein does not authenticate them |
+| `mentioned` | no | whether the agent was explicitly mentioned; a source policy may require it |
+| `severity` | no | `low`, `normal`, `high`, `critical` |
+| `category` | no | a short slug, e.g. `bug`, `feature` |
+| `labels` | no | up to 20 short strings |
+| `links` | no | up to 10 `http(s)` URLs: evidence, the original thread, logs |
+
+Response:
+
+```json
+{
+  "created": true,
+  "trigger": {"id": "trg_…", "state": "routed", "reason": "explicit_mention"},
+  "direct": false,
+  "ticket": {"id": "…", "code": "SK-…", "status": "staged", "public_status": "received"}
+}
+```
+
+`direct: true` means the trigger was delivered to an existing worker on the same Thread;
+the `ticket` is the one that worker is already handling.
+
+## Idempotency and retries
+
+- The key is `(source, external_id)`, enforced by a unique index.
+- The same request again returns `200` with `created: false` and the original trigger/ticket.
+- The same key with different content returns `409 trigger_conflict`; that is almost always a
+  connector bug. Use a new `external_id` for a new event.
+- Retrying a `429` or a network error is safe. Honour `Retry-After`.
+- A `4xx` other than `429` is not retryable; fix the payload.
+- If the control plane is unreachable, queue locally with exponential backoff and a bounded
+  dead-letter file. Do not lose the event silently.
+
+## Authentication
+
+- Each connector has its own key: `Authorization: Bearer skein_ct_…`.
+- The source in the body must match the connector's declared source. A `*` source is allowed
+  for an operator-issued multi-source connector.
+- The master token `SKEIN_TOKEN` is not accepted on `/api/v1/*`, and a connector key is not
+  accepted on `/internal/*`.
+- Keys are shown once and stored as a SHA-256 hash; rotate or revoke them without touching
+  other connectors.
+- A connector's key is not a repository credential. Do not put a forge token in a connector.
+
+## Callbacks
+
+Register `callback_url` on the credential. Status changes arrive as `ticket.status` events:
+
+```http
+POST /internal/skein/notify HTTP/1.1
+X-Skein-Event: ticket.status
+X-Skein-Webhook-Timestamp: 1795444400
+X-Skein-Webhook-Signature: v1=…
+```
+
+The signature is `v1=<hex HMAC-SHA256(secret, "<timestamp>.<body>")>`. Reject anything older
+than a few minutes and compare in constant time. Callbacks are currently best-effort with no
+retries; treat `GET /api/v1/tickets/{ref}` as the source of truth. A retrying outbox is
+roadmap.
+
+## A generic webhook example
+
+```bash
+curl -s -X POST "$SKEIN_URL/api/v1/triggers" \
+  -H "Authorization: Bearer $SKEIN_CONNECTOR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+        "title": "Sign-in button is off screen on phones",
+        "description": "Reported in the community thread; screenshot attached there.",
+        "source": "community",
+        "external_id": "post:42",
+        "thread_key": "post:42",
+        "requester": "community:278",
+        "mentioned": true,
+        "severity": "normal",
+        "category": "bug",
+        "links": ["https://community.example.com/p/42"]
+      }'
+```
+
+The same request again is a replay, not a duplicate. The response tells you which.
+
+## Writing a connector in five steps
+
+1. **Pick the source and the event.** Decide what a "thread" is (a post, a PR, a chat
+   thread) and what an "event" is (the post, a comment, a status change).
+2. **Verify authenticity.** A webhook uses its own signature; a poller uses the source's API
+   token. Never trust an unauthenticated body.
+3. **Normalize.** Build the envelope: a stable `source`, a stable `external_id`, a stable
+   `thread_key`, a human-readable title and description, and a `requester` string. Strip
+   source-specific fields the core does not need.
+4. **Submit and retry.** POST to `/api/v1/triggers` with the connector key. Treat `200` and
+   `201` as success, `409` as a bug, `429` with `Retry-After`, and queue on network errors.
+5. **Receive callbacks (optional).** Register `callback_url`; verify the HMAC; treat the
+   callback as a hint and re-read the ticket when it matters.
+
+A connector should be small enough to read in one sitting. If it needs repository access,
+it is a worker, not a connector.
+
+## Threads and follow-ups
+
+A connector sends the same `thread_key` for every event in one conversation:
+
+- If a worker is already handling that Thread (an active subscription), the trigger is
+  delivered to that worker and no new ticket is created.
+- If an active ticket exists but no worker is subscribed, the trigger is appended to the
+  ticket as a follow-up.
+- Otherwise, a new ticket is created.
+
+The `external_id` must still be new for each event; reusing it is a replay, not a follow-up.
+
+## Example connectors
+
+| Source | Connector shape | Status |
+|---|---|---|
+| Community forum | A webhook or poller that normalizes a post/comment into the envelope | Example only; see [deployment-profiles/](deployment-profiles/) |
+| Chat | A bot that receives a message and submits it; the message thread becomes the thread key | Roadmap |
+| GitHub issues / PR comments | A GitHub App or webhook; the repo + issue number is the thread key | Roadmap |
+| CI | A webhook on a failed job; the job id is the external id | Roadmap |
+| Monitoring | A webhook on an alert; the alert fingerprint is the external id | Roadmap |
+| Generic signed webhook | The smallest reference connector; useful for tests and demos | Roadmap |
+
+A forum is **one** source, not the default. The core docs never assume a forum.
+
+## Security rules for connectors
+
+- Verify the source's signature before parsing the body.
+- Keep the connector key in the connector's environment, never in the repository.
+- Do not put secrets, credentials or personal data in a ticket body; the whole team can read
+  the ticket.
+- Do not trust the `requester` field for authentication; the connector vouches for it.
+- Rate-limit your own outbound submissions; the control plane also rate-limits.
+- A connector that observes a public source should have a policy for noise: allowlists,
+  mention requirements, and a budget. The deterministic admission rules are in
+  [architecture.md](architecture.md); the semantic slow path is roadmap.

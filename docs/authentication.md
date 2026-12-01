@@ -31,14 +31,15 @@ has it, so every higher role includes it.
 <!-- matrix:start -->
 | Permission | member | admin | owner | machine token | What it covers |
 | --- | --- | --- | --- | --- | --- |
-| `read` | yes | yes | yes | yes | Read everything the console shows: tickets, threads, events, sessions, nodes, signals, model-call traces |
-| `ticket.file` | yes | yes | yes | yes | File a ticket (without dispatching it) |
-| `ticket.operate` | no | yes | yes | yes | Dispatch, review or cancel a ticket; submit through `/internal/intake` |
-| `ops.ingest` | no | yes | yes | yes | Upload worker transcript turns and model-call records |
-| `agent.chat` | no | yes | yes | signed-in only | Talk to the console Agent (its actions are attributed to a person) |
-| `assistant.manage` | no | yes | yes | yes | Issue, rotate and revoke assistant credentials |
+| `read` | yes | yes | yes | yes | Read everything the console shows: triggers, tickets, workers, nodes, receipts |
+| `trigger.ingest` | no | yes | yes | yes | Submit a trigger through the internal API |
+| `ticket.operate` | no | yes | yes | yes | Dispatch or cancel a ticket |
+| `ticket.review` | no | yes | yes | signed-in only | Approve or reject a delivered change (signed-in only) |
+| `router.chat` | no | yes | yes | signed-in only | Talk to the Router as a person (signed-in only) |
+| `ops.ingest` | no | yes | yes | yes | Upload worker transcripts and model-call records |
+| `connector.manage` | no | yes | yes | yes | Issue, rotate and revoke connector credentials |
 | `user.read` | no | yes | yes | yes | List users and their roles |
-| `user.manage` | no | no | yes | yes | Create users, set roles and passwords, disable accounts, link login identities |
+| `user.manage` | no | no | yes | yes | Create users, set roles and passwords, disable accounts, link identities |
 <!-- matrix:end -->
 
 Each route declares what it needs (`require("ticket.operate")`); there is no second place
@@ -106,16 +107,19 @@ the host (the same `skein …` commands), and the console simply shows the sign-
 ### External identity provider
 
 Setting `SKEIN_SSO_CLIENT_ID` and `SKEIN_SSO_CLIENT_SECRET` (plus `SKEIN_SSO_BASE`) turns on
-the provider named by `SKEIN_SSO_PROVIDER` — `unisso` by default, the only one built in.
-The provider sees the sign-in form's email and password, returns who the person is, and
-Skein stores the resulting session in the cookie the provider names.
+the provider named by `SKEIN_SSO_PROVIDER`. The provider only answers "who is this"; Skein
+keeps its own session cookie and its own role matrix.
 
-UniSSO is not OIDC: the protocol is three plain POST endpoints on the provider's base URL —
-`/api/oauth/password/verify` (credentials → user and session), `/api/oauth/session/verify`
-(session → user), `/api/oauth/session/revoke` (logout). It reports `internal`, `is_admin`
-and `is_super_admin`; whether "internal" is required is `SKEIN_SSO_REQUIRE_INTERNAL`
-(default `1`, kept from earlier versions — set `0` for deployments that also serve the
-public). Nothing about the provider's host, cookie name or cookie domain is in the core:
+The in-tree example provider is a deployment-specific password-verify + shared-cookie
+protocol. It is **not OIDC** and it is kept for compatibility; the open-source core treats it
+as an example. Its protocol, cookie names and configuration live in
+[examples/auth/legacy-provider/README.md](../examples/auth/legacy-provider/README.md). A
+generic OIDC provider is on the roadmap. The default provider name is a compatibility
+leftover; a future major version will make it empty and require an explicit provider.
+
+`SKEIN_SSO_REQUIRE_INTERNAL` (default `1`) is also a compatibility default: it requires the
+example provider's "internal member" flag. Set it to `0` for a deployment that also serves
+the public. Nothing about a provider's host, cookie name or cookie domain is in the core:
 `SKEIN_SSO_COOKIE_NAME` and `SKEIN_COOKIE_DOMAIN` override what the response says, and
 `SKEIN_COOKIE_DOMAIN=host` keeps the cookie host-only for plain-HTTP debugging.
 
@@ -137,7 +141,7 @@ and why changing the login method later does not lose accounts.
   `SKEIN_AUTH_AUTO_ROLE=member`.
 - **Never merged by email.** An email reported by a provider is unverified; it is a display
   attribute, not a key. To attach a second login method to an existing person, link it
-  explicitly: `skein user link usr_… --provider unisso --subject …`.
+  explicitly: `skein user link usr_… --provider <provider> --subject …`.
 - **What the provider grants is a ceiling for elevated roles** (providers that authoritatively
   report admin flags, i.e. `admin_claims`): `member` is Skein's own grant and unaffected,
   but `admin` and `owner` are only effective while the provider still says so. The check is
@@ -199,8 +203,8 @@ The console shows text for these; they are part of the contract:
 ## Checking a deployment
 
 ```bash
-curl -s https://skein.example.com/api/session                 # {"mode": "sso", "provider": "unisso"}
-curl -s -H "Cookie: unisso_sid=…" https://skein.example.com/api/session   # role and permissions
+curl -s https://skein.example.com/api/session                 # {"mode": "sso", "provider": "<provider>"}
+curl -s -H "Cookie: <provider>_sid=…" https://skein.example.com/api/session   # role and permissions
 skein user list                                               # who has what
 ```
 

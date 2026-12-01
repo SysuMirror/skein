@@ -1,38 +1,42 @@
 # Console
 
-> Vue 3 + naive-ui; `services/console/dist` is served by the control plane at `/console/`.
+> Vue 3 + naive-ui; built into `services/console/dist` and served by the control plane at
+> `/console/`. The app is on the current trigger / worker / receipt API.
+>
+> UI copy is Chinese today; English-first is roadmap. Source labels such as `webhook`, `chat`
+> or `manual` are display strings supplied by connectors, not core concepts.
 
 ## Pages
 
-Three main surfaces plus an agent for admins, and an assistants page for admins and owners.
-The work surfaces are defined in [product.md](product.md).
-
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
-| `/today` | Today | `/internal/stream` | The deck, the loop ribbon, accept/reject, see what is stuck |
-| `/agent` | Agent | `/internal/agent/chat` | Admins: ask and act in natural language |
-| `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}` | List; file a ticket; dispatch; accept/reject; detail drawer with the delivery card |
-| `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / sessions) and the recent-dispatch table |
-| `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, platforms, capacity, last heartbeat |
-| `/workers`, `/workers/:id` | Operations · workers | `/internal/sessions` | Session list; transcript timeline |
-| `/events` | Operations · events | `/internal/events` | Live stream, admission verdicts, grouped by thread |
-| `/calls` | Operations · sessions | `/internal/llm/sessions`, `/internal/llm/calls` | Each model call: input, output, tokens, latency |
-| `/signals` | Operations · signals | `/internal/signals` | Dispatch timeouts, failed jobs, offline nodes |
-| `/assistants` | Operations · assistants | `/internal/assistants` | Issue, rotate, revoke credentials; set callbacks |
+| `/today` | Today | `/internal/stream` | The deck, the loop ribbon, approve/reject, see what is stuck |
+| `/agent` | Agent | `/internal/router/chat`, `/internal/router/thread/primary` | Talk to the one continuous Router; ask about state, dispatch or cancel when it is clear |
+| `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; dispatch; accept/reject; receipt, triggers, workers and verifications in the drawer |
+| `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / workers) and the recent-dispatch table |
+| `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, repository targets, capabilities, capacity, last heartbeat |
+| `/workers`, `/workers/:id` | Operations · workers | `/internal/workers`, `/internal/workers/{id}` | Worker list; current dispatch; transcript turns uploaded by the node |
+| `/events` | Operations · triggers | `/internal/triggers`, `/internal/threads/{id}` | Every trigger with its admission verdict; open the Thread to see all tickets and triggers |
+| `/calls` | Operations · sessions | `/internal/llm/sessions`, `/internal/llm/calls` | Each model call: prompt, response, tokens, latency |
+| `/signals` | Operations · signals | `/internal/signals` | Dispatch failures, timeouts and offline nodes that still hold work |
+| `/connectors` | Operations · connectors | `/internal/connectors` | Issue, rotate, revoke credentials; set callbacks |
 | `/about` | About | — | What this is |
 
 Interaction conventions:
 
-- **The delivery card** (ticket drawer) shows the fix branch, the target branch, commits,
-  the diffstat and two links: the draft PR and the test environment (`SKEIN_TEST_ENVS`;
-  hidden when not configured).
-- **Recent dispatches** (operations overview) lists time, ticket, platform, node, state and
-  detail, with failed rows highlighted — a failed dispatch has to be visible without asking.
-- **Dispatch asks for a platform** the first time; the choice is remembered per ticket for
-  the session. `platform_required`, `no_node`, `already_dispatched` and
-  `node_not_connected` are reported as messages instead of silently doing nothing.
-- **Filing a ticket** is open to every signed-in account (member and above); dispatching is
-  not.
+- **The delivery receipt** (ticket drawer) shows the verification command, exit code, log
+  tail, head SHA, branch, whether the branch was pushed, the base branch and the draft PR when
+  one exists. An unpushed branch is stated plainly; there is no shared test environment.
+- **Recent dispatches** (operations overview) lists time, ticket, repository target, node,
+  state and detail, with failed rows highlighted — a failed dispatch has to be visible without
+  asking.
+- **Dispatch asks for a repository target** the first time; the choice is remembered per
+  ticket for the session. `repo_target_required`, `no_node`, `already_dispatched` and
+  `node_not_connected` are reported instead of silently doing nothing.
+- **Filing a ticket** writes a trigger with source `manual` through the same admission path as
+  every other source. The `(source, external_id)` pair is the idempotency key.
+- **Review is a person's decision.** A machine token cannot approve or reject, and nothing is
+  merged automatically.
 - Deep links work for tickets, workers and nodes.
 
 ## What each role sees
@@ -41,17 +45,21 @@ The console hides what a role cannot do; the server enforces it regardless.
 
 | | member | admin | owner |
 | --- | --- | --- | --- |
-| Everything read-only | ✓ | ✓ | ✓ |
-| File a ticket | ✓ | ✓ | ✓ |
-| Dispatch / accept / cancel | | ✓ | ✓ |
-| Agent | | ✓ | ✓ |
-| Assistants page | | ✓ | ✓ |
+| Read everything | ✓ | ✓ | ✓ |
+| File a manual ticket | ✓ | ✓ | ✓ |
+| Dispatch / cancel | | ✓ | ✓ |
+| Approve / reject a delivery | | ✓ | ✓ |
+| Agent (Router chat) | | ✓ | ✓ |
+| Connectors page | | ✓ | ✓ |
 | User management (CLI) | | | ✓ |
+
+The machine token can do everything except actions reserved for people: approving/rejecting a
+delivery and talking to the Router.
 
 ## Live updates
 
 `GET /internal/stream` computes a snapshot every 2 seconds (summary, signals, the last 100
-tickets, topology, the last 20 events) and compares it with the previous frame: a change is
+tickets, topology, the last 20 triggers) and compares it with the previous frame: a change is
 sent as `event: snapshot`, silence as `event: ping` every 15 seconds.
 
 - The client reads the stream with `fetch` (not `EventSource`) so the session cookie and
@@ -106,3 +114,6 @@ only where state changes.
 cd services/console && npm ci && npm run build     # → dist/, mounted by the control plane
 node deploy/scripts/console-smoke.mjs               # smoke test (control plane running)
 ```
+
+On Windows, `services\control\preview.bat` starts a control plane on `127.0.0.1:7800` with a
+fresh local database and token `dev`; open `/console/` and sign in with that token.

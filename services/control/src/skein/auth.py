@@ -26,21 +26,15 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from skein import access
-from skein.access import ASSISTANT, MACHINE, SESSION
+from skein.access import MACHINE, SESSION
 
 VERIFY_TTL = 60.0
 # 上游不可达时短暂记住失败：既不当成未登录，也不让每个请求都去撞一个挂掉的上游
 UNAVAILABLE_TTL = 5.0
 CACHE_MAX = 512
 
-# 入口级别：console=控制台与内部接口（要雁阵账号）；user=只要认出是谁的入口（如聊天代理的身份头）
+# 入口级别：console = 控制台与内部接口（要 Skein 账号）
 LEVEL_CONSOLE = "console"
-LEVEL_USER = "user"
-# 历史别名：早期部署把面向用户的入口叫 market，外部调用方可能还在用
-LEVEL_MARKET = "market"
-USER_LEVELS = (LEVEL_USER, LEVEL_MARKET)
-# 旧名字，保留给既有调用方
-LEVEL_ADMIN = LEVEL_CONSOLE
 
 CURRENT_PRINCIPAL: ContextVar[Principal | None] = ContextVar("skein_principal", default=None)
 
@@ -200,7 +194,7 @@ class AccessPolicy:
 
     require_internal: bool = True
 
-    def check(self, principal: Principal, level: str = LEVEL_CONSOLE) -> None:
+    def check(self, principal: Principal) -> None:
         if self.require_internal and not principal.internal:
             raise AuthRejected("not_internal", 403)
 
@@ -323,22 +317,12 @@ class SessionVerifier:
 
     # ---------------- 放行 ----------------
 
-    def identify(self, cookies: dict[str, str]) -> Principal:
-        """认出是谁即可（聊天代理给上游签身份头用）：不要求有雁阵账号。"""
-        principal = self.authenticate(cookies)
-        self.policy.check(principal, LEVEL_USER)
-        return principal
+    def verify(self, cookies: dict[str, str]) -> Principal:
+        return self.check(self.authenticate(cookies))
 
-    def verify(self, cookies: dict[str, str], level: str = LEVEL_CONSOLE) -> Principal:
-        if level in USER_LEVELS:
-            return self.identify(cookies)
-        return self.check(self.authenticate(cookies), level)
-
-    def check(self, principal: Principal, level: str = LEVEL_CONSOLE) -> Principal:
+    def check(self, principal: Principal) -> Principal:
         """登录刚拿到身份、或每个请求验完会话之后，过同一道门。"""
-        self.policy.check(principal, level)
-        if level in USER_LEVELS:
-            return principal
+        self.policy.check(principal)
         return self.admit(principal)
 
     def admit(self, identity: Principal) -> Principal:
@@ -352,11 +336,11 @@ class SessionVerifier:
         )
 
     def login(
-        self, identifier: str, secret: str, level: str = LEVEL_CONSOLE
+        self, identifier: str, secret: str
     ) -> tuple[Principal, dict[str, Any]]:
         """标识 + 口令 → (可授权的主体, 给浏览器种 Cookie 的会话信息)。"""
         principal, session = self.provider.login(identifier, secret)
-        return self.check(principal, level), session
+        return self.check(principal), session
 
     def revoke(self, session: str) -> None:
         """登出。上游不可达或拒绝也要把本地清干净，所以这里吞掉 provider 的异常。"""
@@ -381,15 +365,10 @@ class SessionVerifier:
 
 
 __all__ = [
-    "ASSISTANT",
     "CURRENT_PRINCIPAL",
-    "LEVEL_ADMIN",
     "LEVEL_CONSOLE",
-    "LEVEL_MARKET",
-    "LEVEL_USER",
     "MACHINE",
     "SESSION",
-    "USER_LEVELS",
     "AccessPolicy",
     "AuthRejected",
     "AuthUnavailable",

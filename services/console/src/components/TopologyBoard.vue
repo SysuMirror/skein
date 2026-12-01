@@ -2,7 +2,7 @@
 import type {
   Dispatch,
   NodeRecord,
-  SessionRecord,
+  WorkerRecord,
   Ticket,
 } from "../api";
 import MeshGraph from "./MeshGraph.vue";
@@ -11,7 +11,7 @@ defineProps<{
   nodes: NodeRecord[];
   tickets: Ticket[];
   dispatches: Dispatch[];
-  sessions: SessionRecord[];
+  workers: WorkerRecord[];
 }>();
 </script>
 
@@ -20,6 +20,6 @@ defineProps<{
     :nodes="nodes"
     :tickets="tickets"
     :dispatches="dispatches"
-    :sessions="sessions"
+    :workers="workers"
   />
 </template>

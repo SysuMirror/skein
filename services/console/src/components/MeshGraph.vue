@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// 总览力导网：节点 / 工单 / 会话。斥力、弹簧、锚点把布局拉开，冷却后停算。
+// 总览力导网：节点 / 工单 / Worker。斥力、弹簧、锚点把布局拉开，冷却后停算。
 // 视觉签名不变则不替换场景，节点 DOM 保持可点。
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useRouter } from "vue-router";
 import type {
   Dispatch,
   NodeRecord,
-  SessionRecord,
+  WorkerRecord,
   Ticket,
 } from "../api";
 import EmptyState from "./EmptyState.vue";
@@ -14,7 +14,7 @@ import EmptyState from "./EmptyState.vue";
 const TICKET_CAP = 20;
 const MESH_H = 460;
 const DISPATCH_REST = 140;
-const SESSION_REST = 40;
+const WORKER_REST = 40;
 const MESH_CUTOFF = 260;
 const MESH_REPULSE = 1500;
 const SPRING_K = 0.012;
@@ -22,18 +22,18 @@ const SLOT_K = 0.1;
 const ANCHOR_X = 0.004;
 const ANCHOR_Y = 0.002;
 const DAMP = 0.7;
-const SESSION_DAMP = 0.55;
+const WORKER_DAMP = 0.55;
 const MAX_SPEED = 12;
 const QUIET = 0.5;
 const QUIET_FRAMES = 12;
 const FRAME_CAP = 480;
 
-type Kind = "node" | "ticket" | "session";
+type Kind = "node" | "ticket" | "worker";
 
 interface Source {
   nodes: NodeRecord[];
   tickets: Ticket[];
-  sessions: SessionRecord[];
+  workers: WorkerRecord[];
   dispatches: Array<{ nodeId: string; ticketId: string }>;
   hiddenDispatches: number;
   ticketTotal: number;
@@ -121,7 +121,7 @@ const props = defineProps<{
   nodes: NodeRecord[];
   tickets: Ticket[];
   dispatches: Dispatch[];
-  sessions: SessionRecord[];
+  workers: WorkerRecord[];
 }>();
 
 const router = useRouter();
@@ -146,20 +146,20 @@ const source = computed(() =>
     props.nodes,
     props.tickets,
     props.dispatches,
-    props.sessions,
+    props.workers,
   ),
 );
 const empty = computed(() => source.value.empty);
 const structureKey = computed(() => signatureOf(source.value));
 const displayKey = computed(() => `${structureKey.value}||${labelsOf(source.value)}`);
-const info = computed(() => describeSelection(selectedKey.value, props.nodes, props.tickets, props.sessions));
+const info = computed(() => describeSelection(selectedKey.value, props.nodes, props.tickets, props.workers));
 const footnote = computed(() => {
   const data = source.value;
   const parts: string[] = [];
   if (data.ticketTotal > TICKET_CAP) parts.push(`图中工单为最近 ${TICKET_CAP} 张`);
   if (data.hiddenDispatches > 0) parts.push(`另有 ${data.hiddenDispatches} 条派单未画出`);
   if (scene.value.hiddenOrphans > 0) {
-    parts.push(`另有 ${scene.value.hiddenOrphans} 个未关联会话未画出`);
+    parts.push(`另有 ${scene.value.hiddenOrphans} 个未关联Worker未画出`);
   }
   return parts.join("；");
 });
@@ -296,8 +296,8 @@ function syncSelection(): void {
   const alive =
     kind === "node"
       ? data.nodes.some((node) => node.id === id)
-      : kind === "session"
-        ? data.sessions.some((session) => session.id === id)
+      : kind === "worker"
+        ? data.workers.some((worker) => worker.id === id)
         : false;
   if (!alive) selectedKey.value = null;
 }
@@ -351,25 +351,25 @@ function layout(width: number, height: number): Built {
     });
   }
 
-  const attached: SessionRecord[] = [];
-  const orphans: SessionRecord[] = [];
-  for (const session of data.sessions) {
-    if (session.node_id && nodeIds.has(session.node_id)) attached.push(session);
-    else orphans.push(session);
+  const attached: WorkerRecord[] = [];
+  const orphans: WorkerRecord[] = [];
+  for (const worker of data.workers) {
+    if (worker.node_id && nodeIds.has(worker.node_id)) attached.push(worker);
+    else orphans.push(worker);
   }
-  for (const session of attached) {
+  for (const worker of attached) {
     bodies.push({
-      key: `session:${session.id}`,
-      kind: "session",
-      id: session.id,
+      key: `worker:${worker.id}`,
+      kind: "worker",
+      id: worker.id,
       label: "",
       sub: "",
-      title: sessionTitle(session, props.nodes, props.tickets),
+      title: workerTitle(worker, props.nodes, props.tickets),
       color: "var(--cyan)",
       off: false,
       ax: 0.32,
       ay: 0.46,
-      anchorKey: `node:${session.node_id}`,
+      anchorKey: `node:${worker.node_id}`,
     });
   }
 
@@ -382,17 +382,17 @@ function layout(width: number, height: number): Built {
       b: `ticket:${edge.ticketId}`,
     });
   }
-  for (const session of attached) {
+  for (const worker of attached) {
     links.push({
-      key: `attach:${session.id}`,
+      key: `attach:${worker.id}`,
       kind: "attach",
-      a: `node:${session.node_id}`,
-      b: `session:${session.id}`,
+      a: `node:${worker.node_id}`,
+      b: `worker:${worker.id}`,
     });
   }
 
   const pinned = placeOrphans(orphans, width, height);
-  // 先放节点，会话才能挂到已经存在的锚点上。绘制顺序在 toScene 里另排。
+  // 先放节点，Worker才能挂到已经存在的锚点上。绘制顺序在 toScene 里另排。
   bodies.sort((a, b) => initRank(a.kind) - initRank(b.kind) || a.key.localeCompare(b.key));
   return {
     bodies,
@@ -403,11 +403,11 @@ function layout(width: number, height: number): Built {
 }
 
 function placeOrphans(
-  sessions: SessionRecord[],
+  workers: WorkerRecord[],
   width: number,
   height: number,
 ): { shown: Pinned[]; hidden: number } {
-  const ordered = [...sessions].sort((a, b) => a.id.localeCompare(b.id));
+  const ordered = [...workers].sort((a, b) => a.id.localeCompare(b.id));
   const margin = 22;
   const minGap = 16;
   const usable = Math.max(minGap, width - margin * 2);
@@ -419,12 +419,12 @@ function placeOrphans(
   const start = (width - span) / 2;
   const y = height - 18;
   return {
-    shown: shown.map((session, index) => ({
-      key: `session:${session.id}`,
-      id: session.id,
+    shown: shown.map((worker, index) => ({
+      key: `worker:${worker.id}`,
+      id: worker.id,
       x: round1(start + gap * index),
       y,
-      title: sessionTitle(session, props.nodes, props.tickets),
+      title: workerTitle(worker, props.nodes, props.tickets),
       color: "var(--muted)",
     })),
     hidden: Math.max(0, ordered.length - shown.length),
@@ -438,11 +438,11 @@ function ensurePositions(bodies: Body[], width: number, pad: Pad): void {
   }
   for (const body of bodies) {
     if (pos.has(body.key)) continue;
-    if (body.kind === "session" && body.anchorKey) {
+    if (body.kind === "worker" && body.anchorKey) {
       const host = pos.get(body.anchorKey);
-      const theta = sessionAngle(body.key);
-      const x = host ? host.x + Math.cos(theta) * SESSION_REST : width * body.ax;
-      const y = host ? host.y + Math.sin(theta) * SESSION_REST : MESH_H * body.ay;
+      const theta = workerAngle(body.key);
+      const x = host ? host.x + Math.cos(theta) * WORKER_REST : width * body.ax;
+      const y = host ? host.y + Math.sin(theta) * WORKER_REST : MESH_H * body.ay;
       pos.set(body.key, { x, y, vx: 0, vy: 0 });
       continue;
     }
@@ -458,11 +458,11 @@ function ensurePositions(bodies: Body[], width: number, pad: Pad): void {
 }
 
 function applyForces(built: Built, width: number, pad: Pad): number {
-  const meshKeys = built.bodies.filter((body) => body.kind !== "session").map((body) => body.key);
+  const meshKeys = built.bodies.filter((body) => body.kind !== "worker").map((body) => body.key);
   repel(meshKeys, MESH_CUTOFF, MESH_REPULSE);
   const byHost = new Map<string, string[]>();
   for (const body of built.bodies) {
-    if (body.kind !== "session" || !body.anchorKey) continue;
+    if (body.kind !== "worker" || !body.anchorKey) continue;
     const list = byHost.get(body.anchorKey) ?? [];
     list.push(body.key);
     byHost.set(body.anchorKey, list);
@@ -484,11 +484,11 @@ function applyForces(built: Built, width: number, pad: Pad): number {
   for (const body of built.bodies) {
     const point = pos.get(body.key);
     if (!point) continue;
-    if (body.kind !== "session") {
+    if (body.kind !== "worker") {
       point.vx += (width * body.ax - point.x) * ANCHOR_X;
       point.vy += (MESH_H * body.ay - point.y) * ANCHOR_Y;
     }
-    const damp = body.kind === "session" ? SESSION_DAMP : DAMP;
+    const damp = body.kind === "worker" ? WORKER_DAMP : DAMP;
     point.vx *= damp;
     point.vy *= damp;
     const speed = Math.hypot(point.vx, point.vy);
@@ -509,13 +509,13 @@ function applyForces(built: Built, width: number, pad: Pad): number {
 
 function pullToSlot(link: Link): void {
   const host = pos.get(link.a);
-  const session = pos.get(link.b);
-  if (!host || !session) return;
-  const theta = sessionAngle(link.b);
-  const targetX = host.x + Math.cos(theta) * SESSION_REST;
-  const targetY = host.y + Math.sin(theta) * SESSION_REST;
-  session.vx += (targetX - session.x) * SLOT_K;
-  session.vy += (targetY - session.y) * SLOT_K;
+  const worker = pos.get(link.b);
+  if (!host || !worker) return;
+  const theta = workerAngle(link.b);
+  const targetX = host.x + Math.cos(theta) * WORKER_REST;
+  const targetY = host.y + Math.sin(theta) * WORKER_REST;
+  worker.vx += (targetX - worker.x) * SLOT_K;
+  worker.vy += (targetY - worker.y) * SLOT_K;
 }
 
 function repel(keys: string[], cutoff: number, gain: number): void {
@@ -581,7 +581,7 @@ function toScene(built: Built, width: number, height: number): Scene {
   for (const item of built.pinned) {
     glyphs.push({
       key: item.key,
-      kind: "session",
+      kind: "worker",
       id: item.id,
       x: item.x,
       y: item.y,
@@ -642,12 +642,12 @@ function buildSource(
   nodesIn: readonly NodeRecord[] | null | undefined,
   ticketsIn: readonly Ticket[] | null | undefined,
   dispatchesIn: readonly Dispatch[] | null | undefined,
-  sessionsIn: readonly SessionRecord[] | null | undefined,
+  workersIn: readonly WorkerRecord[] | null | undefined,
 ): Source {
   const nodes = uniqueById(nodesIn);
   const ticketTotal = uniqueById(ticketsIn).length;
   const tickets = uniqueById(ticketsIn).slice(0, TICKET_CAP);
-  const sessions = uniqueById(sessionsIn);
+  const workers = uniqueById(workersIn);
   const nodeIds = new Set(nodes.map((node) => node.id));
   const ticketIds = new Set(tickets.map((ticket) => ticket.id));
   const seenDispatch = new Set<string>();
@@ -667,11 +667,11 @@ function buildSource(
   return {
     nodes,
     tickets,
-    sessions,
+    workers,
     dispatches,
     hiddenDispatches,
     ticketTotal,
-    empty: nodes.length === 0 && tickets.length === 0 && sessions.length === 0,
+    empty: nodes.length === 0 && tickets.length === 0 && workers.length === 0,
   };
 }
 
@@ -679,7 +679,7 @@ function signatureOf(data: Source): string {
   return [
     data.nodes.map((node) => node.id).sort().join(","),
     data.tickets.map((ticket) => ticket.id).sort().join(","),
-    data.sessions.map((session) => `${session.id}@${session.node_id ?? ""}`).sort().join(","),
+    data.workers.map((worker) => `${worker.id}@${worker.node_id ?? ""}`).sort().join(","),
     data.dispatches.map((edge) => `${edge.nodeId}>${edge.ticketId}`).sort().join(","),
   ].join("#");
 }
@@ -688,8 +688,8 @@ function labelsOf(data: Source): string {
   return [
     data.nodes.map((node) => `${node.id}|${node.name}|${node.host}|${node.status}`).join(","),
     data.tickets.map((ticket) => `${ticket.id}|${ticket.code}|${ticket.title}|${ticket.status}|${ticket.thread_id ?? ""}`).join(","),
-    data.sessions
-      .map((session) => `${session.id}|${session.turn_count}|${session.pinned}|${session.ticket_id ?? ""}`)
+    data.workers
+      .map((worker) => `${worker.id}|${worker.state}|${worker.repo_target}|${worker.ticket_id ?? ""}`)
       .join(","),
   ].join(";");
 }
@@ -698,7 +698,7 @@ function describeSelection(
   key: string | null,
   nodes: readonly NodeRecord[],
   tickets: readonly Ticket[],
-  sessions: readonly SessionRecord[],
+  workers: readonly WorkerRecord[],
 ): string {
   if (!key) return "";
   const split = key.indexOf(":");
@@ -708,9 +708,9 @@ function describeSelection(
     const node = nodes.find((item) => item.id === id);
     return node ? nodeTitle(node) : "";
   }
-  if (kind === "session") {
-    const session = sessions.find((item) => item.id === id);
-    return session ? sessionTitle(session, nodes, tickets) : "";
+  if (kind === "worker") {
+    const worker = workers.find((item) => item.id === id);
+    return worker ? workerTitle(worker, nodes, tickets) : "";
   }
   return "";
 }
@@ -732,22 +732,21 @@ function ticketTitle(ticket: Ticket): string {
   return parts.join(" · ");
 }
 
-function sessionTitle(
-  session: SessionRecord,
+function workerTitle(
+  worker: WorkerRecord,
   nodes: readonly NodeRecord[],
   tickets: readonly Ticket[],
 ): string {
-  const node = session.node_id ? nodes.find((item) => item.id === session.node_id) : undefined;
+  const node = worker.node_id ? nodes.find((item) => item.id === worker.node_id) : undefined;
   let where = "未关联节点";
-  if (session.node_id && node) where = `节点 ${node.name.trim() || node.id}`;
-  else if (session.node_id) where = "节点不在图中";
-  const turns = Number.isFinite(session.turn_count) ? session.turn_count : 0;
-  const parts = [`会话 ${session.id}`, where, `${turns} 轮`];
-  if (session.ticket_id) {
-    const ticket = tickets.find((item) => item.id === session.ticket_id);
+  if (worker.node_id && node) where = `节点 ${node.name.trim() || node.id}`;
+  else if (worker.node_id) where = "节点不在图中";
+  const parts = [`Worker ${worker.id}`, where, worker.state];
+  if (worker.repo_target) parts.push(worker.repo_target);
+  if (worker.ticket_id) {
+    const ticket = tickets.find((item) => item.id === worker.ticket_id);
     parts.push(ticket ? `工单 ${ticket.code.trim() || ticket.id}` : "工单未收入本图");
   }
-  if (session.pinned) parts.push("已固定");
   return parts.join(" · ");
 }
 
@@ -793,7 +792,7 @@ function uniqueById<T extends { id: string }>(rows: readonly T[] | null | undefi
   return out;
 }
 
-function sessionAngle(key: string): number {
+function workerAngle(key: string): number {
   // +y 向下。角度落在上半弧，躲开节点下方的文字。
   return Math.PI + unit(key) * Math.PI;
 }
@@ -805,7 +804,7 @@ function initRank(kind: Kind): number {
 }
 
 function kindRank(kind: Kind): number {
-  if (kind === "session") return 0;
+  if (kind === "worker") return 0;
   if (kind === "ticket") return 1;
   return 2;
 }
@@ -885,7 +884,7 @@ function clamp(value: number, min: number, max: number): number {
             <circle class="hit" r="10" />
             <circle class="dot" r="4.2" />
           </template>
-          <circle v-if="selectedKey === glyph.key" class="ring" :r="glyph.kind === 'session' ? 9 : 16" />
+          <circle v-if="selectedKey === glyph.key" class="ring" :r="glyph.kind === 'worker' ? 9 : 16" />
           <text v-if="glyph.label" class="nlabel" y="24" text-anchor="middle">{{ glyph.label }}</text>
           <text v-if="glyph.sub" class="nsub" y="36" text-anchor="middle">{{ glyph.sub }}</text>
         </g>
@@ -914,7 +913,7 @@ function clamp(value: number, min: number, max: number): number {
         <svg class="legend__icon" width="16" height="16" viewBox="-8 -8 16 16" aria-hidden="true">
           <circle class="dot" r="4.2" />
         </svg>
-        会话
+        Worker
       </span>
       <span class="legend__item legend__item--cyan">
         <svg class="legend__icon legend__icon--line" width="28" height="8" viewBox="0 0 28 8" aria-hidden="true">
@@ -922,7 +921,7 @@ function clamp(value: number, min: number, max: number): number {
         </svg>
         实线派单 · 节点到工单
       </span>
-      <p class="legend__hint">点击工单进入工单列表，点击节点或会话查看信息</p>
+      <p class="legend__hint">点击工单进入工单列表，点击节点或Worker查看信息</p>
     </div>
     <p v-if="footnote" class="note">{{ footnote }}</p>
   </div>
@@ -987,7 +986,7 @@ function clamp(value: number, min: number, max: number): number {
   filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 70%, transparent));
 }
 
-.glyph--session:not(.is-off):not(:hover):not(.is-selected) {
+.glyph--worker:not(.is-off):not(:hover):not(.is-selected) {
   filter: drop-shadow(0 0 3px var(--cyan));
 }
 

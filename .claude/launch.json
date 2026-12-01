@@ -6,6 +6,12 @@
       "runtimeExecutable": "bash",
       "runtimeArgs": ["services/control/dev.sh"],
       "port": 7800
+    },
+    {
+      "name": "skein-preview",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "services\\control\\preview.bat"],
+      "port": 7800
     }
   ]
 }

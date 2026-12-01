@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { NDrawer, NDrawerContent, NSkeleton } from "naive-ui";
-import type { TicketDetailResponse } from "../api";
+import type { Receipt, TicketDetailResponse } from "../api";
 import ErrorBar from "./ErrorBar.vue";
 import StatusTag from "./StatusTag.vue";
 
@@ -41,43 +41,21 @@ const mode = computed(() => {
   return "dispatch" as const;
 });
 
-interface Delivery {
-  branch?: string;
-  base_commit?: string;
-  commits?: string;
-  diffstat?: string;
-  pushed?: boolean;
-  summary?: string;
-}
+const delivery = computed<Receipt | null>(() => props.detail?.receipt ?? null);
 
-const delivery = computed<Delivery | null>(() => {
-  const item = props.detail?.assignments.find((row) => row.result);
-  if (!item?.result) return null;
-  try {
-    const data = JSON.parse(item.result) as Delivery;
-    return data && typeof data === "object" ? data : null;
-  } catch {
-    return null;
-  }
-});
+const prUrl = computed(
+  () =>
+    delivery.value?.pr_url ||
+    props.detail?.dispatches.find((row) => row.pr_url)?.pr_url ||
+    "",
+);
 
-const prDispatch = computed(() => {
-  return props.detail?.dispatches.find((row) => row.pr_url) ?? null;
-});
-
-const prUrl = computed(() => prDispatch.value?.pr_url ?? "");
-
-const prBase = computed(() => prDispatch.value?.pr_base ?? "");
-
-const testEnvUrl = computed(() => {
-  const dispatches = props.detail?.dispatches ?? [];
-  const platform =
-    prDispatch.value?.platform ||
-    dispatches.find((row) => row.platform)?.platform ||
-    "";
-  if (!platform) return "";
-  return props.detail?.test_envs?.[platform] ?? "";
-});
+const prBase = computed(
+  () =>
+    delivery.value?.pr_base ||
+    props.detail?.dispatches.find((row) => row.pr_url)?.pr_base ||
+    "",
+);
 
 function statusText(status: string): string {
   return STATUS_LABEL[status] ?? status;
@@ -193,33 +171,38 @@ function textOrEmpty(value: string | null | undefined): string {
         </div>
 
         <section v-if="delivery" class="block delivery">
-          <h3>交付</h3>
+          <h3>交付回执</h3>
           <dl class="kv">
+            <dt>状态</dt>
+            <dd><status-tag :status="delivery.state" /></dd>
             <dt>分支</dt>
             <dd class="mono">{{ delivery.branch || "—" }}</dd>
             <dt>目标分支</dt>
-            <dd class="mono">{{ prBase || "—" }}</dd>
+            <dd class="mono">{{ delivery.pr_base || prBase || "—" }}</dd>
             <dt>基线</dt>
             <dd class="mono">{{ delivery.base_commit || "—" }}</dd>
+            <dt>Head</dt>
+            <dd class="mono">{{ delivery.head_sha || "—" }}</dd>
             <dt>推送</dt>
             <dd>{{ delivery.pushed ? "已推送" : "未推送" }}</dd>
+            <template v-if="delivery.push_error">
+              <dt>推送错误</dt>
+              <dd class="bad">{{ delivery.push_error }}</dd>
+            </template>
+            <dt>验证命令</dt>
+            <dd class="mono">{{ delivery.command || "未配置" }}</dd>
+            <dt>退出码</dt>
+            <dd class="mono">{{ delivery.exit_code ?? "—" }}</dd>
+            <dt>日志尾</dt>
+            <dd><pre class="diff">{{ delivery.log_tail || "无" }}</pre></dd>
             <dt>提交</dt>
             <dd><pre class="diff">{{ delivery.commits || "无" }}</pre></dd>
             <dt>变更</dt>
             <dd><pre class="diff">{{ delivery.diffstat || "无" }}</pre></dd>
           </dl>
-          <div v-if="prUrl || testEnvUrl" class="links">
-            <a v-if="prUrl" class="pr-link" :href="prUrl" target="_blank" rel="noreferrer">
+          <div v-if="prUrl" class="links">
+            <a class="pr-link" :href="prUrl" target="_blank" rel="noreferrer">
               打开 PR ↗
-            </a>
-            <a
-              v-if="testEnvUrl"
-              class="pr-link pr-link--ghost"
-              :href="testEnvUrl"
-              target="_blank"
-              rel="noreferrer"
-            >
-              测试环境 ↗
             </a>
           </div>
           <p v-else class="muted pr-hint">
@@ -244,10 +227,14 @@ function textOrEmpty(value: string | null | undefined): string {
             </dd>
             <dt>ID</dt>
             <dd class="mono">{{ detail.ticket.id }}</dd>
-            <dt>Thread</dt>
-            <dd class="mono">{{ textOrEmpty(detail.ticket.thread_id) }}</dd>
-            <dt>去重键</dt>
-            <dd class="mono">{{ textOrEmpty(detail.ticket.dedup_key) }}</dd>
+            <dt>来源</dt>
+            <dd>{{ textOrEmpty(detail.ticket.source) }}</dd>
+            <dt>外部编号</dt>
+            <dd class="mono">{{ textOrEmpty(detail.ticket.external_id) }}</dd>
+            <dt>提出人</dt>
+            <dd>{{ textOrEmpty(detail.ticket.requester) }}</dd>
+            <dt>公开状态</dt>
+            <dd>{{ textOrEmpty(detail.ticket.public_status) }}</dd>
             <dt>创建</dt>
             <dd>
               <time class="mono" :datetime="stampIso(detail.ticket.created_at)">
@@ -270,9 +257,9 @@ function textOrEmpty(value: string | null | undefined): string {
             <dt>编号</dt>
             <dd class="mono">{{ detail.thread.id }}</dd>
             <dt>来源</dt>
-            <dd>{{ textOrEmpty(detail.thread.origin) }}</dd>
-            <dt>来源编号</dt>
-            <dd class="mono">{{ textOrEmpty(detail.thread.origin_id) }}</dd>
+            <dd>{{ textOrEmpty(detail.thread.source) }}</dd>
+            <dt>话题键</dt>
+            <dd class="mono">{{ textOrEmpty(detail.thread.thread_key) }}</dd>
             <dt>创建</dt>
             <dd>
               <time class="mono" :datetime="stampIso(detail.thread.created_at)">
@@ -283,30 +270,57 @@ function textOrEmpty(value: string | null | undefined): string {
         </section>
 
         <section class="block">
-          <h3>Worker 分配</h3>
-          <p v-if="detail.assignments.length === 0" class="muted">无</p>
+          <h3>触发</h3>
+          <p v-if="detail.triggers.length === 0" class="muted">无</p>
+          <div v-else class="timeline">
+            <article v-for="item in detail.triggers" :key="item.id" class="step">
+              <dl class="kv">
+                <dt>来源</dt>
+                <dd>{{ textOrEmpty(item.source) }}</dd>
+                <dt>外部编号</dt>
+                <dd class="mono">{{ textOrEmpty(item.external_id) }}</dd>
+                <dt>状态</dt>
+                <dd><status-tag :status="item.state" /></dd>
+                <dt>原因</dt>
+                <dd>{{ textOrEmpty(item.reason) }}</dd>
+                <dt>提到</dt>
+                <dd>{{ item.mentioned ? "是" : "否" }}</dd>
+                <dt>时间</dt>
+                <dd>
+                  <time class="mono" :datetime="stampIso(item.created_at)">
+                    {{ formatStamp(item.created_at) }}
+                  </time>
+                </dd>
+              </dl>
+              <pre class="diff">{{ item.text || "无" }}</pre>
+            </article>
+          </div>
+        </section>
+
+        <section class="block">
+          <h3>Worker</h3>
+          <p v-if="detail.workers.length === 0" class="muted">无</p>
           <div v-else class="scroll">
             <table class="dense">
               <thead>
                 <tr>
                   <th>Worker</th>
+                  <th>节点</th>
+                  <th>仓库目标</th>
                   <th>状态</th>
-                  <th>租约至</th>
+                  <th>分支</th>
                   <th>更新</th>
                 </tr>
               </thead>
               <tbody>
-                <template v-for="item in detail.assignments" :key="item.worker_id">
-                  <tr>
-                    <td class="mono">{{ item.worker_id }}</td>
-                    <td><status-tag :status="item.state" /></td>
-                    <td class="mono">{{ formatStamp(item.lease_until) }}</td>
-                    <td class="mono">{{ formatStamp(item.updated_at) }}</td>
-                  </tr>
-                  <tr v-if="item.result">
-                    <td class="result" colspan="4">{{ item.result }}</td>
-                  </tr>
-                </template>
+                <tr v-for="item in detail.workers" :key="item.id">
+                  <td class="mono" :title="item.id">{{ item.id.slice(0, 8) }}</td>
+                  <td class="mono">{{ textOrEmpty(item.node_id) }}</td>
+                  <td class="mono">{{ textOrEmpty(item.repo_target) }}</td>
+                  <td><status-tag :status="item.state" /></td>
+                  <td class="mono">{{ textOrEmpty(item.branch) }}</td>
+                  <td class="mono">{{ formatStamp(item.updated_at) }}</td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -317,47 +331,59 @@ function textOrEmpty(value: string | null | undefined): string {
           <p v-if="detail.dispatches.length === 0" class="muted">无</p>
           <div v-else class="timeline">
             <article v-for="item in detail.dispatches" :key="item.id" class="step">
-            <dl class="kv">
-              <dt>编号</dt>
-              <dd class="mono">{{ item.id }}</dd>
-              <dt>节点</dt>
-              <dd class="mono">{{ textOrEmpty(item.node_id) }}</dd>
-              <dt>Worker</dt>
-              <dd class="mono">{{ textOrEmpty(item.worker_id) }}</dd>
-              <dt>状态</dt>
-              <dd><status-tag :status="item.state" /></dd>
-              <dt>尝试</dt>
-              <dd class="mono">{{ item.attempt }}</dd>
-              <dt>更新</dt>
-              <dd>
-                <time class="mono" :datetime="stampIso(item.updated_at)">
-                  {{ formatStamp(item.updated_at) }}
-                </time>
-              </dd>
-            </dl>
-            <p class="detail-label">详情</p>
-            <pre class="json">{{ formatJson(item.detail) }}</pre>
+              <dl class="kv">
+                <dt>编号</dt>
+                <dd class="mono">{{ item.id }}</dd>
+                <dt>节点</dt>
+                <dd class="mono">{{ textOrEmpty(item.node_id) }}</dd>
+                <dt>Worker</dt>
+                <dd class="mono">{{ textOrEmpty(item.worker_id) }}</dd>
+                <dt>仓库目标</dt>
+                <dd class="mono">{{ textOrEmpty(item.repo_target) }}</dd>
+                <dt>状态</dt>
+                <dd><status-tag :status="item.state" /></dd>
+                <dt>推送</dt>
+                <dd>{{ item.pushed ? "已推送" : "未推送" }}</dd>
+                <template v-if="item.push_error">
+                  <dt>推送错误</dt>
+                  <dd class="bad">{{ item.push_error }}</dd>
+                </template>
+                <dt>更新</dt>
+                <dd>
+                  <time class="mono" :datetime="stampIso(item.updated_at)">
+                    {{ formatStamp(item.updated_at) }}
+                  </time>
+                </dd>
+              </dl>
+              <p class="detail-label">进度</p>
+              <pre class="json">{{ formatJson(item.progress) }}</pre>
+              <p class="detail-label">结果</p>
+              <pre class="json">{{ formatJson(item.result) }}</pre>
             </article>
           </div>
         </section>
 
         <section class="block">
-          <h3>会话</h3>
-          <p v-if="detail.sessions.length === 0" class="muted">无</p>
+          <h3>验证</h3>
+          <p v-if="detail.verifications.length === 0" class="muted">无</p>
           <div v-else class="scroll">
             <table class="dense">
               <thead>
                 <tr>
-                  <th>会话</th>
-                  <th>节点</th>
-                  <th>轮次</th>
+                  <th>状态</th>
+                  <th>命令</th>
+                  <th>退出码</th>
+                  <th>Head</th>
+                  <th>时间</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="item in detail.sessions" :key="item.id">
-                  <td class="mono" :title="item.id">{{ item.id.slice(0, 8) }}</td>
-                  <td class="mono">{{ textOrEmpty(item.node_id) }}</td>
-                  <td class="mono">{{ item.turn_count }}</td>
+                <tr v-for="item in detail.verifications" :key="item.id">
+                  <td><status-tag :status="item.state" /></td>
+                  <td class="mono">{{ textOrEmpty(item.command) }}</td>
+                  <td class="mono">{{ item.exit_code ?? "—" }}</td>
+                  <td class="mono">{{ textOrEmpty(item.head_sha) }}</td>
+                  <td class="mono">{{ formatStamp(item.created_at) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -367,7 +393,6 @@ function textOrEmpty(value: string | null | undefined): string {
     </n-drawer-content>
   </n-drawer>
 </template>
-
 <style scoped>
 :global(.n-drawer.ticket-drawer) {
   max-width: min(600px, 100vw) !important;

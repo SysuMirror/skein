@@ -1,0 +1,97 @@
+# Status
+
+> Every claim on this page maps to code or a test. If a row says **roadmap**, it is not
+> implemented. This page is the source of truth for the README status table.
+
+## How to read this page
+
+- **Implemented** — code exists and is exercised by a test in this repository.
+- **Prototype** — code exists but is not wired into the default path, or is not exercised
+  end-to-end.
+- **Roadmap** — not implemented. See [../ROADMAP.md](../ROADMAP.md).
+
+The control plane's test suite is the authority. It runs offline; external services are
+faked. If you find a claim here that the code does not satisfy, that is a bug in this page.
+
+## Core loop
+
+| Capability | Status | Where |
+|---|---|---|
+| Connector credentials (`/api/v1`) | Implemented | `services/control/src/skein/connectors.py`; `tests/test_public_api.py` |
+| Trigger submission (`POST /api/v1/triggers`) | Implemented | `services/control/src/skein/triggers.py`, `public_api.py`; `tests/test_triggers.py`, `test_public_api.py` |
+| Deterministic admission before a model | Implemented | `services/control/src/skein/admission.py`; `tests/test_admission.py` |
+| Threads and follow-ups | Implemented | `triggers.py`; `tests/test_triggers.py` |
+| Direct-through to an active worker | Implemented | `triggers.py`, `channel.py`; `tests/test_triggers.py`, `test_channel.py` |
+| Tickets and guarded transitions | Implemented | `store.py`; `tests/test_db.py` |
+| Node channel, registration and frame binding | Implemented | `channel.py`; `tests/test_channel.py` |
+| Durable dispatch and restart reconciliation | Implemented | `channel.py`, `scheduler.py`; `tests/test_channel.py` |
+| Worktree and HOME per worker | Implemented | `services/node-agent/node-agent.mjs`; `services/node-agent/test/*` |
+| Worker retained through review | Implemented (default; `SKEIN_WORKER_RETAIN=0` releases on result) | `channel.py`, `node-agent.mjs`; `tests/test_channel.py` |
+| Truthful push result | Implemented | `node-agent.mjs`; `tests/test_channel.py` |
+| Node-side verification and receipt | Implemented (`VERIFY_COMMAND`; command, exit code, log tail, head SHA) | `node-agent.mjs`, `channel.py`; `tests/test_channel.py` |
+| Draft PR | Implemented | `services/control/src/skein/forge.py`; `tests/test_forge.py` |
+| Human-only review | Implemented (`ticket.review`) | `access.py`, `api.py`; `tests/test_access.py`, `test_api.py` |
+| Router chat (offline state report) | Implemented | `router.py`; `tests/test_router.py` |
+| Rules-first proactive dispatch | Implemented (`SKEIN_ROUTER=rules`) | `router.py`; `tests/test_router.py` |
+| Watchdog facts over HTTP | Implemented | `watchdog.py`, `watchdog_agent.py`; `tests/test_watchdog.py` |
+
+## Authentication and access
+
+| Capability | Status | Where |
+|---|---|---|
+| Token sign-in (zero configuration) | Implemented | `auth_providers/builtin.py`; `tests/test_auth.py` |
+| Local accounts (scrypt) | Implemented | `auth_providers/builtin.py`, `passwords.py`; `tests/test_auth.py` |
+| `IdentityProvider` extension point | Implemented | `auth.py`, `auth_providers/__init__.py` |
+| Connector key scoped to a source | Implemented | `connectors.py`, `public_api.py`; `tests/test_public_api.py` |
+| Per-node revocable tokens | Prototype | `node_tokens` table exists; the node uses one shared `SKEIN_NODE_TOKEN` today |
+| Human-only review and Router chat | Implemented | `access.py`; `tests/test_access.py` |
+
+## Router
+
+| Capability | Status | Notes |
+|---|---|---|
+| Persistent Router session | Implemented | `router_sessions` / `router_messages` / `router_turns` |
+| Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway; offline reports state |
+| Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online |
+| Trigger batching | Roadmap | The loop dispatches one ticket at a time today |
+
+## Isolation and credentials
+
+| Capability | Status | Notes |
+|---|---|---|
+| L0: node / container boundary | Implemented; the default | A dedicated node/container is required |
+| L1: `systemd-run` sandbox | Implemented, off by default (`SANDBOX_ENABLED=1`) | Not available in most containers |
+| Worker environment allowlist | Implemented | `worker-env.mjs`; `tests/node-agent/test/worker-env.test.mjs` |
+| Node token separate from the master token | Implemented | `SKEIN_NODE_TOKEN`, `X-Skein-Node-Token` |
+| Container/Kubernetes worker by default | Roadmap | No gVisor or Kubernetes Job backend yet |
+| Host egress allowlist | Roadmap | No proxy or nftables enforcement in the agent |
+
+## Verification and delivery
+
+| Capability | Status | Notes |
+|---|---|---|
+| Per-change receipt | Implemented | Node `VERIFY_COMMAND`; control plane stores `verifications` |
+| Per-PR ephemeral environment | Roadmap | No preview backend yet |
+| Multi-repo ChangeSets | Roadmap | One ticket = one repository |
+| Retrying outbox for callbacks | Roadmap | Callbacks are best-effort; the read API is the source of truth |
+
+## Packaging and operations
+
+| Capability | Status | Notes |
+|---|---|---|
+| Docker compose demo with a mock agent | Implemented | `docker-compose.yml`; `deploy/docker/*` |
+| Console on the new API | Implemented | Today, Tickets, Events, Workers, Nodes, Fleet, Connectors, Signals and the Router chat all use triggers, dispatches, receipts and verifications |
+| Zero-configuration token mode | Implemented | `make run-control`; token `dev-token` |
+| Wheel that includes the console | Roadmap | The console is served from `services/console/dist` today |
+| Tagged release with checksums | Roadmap | No release tag exists yet |
+| English-first console | Roadmap | The console is Chinese-only today |
+| Governance files and a real security contact | Roadmap | `SECURITY.md` still uses a placeholder address |
+
+## What this page deliberately does not claim
+
+- That a semantic slow-path filter exists.
+- That a per-PR environment exists.
+- That a worker is strongly isolated by default.
+- That the console is ready for a broad English-speaking audience.
+
+If a capability is not in the table above, it is not implemented.

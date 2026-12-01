@@ -60,7 +60,7 @@ class PullRequest:
 
 @dataclass(frozen=True)
 class RepoTarget:
-    """SKEIN_GITHUB_REPOS 的条目：平台 → 仓库与 PR 基准分支（base 空 = 自动解析）。"""
+    """A repository target: the forge slug and the PR base branch (empty = auto)."""
 
     slug: str = ""
     base: str = ""
@@ -282,13 +282,13 @@ class PullRequestService:
         if found is not None:
             forge, repo = found
             return forge, repo, RepoTarget(slug=repo)
-        target = self._repos.get(str(result.get("platform") or ""))
+        target = self._repos.get(str(result.get("repo_target") or ""))
         if target is not None and target.slug:
             return self._forges[0], target.slug, target
         return None
 
-    def base_for(self, platform: str, repo: str) -> str:
-        target = self._repos.get(platform)
+    def base_for(self, repo_target: str, repo: str) -> str:
+        target = self._repos.get(repo_target)
         if target is not None and target.base:
             return target.base
         if self._base:
@@ -322,26 +322,37 @@ class PullRequestService:
         title = str(ticket.get("title") or "")
         summary = str(ticket.get("summary") or "").strip()
         parts = [
-            f"Skein 工单 {code}：{title}",
+            f"Skein ticket {code}: {title}",
             "",
         ]
         if summary:
-            parts += ["摘要：", summary[:4000], ""]
+            parts += ["Summary:", summary[:4000], ""]
         parts += [
-            f"- 分支：{result.get('branch') or ''}",
-            f"- 基线：{result.get('base_commit') or ''}",
+            f"- Branch: {result.get('branch') or ''}",
+            f"- Base commit: {result.get('base_commit') or ''}",
         ]
         if base:
-            parts += [f"- 目标分支：{base}"]
+            parts += [f"- Target branch: {base}"]
         parts += [
-            "- 提交：",
-            str(result.get("commits") or "（无）")[:3000],
+            "- Commits:",
+            str(result.get("commits") or "(none)")[:3000],
             "",
-            "- 变更：",
-            str(result.get("diffstat") or "（无）")[:3000],
+            "- Changes:",
+            str(result.get("diffstat") or "(none)")[:3000],
             "",
-            "由雁阵的 Worker 提交，等待人工验收；雁阵不会自行合入。",
+            "Delivered by a Skein worker; waiting for human review.",
+            "Skein does not merge.",
         ]
+        verification = result.get("verification")
+        if isinstance(verification, dict):
+            parts += [
+                "",
+                "- Verification:",
+                f"  command: {str(verification.get('command') or '')[:500]}",
+                f"  state: {verification.get('state') or 'error'}",
+                f"  exit code: {verification.get('exit_code')}",
+                f"  log tail: {str(verification.get('log_tail') or '')[:2000]}",
+            ]
         return "\n".join(parts)
 
     def open_for(self, ticket: dict, result: Any) -> PullRequest | None:
@@ -353,8 +364,8 @@ class PullRequestService:
         if target is None:
             return None
         forge, repo, _ = target
-        platform = str(result.get("platform") or "")
-        base = self.base_for(platform, repo)
+        repo_target = str(result.get("repo_target") or "")
+        base = self.base_for(repo_target, repo)
         code = str(ticket.get("code") or "")
         title = str(ticket.get("title") or "").strip() or "Skein fix"
         pr = forge.create(

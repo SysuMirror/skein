@@ -2,12 +2,12 @@
 // 阵眼：把节点、会话、工单画成一张实时极坐标阵图。
 // 所有图形都来自真实数据：在线节点、在途派工、待验收工单。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { Dispatch, NodeRecord, SessionRecord, Ticket } from "../api";
+import type { Dispatch, NodeRecord, Ticket, WorkerRecord } from "../api";
 import CountUp from "./CountUp.vue";
 
 const props = defineProps<{
   nodes: NodeRecord[];
-  sessions: SessionRecord[];
+  workers: WorkerRecord[];
   tickets: Ticket[];
   dispatches: Dispatch[];
   review: number;
@@ -91,11 +91,11 @@ function layout(): { dots: Dot[]; edges: Edge[]; center: number; ring: number } 
       edges.push({ from: -1, to: i, tone: "cyan" });
     }
     nodes.forEach((node, i) => {
-      const peers = props.sessions.filter((s) => s.node_id === node.id).slice(0, 3);
+      const peers = props.workers.filter((s) => s.node_id === node.id).slice(0, 3);
       peers.forEach((session, j) => {
         nodeIndex.set(session.id, dots.length);
         dots.push({
-          id: `session-${session.id}`,
+          id: `worker-${session.id}`,
           angle: -Math.PI / 2 + (i / nodes.length) * Math.PI * 2 + (j - 1) * 0.16,
           radius: 0.38 + j * 0.05,
           size: 1.8,
@@ -368,7 +368,7 @@ onMounted(() => {
 });
 
 watch(
-  () => [props.nodes, props.tickets, props.dispatches, props.sessions],
+  () => [props.nodes, props.tickets, props.dispatches, props.workers],
   () => {
     if (reduceMotion) draw(performance.now());
   },

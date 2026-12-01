@@ -1,7 +1,7 @@
-"""控制台查询：工单、事件、会话、拓扑、审计，以及准入策略。
+"""Console read API: tickets, triggers, workers, nodes, receipts and the live snapshot.
 
-payload 与 detail 能解析成 JSON 就解析，失败则保留原字符串。时间仍是 Unix 秒。
-读接口不写库。准入策略的 PUT 写 kv 和审计。不引用 api，避免和 create_app 循环依赖。
+Read-only except the SSE stream. Every route is behind the console's ``read`` permission.
+JSON columns are parsed when possible; timestamps stay Unix seconds.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
@@ -24,66 +24,36 @@ from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
 _TICKET_FIELDS = (
-    "id",
-    "code",
-    "thread_id",
-    "title",
-    "summary",
-    "status",
-    "dedup_key",
-    "created_at",
-    "updated_at",
+    "id, code, thread_id, title, summary, source, external_id, requester, status,"
+    " public_status, created_at, updated_at"
 )
-_THREAD_FIELDS = ("id", "origin", "origin_id", "created_at")
-_ASSIGNMENT_FIELDS = (
-    "ticket_id",
-    "worker_id",
-    "state",
-    "lease_until",
-    "result",
-    "updated_at",
+_TRIGGER_FIELDS = (
+    "id, source, external_id, connector_id, thread_id, actor, text, mentioned, state,"
+    " reason, ticket_id, worker_id, created_at, updated_at"
 )
 _DISPATCH_FIELDS = (
-    "id",
-    "ticket_id",
-    "node_id",
-    "worker_id",
-    "state",
-    "platform",
-    "attempt",
-    "detail",
-    "pr_url",
-    "pr_base",
-    "updated_at",
+    "id, ticket_id, node_id, worker_id, repo_target, state, attempt, detail, progress,"
+    " result, session_id, head_sha, pushed, push_error, pr_url, pr_base, created_at, updated_at"
 )
-_SESSION_FIELDS = ("id", "ticket_id", "node_id", "pinned", "created_at", "updated_at")
-_EVENT_FIELDS = (
-    "id",
-    "origin",
-    "origin_id",
-    "thread_id",
-    "verdict",
-    "created_at",
-    "payload",
+_WORKER_FIELDS = (
+    "id, node_id, repo_target, ticket_id, thread_id, agent_session_id, branch, head_sha,"
+    " state, last_seen, created_at, updated_at"
 )
-_TURN_FIELDS = (
-    "session_id",
-    "turn_index",
-    "sha256",
-    "bytes",
-    "head_sha",
-    "branch",
-    "created_at",
+_VERIFICATION_FIELDS = (
+    "id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail,"
+    " started_at, finished_at, created_at"
 )
-_NODE_FIELDS = ("id", "name", "host", "platforms", "status", "max_workers", "last_seen")
+_NODE_FIELDS = (
+    "id, name, host, repo_targets, capabilities, status, max_workers, last_seen"
+)
+_THREAD_FIELDS = "id, source, thread_key, created_at, updated_at"
 
-_JSON_PAYLOAD = frozenset({"payload"})
-_JSON_DETAIL = frozenset({"detail"})
+_JSON_FIELDS = frozenset({"progress", "result", "payload", "repo_targets", "capabilities"})
 
-_EVENT_CAP = 500
-_TOPOLOGY_TICKETS = 200
-_TOPOLOGY_DISPATCHES = 500
-_TOPOLOGY_SESSIONS = 500
+_STREAM_INTERVAL = 2.0
+_STREAM_PING = 15.0
+_STREAM_TICKETS = 100
+_STREAM_TRIGGERS = 20
 
 
 def _parse_json(value: object) -> object:
@@ -95,221 +65,224 @@ def _parse_json(value: object) -> object:
         return value
 
 
-def _pick(
-    row: sqlite3.Row,
-    fields: tuple[str, ...],
-    json_fields: frozenset[str] | None = None,
-) -> dict:
-    parsed = json_fields or frozenset()
-    out: dict = {}
-    for name in fields:
-        value = row[name]
-        if name in parsed:
-            value = _parse_json(value)
-        out[name] = value
+def _pick(row: sqlite3.Row, fields: str) -> dict:
+    out: dict[str, Any] = {}
+    for name in fields.split(","):
+        key = name.strip()
+        value = row[key]
+        out[key] = _parse_json(value) if key in _JSON_FIELDS else value
     return out
 
 
-def _rows(
-    conn: sqlite3.Connection,
-    sql: str,
-    params: tuple,
-    fields: tuple[str, ...],
-    json_fields: frozenset[str] | None = None,
-) -> list[dict]:
-    return [_pick(row, fields, json_fields) for row in conn.execute(sql, params)]
+def _rows(conn: sqlite3.Connection, sql: str, params: tuple, fields: str) -> list[dict]:
+    return [_pick(row, fields) for row in conn.execute(sql, params)]
 
 
-def _first(
-    conn: sqlite3.Connection,
-    sql: str,
-    params: tuple,
-    fields: tuple[str, ...],
-    json_fields: frozenset[str] | None = None,
-) -> dict | None:
+def _first(conn: sqlite3.Connection, sql: str, params: tuple, fields: str) -> dict | None:
     row = conn.execute(sql, params).fetchone()
-    if row is None:
-        return None
-    return _pick(row, fields, json_fields)
+    return _pick(row, fields) if row is not None else None
 
 
-def _nonneg(limit: int) -> int:
-    # SQLite 把 LIMIT -1 当成「不限制」。
-    return max(0, limit)
-
-
-def _cap(limit: int, cap: int) -> int:
-    return min(_nonneg(limit), cap)
-
-
-def _events(
-    conn: sqlite3.Connection,
-    *,
-    since: float | None = None,
-    verdict: str | None = None,
-    origin: str | None = None,
-    thread_id: str | None = None,
-    limit: int | None = None,
-    newest_first: bool = True,
-) -> list[dict]:
-    sql = (
-        "SELECT id, origin, origin_id, thread_id, verdict, created_at, payload"
-        " FROM events"
-    )
-    clauses: list[str] = []
-    params: list[object] = []
-    if since is not None:
-        clauses.append("created_at > ?")
-        params.append(since)
-    if verdict:
-        clauses.append("verdict = ?")
-        params.append(verdict)
-    if origin:
-        clauses.append("origin = ?")
-        params.append(origin)
-    if thread_id is not None:
-        clauses.append("thread_id = ?")
-        params.append(thread_id)
-    if clauses:
-        sql += " WHERE " + " AND ".join(clauses)
-    direction = "DESC" if newest_first else "ASC"
-    sql += f" ORDER BY created_at {direction}, id {direction}"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(limit)
-    return _rows(conn, sql, tuple(params), _EVENT_FIELDS, _JSON_PAYLOAD)
-
-
-def _sessions(
-    conn: sqlite3.Connection,
-    *,
-    session_id: str | None = None,
-    node_id: str | None = None,
-    ticket_id: str | None = None,
-    limit: int | None = None,
-    with_last: bool = True,
-) -> list[dict]:
-    # COUNT(t.turn_index) 在没有轮次时是 0；COUNT(*) 会把左连接的空行算成 1。
-    sql = (
-        "SELECT s.id, s.ticket_id, s.node_id, s.pinned, s.created_at, s.updated_at,"
-        " COUNT(t.turn_index) AS turn_count, MAX(t.created_at) AS last_turn_at"
-        " FROM sessions AS s"
-        " LEFT JOIN session_turns AS t ON t.session_id = s.id"
-    )
-    clauses: list[str] = []
-    params: list[object] = []
-    if session_id:
-        clauses.append("s.id = ?")
-        params.append(session_id)
-    if node_id:
-        clauses.append("s.node_id = ?")
-        params.append(node_id)
-    if ticket_id:
-        clauses.append("s.ticket_id = ?")
-        params.append(ticket_id)
-    if clauses:
-        sql += " WHERE " + " AND ".join(clauses)
-    sql += " GROUP BY s.id ORDER BY s.updated_at DESC, s.id"
-    if limit is not None:
-        sql += " LIMIT ?"
-        params.append(limit)
-    items = []
-    for row in conn.execute(sql, tuple(params)):
-        item = _pick(row, _SESSION_FIELDS)
-        item["turn_count"] = int(row["turn_count"])
-        if with_last:
-            item["last_turn_at"] = row["last_turn_at"]
-        items.append(item)
-    return items
-
-
-def _turn_text(root: Path, sha256: str) -> str | None:
-    try:
-        data = blob_path(root, sha256).read_bytes()
-    except OSError:
-        return None
-    return data.decode("utf-8", errors="replace")
-
-
-_TICKET_LIST_FIELDS = (
-    "id",
-    "code",
-    "title",
-    "status",
-    "thread_id",
-    "origin",
-    "requester",
-    "public_status",
-    "updated_at",
-)
-
-_STREAM_INTERVAL = 2.0
-_STREAM_PING = 15.0
-_STREAM_TICKETS = 100
-_STREAM_EVENTS = 20
+def _cap(limit: int, maximum: int) -> int:
+    return min(max(0, int(limit)), maximum)
 
 
 def ticket_rows(
-    conn: sqlite3.Connection, *, status: str | None = None, limit: int = 100
+    conn: sqlite3.Connection, status: str | None = None, limit: int = 100
 ) -> list[dict]:
-    sql = (
-        "SELECT id, code, title, status, thread_id, origin, requester,"
-        " public_status, updated_at FROM tickets"
-    )
+    sql = f"SELECT {_TICKET_FIELDS} FROM tickets"
     params: list[object] = []
     if status:
         sql += " WHERE status = ?"
         params.append(status)
     sql += " ORDER BY updated_at DESC LIMIT ?"
-    params.append(_nonneg(limit))
-    return _rows(conn, sql, tuple(params), _TICKET_LIST_FIELDS)
+    params.append(_cap(limit, 500))
+    return _rows(conn, sql, tuple(params), _TICKET_FIELDS)
 
 
-def _topology_view(conn: sqlite3.Connection) -> dict:
-    nodes = _rows(
+def trigger_rows(
+    conn: sqlite3.Connection,
+    *,
+    state: str | None = None,
+    source: str | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    sql = f"SELECT {_TRIGGER_FIELDS} FROM triggers"
+    clauses: list[str] = []
+    params: list[object] = []
+    if state:
+        clauses.append("state = ?")
+        params.append(state)
+    if source:
+        clauses.append("source = ?")
+        params.append(source)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(_cap(limit, 1000))
+    return _rows(conn, sql, tuple(params), _TRIGGER_FIELDS)
+
+
+def worker_rows(
+    conn: sqlite3.Connection,
+    *,
+    state: str | None = None,
+    ticket_id: str | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    sql = f"SELECT {_WORKER_FIELDS} FROM workers"
+    clauses: list[str] = []
+    params: list[object] = []
+    if state:
+        clauses.append("state = ?")
+        params.append(state)
+    if ticket_id:
+        clauses.append("ticket_id = ?")
+        params.append(ticket_id)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY updated_at DESC, id DESC LIMIT ?"
+    params.append(_cap(limit, 1000))
+    return _rows(conn, sql, tuple(params), _WORKER_FIELDS)
+
+
+def _receipt(dispatches: list[dict], verifications: list[dict]) -> dict | None:
+    if not dispatches:
+        return None
+    dispatch = dispatches[0]
+    verification = verifications[0] if verifications else None
+    result = dispatch.get("result") if isinstance(dispatch.get("result"), dict) else {}
+    return {
+        "ticket_id": dispatch["ticket_id"],
+        "dispatch_id": dispatch["id"],
+        "state": verification["state"] if verification else "missing",
+        "command": verification["command"] if verification else "",
+        "exit_code": verification["exit_code"] if verification else None,
+        "log_tail": verification["log_tail"] if verification else "",
+        "head_sha": (verification or {}).get("head_sha") or dispatch.get("head_sha", ""),
+        "branch": result.get("branch", ""),
+        "base_commit": result.get("base_commit", ""),
+        "commits": result.get("commits", ""),
+        "diffstat": result.get("diffstat", ""),
+        "pushed": bool(dispatch.get("pushed")),
+        "push_error": dispatch.get("push_error", ""),
+        "pr_url": dispatch.get("pr_url", ""),
+        "pr_base": dispatch.get("pr_base", ""),
+    }
+
+
+def ticket_detail(conn: sqlite3.Connection, ticket_id: str) -> dict:
+    ticket = _first(
         conn,
-        "SELECT id, name, host, platforms, status, max_workers, last_seen"
-        " FROM nodes ORDER BY id",
-        (),
-        _NODE_FIELDS,
-    )
-    tickets = _rows(
-        conn,
-        "SELECT id, code, thread_id, title, summary, status, dedup_key, created_at, updated_at"
-        " FROM tickets ORDER BY updated_at DESC, id DESC LIMIT ?",
-        (_TOPOLOGY_TICKETS,),
+        f"SELECT {_TICKET_FIELDS} FROM tickets WHERE id = ?",
+        (ticket_id,),
         _TICKET_FIELDS,
+    )
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="ticket not found")
+    thread = _first(
+        conn,
+        f"SELECT {_THREAD_FIELDS} FROM threads WHERE id = ?",
+        (ticket["thread_id"],),
+        _THREAD_FIELDS,
     )
     dispatches = _rows(
         conn,
-        "SELECT id, ticket_id, node_id, worker_id, state, platform, attempt, detail,"
-        " pr_url, pr_base, updated_at"
-        " FROM dispatches ORDER BY updated_at DESC, id DESC LIMIT ?",
-        (_TOPOLOGY_DISPATCHES,),
+        f"SELECT {_DISPATCH_FIELDS} FROM dispatches WHERE ticket_id = ?"
+        " ORDER BY updated_at DESC, id DESC",
+        (ticket_id,),
         _DISPATCH_FIELDS,
-        _JSON_DETAIL,
+    )
+    workers = worker_rows(conn, ticket_id=ticket_id)
+    verifications = _rows(
+        conn,
+        f"SELECT {_VERIFICATION_FIELDS} FROM verifications WHERE ticket_id = ?"
+        " ORDER BY created_at DESC",
+        (ticket_id,),
+        _VERIFICATION_FIELDS,
+    )
+    triggers = _rows(
+        conn,
+        f"SELECT {_TRIGGER_FIELDS} FROM triggers WHERE ticket_id = ?"
+        " ORDER BY created_at, id",
+        (ticket_id,),
+        _TRIGGER_FIELDS,
     )
     return {
-        "nodes": nodes,
-        "tickets": tickets,
+        "ticket": ticket,
+        "thread": thread,
+        "triggers": triggers,
         "dispatches": dispatches,
-        "sessions": _sessions(conn, limit=_TOPOLOGY_SESSIONS),
+        "workers": workers,
+        "verifications": verifications,
+        "receipt": _receipt(dispatches, verifications),
+    }
+
+
+def worker_detail(conn: sqlite3.Connection, blob_root: str | Path, worker_id: str) -> dict:
+    worker = _first(
+        conn,
+        f"SELECT {_WORKER_FIELDS} FROM workers WHERE id = ?",
+        (worker_id,),
+        _WORKER_FIELDS,
+    )
+    if worker is None:
+        raise HTTPException(status_code=404, detail="worker not found")
+    turns = []
+    for row in conn.execute(
+        "SELECT turn_index, sha256, bytes, head_sha, branch, created_at"
+        " FROM transcript_turns WHERE worker_id = ? ORDER BY turn_index",
+        (worker_id,),
+    ):
+        item = dict(row)
+        try:
+            item["text"] = blob_path(Path(blob_root), row["sha256"]).read_text(
+                encoding="utf-8", errors="replace"
+            )[:20000]
+        except OSError:
+            item["text"] = ""
+        turns.append(item)
+    dispatch = _first(
+        conn,
+        f"SELECT {_DISPATCH_FIELDS} FROM dispatches WHERE worker_id = ?"
+        " ORDER BY updated_at DESC LIMIT 1",
+        (worker_id,),
+        _DISPATCH_FIELDS,
+    )
+    return {"worker": worker, "dispatch": dispatch, "turns": turns}
+
+
+def _topology_view(conn: sqlite3.Connection) -> dict:
+    return {
+        "nodes": _rows(
+            conn,
+            f"SELECT {_NODE_FIELDS} FROM nodes ORDER BY id",
+            (),
+            _NODE_FIELDS,
+        ),
+        "tickets": ticket_rows(conn, limit=200),
+        "dispatches": _rows(
+            conn,
+            f"SELECT {_DISPATCH_FIELDS} FROM dispatches ORDER BY updated_at DESC, id DESC"
+            " LIMIT 500",
+            (),
+            _DISPATCH_FIELDS,
+        ),
+        "workers": worker_rows(conn, limit=500),
     }
 
 
 def snapshot(conn: sqlite3.Connection) -> dict:
-    """控制台首屏要的全部数据，一次读齐。"""
     return {
         "summary": build_summary(conn),
         "signals": watchdog.signals(conn),
         "tickets": ticket_rows(conn, limit=_STREAM_TICKETS),
         "topology": _topology_view(conn),
-        "events": _events(conn, limit=_STREAM_EVENTS),
+        "triggers": trigger_rows(conn, limit=_STREAM_TRIGGERS),
     }
 
 
 def _digest_source(snap: dict) -> str:
-    # age_s 每个 tick 都在涨，它由已有时间戳推得，不该触发推送。
     stable = dict(snap)
     stable["signals"] = [
         {key: value for key, value in item.items() if key != "age_s"}
@@ -319,11 +292,7 @@ def _digest_source(snap: dict) -> str:
 
 
 class StreamState:
-    """把快照压成 SSE 帧：内容变了发 snapshot，否则按间隔发 ping。"""
-
-    def __init__(
-        self, interval: float = _STREAM_INTERVAL, ping_after: float = _STREAM_PING
-    ) -> None:
+    def __init__(self, interval: float = _STREAM_INTERVAL, ping_after: float = _STREAM_PING) -> None:
         self.interval = interval
         self.ping_after = ping_after
         self.digest = ""
@@ -364,76 +333,25 @@ def create_ui_router(
     conn: sqlite3.Connection,
     blob_root: str | Path,
     read: Any,
-    test_envs: dict[str, str] | None = None,
 ) -> APIRouter:
-    """挂上控制台查询接口。调用方负责 include_router。
-
-    ``read`` 是 create_app 里的权限依赖（``require(READ)``）：这些接口都只读，谁能进控制台
-    谁就能调。test_envs：平台 → 测试环境链接，随工单详情下发，交付卡片据此出链接。
-    """
-    router = APIRouter(dependencies=[read if isinstance(read, DependsParam) else Depends(read)])
-    root = Path(blob_root)
-    envs = test_envs or {}
+    router = APIRouter(
+        dependencies=[read if isinstance(read, DependsParam) else Depends(read)]
+    )
 
     @router.get("/internal/tickets/{ticket_id}")
     def get_ticket(ticket_id: str) -> dict:
-        ticket = _first(
-            conn,
-            "SELECT id, code, thread_id, title, summary, status, dedup_key, created_at, updated_at"
-            " FROM tickets WHERE id = ?",
-            (ticket_id,),
-            _TICKET_FIELDS,
-        )
-        if ticket is None:
-            raise HTTPException(status_code=404, detail="ticket not found")
-        thread = None
-        if ticket["thread_id"]:
-            thread = _first(
-                conn,
-                "SELECT id, origin, origin_id, created_at FROM threads WHERE id = ?",
-                (ticket["thread_id"],),
-                _THREAD_FIELDS,
-            )
-        assignments = _rows(
-            conn,
-            "SELECT ticket_id, worker_id, state, lease_until, result, updated_at"
-            " FROM assignments WHERE ticket_id = ?"
-            " ORDER BY updated_at DESC, worker_id",
-            (ticket_id,),
-            _ASSIGNMENT_FIELDS,
-        )
-        dispatches = _rows(
-            conn,
-            "SELECT id, ticket_id, node_id, worker_id, state, platform, attempt, detail,"
-            " pr_url, pr_base, updated_at"
-            " FROM dispatches WHERE ticket_id = ? ORDER BY updated_at DESC, id",
-            (ticket_id,),
-            _DISPATCH_FIELDS,
-            _JSON_DETAIL,
-        )
-        return {
-            "ticket": ticket,
-            "thread": thread,
-            "assignments": assignments,
-            "dispatches": dispatches,
-            "sessions": _sessions(conn, ticket_id=ticket_id, with_last=False),
-            "test_envs": envs,
-        }
+        return ticket_detail(conn, ticket_id)
 
-    @router.get("/internal/events")
-    def list_events(
-        since: float | None = None,
-        limit: int = 100,
-        verdict: str = "",
-        origin: str = "",
+    @router.get("/internal/triggers")
+    def list_triggers(
+        state: str = "", source: str = "", limit: int = 200
     ) -> dict:
         return {
-            "events": _events(
+            "triggers": trigger_rows(
                 conn,
-                since=since,
-                verdict=verdict or None,
-                origin=origin or None,
-                limit=_cap(limit, _EVENT_CAP),
+                state=state or None,
+                source=source or None,
+                limit=_cap(limit, 1000),
             )
         }
 
@@ -441,7 +359,7 @@ def create_ui_router(
     def get_thread(thread_id: str) -> dict:
         thread = _first(
             conn,
-            "SELECT id, origin, origin_id, created_at FROM threads WHERE id = ?",
+            f"SELECT {_THREAD_FIELDS} FROM threads WHERE id = ?",
             (thread_id,),
             _THREAD_FIELDS,
         )
@@ -449,62 +367,60 @@ def create_ui_router(
             raise HTTPException(status_code=404, detail="thread not found")
         tickets = _rows(
             conn,
-            "SELECT id, code, thread_id, title, summary, status, dedup_key, created_at, updated_at"
-            " FROM tickets WHERE thread_id = ? ORDER BY created_at ASC, id",
+            f"SELECT {_TICKET_FIELDS} FROM tickets WHERE thread_id = ?"
+            " ORDER BY created_at, id",
             (thread_id,),
             _TICKET_FIELDS,
         )
-        return {
-            "thread": thread,
-            "events": _events(conn, thread_id=thread_id, newest_first=False),
-            "tickets": tickets,
-        }
+        triggers = _rows(
+            conn,
+            f"SELECT {_TRIGGER_FIELDS} FROM triggers WHERE thread_id = ?"
+            " ORDER BY created_at, id",
+            (thread_id,),
+            _TRIGGER_FIELDS,
+        )
+        return {"thread": thread, "tickets": tickets, "triggers": triggers}
 
-    @router.get("/internal/sessions")
-    def list_sessions(node_id: str = "", ticket_id: str = "", limit: int = 100) -> dict:
+    @router.get("/internal/workers")
+    def list_workers(state: str = "", ticket_id: str = "", limit: int = 200) -> dict:
         return {
-            "sessions": _sessions(
+            "workers": worker_rows(
                 conn,
-                node_id=node_id or None,
+                state=state or None,
                 ticket_id=ticket_id or None,
-                limit=_nonneg(limit),
+                limit=_cap(limit, 1000),
             )
         }
 
-    @router.get("/internal/sessions/{session_id}/turns")
-    def list_turns(session_id: str, include_text: bool = False) -> dict:
-        found = _sessions(conn, session_id=session_id)
-        if not found:
-            raise HTTPException(status_code=404, detail="session not found")
-        turns = []
-        rows = conn.execute(
-            "SELECT session_id, turn_index, sha256, bytes, head_sha, branch, created_at"
-            " FROM session_turns WHERE session_id = ? ORDER BY turn_index",
-            (session_id,),
-        )
-        for row in rows:
-            item = _pick(row, _TURN_FIELDS)
-            if include_text:
-                text = _turn_text(root, row["sha256"])
-                if text is not None:
-                    item["text"] = text
-            turns.append(item)
-        return {"session": found[0], "turns": turns}
+    @router.get("/internal/workers/{worker_id}")
+    def get_worker(worker_id: str) -> dict:
+        return worker_detail(conn, blob_root, worker_id)
+
+    @router.get("/internal/verifications")
+    def list_verifications(ticket_id: str = "", limit: int = 200) -> dict:
+        sql = f"SELECT {_VERIFICATION_FIELDS} FROM verifications"
+        params: list[object] = []
+        if ticket_id:
+            sql += " WHERE ticket_id = ?"
+            params.append(ticket_id)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(_cap(limit, 1000))
+        return {"verifications": _rows(conn, sql, tuple(params), _VERIFICATION_FIELDS)}
 
     @router.get("/internal/topology")
     def topology() -> dict:
         return _topology_view(conn)
 
+    @router.get("/internal/snapshot")
+    def snapshot_view() -> dict:
+        return snapshot(conn)
+
     @router.get("/internal/stream")
-    async def stream(request: Request) -> StreamingResponse:
-        """控制台实时快照：数据变了才推，没变就按时发心跳。"""
+    async def stream() -> StreamingResponse:
         return StreamingResponse(
-            stream_frames(conn, is_disconnected=request.is_disconnected),
+            stream_frames(conn),
             media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache, no-transform",
-                "X-Accel-Buffering": "no",
-            },
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     return router

@@ -101,7 +101,7 @@ def test_service_skips_unpushed_or_gitee() -> None:
     )
 
 
-def test_service_uses_platform_mapping_and_builds_body() -> None:
+def test_service_uses_repo_target_mapping_and_builds_body() -> None:
     calls = []
 
     def http(method, url, payload):
@@ -123,7 +123,7 @@ def test_service_uses_platform_mapping_and_builds_body() -> None:
             "commits": "abc1234 fix login",
             "diffstat": "1 file changed",
             "remote": "/home/cloud/repos/skein",
-            "platform": "skein",
+            "repo_target": "skein",
         },
     )
 
@@ -134,7 +134,7 @@ def test_service_uses_platform_mapping_and_builds_body() -> None:
     assert payload["base"] == "main"
     assert payload["title"] == "SK-9: 修登录"
     assert "点登录没反应" in payload["body"]
-    assert "雁阵不会自行合入" in payload["body"]
+    assert "Skein does not merge." in payload["body"]
 
 
 def test_normalize_repos_accepts_both_forms() -> None:
@@ -197,9 +197,9 @@ def test_base_priority_repo_then_global_then_auto() -> None:
 
     client = GitHubClient("tok", http=http)
     per_repo = PullRequestService(
-        client, repos={"market": RepoTarget(slug="o/r", base="staging")}
+        client, repos={"app": RepoTarget(slug="o/r", base="staging")}
     )
-    assert per_repo.base_for("market", "o/r") == "staging"
+    assert per_repo.base_for("app", "o/r") == "staging"
     # base 显式配置时不应发起任何探测请求
     assert calls == []
 
@@ -207,7 +207,7 @@ def test_base_priority_repo_then_global_then_auto() -> None:
     assert global_base.base_for("", "o/r") == "release"
 
     auto = PullRequestService(client)
-    assert auto.base_for("market", "o/r") == "develop"
+    assert auto.base_for("app", "o/r") == "develop"
     assert auto.base_for("", "o/r") == "develop"  # 命中缓存，不再探测
 
 

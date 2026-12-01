@@ -30,7 +30,7 @@ from typing import Protocol
 
 from skein.accounts import Directory
 from skein.auth import AccessPolicy, IdentityProvider, SessionVerifier
-from skein.auth_providers import builtin, unisso
+from skein.auth_providers import builtin
 from skein.sessions import SESSION_TTL_S, SessionStore
 
 
@@ -38,11 +38,8 @@ class ProviderBuilder(Protocol):
     def __call__(self, config: object) -> IdentityProvider | None: ...
 
 
-# 外部登录系统（协议需要上游服务）
-PROVIDERS: dict[str, ProviderBuilder] = {
-    unisso.NAME: unisso.build,
-}
-# 全部可写的登录方式名，给报错信息用
+# 外部登录系统（协议需要上游服务）。本版本只带 token / local；外部 provider 是示例/扩展。
+PROVIDERS: dict[str, ProviderBuilder] = {}
 KNOWN = (*PROVIDERS, builtin.TOKEN, builtin.LOCAL)
 
 
@@ -89,16 +86,17 @@ def _flag(config: object, name: str, default: bool = False) -> bool:
 
 
 def resolve_method(config: object) -> LoginMethod:
-    sso_name = (_get(config, "sso_provider") or unisso.NAME).lower()
+    sso_name = (_get(config, "sso_provider") or "").lower()
     has_sso = bool(_get(config, "sso_client_id") and _get(config, "sso_client_secret"))
-    if sso_name not in PROVIDERS:
-        raise ConfigError(
-            f"SKEIN_SSO_PROVIDER={sso_name!r} is not registered; available: {', '.join(sorted(PROVIDERS))}"
-        )
     if has_sso and _flag(config, "local_login"):
         raise ConfigError(
             "SKEIN_SSO_CLIENT_ID/SKEIN_SSO_CLIENT_SECRET and SKEIN_LOCAL_LOGIN=1 are both set;"
             " enable exactly one human login method (SSO or local accounts)"
+        )
+    if has_sso and sso_name not in PROVIDERS:
+        raise ConfigError(
+            "SKEIN_SSO_CLIENT_ID/SECRET are set but no external provider is registered;"
+            " use local accounts or add a provider module"
         )
     if has_sso:
         return LoginMethod("sso", sso_name)

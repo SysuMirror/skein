@@ -1,7 +1,7 @@
 // 实时推送：控制面的 /internal/stream 是 SSE，用 fetch 读流以便带令牌头。
 // 断流后指数退避重连；401 直接回到落地页。
 import { defineStore } from "pinia";
-import type { ControlEvent, Signal, Summary, Ticket, Topology } from "./api";
+import type { Signal, Summary, Ticket, Topology, TriggerRecord } from "./api";
 import { useConsoleStore } from "./store";
 
 export interface Snapshot {
@@ -9,7 +9,7 @@ export interface Snapshot {
   signals: Signal[];
   tickets: Ticket[];
   topology: Topology;
-  events: ControlEvent[];
+  triggers: TriggerRecord[];
 }
 
 export type LiveState = "idle" | "connecting" | "open" | "closed";

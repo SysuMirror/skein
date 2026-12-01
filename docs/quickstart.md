@@ -78,30 +78,40 @@ The node shows up under **运行 → 节点** within a few seconds. Now:
 Details and the traps are in [deploy/pod/README.md](../deploy/pod/README.md) and
 [worker-runtime.md](worker-runtime.md).
 
-## D. Connect an assistant
+## D. Connect a source
 
-So that the loop does not start with someone typing: issue a key and submit requests from
-the assistant that already knows about them.
+A **connector** is a small program that turns an event from any source — a chat, an issue
+tracker, a forum, a CI job, a monitoring alert — into a ticket. It has its own credential;
+it is not the master token.
 
 ```bash
-skein assistant issue --name forum-bot --purpose "turns forum posts into tickets"
+skein connector issue --name community-bot --purpose "turns community posts into tickets"
 # → skein_at_… (shown once)
 
-curl -s -X POST https://skein.example.com/api/v1/tickets \
-  -H "Authorization: Bearer $SKEIN_ASSISTANT_KEY" \
+curl -s -X POST https://skein.example.com/api/v1/triggers \
+  -H "Authorization: Bearer $SKEIN_CONNECTOR_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"title":"Cannot upload avatars","source":"forum","external_id":"post:42","requester":"forum:278"}'
+  -d '{"title":"Cannot upload avatars","source":"community","external_id":"post:42","requester":"community:278"}'
 ```
 
-Full tutorial, API reference and callbacks: [assistants.md](assistants.md).
+The code still calls the credential an **assistant**; "connector" is the open-source name.
+A forum is one example, not the default. The connector guide is
+[connectors.md](connectors.md); deployment examples are in
+[deployment-profiles/](deployment-profiles/README.md). The API reference is
+The connector guide is [connectors.md](connectors.md).
 
 ## Where to go next
 
 | You want to… | Read |
 | --- | --- |
+| Learn the concepts first | [concepts.md](concepts.md) |
+| Connect your own source | [connectors.md](connectors.md) |
+| See a deployment example | [deployment-profiles/](deployment-profiles/README.md) |
+| Know what is implemented | [status.md](status.md) |
 | Understand the pieces and their boundaries | [architecture.md](architecture.md) |
 | Choose a login method, roles, first admin | [authentication.md](authentication.md) |
 | Deploy for real (systemd, docker, a K8s pod) | [deployment.md](deployment.md) |
 | Know what every switch does | [configuration.md](configuration.md) |
 | Add a provider, code host, model gateway, notifier | [extending.md](extending.md) |
 | Know what the platform is for (and not for) | [product.md](product.md) |
+| See the roadmap and the engineering plan | [../ROADMAP.md](../ROADMAP.md), [implementation-plan.md](implementation-plan.md) |

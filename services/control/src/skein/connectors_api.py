@@ -1,4 +1,4 @@
-"""管理接口：人（账号与角色）与助手凭证。给命令行（``python -m skein user …``）和控制台用。
+"""管理接口：人（账号与角色）与连接器凭证。给命令行（``python -m skein user …``）和控制台用。
 
 都挂在 /internal 下，要主令牌或相应角色的会话。写操作全部记审计：谁、对谁、改了什么。
 目录层用 ValueError / LookupError 表达「输入不对 / 找不到」，这里翻成 400 / 404。
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from skein import access
 from skein.accounts import ROLES, Directory
-from skein.assistants import AssistantStore
+from skein.connectors import ConnectorStore
 
 
 class UserIn(BaseModel):
@@ -42,13 +42,14 @@ class IdentityIn(BaseModel):
     subject: str = Field(min_length=1)
 
 
-class AssistantIn(BaseModel):
+class ConnectorIn(BaseModel):
     name: str = Field(min_length=1)
     purpose: str = ""
+    source: str = "*"
     callback_url: str = ""
 
 
-class AssistantPatch(BaseModel):
+class ConnectorPatch(BaseModel):
     purpose: str | None = None
     # 空串 = 清掉回调
     callback_url: str | None = None
@@ -78,14 +79,14 @@ def _user_view(directory: Directory, sub: str) -> dict:
 
 def create_manage_router(
     directory: Directory,
-    assistants: AssistantStore,
+    connectors: ConnectorStore,
     require: Callable[..., Any],
 ) -> APIRouter:
     """``require`` 是 create_app 里的权限依赖工厂。"""
     router = APIRouter(prefix="/internal")
     read_users = require(access.USER_READ)
     manage_users = require(access.USER_MANAGE)
-    manage_assistants = require(access.ASSISTANT_MANAGE)
+    manage_connectors = require(access.CONNECTOR_MANAGE)
 
     # ---------------- 人 ----------------
 
@@ -129,53 +130,54 @@ def create_manage_router(
         _guard(directory.link, sub, body.provider, body.subject, actor=principal.label)
         return _user_view(directory, sub)
 
-    # ---------------- 助手凭证 ----------------
+    # ---------------- 连接器凭证 ----------------
 
-    @router.get("/assistants")
-    def list_assistants(_: Any = manage_assistants) -> dict:
-        return {"assistants": [assistant.as_dict() for assistant in assistants.list()]}
+    @router.get("/connectors")
+    def list_connectors(_: Any = manage_connectors) -> dict:
+        return {"connectors": [connector.as_dict() for connector in connectors.list()]}
 
-    @router.post("/assistants", status_code=201)
-    def issue_assistant(body: AssistantIn, principal: Any = manage_assistants) -> dict:
+    @router.post("/connectors", status_code=201)
+    def issue_connector(body: ConnectorIn, principal: Any = manage_connectors) -> dict:
         issued = _guard(
-            assistants.issue,
+            connectors.issue,
             body.name,
             body.purpose,
             body.callback_url,
             actor=principal.label,
+            source=body.source,
         )
         return _issued_view(issued)
 
-    @router.post("/assistants/{ref}/rotate")
-    def rotate_assistant(ref: str, principal: Any = manage_assistants) -> dict:
+    @router.post("/connectors/{ref}/rotate")
+    def rotate_connector(ref: str, principal: Any = manage_connectors) -> dict:
         # 路径里可能是名字（带连字符），用 path 参数原样接
-        return _issued_view(_guard(assistants.rotate, ref, actor=principal.label))
+        return _issued_view(_guard(connectors.rotate, ref, actor=principal.label))
 
-    @router.delete("/assistants/{ref}")
-    def revoke_assistant(ref: str, principal: Any = manage_assistants) -> dict:
-        assistant = _guard(assistants.revoke, ref, actor=principal.label)
-        return {"assistant": assistant.as_dict()}
+    @router.delete("/connectors/{ref}")
+    def revoke_connector(ref: str, principal: Any = manage_connectors) -> dict:
+        connector = _guard(connectors.revoke, ref, actor=principal.label)
+        return {"connector": connector.as_dict()}
 
-    @router.patch("/assistants/{ref}")
-    def patch_assistant(
-        ref: str, body: AssistantPatch, principal: Any = manage_assistants
+    @router.patch("/connectors/{ref}")
+    def patch_connector(
+        ref: str, body: ConnectorPatch, principal: Any = manage_connectors
     ) -> dict:
         secret = ""
         if body.purpose is not None:
-            _guard(assistants.set_purpose, ref, body.purpose, actor=principal.label)
+            _guard(connectors.set_purpose, ref, body.purpose, actor=principal.label)
         if body.callback_url is not None:
             issued = _guard(
-                assistants.set_callback,
+                connectors.set_callback,
                 ref,
                 body.callback_url,
                 new_secret=body.new_callback_secret,
                 actor=principal.label,
             )
             secret = issued.callback_secret
-        assistant = _guard(assistants.get, ref)
-        if assistant is None:
-            raise HTTPException(status_code=404, detail=f"no such assistant: {ref}")
-        data = {"assistant": assistant.as_dict()}
+        connector = _guard(connectors.get, ref)
+        if connector is None:
+            raise HTTPException(status_code=404, detail=f"no such connector: {ref}")
+        data = {"connector": connector.as_dict()}
         if secret:
             data["callback_secret"] = secret
         return data
@@ -185,7 +187,7 @@ def create_manage_router(
 
 def _issued_view(issued: Any) -> dict:
     """签发类接口的响应：凭证本身 + 只出现这一次的密钥（有才带）。"""
-    data = {"assistant": issued.assistant.as_dict()}
+    data = {"connector": issued.connector.as_dict()}
     if issued.key:
         data["key"] = issued.key
     if issued.callback_secret:

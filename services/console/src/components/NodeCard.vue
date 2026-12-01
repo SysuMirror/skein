@@ -9,8 +9,7 @@ const props = defineProps<{
   statusLabel: string;
   statusCode: string;
   host: string;
-  platforms: string[];
-  platformsInvalid: boolean;
+  repoTargets: string[];
   capacity: string;
   heartbeat: string;
   heartbeatStale: boolean;
@@ -61,19 +60,10 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
     <dl class="meta">
       <dt>主机</dt>
       <dd class="mono meta__fine">{{ host }}</dd>
-      <dt>平台</dt>
+      <dt>仓库目标</dt>
       <dd>
-        <ul
-          v-if="platforms.length"
-          class="tags"
-          :title="platformsInvalid ? 'platforms 不是合法 JSON，显示原文' : undefined"
-        >
-          <li
-            v-for="(tag, index) in platforms"
-            :key="`${index}-${tag}`"
-            class="tag"
-            :class="{ 'tag--invalid': platformsInvalid }"
-          >
+        <ul v-if="repoTargets.length" class="tags">
+          <li v-for="(tag, index) in repoTargets" :key="`${index}-${tag}`" class="tag">
             {{ tag }}
           </li>
         </ul>

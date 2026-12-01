@@ -24,7 +24,7 @@ RUN chmod +x /usr/local/bin/claude /usr/local/bin/entrypoint-node
 
 ENV CONTROLLER_URL=ws://control:7800/api/agent/channel \
     SKEIN_CONTROL_URL=http://control:7800 \
-    PLATFORMS=demo \
+    REPO_TARGETS=demo \
     REPO_MAP={"demo":"/srv/repos/app"} \
     MAX_WORKERS=1 \
     CLAUDE_BIN=claude \

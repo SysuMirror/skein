@@ -33,6 +33,9 @@ const byStatus = computed<Record<string, number>>(
   () => summary.value?.tickets.by_status ?? {},
 );
 const reviewCount = computed(() => byStatus.value.review ?? 0);
+const workerCount = computed(() =>
+  Object.values(summary.value?.workers.by_state ?? {}).reduce((total, value) => total + value, 0),
+);
 const activeCount = computed(() =>
   ["staged", "assigned", "running"].reduce((total, key) => total + (byStatus.value[key] ?? 0), 0),
 );
@@ -67,7 +70,7 @@ const recentDispatches = computed(() => {
     .map((item) => ({
       id: item.id,
       code: tickets.get(item.ticket_id) ?? item.ticket_id.slice(0, 8),
-      platform: item.platform || "—",
+      repo_target: item.repo_target || "—",
       node: item.node_id || "—",
       state: item.state,
       stateLabel: STATE_LABEL[item.state] ?? item.state,
@@ -158,8 +161,8 @@ onUnmounted(() => {
         <span class="metric__hint">完成或驳回</span>
       </div>
       <div class="metrics__aside">
-        <span>事件 <b class="mono">{{ summary.events.total }}</b></span>
-        <span>会话 <b class="mono">{{ summary.sessions }}</b></span>
+        <span>触发 <b class="mono">{{ summary.triggers.total }}</b></span>
+        <span>Worker <b class="mono">{{ workerCount }}</b></span>
       </div>
     </div>
 
@@ -171,7 +174,7 @@ onUnmounted(() => {
             <tr>
               <th scope="col">时间</th>
               <th scope="col">工单</th>
-              <th scope="col">平台</th>
+              <th scope="col">仓库目标</th>
               <th scope="col">节点</th>
               <th scope="col">状态</th>
               <th scope="col">说明</th>
@@ -185,7 +188,7 @@ onUnmounted(() => {
             >
               <td class="mono">{{ row.at }}</td>
               <td class="mono">{{ row.code }}</td>
-              <td class="mono">{{ row.platform }}</td>
+              <td class="mono">{{ row.repo_target }}</td>
               <td class="mono">{{ row.node }}</td>
               <td><status-tag :status="row.state" :label="row.stateLabel" /></td>
               <td>
@@ -202,7 +205,7 @@ onUnmounted(() => {
       :nodes="topology.nodes"
       :tickets="topology.tickets"
       :dispatches="topology.dispatches"
-      :sessions="topology.sessions"
+      :workers="topology.workers"
     />
   </section>
 </template>

@@ -1,5 +1,5 @@
-// transcript 同步：把 cc 的会话正文按轮上传到控制面，失败落本地队列。
-// 只做传输，不解析内容；控制面按 (session_id, turn_index) 幂等。
+// Upload a worker's transcript turns to the control plane; queue failures locally.
+// Transport only: the control plane is idempotent on (worker_id, turn_index).
 import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -15,19 +15,20 @@ export function findTranscript(homeDir, sessionId) {
 }
 
 export class TranscriptSync {
-  constructor({ url, token, queuePath, fetchImpl = globalThis.fetch, homeDir = process.env.HOME }) {
+  constructor({ url, nodeToken, queuePath, fetchImpl = globalThis.fetch, homeDir = null }) {
     this.url = url;
-    this.token = token;
+    this.nodeToken = nodeToken;
     this.queuePath = queuePath;
     this.fetch = fetchImpl;
     this.homeDir = homeDir;
   }
 
-  async syncTurn({ sessionId, turnIndex, headSha = null, branch = null }) {
-    const path = findTranscript(this.homeDir, sessionId);
+  async syncTurn({ workerId, ticketId, sessionId, turnIndex, headSha = null, branch = null, homeDir = null }) {
+    const path = findTranscript(homeDir || this.homeDir, sessionId);
     if (!path) return { ok: false, reason: 'no_transcript' };
     const entry = {
-      session_id: sessionId,
+      worker_id: workerId,
+      ticket_id: ticketId,
       turn_index: turnIndex,
       data: readFileSync(path).toString('base64'),
       head_sha: headSha,
@@ -57,10 +58,13 @@ export class TranscriptSync {
     try {
       const res = await this.fetch(`${this.url}/internal/worker/turn`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Skein-Token': this.token },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Skein-Node-Token': this.nodeToken,
+        },
         body: JSON.stringify(entry),
       });
-      // 409 = 这一轮已经被别的节点写过，视为已处理
+      // 409 = another writer already stored this turn; treat it as handled.
       return res.ok || res.status === 409;
     } catch {
       return false;

@@ -1,15 +1,11 @@
-"""权限矩阵：谁能做什么，只在这一处定义。
+"""The permission matrix: who may do what, defined in exactly one place.
 
-主体有三种，各走一条规则：
+Three principal kinds:
+- a signed-in person (``session``) — permissions are granted by the lowest role;
+- the control plane's machine identity (``machine``, the master token);
+- a connector (``connector``, its own key) — only the public trigger/ticket API.
 
-- **登录的人**（``kind="session"``）看角色。角色是全序的 member < admin < owner，
-  每个权限只写明「拥有它的最低角色」，高角色自然包含低角色的全部权限。
-- **机器**（``kind="machine"``，请求头里带主令牌 ``SKEIN_TOKEN``）是控制面的自动化身份：
-  内部接口的全部权限都有，唯独不能代替人做「必须留痕到某个人」的事。
-- **助手**（``kind="assistant"``，持助手凭证）只能走公共 API，能力是固定的一组。
-
-要改权限只改这张表。``docs/authentication.md`` 里的矩阵由 :func:`matrix_table` 生成，
-测试会核对两者一致。
+Every route declares its permission with ``require(...)``; no other module checks roles.
 """
 
 from __future__ import annotations
@@ -20,57 +16,61 @@ MEMBER = "member"
 ROLES = (OWNER, ADMIN, MEMBER)
 _RANK = {MEMBER: 0, ADMIN: 1, OWNER: 2}
 
-# 主体的三种身份
 MACHINE = "machine"
 SESSION = "session"
-ASSISTANT = "assistant"
+CONNECTOR = "connector"
 
-# ---- 控制台与内部接口（/internal/*）的权限 ----
+# Console and internal API
 READ = "read"
 TICKET_FILE = "ticket.file"
 TICKET_OPERATE = "ticket.operate"
+TICKET_REVIEW = "ticket.review"
+TRIGGER_INGEST = "trigger.ingest"
+ROUTER_CHAT = "router.chat"
 OPS_INGEST = "ops.ingest"
-AGENT_CHAT = "agent.chat"
-ASSISTANT_MANAGE = "assistant.manage"
+CONNECTOR_MANAGE = "connector.manage"
 USER_READ = "user.read"
 USER_MANAGE = "user.manage"
 
-# ---- 公共 API（/api/v1/*）的权限 ----
-API_TICKET_CREATE = "api.ticket.create"
+# Public API (connector key)
+API_TRIGGER_CREATE = "api.trigger.create"
 API_TICKET_READ = "api.ticket.read"
 API_TRACE_WRITE = "api.trace.write"
 
-# 权限 → 拥有它的最低角色。顺序即文档里的顺序。
 ROLE_GRANTS: dict[str, str] = {
     READ: MEMBER,
     TICKET_FILE: MEMBER,
+    TRIGGER_INGEST: ADMIN,
     TICKET_OPERATE: ADMIN,
+    TICKET_REVIEW: ADMIN,
+    ROUTER_CHAT: ADMIN,
     OPS_INGEST: ADMIN,
-    AGENT_CHAT: ADMIN,
-    ASSISTANT_MANAGE: ADMIN,
+    CONNECTOR_MANAGE: ADMIN,
     USER_READ: ADMIN,
     USER_MANAGE: OWNER,
 }
-# 必须由登录的人来做的事：机器拿着主令牌也不行
-HUMAN_ONLY = frozenset({AGENT_CHAT})
-# 助手凭证的固定能力；api.trace.write 另需部署方显式打开留痕上报
-ASSISTANT_GRANTS = frozenset({API_TICKET_CREATE, API_TICKET_READ, API_TRACE_WRITE})
 
-# 文档用的一句话说明（与 ROLE_GRANTS 的键一一对应）
+# Actions a machine token may never perform on a person's behalf.
+HUMAN_ONLY = frozenset({TICKET_REVIEW, ROUTER_CHAT})
+
+CONNECTOR_GRANTS = frozenset({API_TRIGGER_CREATE, API_TICKET_READ, API_TRACE_WRITE})
+
 DESCRIPTIONS = {
-    READ: "Read everything the console shows: tickets, threads, events, sessions, nodes, signals, model-call traces",
-    TICKET_FILE: "File a ticket (without dispatching it)",
-    TICKET_OPERATE: "Dispatch, review or cancel a ticket; submit through `/internal/intake`",
-    OPS_INGEST: "Upload worker transcript turns and model-call records",
-    AGENT_CHAT: "Talk to the console Agent (its actions are attributed to a person)",
-    ASSISTANT_MANAGE: "Issue, rotate and revoke assistant credentials",
+    READ: "Read everything the console shows: triggers, tickets, workers, nodes, receipts",
+    TICKET_FILE: "File a manual ticket from the console",
+    TRIGGER_INGEST: "Submit a trigger through the internal API",
+    TICKET_OPERATE: "Dispatch or cancel a ticket",
+    TICKET_REVIEW: "Approve or reject a delivered change (signed-in only)",
+    ROUTER_CHAT: "Talk to the Router as a person (signed-in only)",
+    OPS_INGEST: "Upload worker transcripts and model-call records",
+    CONNECTOR_MANAGE: "Issue, rotate and revoke connector credentials",
     USER_READ: "List users and their roles",
-    USER_MANAGE: "Create users, set roles and passwords, disable accounts, link login identities",
+    USER_MANAGE: "Create users, set roles and passwords, disable accounts, link identities",
 }
 
 
 class NotAllowed(Exception):
-    """主体没有这项权限。"""
+    """The principal does not hold the permission."""
 
 
 def rank(role: str | None) -> int:
@@ -82,11 +82,10 @@ def at_least(role: str | None, minimum: str) -> bool:
 
 
 def allows(kind: str, role: str | None, permission: str) -> bool:
-    """矩阵本体：主体种类 + 角色 → 能不能做。"""
     if kind == MACHINE:
         return permission in ROLE_GRANTS and permission not in HUMAN_ONLY
-    if kind == ASSISTANT:
-        return permission in ASSISTANT_GRANTS
+    if kind == CONNECTOR:
+        return permission in CONNECTOR_GRANTS
     if kind == SESSION:
         minimum = ROLE_GRANTS.get(permission)
         return minimum is not None and at_least(role, minimum)
@@ -99,9 +98,8 @@ def check(kind: str, role: str | None, permission: str) -> None:
 
 
 def permissions_of(kind: str, role: str | None) -> list[str]:
-    """某个主体拥有的全部权限（按定义顺序），给控制台决定显隐用。"""
-    if kind == ASSISTANT:
-        return sorted(ASSISTANT_GRANTS)
+    if kind == CONNECTOR:
+        return sorted(CONNECTOR_GRANTS)
     return [name for name in ROLE_GRANTS if allows(kind, role, name)]
 
 
@@ -110,7 +108,6 @@ def min_role(permission: str) -> str:
 
 
 def matrix_table() -> str:
-    """Markdown 表：行是权限，列是各角色与机器令牌。"""
     mark = {True: "yes", False: "no"}
     lines = [
         "| Permission | member | admin | owner | machine token | What it covers |",

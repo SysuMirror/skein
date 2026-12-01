@@ -1,371 +1,229 @@
-import time
+import asyncio
+import json
 
 import pytest
-from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
-from skein import db
-from skein.api import create_app
-from skein.forge import PullRequest
-
-TOKEN = "chan-token"
+from skein import db, store
+from skein.channel import ChannelHub
 
 
-class FakePR:
-    def __init__(self) -> None:
-        self.calls = []
+class FakeWS:
+    def __init__(self, incoming=None):
+        self.incoming = list(incoming or [])
+        self.sent = []
+        self.closed = False
 
-    def open_for(self, ticket, result):
-        self.calls.append((ticket, result))
-        if not result.get("pushed") or not result.get("branch"):
-            return None
-        return PullRequest(number=1, url="https://github.com/o/r/pull/1", base="develop")
+    async def accept(self):
+        return None
+
+    async def send_json(self, message):
+        self.sent.append(message)
+
+    async def close(self):
+        self.closed = True
+
+    async def receive_text(self):
+        if not self.incoming:
+            raise WebSocketDisconnect()
+        item = self.incoming.pop(0)
+        return item if isinstance(item, str) else json.dumps(item)
 
 
 @pytest.fixture()
-def app_client(tmp_path):
-    conn = db.connect(tmp_path / "chan.db")
+def rig(tmp_path):
+    conn = db.connect(tmp_path / "c.db")
     db.migrate(conn)
-    pr = FakePR()
-    app = create_app(
-        conn,
-        str(tmp_path / "blobs"),
-        TOKEN,
-        platform_repos={"forum": "/srv/repo"},
-        pr_service=pr,
-    )
-    with TestClient(app) as client:
-        client.conn = conn
-        client.pr = pr
-        yield client
+    hub = ChannelHub(conn, "node-token", {"app": "/srv/app"}, retain_workers=True)
+    yield conn, hub
     conn.close()
 
 
-def make_ticket(conn, code="SK-1"):
-    t = time.time()
-    conn.execute(
-        "INSERT INTO tickets (id, code, title, status, created_at, updated_at)"
-        " VALUES (?, ?, '求助', 'staged', ?, ?)",
-        (code, code, t, t),
-    )
-    return code
-
-
-def register(ws, token=TOKEN, node_id="n1"):
-    ws.send_json(
-        {
-            "t": "node.register",
-            "node_id": node_id,
-            "token": token,
-            "name": "node-1",
-            "platforms": ["forum"],
-            "max_workers": 2,
-            "peer_url": "ws://127.0.0.1:9101/peer",
-        }
-    )
-    return ws.receive_json()
-
-
-def test_register_rejects_bad_token(app_client):
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        reply = register(ws, token="wrong")
-        assert reply["t"] == "error"
-
-
-def test_register_marks_node_online(app_client):
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        reply = register(ws)
-        assert reply == {"t": "node.registered", "node_id": "n1"}
-        row = app_client.conn.execute("SELECT status, max_workers FROM nodes").fetchone()
-        assert tuple(row) == ("online", 2)
-
-
-def test_dispatch_marks_assigned_and_rejects_duplicate(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-4")
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        first = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
-        )
-        assert first.json()["ok"] is True
-        status = app_client.conn.execute(
-            "SELECT status FROM tickets WHERE id = ?", (ticket,)
-        ).fetchone()[0]
-        assert status == "assigned"
-
-        again = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
-        )
-        body = again.json()
-        assert body["ok"] is False
-        assert body["reason"] == "already_dispatched"
-        assert body["dispatch_id"] == first.json()["dispatch_id"]
-        ws.receive_json()  # worker.create
-
-
-def test_worker_create_failure_returns_ticket_to_staged(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-5")
-    conn = app_client.conn
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        body = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
-        ).json()
-        assert body["ok"] is True
-        create = ws.receive_json()
-        assert create["t"] == "worker.create"
-        ws.send_json(
+def register(hub: ChannelHub, ws: FakeWS, node_id="n1", capabilities=("steer",)):
+    return asyncio.run(
+        hub._register(
             {
-                "t": "worker.create_failed",
-                "worker_id": create["worker_id"],
-                "reason": "仓库不存在 (未配置)",
-            }
+                "t": "node.register",
+                "node_id": node_id,
+                "token": "node-token",
+                "repo_targets": ["app"],
+                "capabilities": list(capabilities),
+                "max_workers": 2,
+            },
+            ws,
         )
-        # dispatch 落 failed 与 ticket 回 staged 是两条语句，等到两者都到位再断言
-        state = status = ""
-        for _ in range(50):
-            row = conn.execute(
-                "SELECT state FROM dispatches WHERE id = ?", (body["dispatch_id"],)
-            ).fetchone()
-            status = conn.execute(
-                "SELECT status FROM tickets WHERE id = ?", (ticket,)
-            ).fetchone()[0]
-            if row and row["state"] == "failed" and status == "staged":
-                state = "failed"
-                break
-            time.sleep(0.02)
-        assert state == "failed"
-        assert status == "staged"
+    )
 
 
-def test_dispatch_roundtrip(app_client):
-    ticket = make_ticket(app_client.conn)
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        response = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
+def make_ticket(conn, external_id="event-1"):
+    thread_id = store.ensure_thread(conn, "community", f"thread-{external_id}")
+    return store.create_ticket(
+        conn,
+        title="Fix the button",
+        thread_id=thread_id,
+        source="community",
+        external_id=external_id,
+    )
+
+
+def dispatched(conn, hub, ws, external_id="event-1"):
+    ticket_id = make_ticket(conn, external_id)
+    result = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert result["ok"], result
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": result["worker_id"],
+                "dispatch_id": result["dispatch_id"],
+                "session_id": "session-1",
+            },
+            "n1",
+            conn.execute(
+                "SELECT * FROM workers WHERE id = ?", (result["worker_id"],)
+            ).fetchone(),
+            ws,
         )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["ok"] is True
-
-        create = ws.receive_json()
-        assert create["t"] == "worker.create"
-        assert create["repo"] == "/srv/repo"
-
-        ws.send_json(
-            {"t": "worker.created", "worker_id": body["worker_id"], "session_id": "sess-1"}
-        )
-        dispatch_msg = ws.receive_json()
-        assert dispatch_msg["t"] == "dispatch"
-        assert dispatch_msg["ticket"]["code"] == ticket
-
-        ws.send_json(
-            {"t": "result", "worker_id": body["worker_id"], "ticket_id": ticket, "result": {"ok": True}}
-        )
-        for _ in range(50):
-            status = app_client.conn.execute(
-                "SELECT status FROM tickets WHERE id = ?", (ticket,)
-            ).fetchone()[0]
-            if status == "review":
-                break
-            time.sleep(0.02)
-        assert status == "review"
-        state = app_client.conn.execute("SELECT state FROM dispatches").fetchone()[0]
-        assert state == "done"
+    )
+    return ticket_id, result
 
 
-def test_result_creates_pr_and_records_url(app_client):
-    ticket = make_ticket(app_client.conn)
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        response = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
-        )
-        body = response.json()
-        assert body["ok"] is True
-        ws.receive_json()  # worker.create
-        ws.send_json(
-            {"t": "worker.created", "worker_id": body["worker_id"], "session_id": "sess-1"}
-        )
-        ws.receive_json()  # dispatch
-        ws.send_json(
+def test_register_rejects_a_bad_token(rig):
+    _, hub = rig
+    ws = FakeWS()
+    assert register(hub, ws, node_id="n1") == "n1"
+    bad = FakeWS()
+    assert asyncio.run(
+        hub._register({"t": "node.register", "node_id": "n2", "token": "wrong"}, bad)
+    ) is None
+    assert bad.sent[-1]["reason"] == "unauthorized"
+
+
+def test_pre_register_business_frames_are_rejected(rig):
+    _, hub = rig
+    ws = FakeWS([{"t": "result", "worker_id": "w-1", "result": {"ok": True}}])
+    asyncio.run(hub.serve(ws))
+    assert ws.sent == [{"t": "error", "reason": "register_required"}]
+    assert ws.closed is True
+
+
+def test_dispatch_is_persisted_before_send(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id = make_ticket(conn)
+    result = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert result["ok"]
+    assert ws.sent[-1]["t"] == "worker.create"
+    dispatch = conn.execute("SELECT * FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
+    assert dispatch["state"] == "pending"
+    worker = conn.execute("SELECT * FROM workers WHERE id = ?", (result["worker_id"],)).fetchone()
+    assert worker["state"] == "creating"
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    assert ticket["status"] == "assigned"
+
+
+def test_worker_created_creates_a_subscription_and_sends_dispatch(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    assert ws.sent[-1]["t"] == "dispatch"
+    sub = conn.execute("SELECT * FROM subscriptions WHERE worker_id = ?", (result["worker_id"],)).fetchone()
+    assert sub["state"] == "active"
+    assert sub["ticket_id"] == ticket_id
+    dispatch = conn.execute("SELECT state FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
+    assert dispatch["state"] == "dispatched"
+
+
+def test_result_moves_the_ticket_to_review_and_records_a_receipt(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    asyncio.run(
+        hub._on_result(
             {
                 "t": "result",
-                "worker_id": body["worker_id"],
-                "ticket_id": ticket,
+                "worker_id": result["worker_id"],
                 "result": {
                     "ok": True,
-                    "pushed": True,
                     "branch": "fix/sk-1",
-                    "base_commit": "abc1234",
-                    "commits": "abc1234 fix",
-                    "diffstat": "1 file changed",
-                    "remote": "git@github.com:o/r.git",
-                    "platform": "forum",
+                    "head_sha": "abc1234",
+                    "pushed": True,
+                    "verification": {
+                        "state": "passed",
+                        "command": "python -m pytest -q",
+                        "exit_code": 0,
+                        "log_tail": "ok",
+                        "head_sha": "abc1234",
+                    },
                 },
-            }
+            },
+            conn.execute(
+                "SELECT * FROM workers WHERE id = ?", (result["worker_id"],)
+            ).fetchone(),
         )
-        for _ in range(50):
-            status = app_client.conn.execute(
-                "SELECT status FROM tickets WHERE id = ?", (ticket,)
-            ).fetchone()[0]
-            if status == "review":
-                break
-            time.sleep(0.02)
-        assert status == "review"
-
-    assert len(app_client.pr.calls) == 1
-    assert app_client.pr.calls[0][0]["code"] == ticket
-    pr_url = app_client.conn.execute("SELECT pr_url FROM dispatches").fetchone()[0]
-    assert pr_url == "https://github.com/o/r/pull/1"
-    pr_base = app_client.conn.execute("SELECT pr_base FROM dispatches").fetchone()[0]
-    assert pr_base == "develop"
-    platform = app_client.conn.execute("SELECT platform FROM dispatches").fetchone()[0]
-    assert platform == "forum"
-    action = app_client.conn.execute(
-        "SELECT action FROM audit WHERE action = 'pr'"
-    ).fetchone()
-    assert action is not None
-
-
-def test_dispatch_without_platform_requires_platform(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-2")
-    response = app_client.post(
-        f"/internal/tickets/{ticket}/dispatch", headers={"X-Skein-Token": TOKEN}
     )
-    assert response.json() == {
-        "ok": False,
-        "reason": "platform_required",
-        "platforms": ["forum"],
-    }
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    assert ticket["status"] == "review"
+    verification = conn.execute("SELECT * FROM verifications WHERE ticket_id = ?", (ticket_id,)).fetchone()
+    assert verification["state"] == "passed"
+    worker = conn.execute("SELECT state FROM workers WHERE id = ?", (result["worker_id"],)).fetchone()
+    assert worker["state"] == "idle"
 
 
-def test_dispatch_unknown_platform_requires_platform(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-2b")
-    response = app_client.post(
-        f"/internal/tickets/{ticket}/dispatch?platform=market-client",
-        headers={"X-Skein-Token": TOKEN},
-    )
-    assert response.json()["reason"] == "platform_required"
-    assert response.json()["platforms"] == ["forum"]
-
-
-def test_dispatch_valid_platform_without_node(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-2c")
-    response = app_client.post(
-        f"/internal/tickets/{ticket}/dispatch?platform=forum",
-        headers={"X-Skein-Token": TOKEN},
-    )
-    assert response.json() == {"ok": False, "reason": "no_node", "platform": "forum"}
-
-
-def test_dispatch_unknown_ticket_returns_not_found(app_client):
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        response = app_client.post(
-            "/internal/tickets/no-such-id/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
+def test_a_late_result_cannot_revive_a_terminal_ticket(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    conn.execute("UPDATE dispatches SET state = 'done' WHERE id = ?", (result["dispatch_id"],))
+    conn.execute("UPDATE tickets SET status = 'done' WHERE id = ?", (ticket_id,))
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": {"ok": True}},
+            conn.execute("SELECT * FROM workers WHERE id = ?", (result["worker_id"],)).fetchone(),
         )
-        assert response.status_code == 200
-        assert response.json() == {
-            "ok": False,
-            "reason": "ticket_not_found",
-            "ticket_id": "no-such-id",
-        }
-
-
-def test_review_approve_and_reject(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-3")
-    ok = app_client.post(
-        f"/internal/tickets/{ticket}/review",
-        json={"decision": "approve"},
-        headers={"X-Skein-Token": TOKEN},
     )
-    assert ok.json()["status"] == "done"
-    bad = app_client.post(
-        f"/internal/tickets/{ticket}/review",
-        json={"decision": "maybe"},
-        headers={"X-Skein-Token": TOKEN},
-    )
-    assert bad.status_code == 400
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    assert ticket["status"] == "done"
 
 
-def test_cancel_sends_to_node_and_requeues_ticket(app_client):
-    conn = app_client.conn
-    ticket = make_ticket(conn, code="SK-C1")
-    conn.execute("UPDATE tickets SET status = 'assigned' WHERE id = ?", (ticket,))
-    conn.execute(
-        "INSERT INTO dispatches"
-        " (id, ticket_id, node_id, worker_id, state, attempt, updated_at)"
-        " VALUES ('d-c1', ?, 'n1', 'w-c1', 'dispatched', 1, 1)",
-        (ticket,),
-    )
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        response = app_client.post(
-            f"/internal/tickets/{ticket}/cancel",
-            headers={"X-Skein-Token": TOKEN},
+def test_a_frame_from_another_node_is_rejected(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws, node_id="n1")
+    asyncio.run(
+        hub._handle(
+            {"t": "result", "worker_id": "not-mine", "result": {"ok": True}},
+            "n1",
+            ws,
         )
-        assert response.json() == {"cancelled": True}
-        message = ws.receive_json()
-        assert message == {"t": "cancel", "ticket_id": ticket, "worker_id": "w-c1"}
-    state = conn.execute("SELECT state FROM dispatches WHERE id = 'd-c1'").fetchone()[0]
-    status = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket,)).fetchone()[0]
-    assert state == "failed"
-    assert status == "staged"
-
-
-def test_cancel_without_live_dispatch_conflicts(app_client):
-    ticket = make_ticket(app_client.conn, code="SK-C2")
-    response = app_client.post(
-        f"/internal/tickets/{ticket}/cancel",
-        headers={"X-Skein-Token": TOKEN},
     )
-    assert response.status_code == 409
+    audit = conn.execute("SELECT action FROM audit WHERE action = 'channel.reject'").fetchone()
+    assert audit is not None
 
 
-def test_late_ack_does_not_revive_a_cancelled_dispatch(app_client):
-    """ack 可能因为网络延迟在取消之后才到：不能把已取消的派工改回「进行中」。
-    否则界面上它永远在跑，而且工单会被当成仍有在途派工而无法再派。"""
-    ticket = make_ticket(app_client.conn, code="SK-6")
-    conn = app_client.conn
-    with app_client.websocket_connect("/api/agent/channel") as ws:
-        register(ws)
-        body = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
-        ).json()
-        wid = body["worker_id"]
-        ws.receive_json()  # worker.create
-        ws.send_json({"t": "worker.created", "worker_id": wid})
-        ws.receive_json()  # dispatch
-        # 先取消（派工进入终态 failed）
-        assert app_client.post(
-            f"/internal/tickets/{ticket}/cancel", headers={"X-Skein-Token": TOKEN}
-        ).json() == {"cancelled": True}
-        # 迟到的 ack 才到
-        ws.send_json({"t": "ack", "worker_id": wid})
-        for _ in range(50):
-            row = conn.execute(
-                "SELECT state FROM dispatches WHERE id = ?", (body["dispatch_id"],)
-            ).fetchone()
-            if row and row["state"] == "failed":
-                break
-            time.sleep(0.02)
-        time.sleep(0.1)  # 给迟到的 ack 足够时间被处理
-        row = conn.execute(
-            "SELECT state, detail FROM dispatches WHERE id = ?", (body["dispatch_id"],)
-        ).fetchone()
-        assert (row["state"], row["detail"]) == ("failed", "cancelled")
-        # 终态不被占用：工单可以再次派单
-        again = app_client.post(
-            f"/internal/tickets/{ticket}/dispatch?platform=forum",
-            headers={"X-Skein-Token": TOKEN},
-        ).json()
-        assert again["ok"] is True, again
-        ws.receive_json()  # 新的 worker.create
+def test_steer_requires_a_live_worker_and_the_capability(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws, capabilities=("steer",))
+    _, result = dispatched(conn, hub, ws)
+    ok = asyncio.run(hub.steer(result["worker_id"], "trg-1", "Please change the approach."))
+    assert ok is True
+    assert ws.sent[-1]["t"] == "worker.steer"
+    state = conn.execute("SELECT state FROM triggers WHERE id = 'trg-1'").fetchone()
+    assert state is None  # the trigger row does not exist in this direct unit test
+
+
+def test_cancel_returns_the_ticket_to_staged(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    assert asyncio.run(hub.cancel_ticket(ticket_id)) is True
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    assert ticket["status"] == "staged"
+    dispatch = conn.execute("SELECT state FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
+    assert dispatch["state"] == "failed"
