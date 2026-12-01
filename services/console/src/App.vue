@@ -169,6 +169,10 @@ const RUNS_NAV = computed(() =>
 const booting = computed(() => !store.booted);
 
 const landing = computed(() => store.booted && !store.connected);
+const landingStatus = computed(() =>
+  store.authDown ? "身份服务不可用" : store.error ? "连接异常" : "控制面在线",
+);
+const landingStatusDown = computed(() => store.authDown || Boolean(store.error));
 
 // 503 from the external auth service: keep the last known identity and show a banner.
 const degraded = computed(() => store.booted && store.authDown && store.user != null);
@@ -258,33 +262,74 @@ onMounted(() => {
 
         <div v-else-if="landing" class="landing">
           <sky-canvas :landing="true" />
-          <div class="landing__content">
-            <h1>
-              <span>雁</span><span>阵</span>
-            </h1>
-            <p class="landing__pitch">把真实用户反馈，变成可验收的修复</p>
-            <p class="landing__sub">需求即命令 · 会话即 Worker · 账本即阵型</p>
-            <div class="landing__form">
-              <a v-if="store.authLoginUrl" class="landing__enter" :href="store.authLoginUrl">
-                使 用 外 部 账 号 登 录 →
-              </a>
-              <p v-else-if="store.authProvider" class="landing__hint">
-                登录由部署方的
-                <span class="mono">{{ store.authProvider }}</span>
-                鉴权处理；完成登录后刷新此页。
-              </p>
-              <p v-else class="landing__hint">
-                尚未配置登录鉴权。请让部署方设置
-                <span class="mono">SKEIN_AUTH_PROVIDER</span>。
-              </p>
-              <p v-if="store.authDown" class="landing__error" role="status">
-                鉴权服务暂时不可用，稍后再试
-              </p>
-              <p v-else-if="store.error" class="landing__error" role="alert">
-                {{ store.error }}
-              </p>
+          <div class="landing__frame">
+            <header class="landing__top">
+              <div class="landing__brand">
+                <span class="landing__mark">雁阵</span>
+                <span class="landing__brandline">SKEIN // AGENT GRID</span>
+              </div>
+              <div class="landing__status" :class="{ 'is-down': landingStatusDown }">
+                <span class="landing__dot" aria-hidden="true"></span>
+                <span>{{ landingStatus }}</span>
+                <span v-if="store.authProvider" class="landing__provider mono">
+                  {{ store.authProvider }}
+                </span>
+              </div>
+            </header>
+
+            <div class="landing__deck">
+              <section class="landing__intro">
+                <p class="landing__kicker">控制面入口</p>
+                <h1><span>雁</span><span>阵</span></h1>
+                <p class="landing__pitch">把真实用户反馈，变成可验收的修复。</p>
+                <p class="landing__copy">
+                  登录、身份与角色由部署方的系统负责。Skein 只接收一个已认证的人，
+                  把工单派给隔离的 Worker，并在人的验收前停下。
+                </p>
+                <dl class="landing__facts">
+                  <div><dt>身份</dt><dd>SSO、网关或插件</dd></div>
+                  <div><dt>权限</dt><dd>成员 / 管理员 / 负责人</dd></div>
+                  <div><dt>密码</dt><dd>不经过 Skein</dd></div>
+                </dl>
+              </section>
+
+              <section class="landing__gate" aria-labelledby="landing-gate-title">
+                <p class="landing__gate-label">身份入口</p>
+                <h2 id="landing-gate-title">进入调度台</h2>
+                <p class="landing__gate-copy">使用部署方的账号完成登录，然后回到这里。</p>
+                <a v-if="store.authLoginUrl" class="landing__enter" :href="store.authLoginUrl">
+                  <span>使用外部账号登录</span>
+                  <span class="landing__enter-arrow" aria-hidden="true">→</span>
+                </a>
+                <p v-else-if="store.authProvider" class="landing__hint">
+                  登录由部署方的
+                  <span class="mono">{{ store.authProvider }}</span>
+                  鉴权处理；完成登录后刷新此页。
+                </p>
+                <p v-else class="landing__hint">
+                  尚未配置登录鉴权。请让部署方设置
+                  <span class="mono">SKEIN_AUTH_PROVIDER</span>。
+                </p>
+                <p v-if="store.authDown" class="landing__error" role="status">
+                  鉴权服务暂时不可用，稍后再试
+                </p>
+                <p v-else-if="store.error" class="landing__error" role="alert">
+                  {{ store.error }}
+                </p>
+                <div class="landing__gate-foot">
+                  <router-link to="/about" class="landing__about">这是什么？</router-link>
+                  <span class="landing__trust">
+                    <span class="landing__trust-dot" aria-hidden="true"></span>
+                    身份由外部系统签发
+                  </span>
+                </div>
+              </section>
             </div>
-            <router-link to="/about" class="landing__about">这是什么？</router-link>
+
+            <footer class="landing__foot">
+              <span class="mono">SKEIN / CONTROL PLANE</span>
+              <span>人的验收是最后一道闸</span>
+            </footer>
           </div>
         </div>
 
