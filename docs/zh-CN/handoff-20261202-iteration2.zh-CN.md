@@ -78,3 +78,5 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 - **空 worker_id 的 worker 级帧在进入处理器前拒绝并审计。** 避免未绑定 worker 的结果/进度帧打崩连接或篡改其他节点的状态。
 
 本轮新增/修改测试后，控制面 237 项通过，Ruff 通过，控制台构建与文档链接检查通过。
+
+硬化后复跑 Docker compose 单轮演示通过：`SK-6C95F9C4` 进入 `review`，回执 `verification=passed exit=0 pushed=true`，测试容器已清理。
