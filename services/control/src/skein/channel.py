@@ -447,100 +447,157 @@ class ChannelHub:
         )
 
     async def _on_result(self, msg: dict, worker: sqlite3.Row) -> None:
-        dispatch = self._latest_dispatch(str(worker["id"]))
-        if dispatch is None:
-            return
-        if str(dispatch["state"]) in scheduler.FINAL_STATES:
-            db.record_audit(
-                self._conn,
-                "node",
-                "result.late",
-                {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
-            )
-            await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=str(dispatch["id"]))
-            return
         result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
-        now = time.time()
-        if not bool(result.get("ok")):
-            self._conn.execute(
-                "UPDATE dispatches SET state = 'failed', result = ?, detail = ?, updated_at = ?"
-                " WHERE id = ?",
-                (
-                    json.dumps(result, ensure_ascii=False),
-                    str(result.get("summary") or "worker failed")[:500],
-                    now,
-                    dispatch["id"],
-                ),
-            )
-            self._record_verification(dispatch, result)
-            store.transition_ticket(
-                self._conn,
-                str(dispatch["ticket_id"]),
-                ("assigned", "running"),
-                "staged",
-            )
-            if self._retain:
-                self._conn.execute(
-                    "UPDATE workers SET state = 'idle', last_seen = ?, updated_at = ?"
-                    " WHERE id = ?",
-                    (now, now, worker["id"]),
+        claimed_id = str(msg.get("dispatch_id") or "")
+        dispatch, moved = self._commit_result(worker, result, claimed_id)
+        if moved:
+            await self._open_pr(dispatch, result)
+        # ACK the frame's own outbox key. Older nodes omitted the dispatch ID.
+        ack_id = claimed_id or (str(dispatch["id"]) if dispatch is not None else "")
+        if ack_id:
+            await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=ack_id)
+
+    def _commit_result(
+        self, worker: sqlite3.Row, result: dict, claimed_id: str
+    ) -> tuple[sqlite3.Row | None, bool]:
+        """Commit the receipt, ticket and worker together before acknowledging the frame."""
+        with db.write_connection(self._conn) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            dispatch = conn.execute(
+                "SELECT * FROM dispatches WHERE worker_id = ? AND node_id = ?"
+                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (worker["id"], worker["node_id"]),
+            ).fetchone()
+            if dispatch is None or (claimed_id and claimed_id != dispatch["id"]):
+                db.record_audit(
+                    conn, "node", "channel.reject",
+                    {"t": "result", "worker_id": worker["id"], "dispatch_id": claimed_id},
                 )
-            else:
-                self._release_worker_rows(str(worker["id"]), "result_failed")
-            db.record_audit(
-                self._conn,
-                "node",
-                "result.failed",
-                {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
-            )
-            await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=str(dispatch["id"]))
-            return
-        pushed = 1 if result.get("pushed") else 0
-        push_error = str(result.get("push_error") or "")
-        self._conn.execute(
+                return None, False
+            if str(dispatch["state"]) in scheduler.FINAL_STATES:
+                db.record_audit(
+                    conn, "node", "result.late",
+                    {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
+                )
+                return dispatch, False
+            now = time.time()
+            if not result.get("ok"):
+                self._persist_failed_result(conn, worker, dispatch, result, now)
+                return dispatch, False
+            return dispatch, self._persist_done_result(conn, worker, dispatch, result, now)
+
+    def _persist_failed_result(
+        self,
+        conn: sqlite3.Connection,
+        worker: sqlite3.Row,
+        dispatch: sqlite3.Row,
+        result: dict,
+        now: float,
+    ) -> None:
+        conn.execute(
+            "UPDATE dispatches SET state = 'failed', result = ?, detail = ?, updated_at = ?"
+            " WHERE id = ?",
+            (
+                json.dumps(result, ensure_ascii=False),
+                str(result.get("summary") or "worker failed")[:500],
+                now,
+                dispatch["id"],
+            ),
+        )
+        self._record_verification(dispatch, result, conn=conn)
+        store.transition_ticket(
+            conn, str(dispatch["ticket_id"]), ("assigned", "running"), "staged"
+        )
+        self._settle_worker(
+            conn,
+            worker,
+            result,
+            now,
+            released_reason="result_failed",
+            keep_branch=False,
+        )
+        db.record_audit(
+            conn,
+            "node",
+            "result.failed",
+            {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
+        )
+
+    def _persist_done_result(
+        self,
+        conn: sqlite3.Connection,
+        worker: sqlite3.Row,
+        dispatch: sqlite3.Row,
+        result: dict,
+        now: float,
+    ) -> bool:
+        conn.execute(
             "UPDATE dispatches SET state = 'done', result = ?, session_id = ?, head_sha = ?,"
             " pushed = ?, push_error = ?, updated_at = ? WHERE id = ?",
             (
                 json.dumps(result, ensure_ascii=False),
                 str(result.get("session_id") or worker["agent_session_id"] or ""),
                 str(result.get("head_sha") or ""),
-                pushed,
-                push_error,
+                1 if result.get("pushed") else 0,
+                str(result.get("push_error") or ""),
                 now,
                 dispatch["id"],
             ),
         )
-        self._record_verification(dispatch, result)
-        if self._retain:
-            self._conn.execute(
-                "UPDATE workers SET state = 'idle', branch = ?, head_sha = ?, last_seen = ?,"
-                " updated_at = ? WHERE id = ?",
-                (
-                    str(result.get("branch") or ""),
-                    str(result.get("head_sha") or ""),
-                    now,
-                    now,
-                    worker["id"],
-                ),
-            )
-        else:
-            self._release_worker_rows(str(worker["id"]), "result")
-
+        self._record_verification(dispatch, result, conn=conn)
+        self._settle_worker(
+            conn,
+            worker,
+            result,
+            now,
+            released_reason="result",
+            keep_branch=True,
+        )
         moved = store.transition_ticket(
-            self._conn,
+            conn,
             str(dispatch["ticket_id"]),
             ("assigned", "running"),
             "review",
         )
         if not moved:
             db.record_audit(
-                self._conn,
+                conn,
                 "node",
                 "result.ignored_ticket_state",
                 {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
             )
-        await self._open_pr(dispatch, result)
-        await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=str(dispatch["id"]))
+        return moved
+
+    def _settle_worker(
+        self,
+        conn: sqlite3.Connection,
+        worker: sqlite3.Row,
+        result: dict,
+        now: float,
+        *,
+        released_reason: str,
+        keep_branch: bool,
+    ) -> None:
+        if not self._retain:
+            self._release_worker_rows(str(worker["id"]), released_reason, conn=conn)
+            return
+        if not keep_branch:
+            conn.execute(
+                "UPDATE workers SET state = 'idle', last_seen = ?, updated_at = ? WHERE id = ?",
+                (now, now, worker["id"]),
+            )
+            return
+        conn.execute(
+            "UPDATE workers SET state = 'idle', branch = ?, head_sha = ?, last_seen = ?,"
+            " updated_at = ? WHERE id = ?",
+            (
+                str(result.get("branch") or ""),
+                str(result.get("head_sha") or ""),
+                now,
+                now,
+                worker["id"],
+            ),
+        )
 
     async def _open_pr(self, dispatch: sqlite3.Row, result: dict) -> None:
         if self._pr is None or not result.get("pushed") or not result.get("branch"):
@@ -587,7 +644,13 @@ class ChannelHub:
             },
         )
 
-    def _record_verification(self, dispatch: sqlite3.Row, result: dict) -> None:
+    def _record_verification(
+        self,
+        dispatch: sqlite3.Row,
+        result: dict,
+        conn: sqlite3.Connection | None = None,
+    ) -> None:
+        conn = conn if conn is not None else self._conn
         verification = result.get("verification")
         if not isinstance(verification, dict):
             return
@@ -595,7 +658,7 @@ class ChannelHub:
         if state not in ("passed", "failed", "error"):
             state = "error"
         now = time.time()
-        self._conn.execute(
+        conn.execute(
             "INSERT INTO verifications"
             " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail,"
             "  started_at, finished_at, created_at)"
@@ -615,7 +678,7 @@ class ChannelHub:
             ),
         )
         db.record_audit(
-            self._conn,
+            conn,
             "node",
             "verification",
             {
@@ -904,19 +967,25 @@ class ChannelHub:
                 log.debug("worker.release send failed: %s", exc)
         self._release_worker_rows(worker_id, reason)
 
-    def _release_worker_rows(self, worker_id: str, reason: str) -> None:
+    def _release_worker_rows(
+        self,
+        worker_id: str,
+        reason: str,
+        conn: sqlite3.Connection | None = None,
+    ) -> None:
+        conn = conn if conn is not None else self._conn
         now = time.time()
-        self._conn.execute(
+        conn.execute(
             "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
             (now, worker_id),
         )
-        self._conn.execute(
+        conn.execute(
             "UPDATE subscriptions SET state = 'released', released_at = ?"
             " WHERE worker_id = ? AND state = 'active'",
             (now, worker_id),
         )
         db.record_audit(
-            self._conn,
+            conn,
             "skein",
             "worker.release",
             {"worker_id": worker_id, "reason": reason},
