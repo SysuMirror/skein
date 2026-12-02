@@ -64,3 +64,16 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 2. 注入节点中断：Agent 提交后杀节点进程，重启后确认 `recovered: true` 且 Agent 不再重跑。
 3. 合并前确认提交边界：控制台合并、控制面崩溃恢复、节点中断恢复建议分三笔提交。
 4. 按路线图继续慢 Git、备份恢复与 Linux 实机验证。
+
+## 第二轮硬化（接续，2026-12-02）
+
+在第一轮基础上继续处理评审中的 P0 信任边界问题：
+
+- **手工建单与受信来源分离。** `POST /internal/tickets` 使用 `ticket.file`，只接受标题与正文，服务端固定 `source=manual` 并生成幂等键；`POST /internal/triggers` 改为 `trigger.ingest`，只允许管理员/受信自动化提交任意来源。控制台建单改走新端点。
+- **请求体上限。** `BodyLimit` 已挂载：`/api/v1/*` 默认 256 KiB，`/internal/worker/turn` 默认 16 MiB；超限在解析前返回 `413 payload_too_large`。新增 `SKEIN_API_BODY_LIMIT` 与 `SKEIN_UPLOAD_BODY_LIMIT`。
+- **吊销不可复活。** 环境变量重复声明同一已吊销节点令牌时，`declare` 不再清除 `revoked_at`；必须签发或轮换新令牌。
+- **通配符连接器可读票。** `source="*"` 的连接器可以读取跨来源工单；限定来源的连接器仍只能读自己的。
+- **Watchdog 告警不再自动变成编码任务。** `rules` Router 的自动派工跳过 `source=watchdog` 的工单，避免“告警 → 编码单 → 失败 → 再告警”的自激回路。
+- **SameSite 兜底有测试。** 带会话 Cookie 的跨站写请求返回 403，同站请求放行。
+
+本轮新增/修改测试后，控制面 236 项通过，Ruff 通过，控制台构建与文档链接检查通过。
