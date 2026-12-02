@@ -51,6 +51,7 @@ jobs:
           cache-dependency-path: services/node-agent/package.json
       - run: npm install --no-audit --no-fund
       - run: npm test
+      - run: node --test ../../deploy/docker/demo.test.mjs
 
   console:
     name: console
