@@ -5,7 +5,7 @@
 //
 // This is a demo asset, not a replacement for a real agent.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
 const args = process.argv.slice(2);
@@ -40,7 +40,8 @@ const branchMatch =
   prompt.match(/git checkout -b ([A-Za-z0-9._/-]+)/);
 const codeMatch = prompt.match(/Ticket\s+([A-Z]{2}-[A-Za-z0-9]+)/);
 const branch = branchMatch ? branchMatch[1] : `fix/mock-${Date.now().toString(36)}`;
-const code = codeMatch ? codeMatch[1] : 'ticket';
+const branchCode = branch.match(/^fix\/(sk-[a-z0-9]+)$/i);
+const code = codeMatch?.[1] || branchCode?.[1].toUpperCase() || 'ticket';
 
 try {
   const current = git('branch', '--show-current');
@@ -52,11 +53,15 @@ try {
     }
   }
   text(`Working on ${code} on ${branch}.`);
+  const source = readFileSync('calculator.py', 'utf8');
+  const repaired = source.replace('    return a - b  # FIXME: should be a + b', '    return a + b');
+  if (repaired !== source) writeFileSync('calculator.py', repaired);
+
   const noteDir = 'notes';
   mkdirSync(noteDir, { recursive: true });
   const note = `# ${code}\n\nHandled by the mock agent of the docker compose demo at ${new Date().toISOString()}.\n`;
   appendFileSync(`${noteDir}/${code}.md`, note);
-  git('add', `${noteDir}/${code}.md`);
+  git('add', 'calculator.py', `${noteDir}/${code}.md`);
   git('-c', 'user.name=Skein mock agent', '-c', 'user.email=mock@example.com', 'commit', '-m', `${code}: note from the demo worker`);
   const commits = git('log', '--oneline', '-1');
   text(`Committed: ${commits}`);

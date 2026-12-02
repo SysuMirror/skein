@@ -9,6 +9,9 @@
 // Everything it uses is the real API; the only shortcut is that the connector's key is
 // declared in the compose file instead of being issued from the console.
 
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
 const CONTROL = (process.env.CONTROL_URL || 'http://control:7800').replace(/\/+$/, '');
 const TOKEN = process.env.SKEIN_TOKEN || '';
 const KEY = process.env.SKEIN_CONNECTOR_KEY || '';
@@ -43,6 +46,32 @@ async function waitFor(label, timeoutMs, probe) {
     await sleep(1000);
   }
   throw new Error(`timed out waiting for ${label}`);
+}
+
+
+export function verifyDelivery(detail, ticketId, dispatchId) {
+  const { ticket, dispatches, verifications, receipt } = detail;
+  assert.equal(ticket.id, ticketId, 'unexpected ticket');
+  assert.equal(ticket.status, 'review', 'expected a ticket awaiting human review');
+
+  const dispatch = dispatches.find((row) => row.id === dispatchId && row.ticket_id === ticketId);
+  assert.equal(dispatch?.state, 'done', 'dispatch did not finish');
+  const headSha = dispatch.head_sha;
+  assert.ok(typeof headSha === 'string' && headSha.trim(), 'dispatch has no commit SHA');
+  assert.ok(dispatch.pushed === 1 || dispatch.pushed === true, 'branch was not pushed');
+  assert.ok(!dispatch.push_error, dispatch.push_error);
+
+  // The API returns newest first. A newer failed check for this candidate supersedes a pass.
+  const check = verifications.find((row) =>
+    row.ticket_id === ticketId && row.dispatch_id === dispatchId && row.head_sha === headSha
+  );
+  assert.equal(check?.state, 'passed', 'no passing verification for this dispatch and commit');
+  assert.equal(check.exit_code, 0, 'verification returned a non-zero exit code');
+  assert.ok(receipt && receipt.ticket_id === ticketId && receipt.dispatch_id === dispatchId &&
+    receipt.head_sha === headSha, 'displayed receipt does not match the verified commit');
+  assert.ok(receipt.reported_by === 'node' && receipt.state === 'passed' &&
+    receipt.exit_code === 0 && receipt.pushed === true, 'displayed receipt lacks delivery evidence');
+  return headSha;
 }
 
 async function main() {
@@ -105,37 +134,39 @@ async function main() {
   if (dispatched.status !== 200 || dispatched.data?.ok !== true) {
     throw new Error(`dispatch failed: HTTP ${dispatched.status} ${JSON.stringify(dispatched.data)}`);
   }
-  say(`   dispatched to node ${dispatched.data.node_id}`);
+  const dispatchId = dispatched.data.dispatch_id;
+  assert.ok(dispatchId, 'dispatch response is missing dispatch_id');
+  say(`   dispatched ${dispatchId} to node ${dispatched.data.node_id}`);
 
-  // 3. Follow it. A healthy worker commits on its branch and reports back; the ticket then
-  //    waits for a human in `review`. Nothing merges itself.
-  say('3) waiting for the worker (the mock agent) to report back');
+  // The operator reads the same detail and node-reported receipt as the console.
+  say('3) waiting for verification and push to the local bare origin');
   let last = '';
-  const final = await waitFor('the ticket to reach review', 300_000, async () => {
-    const { data } = await call('GET', `/api/v1/tickets/${encodeURIComponent(ticket.id)}`, undefined, {
-      Authorization: `Bearer ${KEY}`,
+  const detail = await waitFor('the dispatch to reach human review', 300_000, async () => {
+    const { status, data } = await call('GET', `/internal/tickets/${encodeURIComponent(ticket.id)}`, undefined, {
+      'X-Skein-Token': TOKEN,
     });
-    const state = data?.ticket?.status || '';
+    if (status !== 200) throw new Error(`ticket detail failed: HTTP ${status}`);
+    const state = data.ticket.status;
     if (state !== last) {
       say(`   status: ${state}`);
       last = state;
     }
-    return ['review', 'done', 'rejected', 'failed'].includes(state) ? data.ticket : null;
+    const dispatch = data.dispatches.find((row) => row.id === dispatchId);
+    if (dispatch && ['failed', 'cancelled'].includes(dispatch.state)) {
+      throw new Error(`dispatch ${dispatchId} ${dispatch.state}: ${dispatch.detail || 'no detail'}`);
+    }
+    return ['review', 'done', 'rejected', 'failed'].includes(state) ? data : null;
   });
 
-  say('');
-  say(`done: ${final.code} is now "${final.status}" (public status: ${final.public_status})`);
-  say(`console: ${CONTROL.replace('control', 'localhost')}/console/#/tickets/${final.id}`);
-  say('');
-  say('That is the whole loop: trigger → ticket → dispatch → worker commit → receipt → human review.');
-  say('Nothing merged itself: accepting the ticket is a click in the console.');
-
-  if (final.status !== 'review' && final.status !== 'done') {
-    process.exitCode = 1;
-  }
+  const headSha = verifyDelivery(detail, ticket.id, dispatchId);
+  say(`   receipt verified: dispatch=${dispatchId} sha=${headSha} verification=passed exit=0 pushed=true`);
+  say(`\n${ticket.code} is ready for human review.`);
+  say(`console: ${CONTROL.replace('control', 'localhost')}/console/#/tickets/${ticket.id}`);
 }
 
-main().catch((error) => {
-  console.error(`demo failed: ${error.message}`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(`demo failed: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

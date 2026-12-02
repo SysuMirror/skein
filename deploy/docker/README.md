@@ -7,11 +7,14 @@
 | `mock-auth` | A fake external SSO on <http://localhost:13099/login>, so the console has a login |
 | `control` | The control plane and the console at <http://localhost:7800/console/> |
 | `node` | A real node agent with a **mock** coding agent, so no model key is needed |
-| `demo` | A one-shot script: submits a ticket through the public API, dispatches it, follows it |
+| `demo` | A one-shot script: submits a ticket through the public API, dispatches it, follows it, and verifies the internal delivery receipt |
 
 The demo plays the parts a human normally plays: the connector submits, the operator
-dispatches, and then you watch the worker report back. When `demo` exits, the ticket is in
-`review` and waits for a person — nothing merges itself.
+dispatches, and then you watch the worker report back. Before exiting, `demo` inspects
+`GET /internal/tickets/{ticket_id}` to confirm the dispatched ID and a non-empty commit SHA
+match a passing verification (`exit_code: 0`) and a successful push to the local bare origin,
+failing if the receipt is missing, failed, or mismatched. The ticket stays in `review` and
+waits for a person — nothing auto-approves or merges itself, and no forge token is required.
 
 ## Watch it
 
@@ -31,7 +34,8 @@ human login.
 - Both machine tokens, the connector key and the mock SSO are public: they are written in
   `docker-compose.yml`. Never reuse them outside this stack.
 - `node` runs `deploy/docker/mock-agent.mjs` through a `claude` shim. It emits the same
-  stream-json protocol as a real agent and commits a note on the fix branch; it never calls
+  stream-json protocol as a real agent, fixes addition in the seeded calculator, and commits a ticket note
+  on the fix branch. The node verifies positive and negative inputs with Python 3. The demo never calls
   a model. A production node runs a real coding agent — see `docs/worker-runtime.md`.
 - `mock-auth` is a local fake of a UniSSO-style `session/verify` API. A real deployment
   points `SKEIN_AUTH_VERIFY_URL` at its own identity system.
