@@ -153,6 +153,7 @@ def create_app(
         pr_service=pr_service,
         retain_workers=retain_workers,
     )
+    app.state.hub = hub
     model = OpenAICompatModel(llm_base, llm_key) if llm_base and llm_key else None
     router = Router(
         conn,
@@ -394,21 +395,16 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        delivered = False
-        if result.direct:
-            delivered = await hub.steer(result.worker_id, result.trigger_id, body.text)
-            if not delivered:
-                triggers.fallback_followup(conn, result.trigger_id, body.text)
-        state, reason = result.state, result.reason
-        if result.direct and not delivered:
-            state, reason = "routed", "steer_unavailable"
+        delivery = await hub.deliver(result.trigger_id)
+        if delivery.retryable:
+            raise HTTPException(status_code=503, detail="steer_pending")
         return {
             "created": result.created,
             "trigger_id": result.trigger_id,
-            "state": state,
-            "reason": reason,
+            "state": delivery.state,
+            "reason": delivery.reason,
             "ticket_id": result.ticket_id,
-            "direct": delivered,
+            "direct": delivery.direct,
         }
 
     @app.get("/internal/nodes", dependencies=[require(READ)])

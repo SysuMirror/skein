@@ -16,17 +16,33 @@ import json
 import logging
 import sqlite3
 import time
+from dataclasses import dataclass
 
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from skein import db, scheduler, store
+from skein import db, scheduler, store, triggers
 from skein.forge import PullRequestService
 from skein.node_tokens import NodeTokenStore
 
 log = logging.getLogger("skein.channel")
 
-WRITE_STATES = ("idle", "busy", "creating")
+STEER_ACCEPTED_REASON = "steer_accepted"
+
+
+@dataclass(frozen=True)
+class TriggerDelivery:
+    """The HTTP-visible outcome of delivering one ingested trigger to its worker.
+
+    ``direct`` means the follow-up is on its way to (or already held by) the worker.
+    ``retryable`` means a live worker exists but its transport is temporarily unavailable;
+    the trigger stays ``delivering`` and a later submission may deliver it.
+    """
+
+    state: str
+    reason: str
+    direct: bool = False
+    retryable: bool = False
 
 
 class ChannelHub:
@@ -45,6 +61,8 @@ class ChannelHub:
         self._retain = retain_workers
         self._sockets: dict[str, WebSocket] = {}
         self._credentials: dict[str, str] = {}
+        # Keep successful sends until the node acknowledges or this socket closes.
+        self._steer_sends: dict[str, tuple[WebSocket, asyncio.Future[bool]]] = {}
 
     # ---------------- connection ----------------
 
@@ -76,6 +94,9 @@ class ChannelHub:
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
+            for trigger_id, (socket, _) in list(self._steer_sends.items()):
+                if socket is ws:
+                    self._forget_steer(trigger_id)
             if node_id and self._sockets.get(node_id) is ws:
                 self._sockets.pop(node_id, None)
                 self._credentials.pop(node_id, None)
@@ -135,6 +156,9 @@ class ChannelHub:
             {"node_id": node_id, "repo_targets": repo_targets, "capabilities": capabilities},
         )
         await ws.send_json({"t": "node.registered", "node_id": node_id})
+        # A reconnect may follow a crash before the first send. Recover unaccepted
+        # deliveries from the database; the node's ACK is the only success fact.
+        await self._resume_steers(node_id, ws)
         return node_id
 
     def _reconcile_workers(
@@ -718,18 +742,27 @@ class ChannelHub:
             return
         result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
         outcome, dispatch = self._apply_steer(worker_id, trigger_id, result)
+        trigger = self._trigger(trigger_id)
+        if trigger is not None and str(trigger["worker_id"] or "") == worker_id:
+            self._forget_steer(trigger_id)
         if outcome == "applied" and not dispatch["pr_url"]:
             await self._open_pr(dispatch, result)
         await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
 
     def _mark_steer_accepted(self, worker_id: str, trigger_id: str) -> None:
-        """Accept only the worker's own still-delivering trigger; never revive another."""
+        """Record durable acceptance of the worker's own still-delivering trigger.
+
+        The state stays ``delivering`` so existing readers see an in-flight follow-up;
+        the reason becomes the stable accepted fact that stops every later resend, even
+        on a new connection. Late replays of other workers' deliveries change nothing.
+        """
         changed = self._conn.execute(
-            "UPDATE triggers SET updated_at = ?"
-            " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
-            (time.time(), trigger_id, worker_id),
+            "UPDATE triggers SET reason = ?, updated_at = ?"
+            " WHERE id = ? AND state = 'delivering' AND worker_id = ? AND reason != ?",
+            (STEER_ACCEPTED_REASON, time.time(), trigger_id, worker_id, STEER_ACCEPTED_REASON),
         ).rowcount
         if changed == 1:
+            self._forget_steer(trigger_id)
             db.record_audit(
                 self._conn,
                 "node",
@@ -827,7 +860,7 @@ class ChannelHub:
         attempt's retained worker cannot revise the result of a newer attempt.
         """
         return self._conn.execute(
-            "SELECT d.id, d.ticket_id, d.state, d.pr_url FROM dispatches AS d"
+            "SELECT d.id, d.ticket_id, d.node_id, d.state, d.pr_url FROM dispatches AS d"
             " JOIN tickets AS t ON t.id = d.ticket_id"
             " JOIN workers AS w ON w.id = d.worker_id"
             " JOIN triggers AS tr ON tr.id = ?"
@@ -868,6 +901,7 @@ class ChannelHub:
             (reason, now, trigger_id, worker_id),
         ).rowcount
         if changed == 1:
+            self._forget_steer(trigger_id)
             db.record_audit(
                 self._conn,
                 "node",
@@ -903,6 +937,7 @@ class ChannelHub:
             ("worker_out_of_scope", time.time(), trigger_id, worker["id"]),
         ).rowcount
         if changed == 1:
+            self._forget_steer(trigger_id)
             db.record_audit(
                 self._conn,
                 "node",
@@ -917,41 +952,155 @@ class ChannelHub:
 
     # ---------------- steering and release ----------------
 
+    async def deliver(self, trigger_id: str) -> TriggerDelivery:
+        """Route one ingested trigger to its worker, idempotently.
+
+        Both HTTP submission routes call this instead of re-implementing the direct-through
+        decision. The trigger row is the durable record: an accepted delivery is never sent
+        again, a transport failure leaves the row ``delivering`` for a later retry, and a
+        worker that can no longer take steering falls back to a ticket follow-up.
+        """
+        row = self._trigger(trigger_id)
+        if row is None:
+            return TriggerDelivery("", "")
+        state, reason = str(row["state"]), str(row["reason"])
+        if state != "delivering":
+            return TriggerDelivery(state, reason)
+        if reason == STEER_ACCEPTED_REASON:
+            self._forget_steer(trigger_id)
+            return TriggerDelivery(state, reason, direct=True)
+        worker_id = str(row["worker_id"] or "")
+        node_id = self._steer_route(worker_id, trigger_id)
+        if node_id is None:
+            triggers.fallback_followup(self._conn, trigger_id, str(row["text"]))
+            return self._read_delivery(trigger_id)
+        ws = self._sockets.get(node_id)
+        if ws is None:
+            return TriggerDelivery(state, reason, retryable=True)
+        if await self._send_steer(ws, worker_id, trigger_id, str(row["text"])):
+            return self._read_delivery(trigger_id, direct=True)
+        fresh = self._read_delivery(trigger_id)
+        if fresh.state != "delivering" or fresh.direct:
+            return fresh
+        if self._steer_route(worker_id, trigger_id) is None:
+            triggers.fallback_followup(self._conn, trigger_id, str(row["text"]))
+            return self._read_delivery(trigger_id)
+        return TriggerDelivery(fresh.state, fresh.reason, retryable=True)
+
     async def steer(self, worker_id: str, trigger_id: str, text: str) -> bool:
-        worker = self._conn.execute(
-            "SELECT * FROM workers WHERE id = ?", (worker_id,)
-        ).fetchone()
-        if worker is None or str(worker["state"]) not in WRITE_STATES:
+        node_id = self._steer_route(worker_id, trigger_id)
+        if node_id is None:
             return False
-        node = self._conn.execute(
-            "SELECT capabilities FROM nodes WHERE id = ?", (worker["node_id"],)
-        ).fetchone()
-        capabilities = json.loads(node["capabilities"] or "[]") if node else []
-        if "steer" not in capabilities:
-            return False
-        ws = self._sockets.get(str(worker["node_id"]))
+        ws = self._sockets.get(node_id)
         if ws is None:
             return False
-        await ws.send_json(
-            {
-                "t": "worker.steer",
-                "worker_id": worker_id,
-                "trigger_id": trigger_id,
-                "text": text[:4000],
-            }
+        return await self._send_steer(ws, worker_id, trigger_id, text)
+
+    async def _send_steer(
+        self, ws: WebSocket, worker_id: str, trigger_id: str, text: str
+    ) -> bool:
+        """Send one steer frame unless the trigger is already accepted or in flight.
+
+        Concurrent callers on the same socket await the first send's outcome instead of
+        emitting a second frame. A failed send returns ``False`` without persisting a
+        success fact, so a later submission can try again.
+        """
+        row = self._trigger(trigger_id)
+        if row is None or str(row["state"]) != "delivering":
+            return False
+        if str(row["reason"]) == STEER_ACCEPTED_REASON:
+            return True
+        pending = self._steer_sends.get(trigger_id)
+        if pending is not None and pending[0] is ws:
+            # An HTTP caller disconnecting must not cancel another caller's send.
+            return await asyncio.shield(pending[1])
+        future = asyncio.get_running_loop().create_future()
+        entry = (ws, future)
+        self._steer_sends[trigger_id] = entry
+        sent = False
+        try:
+            await ws.send_json(
+                {
+                    "t": "worker.steer",
+                    "worker_id": worker_id,
+                    "trigger_id": trigger_id,
+                    "text": text[:4000],
+                }
+            )
+            sent = True
+        except Exception as exc:  # noqa: BLE001
+            log.debug("worker.steer send failed: %s", exc)
+        finally:
+            future.set_result(sent)
+            # A newer connection may already be retrying the same trigger.
+            if not sent and self._steer_sends.get(trigger_id) is entry:
+                self._forget_steer(trigger_id)
+        if sent:
+            db.record_audit(
+                self._conn,
+                "skein",
+                "trigger.steer",
+                {"trigger_id": trigger_id, "worker_id": worker_id},
+            )
+        return sent
+
+    async def _resume_steers(self, node_id: str, ws: WebSocket) -> None:
+        """Resend unaccepted deliveries for this node's live write subscriptions, once.
+
+        This is the crash recovery path: a trigger may be committed but never sent, and a
+        reconnect must not depend on another HTTP submission. Accepted and terminal rows
+        are excluded; the trigger's own text is canonical.
+        """
+        rows = self._conn.execute(
+            "SELECT tr.id FROM triggers AS tr JOIN workers AS w ON w.id = tr.worker_id"
+            " WHERE tr.state = 'delivering' AND tr.reason != ? AND w.node_id = ?"
+            " ORDER BY tr.created_at, tr.rowid",
+            (STEER_ACCEPTED_REASON, node_id),
+        ).fetchall()
+        for row in rows:
+            if self._sockets.get(node_id) is not ws:
+                return
+            await self.deliver(str(row["id"]))
+
+    def _trigger(self, trigger_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM triggers WHERE id = ?", (trigger_id,)
+        ).fetchone()
+
+    def _steer_route(self, worker_id: str, trigger_id: str) -> str | None:
+        dispatch = self._eligible_steer_dispatch(worker_id, trigger_id)
+        if dispatch is None:
+            return None
+        node_id = str(dispatch["node_id"])
+        node = self._conn.execute(
+            "SELECT capabilities FROM nodes WHERE id = ?", (node_id,)
+        ).fetchone()
+        if node is not None and "steer" in json.loads(node["capabilities"] or "[]"):
+            return node_id
+        return None
+
+    def _read_delivery(self, trigger_id: str, direct: bool = False) -> TriggerDelivery:
+        row = self._trigger(trigger_id)
+        if row is None:
+            return TriggerDelivery("", "", direct)
+        accepted = str(row["reason"]) == STEER_ACCEPTED_REASON
+        return TriggerDelivery(
+            str(row["state"]), str(row["reason"]), direct or accepted, False
         )
-        self._conn.execute(
-            "UPDATE triggers SET state = 'delivering', worker_id = ?, updated_at = ?"
-            " WHERE id = ? AND state = 'delivering'",
-            (worker_id, time.time(), trigger_id),
-        )
-        db.record_audit(
-            self._conn,
-            "skein",
-            "trigger.steer",
-            {"trigger_id": trigger_id, "worker_id": worker_id},
-        )
-        return True
+
+    def _forget_steer(self, trigger_id: str) -> None:
+        self._steer_sends.pop(trigger_id, None)
+
+    def _forget_worker_steers(
+        self, worker_id: str, conn: sqlite3.Connection | None = None
+    ) -> None:
+        conn = conn if conn is not None else self._conn
+        rows = conn.execute(
+            "SELECT id FROM triggers WHERE worker_id = ? AND state = 'delivering'",
+            (worker_id,),
+        ).fetchall()
+        for row in rows:
+            self._forget_steer(str(row["id"]))
 
     async def release_worker(self, worker_id: str, reason: str = "human") -> None:
         worker = self._conn.execute(
@@ -975,6 +1124,7 @@ class ChannelHub:
     ) -> None:
         conn = conn if conn is not None else self._conn
         now = time.time()
+        self._forget_worker_steers(worker_id, conn)
         conn.execute(
             "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
             (now, worker_id),

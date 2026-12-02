@@ -42,9 +42,13 @@ def completed(conn, hub, ws, external_id="event-1"):
     return ticket_id, result
 
 
-def followup(conn, hub, worker_id, external_id="follow-1"):
-    """Ingest a real trigger through the active write subscription and steer the worker."""
-    text = "Please also cover the empty case."
+def direct_trigger(
+    conn,
+    worker_id=None,
+    external_id="follow-1",
+    text="Please also cover the empty case.",
+):
+    """Ingest a follow-up through the active subscription without delivering it yet."""
     ingested = triggers.ingest(
         conn,
         TriggerIn(
@@ -56,9 +60,62 @@ def followup(conn, hub, worker_id, external_id="follow-1"):
         ),
     )
     assert ingested.state == "delivering"
-    assert ingested.worker_id == worker_id
-    assert asyncio.run(hub.steer(worker_id, ingested.trigger_id, text)) is True
-    return ingested.trigger_id
+    if worker_id is not None:
+        assert ingested.worker_id == worker_id
+    return ingested.trigger_id, text
+
+
+def followup(conn, hub, worker_id, external_id="follow-1"):
+    """Ingest a real trigger through the active write subscription and steer the worker."""
+    trigger_id, text = direct_trigger(conn, worker_id, external_id)
+    assert asyncio.run(hub.steer(worker_id, trigger_id, text)) is True
+    return trigger_id
+
+
+def register_workers(hub, ws, workers, capabilities=("steer",)):
+    return asyncio.run(
+        hub._register(
+            {
+                "t": "node.register",
+                "node_id": "n1",
+                "token": "node-token",
+                "repo_targets": ["app"],
+                "capabilities": list(capabilities),
+                "max_workers": 2,
+                "workers": workers,
+            },
+            ws,
+        )
+    )
+
+
+class SlowSteerWS(FakeWS):
+    """Holds a steer send open until the test releases it."""
+
+    sending = None
+    release = None
+
+    async def send_json(self, message):
+        if message.get("t") == "worker.steer":
+            self.sent.append(message)
+            self.sending.set()
+            await self.release.wait()
+        else:
+            await super().send_json(message)
+
+
+class FlakySteerWS(FakeWS):
+    """Fails the first steer write, as a transport hiccup would."""
+
+    def __init__(self, failures=1):
+        super().__init__()
+        self.failures = failures
+
+    async def send_json(self, message):
+        if message.get("t") == "worker.steer" and self.failures:
+            self.failures -= 1
+            raise RuntimeError("socket write failed")
+        await super().send_json(message)
 
 
 def steer_result(head_sha="def5678", *, ok=True, verification="passed"):
@@ -231,11 +288,111 @@ def test_steer_requires_a_live_worker_and_the_capability(rig):
     ws = FakeWS()
     register(hub, ws, capabilities=("steer",))
     _, result = dispatched(conn, hub, ws)
-    ok = asyncio.run(hub.steer(result["worker_id"], "trg-1", "Please change the approach."))
+    trigger_id, _ = direct_trigger(conn, result["worker_id"])
+    ok = asyncio.run(hub.steer(result["worker_id"], trigger_id, "Please change the approach."))
     assert ok is True
     assert ws.sent[-1]["t"] == "worker.steer"
-    state = conn.execute("SELECT state FROM triggers WHERE id = 'trg-1'").fetchone()
-    assert state is None  # the trigger row does not exist in this direct unit test
+    assert ws.sent[-1]["trigger_id"] == trigger_id
+    row = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert row["state"] == "delivering"
+
+
+def test_overlapping_deliveries_on_one_socket_send_one_frame(rig):
+    conn, hub = rig
+    ws = SlowSteerWS()
+    register(hub, ws)
+    _, result = completed(conn, hub, ws)
+    trigger_id, _ = direct_trigger(conn, result["worker_id"])
+
+    async def deliver_twice():
+        ws.sending = asyncio.Event()
+        ws.release = asyncio.Event()
+        first = asyncio.create_task(hub.deliver(trigger_id))
+        await ws.sending.wait()
+        cancelled = asyncio.create_task(hub.deliver(trigger_id))
+        second = asyncio.create_task(hub.deliver(trigger_id))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        ws.release.set()
+        return await asyncio.gather(first, second)
+
+    first, second = asyncio.run(deliver_twice())
+    steers = [item for item in ws.sent if item.get("t") == "worker.steer"]
+    assert len(steers) == 1
+    assert first.direct and second.direct
+    assert not first.retryable and not second.retryable
+
+
+def test_a_failed_send_remains_retryable(rig):
+    conn, hub = rig
+    ws = FlakySteerWS()
+    register(hub, ws)
+    ticket_id, result = completed(conn, hub, ws)
+    trigger_id, text = direct_trigger(conn, result["worker_id"])
+
+    failed = asyncio.run(hub.deliver(trigger_id))
+    assert failed.retryable
+    assert failed.direct is False
+    row = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert row["state"] == "delivering"
+    assert row["reason"] != "steer_accepted"
+    summary = conn.execute(
+        "SELECT summary FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["summary"]
+    assert text not in summary  # not routed away as a ticket follow-up
+
+    retried = asyncio.run(hub.deliver(trigger_id))
+    assert retried.direct and not retried.retryable
+    steers = [item for item in ws.sent if item.get("t") == "worker.steer"]
+    assert len(steers) == 1
+
+
+@pytest.mark.parametrize("sent_before_disconnect", [False, True])
+def test_registration_recovers_delivery_without_a_durable_ack(rig, sent_before_disconnect):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _, result = completed(conn, hub, ws)
+    trigger_id, text = direct_trigger(conn, result["worker_id"])
+    if sent_before_disconnect:
+        assert asyncio.run(hub.deliver(trigger_id)).direct
+    hub._sockets.pop("n1")
+    hub._credentials.pop("n1", None)
+
+    reconnected = FakeWS()
+    register_workers(
+        hub, reconnected, [{"worker_id": result["worker_id"], "busy": False}]
+    )
+    steers = [item for item in reconnected.sent if item.get("t") == "worker.steer"]
+    assert [(item["trigger_id"], item["text"]) for item in steers] == [(trigger_id, text)]
+    assert reconnected.sent[0]["t"] == "node.registered"
+
+    hub._mark_steer_accepted(result["worker_id"], trigger_id)
+    hub._sockets.pop("n1")
+    hub._credentials.pop("n1", None)
+    accepted = FakeWS()
+    register_workers(hub, accepted, [{"worker_id": result["worker_id"], "busy": False}])
+    assert [item for item in accepted.sent if item.get("t") == "worker.steer"] == []
+    row = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert (row["state"], row["reason"]) == ("delivering", "steer_accepted")
+
+    conn.execute(
+        "UPDATE triggers SET state = 'done', reason = 'applied' WHERE id = ?",
+        (trigger_id,),
+    )
+    hub._sockets.pop("n1")
+    hub._credentials.pop("n1", None)
+    terminal = FakeWS()
+    register_workers(hub, terminal, [{"worker_id": result["worker_id"], "busy": False}])
+    assert [item for item in terminal.sent if item.get("t") == "worker.steer"] == []
 
 
 def test_cancel_returns_the_ticket_to_staged(rig):
@@ -580,7 +737,7 @@ def test_an_inflight_followup_updates_the_running_dispatch_and_opens_one_pr(rig)
 @pytest.mark.parametrize(
     "kind, expected_state, expected_reason",
     [
-        ("steer_accepted", "delivering", None),
+        ("steer_accepted", "delivering", "steer_accepted"),
         ("worker.out_of_scope", "routed", "worker_out_of_scope"),
     ],
 )
@@ -592,15 +749,13 @@ def test_steer_status_frames_touch_only_owned_deliveries(
     register(hub, ws)
     _ticket_id, first = dispatched(conn, hub, ws)
     trigger_id = followup(conn, hub, first["worker_id"])
-    before = conn.execute("SELECT reason FROM triggers WHERE id = ?", (trigger_id,)).fetchone()
 
     send_status_frame(hub, first["worker_id"], trigger_id, kind)
 
     after = conn.execute(
         "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
     ).fetchone()
-    assert after["state"] == expected_state
-    assert after["reason"] == (expected_reason if expected_reason is not None else before["reason"])
+    assert (after["state"], after["reason"]) == (expected_state, expected_reason)
 
 
 @pytest.mark.parametrize("kind", ["steer_accepted", "worker.out_of_scope"])

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from starlette.websockets import WebSocketDisconnect
 
-from skein import store
+from skein import scheduler, store
 from skein.channel import ChannelHub
 
 
@@ -79,6 +79,27 @@ def dispatched(conn, hub, ws, external_id="event-1"):
         )
     )
     return ticket_id, result
+
+
+def subscribed_worker(client, conn):
+    hub = client.app.state.hub
+    ws = FakeWS()
+    scheduler.upsert_node(
+        conn, "n1", name="node", repo_targets=["app"], capabilities=["steer"], max_workers=2
+    )
+    hub._sockets["n1"] = ws
+    _, dispatch = dispatched(conn, hub, ws, external_id="1")
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": dispatch["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, dispatch["worker_id"]),
+        )
+    )
+    return ws
+
+
+def steer_frames(ws):
+    return [frame for frame in ws.sent if frame.get("t") == "worker.steer"]
 
 
 FIRST_RESULT = {

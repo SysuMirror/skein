@@ -215,14 +215,13 @@ def install(
         except ValueError as exc:
             raise ApiError(422, "invalid_trigger", str(exc)) from exc
 
-        delivered = False
-        if result.direct:
-            delivered = await hub.steer(result.worker_id, result.trigger_id, text)
-            if not delivered:
-                triggers.fallback_followup(conn, result.trigger_id, text)
-        state, reason = result.state, result.reason
-        if result.direct and not delivered:
-            state, reason = "routed", "steer_unavailable"
+        delivery = await hub.deliver(result.trigger_id)
+        if delivery.retryable:
+            raise ApiError(
+                503,
+                "steer_pending",
+                "follow-up recorded for delivery; retry with the same external_id",
+            )
         ticket = (
             conn.execute("SELECT * FROM tickets WHERE id = ?", (result.ticket_id,)).fetchone()
             if result.ticket_id
@@ -232,10 +231,10 @@ def install(
             "created": result.created,
             "trigger": {
                 "id": result.trigger_id,
-                "state": state,
-                "reason": reason,
+                "state": delivery.state,
+                "reason": delivery.reason,
             },
-            "direct": delivered,
+            "direct": delivery.direct,
             "ticket": _ticket_view(ticket, public_url) if ticket else None,
         }
         return JSONResponse(status_code=201 if result.created else 200, content=body_out)

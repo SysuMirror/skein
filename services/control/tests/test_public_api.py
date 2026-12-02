@@ -1,4 +1,5 @@
 import pytest
+from channel_helpers import steer_frames, subscribed_worker
 from fastapi.testclient import TestClient
 from helpers import TOKEN
 
@@ -64,6 +65,31 @@ def test_duplicate_trigger_is_idempotent(rig):
     assert second.status_code == 200
     assert second.json()["created"] is False
     assert second.json()["ticket"]["id"] == first.json()["ticket"]["id"]
+
+
+def test_duplicate_followup_after_acceptance_is_not_sent_again(rig):
+    client, conn, key = rig
+    ws = subscribed_worker(client, conn)
+    body = trigger(
+        external_id="follow-1",
+        thread_key="thread-1",
+        description="Please also cover logout.",
+    )
+    first = client.post("/api/v1/triggers", json=body, headers=headers(key))
+    assert first.status_code == 201, first.text
+    created = first.json()
+    assert created["direct"] is True
+    assert len(steer_frames(ws)) == 1
+
+    client.app.state.hub._mark_steer_accepted(steer_frames(ws)[0]["worker_id"], created["trigger"]["id"])
+    second = client.post("/api/v1/triggers", json=body, headers=headers(key))
+    assert second.status_code == 200, second.text
+    duplicate = second.json()
+    assert duplicate["created"] is False
+    assert duplicate["direct"] is True
+    assert duplicate["trigger"]["state"] == "delivering"
+    assert duplicate["trigger"]["reason"] == "steer_accepted"
+    assert len(steer_frames(ws)) == 1
 
 
 def test_different_content_for_the_same_key_conflicts(rig):

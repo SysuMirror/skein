@@ -2,6 +2,7 @@ import base64
 import time
 
 import pytest
+from channel_helpers import steer_frames, subscribed_worker
 from helpers import machine, make_app, signed_in
 
 
@@ -47,6 +48,58 @@ def test_create_trigger_and_read_the_ticket(rig):
     ).json()["ticket"]
     assert ticket["status"] == "staged"
     assert ticket["source"] == "community"
+
+
+def test_duplicate_followup_after_acceptance_is_not_sent_again(rig):
+    ws = subscribed_worker(rig.client, rig.conn)
+    body = {
+        "source": "community",
+        "external_id": "follow-1",
+        "thread_key": "thread-1",
+        "text": "Please also cover logout.",
+        "mentioned": True,
+    }
+    first = rig.client.post("/internal/triggers", json=body, headers=machine())
+    assert first.status_code == 200, first.text
+    created = first.json()
+    assert created["direct"] is True
+    assert len(steer_frames(ws)) == 1
+
+    # The node persisted the frame and said so; the same trigger must not be sent again.
+    rig.client.app.state.hub._mark_steer_accepted(steer_frames(ws)[0]["worker_id"], created["trigger_id"])
+    second = rig.client.post("/internal/triggers", json=body, headers=machine())
+    assert second.status_code == 200, second.text
+    duplicate = second.json()
+    assert duplicate["created"] is False
+    assert duplicate["direct"] is True
+    assert (duplicate["state"], duplicate["reason"]) == ("delivering", "steer_accepted")
+    assert len(steer_frames(ws)) == 1
+
+
+def test_followup_without_a_socket_is_retryable(rig):
+    ws = subscribed_worker(rig.client, rig.conn)
+    hub = rig.client.app.state.hub
+    hub._sockets.pop("n1")
+    body = {
+        "source": "community",
+        "external_id": "follow-2",
+        "thread_key": "thread-1",
+        "text": "Please also cover logout.",
+        "mentioned": True,
+    }
+    blocked = rig.client.post("/internal/triggers", json=body, headers=machine())
+    assert blocked.status_code == 503
+    row = rig.conn.execute(
+        "SELECT state FROM triggers WHERE source = 'community' AND external_id = 'follow-2'"
+    ).fetchone()
+    assert row["state"] == "delivering"
+
+    hub._sockets["n1"] = ws
+    retried = rig.client.post("/internal/triggers", json=body, headers=machine())
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["direct"] is True
+    assert retried.json()["created"] is False
+    assert len(steer_frames(ws)) == 1
 
 
 def test_review_is_human_only(rig):
