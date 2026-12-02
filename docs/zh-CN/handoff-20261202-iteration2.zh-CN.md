@@ -1,0 +1,66 @@
+# Skein 0.1.x 第二轮迭代交接（2026-12-02）
+
+## 从哪里接手
+
+- 集成树：`C:/Users/ASUS/Desktop/SSE-Agent/skein-0.1x-delivery`
+- 分支：`claude/0.1x-iteration-2`，从 Codex 的 `codex/0.1x-delivery@8fdbcff` 切出
+- 基线代码：`202860c`（远端 `develop`），验收代码点：Codex `1aac350`
+- 本轮改动**未提交、未推送**。工作树中同时包含控制台合并、控制面崩溃恢复、节点中断恢复三块内容。
+
+## 本轮完成
+
+### 1. 合并原控制台工作
+
+Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；原 `skein` 工作树中的 6 项控制台优化（FE-01/02/04/05/06/07）已合入。
+
+- 22 个已有文件 + 1 个新组件 `RepoTargetPicker.vue`，删除 1 个冗余组件 `TopologyBoard.vue`。
+- `TicketDetailView.vue` 手工合并：保留 Codex 的 review candidate / 409 冲突提示 / 单次快照，同时接入 `fetchNodes`/`live.snapshot` 取仓库目标、回执 `head_sha`/`base_commit`/`commits`、返回历史与下钻链接。
+- 回执新增 `recovered` 字段：节点重启后从已提交工作恢复的交付会在证据卡上标注“未重跑 Agent”。
+- `npm run build`（`vue-tsc --noEmit && vite build`）通过，产物约 549 kB / gzip 170 kB。
+
+### 2. 控制面：草稿 PR 的跨崩溃恢复
+
+问题窗口：回执事务已提交、Forge 还没调用；或 Forge 已建 PR、SQLite 还没写入 `pr_url`。
+
+- `PullRequestService.open_for` 在创建前先调用可选的 `find_open(repo, head)`；重试收敛到同一 PR，不重复建单。
+- `ChannelHub._open_pr` 增加单飞保护、按 dispatch 的指数退避、失败审计带 `dispatch_id`。
+- `ChannelHub.recover_pending_prs` 扫描 `done + pushed + pr_url 为空 + 工单仍为 review` 的交付，补建 PR。
+- `_on_result` 在节点重放已 terminal 的 dispatch 时补完 PR 步骤；因工单已离开 assigned/running 而被忽略的结果不会补建 PR。
+- 启动时与之后每 60 秒在独立任务中重试，慢 Forge 调用不阻塞 15 秒的孤儿派工回收。
+- `docs/extending.md` 补充 `find_open` 的可选契约。
+
+### 3. 节点：中断 turn 的提交恢复
+
+问题窗口：Agent 已在 worktree 提交（甚至推送），节点进程在结果写入 `pending-frames.json` 前退出；控制面重放后节点会重跑 Agent。
+
+- 新增 `services/node-agent/recovery.mjs`：纯函数决定 `none/pending/redo/collect`，并在有提交时通过现有 `collectResult` 生成带 `recovered: true` 的结果。
+- `node-agent.mjs` 在 dispatch / steer 开始时持久化 `worker.inflight`，结果落 outbox 后清除；启动时扫描带 inflight 的 worker。
+- 恢复期间节点在 `node.register` 中报告 `busy`，`workerBusy()` 覆盖恢复中的 worker，避免并发启动第二个 turn；验证仍异步，心跳不中断。
+- 结果已在 outbox 或已被 ack 时只清 inflight；没有提交时清 inflight 允许控制面重放；恢复失败不伪造成功。
+- 新增 `test/recovery.test.mjs`，覆盖四个分支、边界值、dispatch/steer 恢复、异常与关机路径；新增 `test/interrupted.test.mjs`，用真实 git 工作树和假控制面启动 node-agent，验证中断后 `recovered: true`、零提交重放、outbox 已有时不重跑、steer 恢复和验证期间 busy。
+
+## 验证记录（2026-12-02）
+
+| 检查 | 结果 |
+| --- | --- |
+| 控制面 `python -m pytest -q` | 230 passed |
+| 控制面 `ruff check src tests` | All checks passed |
+| 节点 `npm test` | 44 passed（Windows，含真实 git 工作树的中断恢复集成测试） |
+| 演示 `node --test deploy/docker/demo.test.mjs` | 3 passed |
+| 控制台 `npm run build` | 通过，vue-tsc 零错误 |
+| 文档链接 `python deploy/scripts/check-links.py` | 57 个 markdown 文件全部解析 |
+| 本地烟测 | mock-auth + 控制面启动成功，`/health/ready` ready，`/console/` 200 |
+| Docker compose 演示（单轮） | 通过：`SK-17C55F49` 进入 `review`，回执 `verification=passed exit=0 pushed=true`，容器已清理 |
+
+## 尚未验证
+
+- 真实 Docker 环境的 A → B 双轮交付、在途重放以及本轮新增的两类中断注入（回执提交后杀进程、Forge 返回后杀进程）尚未重跑；Codex 的 `1aac350` 验收记录仍然有效，本轮单轮 compose 演示已通过。
+- 浏览器内交互未做（只验证了构建与 HTTP 200）；建议按 Codex 交接的 A/B 场景重跑一次。
+- Linux + `systemd-run` 沙箱、慢 Git、未推送工作树、DB/Blob 联合备份恢复仍未验证。
+
+## 下一步
+
+1. 用真实 Docker 环境注入两类中断：回执提交后杀进程、Forge 返回后杀进程；确认重启后只补出一个 PR、结果不重复。
+2. 注入节点中断：Agent 提交后杀节点进程，重启后确认 `recovered: true` 且 Agent 不再重跑。
+3. 合并前确认提交边界：控制台合并、控制面崩溃恢复、节点中断恢复建议分三笔提交。
+4. 按路线图继续慢 Git、备份恢复与 Linux 实机验证。
