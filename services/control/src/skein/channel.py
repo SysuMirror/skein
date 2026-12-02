@@ -29,6 +29,22 @@ log = logging.getLogger("skein.channel")
 
 STEER_ACCEPTED_REASON = "steer_accepted"
 
+# Every frame below names one worker; an empty id would bypass the node/worker binding.
+_WORKER_FRAMES = frozenset(
+    {
+        "worker.created",
+        "worker.create_failed",
+        "ack",
+        "progress",
+        "result",
+        "nack",
+        "steer_accepted",
+        "steer_applied",
+        "worker.out_of_scope",
+        "worker.released",
+    }
+)
+
 
 @dataclass(frozen=True)
 class TriggerDelivery:
@@ -230,6 +246,14 @@ class ChannelHub:
             scheduler.touch(self._conn, node_id)
             return
         worker_id = str(msg.get("worker_id") or "")
+        if kind in _WORKER_FRAMES and not worker_id:
+            db.record_audit(
+                self._conn,
+                "node",
+                "channel.reject",
+                {"node_id": node_id, "t": kind, "reason": "missing_worker_id"},
+            )
+            return
         worker = self._worker(node_id, worker_id) if worker_id else None
         if worker_id and worker is None:
             db.record_audit(

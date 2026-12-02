@@ -1007,3 +1007,18 @@ def test_a_replayed_result_finishes_the_pr_step(rig):
     assert dispatch_row(conn, result["dispatch_id"])["pr_url"] == "https://example.com/pull/1"
     assert pr.calls == ["abc1234"]
     assert any(item.get("t") == "result.ack" for item in ws.sent)
+
+
+def test_a_worker_scoped_frame_without_a_worker_id_is_rejected(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+
+    asyncio.run(hub._handle({"t": "result", "result": FIRST_RESULT}, "n1", ws))
+
+    row = conn.execute(
+        "SELECT detail FROM audit WHERE action = 'channel.reject' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row is not None
+    assert json.loads(row["detail"])["reason"] == "missing_worker_id"
+    assert ws.closed is False
