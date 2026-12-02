@@ -35,6 +35,17 @@ class FakeModel:
         return ChatResult(json.dumps(self.payload), 10, 5)
 
 
+class ExplodingModel:
+    """Fails the test if the Router calls it while the mode is off."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def complete(self, model, messages):
+        self.calls += 1
+        raise AssertionError("the model must not be called in off mode")
+
+
 @pytest.fixture()
 def conn(tmp_path):
     conn = db.connect(tmp_path / "r.db")
@@ -58,6 +69,14 @@ def test_offline_chat_reports_state(conn):
     router = Router(conn, FakeHub(), model_client=None, mode="rules")
     result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "what is running?"))
     assert "No model is configured" in result["reply"]
+
+
+def test_off_mode_never_calls_a_configured_model(conn):
+    model = ExplodingModel()
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="off")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "what is running?"))
+    assert "No model is configured" in result["reply"]
+    assert model.calls == 0
 
 
 def test_rules_tick_dispatches_staged_tickets(conn):
@@ -101,6 +120,8 @@ def test_model_chat_can_create_a_ticket(conn):
     result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "please fix it"))
     assert "opened a ticket" in result["reply"]
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
+    title = conn.execute("SELECT title FROM tickets LIMIT 1").fetchone()["title"]
+    assert title == "Fix the button"
     assert result["tools"] == ["create_ticket"]
 
 

@@ -95,3 +95,9 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 - `Notifier.flush_due` 由控制面每 5 秒在独立任务里排空：成功标记 `done`，失败按 5s 起、翻倍、封顶 300s 退避，10 次后置 `failed`；回调目标消失时直接关闭该行。
 - 进程重启后 pending 行仍会被下一轮排空，空壳 outbox 表开始真正承载投递。
 - 新增 8 项 outbox 测试；控制面共 254 项通过，Ruff 与文档链接检查通过。
+
+## 第五轮：Router 契约小修（接续，2026-12-02）
+
+- `SKEIN_ROUTER=off` 时，即使配置了模型客户端，`Router.chat` 也只返回离线状态，不再偷偷调用模型。
+- `create_ticket` 把模型给出的标题写入 `TriggerIn.title`，不再塞进 payload；建单后的工单标题与模型输入一致。
+- 控制面测试 255 项通过，Ruff 通过。

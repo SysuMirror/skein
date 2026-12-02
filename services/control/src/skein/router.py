@@ -77,7 +77,7 @@ class Router:
             },
             *history,
         ]
-        if self._model_client is None or not self._model:
+        if self._mode == "off" or self._model_client is None or not self._model:
             reply = self._offline_reply(state)
             self._save(session_id, "assistant", reply)
             return {"reply": reply, "actions": [], "tools": []}
@@ -146,10 +146,10 @@ class Router:
                         source="chat",
                         external_id=f"chat:{db.new_id()}",
                         thread_key=thread_key,
+                        title=title,
                         actor=str(getattr(principal, "sub", "") or ""),
                         text=summary or title,
                         mentioned=True,
-                        payload={"title": title, "connector_id": ""},
                     ),
                 )
                 return {"tool": name, "trigger_id": result.trigger_id, "ticket_id": result.ticket_id}
