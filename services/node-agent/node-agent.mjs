@@ -18,6 +18,7 @@ import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
 import { workerEnvironment } from './worker-env.mjs';
 import { runVerification as verifyCommand } from './verify.mjs';
+import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
 
 const env = process.env;
 const CONTROL_URL = (env.SKEIN_CONTROL_URL || '').replace(/\/+$/, '');
@@ -85,6 +86,7 @@ if (transcriptSync) {
 
 const busy = new Map(); // worker_id -> child process (agent or verification)
 const owned = new Set(); // worker_id held until the in-flight dispatch or follow-up finishes
+const recovering = new Set(); // worker_id undergoing startup commit recovery
 const verifications = new Map(); // worker_id -> live verification promise (abort cancels it)
 const releasing = new Map(); // worker_id -> in-flight release promise
 const abandonedTurns = new WeakSet(); // worker objects marked abandoned before their trees are removed
@@ -304,11 +306,28 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
 }
 
 function workerBusy(workerId) {
-  return owned.has(workerId) || busy.has(workerId);
+  return owned.has(workerId) || busy.has(workerId) || recovering.has(workerId);
 }
 
 function occupiedWorkers() {
-  return new Set([...busy.keys(), ...owned]).size;
+  return new Set([...busy.keys(), ...owned, ...recovering]).size;
+}
+
+function clearInflight(workerId, worker, expected) {
+  if (!worker || !worker.inflight) return false;
+  if (expected !== undefined && worker.inflight !== expected) return false;
+  delete worker.inflight;
+  if (state.workers[workerId] === worker) saveState();
+  return true;
+}
+
+function safeClearInflight(workerId, worker, expected) {
+  try {
+    return clearInflight(workerId, worker, expected);
+  } catch (error) {
+    console.log(`[node] failed to clear inflight for ${workerId}: ${error.message}`);
+    return false;
+  }
 }
 
 function turnAbandoned(workerId, worker, ticketId) {
@@ -449,7 +468,17 @@ async function runTask(message) {
   const branch = `fix/${String(ticket.code || 'ticket').toLowerCase()}`;
   const base = git(worker.worktree, 'rev-parse', '--short', 'HEAD');
   owned.add(workerId);
+  let inflight = null;
   try {
+    inflight = {
+      kind: 'dispatch',
+      dispatch_id: dispatchId,
+      ticket_id: ticket.id,
+      base,
+      branch,
+    };
+    worker.inflight = inflight;
+    saveState();
     send({ t: 'ack', ticket_id: ticket.id, worker_id: workerId });
     send({
       t: 'progress',
@@ -492,6 +521,7 @@ Complete this ticket.`;
           session_id: worker.session_id,
         },
       });
+      clearInflight(workerId, worker, inflight);
       if (transcriptSync) {
         transcriptSync
           .syncTurn({
@@ -518,6 +548,7 @@ Complete this ticket.`;
       worker_id: workerId,
       result: collected,
     });
+    clearInflight(workerId, worker, inflight);
     if (transcriptSync) {
       transcriptSync
         .syncTurn({
@@ -532,6 +563,7 @@ Complete this ticket.`;
         .catch(() => {});
     }
   } finally {
+    if (inflight && !shuttingDown) safeClearInflight(workerId, worker, inflight);
     owned.delete(workerId);
     if (!shuttingDown && !abandonedTurns.has(worker) && state.workers[workerId] === worker) {
       maybeProcessSteers(workerId);
@@ -547,10 +579,20 @@ async function processSteers(workerId) {
   owned.add(workerId);
   const batch = [...queue];
   let failed = false;
+  let inflight = null;
   try {
     const text = batch.map((item) => `- ${item.text}`).join('\n');
     const prompt = `Follow-up on ticket ${worker.ticket_id}:\n${text}\nStay on branch ${worker.branch}; commit and verify the change.`;
     const base = git(worker.worktree, 'rev-parse', 'HEAD');
+    inflight = {
+      kind: 'steer',
+      ticket_id: worker.ticket_id,
+      base,
+      branch: worker.branch,
+      trigger_ids: batch.map((item) => item.trigger_id),
+    };
+    worker.inflight = inflight;
+    saveState();
     const result = await runAgent(worker.worktree, prompt, {
       resume: worker.session_id,
       workerId,
@@ -564,6 +606,7 @@ async function processSteers(workerId) {
     worker.turn = (worker.turn || 0) + 1;
     if (!result.ok) {
       steerInbox.complete(workerId, batch, { ok: false, summary: result.summary }, send);
+      clearInflight(workerId, worker, inflight);
       return;
     }
     const collected = await collectResult(worker, { id: worker.ticket_id }, base, worker.branch, workerId);
@@ -573,10 +616,12 @@ async function processSteers(workerId) {
     }
     collected.summary = result.summary;
     steerInbox.complete(workerId, batch, collected, send);
+    clearInflight(workerId, worker, inflight);
   } catch (error) {
     failed = true;
     console.log(`[node] follow-up failed for ${workerId}: ${error.message}`);
   } finally {
+    if (inflight && !shuttingDown) safeClearInflight(workerId, worker, inflight);
     owned.delete(workerId);
     // The next follow-up may have been queued while this batch was verifying.
     // Start it here; do not wait for another control-plane frame.
@@ -742,8 +787,63 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   process.on(signal, () => shutdown(signal));
 }
 
+function runWorkerRecovery(workerId, worker, inflight) {
+  return recoverInflightWorker({
+    workerId,
+    worker,
+    inflight,
+    collectResult,
+    pendingFrames,
+    flushPending,
+    steerInbox,
+    send,
+    clearInflight,
+    isAborted: () => {
+      if (turnAbandoned(workerId, worker, inflight.ticket_id)) {
+        if (inflight.ticket_id) cancelled.delete(inflight.ticket_id);
+        return true;
+      }
+      return false;
+    },
+    isShuttingDown: () => shuttingDown,
+    log: (line) => console.log(line),
+  })
+    .finally(() => {
+      recovering.delete(workerId);
+    })
+    .then((outcome) => {
+      if (
+        outcome.status === 'recovered' &&
+        !shuttingDown &&
+        !abandonedTurns.has(worker) &&
+        state.workers[workerId] === worker
+      ) {
+        maybeProcessSteers(workerId);
+      }
+      return outcome;
+    });
+}
+
+function startRecovery() {
+  const jobs = scanWorkersForRecovery({
+    workers: state.workers,
+    pendingFrames,
+    countCommits: (worktree, base) => git(worktree, 'rev-list', '--count', `${base}..HEAD`),
+    clearInflight: safeClearInflight,
+    markRecovering: (workerId) => recovering.add(workerId),
+    log: (line) => console.log(line),
+  });
+  return () => {
+    for (const { workerId, worker, inflight } of jobs) {
+      void runWorkerRecovery(workerId, worker, inflight);
+    }
+  };
+}
+
+const launchRecovery = startRecovery();
 console.log(
   `[node] ${NODE_ID} -> ${CONTROLLER_URL} (repo targets ${REPO_TARGETS.join(',') || 'none'}, ` +
     `max workers ${MAX_WORKERS}, sandbox ${SANDBOX_ENABLED ? 'on' : 'off'})`,
 );
 connect();
+launchRecovery();
