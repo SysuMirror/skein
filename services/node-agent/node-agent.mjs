@@ -6,7 +6,7 @@
 // The node holds a node token, not the control-plane master token. The worker gets a strict
 // environment allowlist; it never sees the node token.
 import WebSocket from 'ws';
-import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,6 +17,7 @@ import { writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
 import { workerEnvironment } from './worker-env.mjs';
+import { runVerification as verifyCommand } from './verify.mjs';
 
 const env = process.env;
 const CONTROL_URL = (env.SKEIN_CONTROL_URL || '').replace(/\/+$/, '');
@@ -82,8 +83,13 @@ if (transcriptSync) {
   );
 }
 
-const busy = new Map(); // worker_id -> child process
+const busy = new Map(); // worker_id -> child process (agent or verification)
+const owned = new Set(); // worker_id held until the in-flight dispatch or follow-up finishes
+const verifications = new Map(); // worker_id -> live verification promise (abort cancels it)
+const releasing = new Map(); // worker_id -> in-flight release promise
+const abandonedTurns = new WeakSet(); // worker objects marked abandoned before their trees are removed
 const cancelled = new Set(); // ticket_id
+let shuttingDown = false;
 let ws = null;
 let backoff = 1000;
 let heartbeat = null;
@@ -297,33 +303,49 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
   });
 }
 
-function runVerification(worktree, home) {
-  if (!VERIFY_COMMAND) return null;
-  const started = Date.now();
-  const result = spawnSync('sh', ['-c', VERIFY_COMMAND], {
+function workerBusy(workerId) {
+  return owned.has(workerId) || busy.has(workerId);
+}
+
+function occupiedWorkers() {
+  return new Set([...busy.keys(), ...owned]).size;
+}
+
+function turnAbandoned(workerId, worker, ticketId) {
+  if (shuttingDown) return true;
+  if (worker && abandonedTurns.has(worker)) return true;
+  if (state.workers[workerId] !== worker) return true;
+  if (ticketId && cancelled.has(ticketId)) return true;
+  return false;
+}
+
+function startVerification(worktree, home, workerId) {
+  if (!VERIFY_COMMAND) return Promise.resolve(null);
+  const pending = verifyCommand({
+    command: VERIFY_COMMAND,
     cwd: worktree,
     env: { ...workerEnvironment(env), HOME: home },
-    encoding: 'utf8',
-    timeout: VERIFY_TIMEOUT_MS,
-    maxBuffer: 8 * 1024 * 1024,
+    timeoutMs: VERIFY_TIMEOUT_MS,
+    readHead() {
+      try {
+        return git(worktree, 'rev-parse', 'HEAD');
+      } catch {
+        return '';
+      }
+    },
+    onChild(child) {
+      busy.set(workerId, child);
+    },
+    onSettled(child) {
+      if (busy.get(workerId) === child) busy.delete(workerId);
+    },
   });
-  const output = `${result.stdout || ''}${result.stderr || ''}`.slice(-4000);
-  const state = result.status === 0 ? 'passed' : result.error ? 'error' : 'failed';
-  let headSha = '';
-  try {
-    headSha = git(worktree, 'rev-parse', 'HEAD');
-  } catch {
-    /* keep empty */
-  }
-  return {
-    state,
-    command: VERIFY_COMMAND,
-    exit_code: result.status,
-    log_tail: output,
-    head_sha: headSha,
-    started_at: started / 1000,
-    finished_at: Date.now() / 1000,
+  verifications.set(workerId, pending);
+  const forget = () => {
+    if (verifications.get(workerId) === pending) verifications.delete(workerId);
   };
+  pending.then(forget, forget);
+  return pending;
 }
 
 function pushBranch(worktree, branch) {
@@ -335,7 +357,7 @@ function pushBranch(worktree, branch) {
   }
 }
 
-function collectResult(worker, ticket, base, branch) {
+async function collectResult(worker, ticket, base, branch, workerId) {
   let commits = '';
   let diffstat = '';
   let headSha = '';
@@ -347,7 +369,12 @@ function collectResult(worker, ticket, base, branch) {
     /* empty result */
   }
   const push = PUSH_BRANCH && commits ? pushBranch(worker.worktree, branch) : { pushed: false, push_error: '' };
-  const verification = runVerification(worker.worktree, worker.home);
+  const verification = await startVerification(worker.worktree, worker.home, workerId);
+  if (verification?.aborted || turnAbandoned(workerId, worker, ticket?.id)) {
+    if (ticket?.id) cancelled.delete(ticket.id);
+    return { aborted: true };
+  }
+  // Delivery head is the revision commits, diff, and push used. The receipt re-reads HEAD after the check.
   worker.head_sha = headSha;
   worker.branch = branch;
   worker.ticket_id = ticket.id;
@@ -370,7 +397,11 @@ function collectResult(worker, ticket, base, branch) {
 async function createWorker(message) {
   const { worker_id: workerId, dispatch_id: dispatchId, repo_target: repoTarget } = message;
   const repo = message.repo || REPO_MAP[repoTarget] || '';
-  if (busy.size >= MAX_WORKERS) {
+  if (releasing.has(workerId)) {
+    send({ t: 'worker.create_failed', worker_id: workerId, reason: 'worker is releasing' });
+    return;
+  }
+  if (occupiedWorkers() >= MAX_WORKERS) {
     send({ t: 'worker.create_failed', worker_id: workerId, reason: 'node capacity is full' });
     return;
   }
@@ -409,55 +440,83 @@ async function runTask(message) {
     send({ t: 'nack', ticket_id: ticket.id, worker_id: workerId, reason: 'worker does not exist' });
     return;
   }
-  worker.dispatch_id = dispatchId;
-  saveState();
-  if (busy.has(workerId)) {
+  if (workerBusy(workerId) || abandonedTurns.has(worker)) {
     send({ t: 'nack', ticket_id: ticket.id, worker_id: workerId, reason: 'worker is busy' });
     return;
   }
+  worker.dispatch_id = dispatchId;
+  saveState();
   const branch = `fix/${String(ticket.code || 'ticket').toLowerCase()}`;
   const base = git(worker.worktree, 'rev-parse', '--short', 'HEAD');
-  send({ t: 'ack', ticket_id: ticket.id, worker_id: workerId });
-  send({
-    t: 'progress',
-    ticket_id: ticket.id,
-    worker_id: workerId,
-    step: 'start',
-    message: `base ${base}, branch ${branch}`,
-    pct: 5,
-  });
-  const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
+  owned.add(workerId);
+  try {
+    send({ t: 'ack', ticket_id: ticket.id, worker_id: workerId });
+    send({
+      t: 'progress',
+      ticket_id: ticket.id,
+      worker_id: workerId,
+      step: 'start',
+      message: `base ${base}, branch ${branch}`,
+      pct: 5,
+    });
+    const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
 Work branch: ${branch} (create it from the current HEAD; commit all changes there)
 Complete this ticket.`;
-  const result = await runAgent(worker.worktree, prompt, {
-    resume: worker.session_id,
-    workerId,
-    home: worker.home,
-    onProgress: (step, text) =>
-      send({ t: 'progress', ticket_id: ticket.id, worker_id: workerId, step, message: text, pct: 50 }),
-  });
-  if (cancelled.has(ticket.id)) {
-    cancelled.delete(ticket.id);
-    return;
-  }
-  if (result.sessionId) worker.session_id = result.sessionId;
-  worker.turn = (worker.turn || 0) + 1;
-  saveState();
-  if (!result.ok) {
-    send({
+    const result = await runAgent(worker.worktree, prompt, {
+      resume: worker.session_id,
+      workerId,
+      home: worker.home,
+      onProgress: (step, text) =>
+        send({ t: 'progress', ticket_id: ticket.id, worker_id: workerId, step, message: text, pct: 50 }),
+    });
+    if (turnAbandoned(workerId, worker, ticket.id)) {
+      cancelled.delete(ticket.id);
+      return;
+    }
+    if (result.sessionId) worker.session_id = result.sessionId;
+    worker.turn = (worker.turn || 0) + 1;
+    saveState();
+    if (!result.ok) {
+      send({
+        t: 'result',
+        ticket_id: ticket.id,
+        worker_id: workerId,
+        result: {
+          ok: false,
+          repo_target: worker.repo_target,
+          branch: '',
+          base_commit: base,
+          summary: result.summary,
+          session_id: worker.session_id,
+        },
+      });
+      if (transcriptSync) {
+        transcriptSync
+          .syncTurn({
+            workerId,
+            ticketId: ticket.id,
+            sessionId: worker.session_id,
+            turnIndex: worker.turn,
+            homeDir: worker.home,
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+    const collected = await collectResult(worker, ticket, base, branch, workerId);
+    if (collected.aborted || turnAbandoned(workerId, worker, ticket.id) || worker.dispatch_id !== dispatchId) {
+      cancelled.delete(ticket.id);
+      return;
+    }
+    collected.summary = result.summary;
+    sendQueued(`result:${dispatchId}`, {
       t: 'result',
+      dispatch_id: dispatchId,
       ticket_id: ticket.id,
       worker_id: workerId,
-      result: {
-        ok: false,
-        repo_target: worker.repo_target,
-        branch: '',
-        base_commit: base,
-        summary: result.summary,
-        session_id: worker.session_id,
-      },
+      result: collected,
     });
     if (transcriptSync) {
       transcriptSync
@@ -466,58 +525,65 @@ Complete this ticket.`;
           ticketId: ticket.id,
           sessionId: worker.session_id,
           turnIndex: worker.turn,
+          headSha: collected.head_sha,
+          branch,
           homeDir: worker.home,
         })
         .catch(() => {});
     }
-    maybeProcessSteers(workerId);
-    return;
+  } finally {
+    owned.delete(workerId);
+    if (!shuttingDown && !abandonedTurns.has(worker) && state.workers[workerId] === worker) {
+      maybeProcessSteers(workerId);
+    }
   }
-  const collected = collectResult(worker, ticket, base, branch);
-  collected.summary = result.summary;
-  sendQueued(`result:${dispatchId}`, {
-    t: 'result',
-    dispatch_id: dispatchId,
-    ticket_id: ticket.id,
-    worker_id: workerId,
-    result: collected,
-  });
-  if (transcriptSync) {
-    transcriptSync
-      .syncTurn({
-        workerId,
-        ticketId: ticket.id,
-        sessionId: worker.session_id,
-        turnIndex: worker.turn,
-        headSha: collected.head_sha,
-        branch,
-        homeDir: worker.home,
-      })
-      .catch(() => {});
-  }
-  maybeProcessSteers(workerId);
 }
 
 async function processSteers(workerId) {
   const queue = steerQueues.get(workerId) || [];
-  if (!queue.length || busy.has(workerId)) return;
+  if (!queue.length || workerBusy(workerId)) return;
   const worker = state.workers[workerId];
   if (!worker) return;
+  owned.add(workerId);
   const batch = [...queue];
-  const text = batch.map((item) => `- ${item.text}`).join('\n');
-  const prompt = `Follow-up on ticket ${worker.ticket_id}:\n${text}\nStay on branch ${worker.branch}; commit and verify the change.`;
-  const result = await runAgent(worker.worktree, prompt, {
-    resume: worker.session_id,
-    workerId,
-    home: worker.home,
-  });
-  if (result.sessionId) worker.session_id = result.sessionId;
-  worker.turn = (worker.turn || 0) + 1;
-  const base = git(worker.worktree, 'rev-parse', '--short', 'HEAD~1');
-  const collected = collectResult(worker, { id: worker.ticket_id }, base, worker.branch);
-  collected.summary = result.summary;
-  collected.ok = result.ok;
-  steerInbox.complete(workerId, batch, collected, send);
+  let failed = false;
+  try {
+    const text = batch.map((item) => `- ${item.text}`).join('\n');
+    const prompt = `Follow-up on ticket ${worker.ticket_id}:\n${text}\nStay on branch ${worker.branch}; commit and verify the change.`;
+    const base = git(worker.worktree, 'rev-parse', 'HEAD');
+    const result = await runAgent(worker.worktree, prompt, {
+      resume: worker.session_id,
+      workerId,
+      home: worker.home,
+    });
+    if (turnAbandoned(workerId, worker, worker.ticket_id)) {
+      cancelled.delete(worker.ticket_id);
+      return;
+    }
+    if (result.sessionId) worker.session_id = result.sessionId;
+    worker.turn = (worker.turn || 0) + 1;
+    if (!result.ok) {
+      steerInbox.complete(workerId, batch, { ok: false, summary: result.summary }, send);
+      return;
+    }
+    const collected = await collectResult(worker, { id: worker.ticket_id }, base, worker.branch, workerId);
+    if (collected.aborted || turnAbandoned(workerId, worker, worker.ticket_id)) {
+      cancelled.delete(worker.ticket_id);
+      return;
+    }
+    collected.summary = result.summary;
+    steerInbox.complete(workerId, batch, collected, send);
+  } catch (error) {
+    failed = true;
+    console.log(`[node] follow-up failed for ${workerId}: ${error.message}`);
+  } finally {
+    owned.delete(workerId);
+    // The next follow-up may have been queued while this batch was verifying.
+    // Start it here; do not wait for another control-plane frame.
+    if (!failed && !shuttingDown && !abandonedTurns.has(worker) && state.workers[workerId] === worker) {
+      maybeProcessSteers(workerId);
+    }
+  }
 }
 
 function maybeProcessSteers(workerId) {
@@ -525,13 +591,41 @@ function maybeProcessSteers(workerId) {
 }
 
 function releaseWorker(workerId, reason) {
-  const child = busy.get(workerId);
-  if (child) {
-    killGroup(child, 'SIGTERM');
-    setTimeout(() => killGroup(child, 'SIGKILL'), 10_000);
-  }
+  const inflight = releasing.get(workerId);
+  if (inflight) return inflight;
+  const worker = state.workers[workerId];
+  if (worker) abandonedTurns.add(worker);
+  const pending = verifications.get(workerId);
+  let job;
+  job = completeRelease(workerId, worker, pending, reason).finally(() => {
+    if (releasing.get(workerId) === job) releasing.delete(workerId);
+  });
+  releasing.set(workerId, job);
+  return job;
+}
+
+async function completeRelease(workerId, worker, pending, reason) {
   console.log(`[node] releasing ${workerId}: ${reason}`);
-  cleanupWorker(workerId);
+  if (typeof pending?.abort === 'function') {
+    // abort() arms verification's own kill grace. Do not signal that child again here.
+    pending.abort();
+    try {
+      await pending;
+    } catch {
+      /* the verifier settled on its own */
+    }
+  } else {
+    const child = busy.get(workerId);
+    if (child) {
+      busy.delete(workerId);
+      killGroup(child, 'SIGTERM');
+      if (child.exitCode == null && child.signalCode == null) {
+        const timer = setTimeout(() => killGroup(child, 'SIGKILL'), 10_000);
+        child.once('close', () => clearTimeout(timer));
+      }
+    }
+  }
+  if (worker && state.workers[workerId] === worker) cleanupWorker(workerId);
 }
 
 function connect() {
@@ -552,7 +646,7 @@ function connect() {
         session_id: worker.session_id,
         repo_target: worker.repo_target,
         busy:
-          busy.has(id) ||
+          workerBusy(id) ||
           (!!worker.dispatch_id && pendingFrames.hasPrefix(`result:${worker.dispatch_id}`)),
       })),
     });
@@ -580,23 +674,38 @@ function connect() {
       );
     } else if (message.t === 'dispatch') {
       runTask(message).catch((error) => {
-        busy.delete(message.worker_id);
-        sendQueued(`result:${message.dispatch_id || message.worker_id}`, {
+        const workerId = message.worker_id;
+        const ticketId = message.ticket?.id;
+        const worker = state.workers[workerId];
+        if (
+          shuttingDown ||
+          !worker ||
+          abandonedTurns.has(worker) ||
+          (ticketId && cancelled.has(ticketId))
+        ) {
+          if (ticketId) cancelled.delete(ticketId);
+          return;
+        }
+        sendQueued(`result:${message.dispatch_id || workerId}`, {
           t: 'result',
           dispatch_id: message.dispatch_id || '',
-          ticket_id: message.ticket.id,
-          worker_id: message.worker_id,
+          ticket_id: ticketId,
+          worker_id: workerId,
           result: { ok: false, summary: `node error: ${error.message}` },
         });
       });
     } else if (message.t === 'worker.steer') {
       if (steerInbox.receive(message, send)) maybeProcessSteers(message.worker_id);
     } else if (message.t === 'worker.release') {
-      releaseWorker(message.worker_id, message.reason || 'control plane');
-      send({ t: 'worker.released', worker_id: message.worker_id });
+      const workerId = message.worker_id;
+      releaseWorker(workerId, message.reason || 'control plane')
+        .then(() => send({ t: 'worker.released', worker_id: workerId }))
+        .catch((error) => console.log(`[node] release failed for ${workerId}: ${error.message}`));
     } else if (message.t === 'cancel') {
       cancelled.add(message.ticket_id);
-      releaseWorker(message.worker_id, 'cancelled');
+      releaseWorker(message.worker_id, 'cancelled').catch((error) =>
+        console.log(`[node] cancel failed for ${message.worker_id}: ${error.message}`),
+      );
     }
   });
   ws.on('close', () => {
@@ -608,10 +717,12 @@ function connect() {
   ws.on('error', (error) => console.error('[node] websocket error:', error.message));
 }
 
-let shuttingDown = false;
 function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
+  for (const pending of verifications.values()) {
+    if (typeof pending.abort === 'function') pending.abort();
+  }
   const live = [...busy.values()];
   console.log(`[node] ${signal}: stopping ${live.length} worker(s)`);
   for (const child of live) killGroup(child, 'SIGTERM');
