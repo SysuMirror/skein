@@ -155,9 +155,13 @@ async function load() {
   loading.value = true;
   error.value = null;
   try {
-    const [body, topology] = await Promise.all([fetchTicket(id), fetchTopology()]);
+    const body = await fetchTicket(id);
     if (!alive || seq !== loadSeq) return;
     detail.value = body;
+    repoTargets.value = [];
+    if (body.ticket.status !== "staged" || !canOperate.value) return;
+    const topology = await fetchTopology();
+    if (!alive || seq !== loadSeq) return;
     const targets = new Set<string>();
     for (const node of topology.nodes) {
       if (node.status !== "online") continue;
@@ -330,7 +334,8 @@ watch(
 
 onMounted(() => {
   poll = window.setInterval(() => {
-    if (live.state !== "open" && (status.value === "assigned" || status.value === "running")) {
+    // A retained worker can replace the receipt while the ticket stays in review.
+    if (!loading.value && (mode.value === "review" || (live.state !== "open" && mode.value === "cancel"))) {
       void load();
     }
   }, 10000);
