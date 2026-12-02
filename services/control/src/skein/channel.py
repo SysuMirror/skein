@@ -5,6 +5,8 @@ Wire rules:
 - After registration, every worker-scoped frame must name a worker that belongs to this node.
 - A dispatch is persisted before ``worker.create`` is sent; the in-memory map is gone.
 - A late result cannot move a terminal ticket; ticket transitions are guarded.
+- A retained worker's follow-up result may update its last completed dispatch once; replays
+  are acknowledged without writing.
 """
 
 from __future__ import annotations
@@ -159,10 +161,11 @@ class ChannelHub:
             if not worker_id:
                 continue
             row = self._conn.execute(
-                "SELECT id FROM workers WHERE id = ? AND node_id = ?",
+                "SELECT id, state FROM workers WHERE id = ? AND node_id = ?",
                 (worker_id, node_id),
             ).fetchone()
-            if row is None:
+            if row is None or str(row["state"]) == "released":
+                # A released worker stays released; tell the node to drop it too.
                 unknown.append(worker_id)
                 continue
             state = "busy" if item.get("busy") else "idle"
@@ -239,7 +242,7 @@ class ChannelHub:
         elif kind in ("steer_accepted", "steer_applied"):
             await self._on_steer(msg, kind)
         elif kind == "worker.out_of_scope":
-            self._on_out_of_scope(msg)
+            self._on_out_of_scope(msg, worker)
         elif kind == "worker.released":
             self._on_released(msg, worker)
         else:
@@ -645,79 +648,193 @@ class ChannelHub:
         worker_id = str(msg.get("worker_id") or "")
         if not trigger_id:
             return
-        if kind == "steer_applied":
-            result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
-            dispatch = self._latest_dispatch(worker_id)
-            if dispatch is None or str(dispatch["state"]) in scheduler.FINAL_STATES:
-                self._conn.execute(
-                    "UPDATE triggers SET state = 'routed', reason = 'steer_late', updated_at = ?"
-                    " WHERE id = ?",
-                    (time.time(), trigger_id),
+        if kind == "steer_accepted":
+            self._mark_steer_accepted(worker_id, trigger_id)
+            return
+        result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+        outcome, dispatch = self._apply_steer(worker_id, trigger_id, result)
+        if outcome == "applied" and not dispatch["pr_url"]:
+            await self._open_pr(dispatch, result)
+        await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
+
+    def _mark_steer_accepted(self, worker_id: str, trigger_id: str) -> None:
+        """Accept only the worker's own still-delivering trigger; never revive another."""
+        changed = self._conn.execute(
+            "UPDATE triggers SET updated_at = ?"
+            " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
+            (time.time(), trigger_id, worker_id),
+        ).rowcount
+        if changed == 1:
+            db.record_audit(
+                self._conn,
+                "node",
+                "trigger.steer_accepted",
+                {"trigger_id": trigger_id, "worker_id": worker_id},
+            )
+
+    def _apply_steer(
+        self, worker_id: str, trigger_id: str, result: dict
+    ) -> tuple[str, sqlite3.Row | None]:
+        """Claim and apply one ``steer_applied`` frame without awaiting.
+
+        A frame may only touch a delivering trigger owned by this worker and the single
+        eligible dispatch: in flight with an assigned/running ticket, or done with its
+        ticket in review. Replays, unknown ids and other workers' deliveries change
+        nothing; a late owned delivery becomes ``steer_late`` and a failed turn
+        ``steer_failed``.
+        """
+        now = time.time()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            trigger = self._conn.execute(
+                "SELECT state, worker_id FROM triggers WHERE id = ?", (trigger_id,)
+            ).fetchone()
+            if trigger is None:
+                self._conn.execute("COMMIT")
+                return "unknown", None
+            if str(trigger["state"]) == "done":
+                self._conn.execute("COMMIT")
+                return "replay", None
+            if (
+                str(trigger["state"]) != "delivering"
+                or str(trigger["worker_id"] or "") != worker_id
+            ):
+                self._conn.execute("COMMIT")
+                return "ignored", None
+            dispatch = self._eligible_steer_dispatch(worker_id, trigger_id)
+            if dispatch is None:
+                self._return_steer(trigger_id, worker_id, "steer_late", now)
+                self._conn.execute("COMMIT")
+                return "late", None
+            if result.get("ok") is False or not str(result.get("head_sha") or ""):
+                self._return_steer(
+                    trigger_id,
+                    worker_id,
+                    "steer_failed",
+                    now,
+                    {"dispatch_id": str(dispatch["id"])},
                 )
-                db.record_audit(
-                    self._conn,
-                    "node",
-                    "trigger.steer_late",
-                    {
-                        "trigger_id": trigger_id,
-                        "worker_id": worker_id,
-                        "dispatch_id": str(dispatch["id"]) if dispatch else "",
-                    },
-                )
-                await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
-                return
-            if result:
-                self._conn.execute(
-                    "UPDATE dispatches SET result = ?, head_sha = ?, pushed = ?, push_error = ?,"
-                    " updated_at = ? WHERE id = ?",
-                    (
-                        json.dumps(result, ensure_ascii=False),
-                        str(result.get("head_sha") or ""),
-                        1 if result.get("pushed") else 0,
-                        str(result.get("push_error") or ""),
-                        time.time(),
-                        dispatch["id"],
-                    ),
-                )
-                self._record_verification(dispatch, result)
-                await self._open_pr(dispatch, result)
+                self._conn.execute("COMMIT")
+                return "failed", None
+            claimed = self._conn.execute(
+                "UPDATE triggers SET state = 'done', updated_at = ?"
+                " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
+                (now, trigger_id, worker_id),
+            )
+            if claimed.rowcount != 1:
+                self._conn.execute("ROLLBACK")
+                return "replay", None
+            self._update_dispatch_result(dispatch, result, now)
+            self._record_verification(dispatch, result)
             self._conn.execute(
-                "UPDATE triggers SET state = 'done', updated_at = ? WHERE id = ?",
-                (time.time(), trigger_id),
+                "UPDATE workers SET branch = ?, head_sha = ?, last_seen = ?, updated_at = ?"
+                " WHERE id = ? AND state IN ('idle', 'busy')",
+                (
+                    str(result.get("branch") or ""),
+                    str(result.get("head_sha") or ""),
+                    now,
+                    now,
+                    worker_id,
+                ),
             )
             db.record_audit(
                 self._conn,
                 "node",
                 "trigger.steer_applied",
-                {"trigger_id": trigger_id, "worker_id": worker_id},
+                {
+                    "trigger_id": trigger_id,
+                    "worker_id": worker_id,
+                    "dispatch_id": str(dispatch["id"]),
+                },
             )
-            await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
-            return
+            self._conn.execute("COMMIT")
+            return "applied", dispatch
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def _eligible_steer_dispatch(
+        self, worker_id: str, trigger_id: str
+    ) -> sqlite3.Row | None:
+        """The one dispatch this worker's delivering trigger may update, if any."""
+        return self._conn.execute(
+            "SELECT d.id, d.ticket_id, d.state, d.pr_url FROM dispatches AS d"
+            " JOIN tickets AS t ON t.id = d.ticket_id"
+            " JOIN workers AS w ON w.id = d.worker_id"
+            " JOIN triggers AS tr ON tr.id = ?"
+            " JOIN subscriptions AS s ON s.thread_id = t.thread_id"
+            "  AND s.worker_id = w.id AND s.ticket_id = d.ticket_id"
+            "  AND s.mode = 'write' AND s.state = 'active'"
+            " WHERE d.worker_id = ?"
+            "  AND tr.state = 'delivering' AND tr.worker_id = w.id"
+            "  AND tr.ticket_id = d.ticket_id AND tr.thread_id = t.thread_id"
+            "  AND w.state IN ('idle', 'busy')"
+            "  AND w.ticket_id = d.ticket_id AND w.thread_id = t.thread_id"
+            "  AND ("
+            "       (d.state IN ('pending', 'created', 'dispatched')"
+            "        AND t.status IN ('assigned', 'running'))"
+            "    OR (d.state = 'done' AND t.status = 'review')"
+            "  )"
+            " ORDER BY d.updated_at DESC LIMIT 1",
+            (trigger_id, worker_id),
+        ).fetchone()
+
+    def _return_steer(
+        self,
+        trigger_id: str,
+        worker_id: str,
+        reason: str,
+        now: float,
+        detail: dict | None = None,
+    ) -> bool:
+        """Return an owned still-delivering trigger; leave every other state untouched."""
+        changed = self._conn.execute(
+            "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"
+            " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
+            (reason, now, trigger_id, worker_id),
+        ).rowcount
+        if changed == 1:
+            db.record_audit(
+                self._conn,
+                "node",
+                f"trigger.{reason}",
+                {"trigger_id": trigger_id, "worker_id": worker_id, **(detail or {})},
+            )
+        return changed == 1
+
+    def _update_dispatch_result(
+        self, dispatch: sqlite3.Row, result: dict, now: float
+    ) -> None:
         self._conn.execute(
-            "UPDATE triggers SET state = 'delivering', updated_at = ? WHERE id = ?",
-            (time.time(), trigger_id),
-        )
-        db.record_audit(
-            self._conn,
-            "node",
-            "trigger.steer_accepted",
-            {"trigger_id": trigger_id, "worker_id": worker_id},
+            "UPDATE dispatches SET result = ?, head_sha = ?, pushed = ?, push_error = ?,"
+            " updated_at = ? WHERE id = ? AND state = ?",
+            (
+                json.dumps(result, ensure_ascii=False),
+                str(result.get("head_sha") or ""),
+                1 if result.get("pushed") else 0,
+                str(result.get("push_error") or ""),
+                now,
+                dispatch["id"],
+                dispatch["state"],
+            ),
         )
 
-    def _on_out_of_scope(self, msg: dict) -> None:
+    def _on_out_of_scope(self, msg: dict, worker: sqlite3.Row | None) -> None:
         trigger_id = str(msg.get("trigger_id") or "")
-        if not trigger_id:
+        if worker is None or not trigger_id:
             return
-        self._conn.execute(
-            "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ? WHERE id = ?",
-            ("worker_out_of_scope", time.time(), trigger_id),
-        )
-        db.record_audit(
-            self._conn,
-            "node",
-            "trigger.out_of_scope",
-            {"trigger_id": trigger_id, "worker_id": msg.get("worker_id")},
-        )
+        changed = self._conn.execute(
+            "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"
+            " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
+            ("worker_out_of_scope", time.time(), trigger_id, worker["id"]),
+        ).rowcount
+        if changed == 1:
+            db.record_audit(
+                self._conn,
+                "node",
+                "trigger.out_of_scope",
+                {"trigger_id": trigger_id, "worker_id": worker["id"]},
+            )
 
     def _on_released(self, msg: dict, worker: sqlite3.Row | None) -> None:
         if worker is None:
@@ -751,7 +868,7 @@ class ChannelHub:
         )
         self._conn.execute(
             "UPDATE triggers SET state = 'delivering', worker_id = ?, updated_at = ?"
-            " WHERE id = ?",
+            " WHERE id = ? AND state = 'delivering'",
             (worker_id, time.time(), trigger_id),
         )
         db.record_audit(

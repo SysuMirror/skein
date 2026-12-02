@@ -1,13 +1,15 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from skein import db, store
+from skein import db, store, triggers
 from skein.channel import ChannelHub
 from skein.node_tokens import NodeTokenStore
+from skein.triggers import TriggerIn
 
 
 class FakeWS:
@@ -90,6 +92,115 @@ def dispatched(conn, hub, ws, external_id="event-1"):
         )
     )
     return ticket_id, result
+
+
+FIRST_RESULT = {
+    "ok": True,
+    "branch": "fix/sk-1",
+    "head_sha": "abc1234",
+    "pushed": True,
+    "verification": {
+        "state": "passed",
+        "command": "python -m pytest -q",
+        "exit_code": 0,
+        "log_tail": "ok",
+        "head_sha": "abc1234",
+    },
+}
+
+
+def worker_row(conn, worker_id):
+    return conn.execute("SELECT * FROM workers WHERE id = ?", (worker_id,)).fetchone()
+
+
+def completed(conn, hub, ws, external_id="event-1"):
+    """A normal first dispatch that succeeded and left the worker retained for review."""
+    ticket_id, result = dispatched(conn, hub, ws, external_id)
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    return ticket_id, result
+
+
+def followup(conn, hub, worker_id, external_id="follow-1"):
+    """Ingest a real trigger through the active write subscription and steer the worker."""
+    text = "Please also cover the empty case."
+    ingested = triggers.ingest(
+        conn,
+        TriggerIn(
+            source="community",
+            external_id=external_id,
+            thread_key="thread-event-1",
+            text=text,
+            mentioned=True,
+        ),
+    )
+    assert ingested.state == "delivering"
+    assert ingested.worker_id == worker_id
+    assert asyncio.run(hub.steer(worker_id, ingested.trigger_id, text)) is True
+    return ingested.trigger_id
+
+
+def steer_result(head_sha="def5678", *, ok=True, verification="passed"):
+    return {
+        "ok": ok,
+        "branch": "fix/sk-1",
+        "head_sha": head_sha,
+        "pushed": ok and bool(head_sha),
+        "verification": {
+            "state": verification,
+            "command": "python -m pytest -q",
+            "exit_code": 0,
+            "log_tail": "log",
+            "head_sha": head_sha,
+        },
+    }
+
+
+def apply_steer(hub, worker_id, trigger_id, result):
+    asyncio.run(
+        hub._on_steer(
+            {
+                "t": "steer_applied",
+                "worker_id": worker_id,
+                "trigger_id": trigger_id,
+                "result": result,
+            },
+            "steer_applied",
+        )
+    )
+
+
+def send_status_frame(hub, worker_id, trigger_id, kind):
+    msg = {"t": kind, "worker_id": worker_id, "trigger_id": trigger_id}
+    if kind == "steer_accepted":
+        asyncio.run(hub._on_steer(msg, kind))
+    else:
+        hub._on_out_of_scope(msg, {"id": worker_id})
+
+
+def verification_heads(conn, ticket_id):
+    return [
+        row["head_sha"]
+        for row in conn.execute(
+            "SELECT head_sha FROM verifications WHERE ticket_id = ? ORDER BY rowid",
+            (ticket_id,),
+        )
+    ]
+
+
+class FakePR:
+    """Records each external PR call so a replay can prove it made none."""
+
+    def __init__(self):
+        self.calls = []
+
+    def open_for(self, ticket, result):
+        self.calls.append(result.get("head_sha"))
+        return SimpleNamespace(url=f"https://example.com/pull/{len(self.calls)}", base="main")
 
 
 def test_register_rejects_a_bad_token(rig):
@@ -257,23 +368,15 @@ def test_late_steer_does_not_rewrite_a_final_dispatch(rig):
     now = time.time()
     conn.execute(
         "INSERT INTO triggers"
-        " (id, source, external_id, thread_id, text, state, ticket_id, created_at, updated_at)"
-        " SELECT 'trg-late', 'community', 'late-1', thread_id, 'late', 'delivering', id, ?, ?"
+        " (id, source, external_id, thread_id, text, state, ticket_id, worker_id,"
+        "  created_at, updated_at)"
+        " SELECT 'trg-late', 'community', 'late-1', thread_id, 'late', 'delivering', id, ?, ?, ?"
         " FROM tickets WHERE id = ?",
-        (now, now, ticket_id),
+        (result["worker_id"], now, now, ticket_id),
     )
+    # A done dispatch with a ticket still assigned is not a reviewable pairing.
     conn.execute("UPDATE dispatches SET state = 'done', head_sha = 'old' WHERE id = ?", (result["dispatch_id"],))
-    asyncio.run(
-        hub._on_steer(
-            {
-                "t": "steer_applied",
-                "worker_id": result["worker_id"],
-                "trigger_id": "trg-late",
-                "result": {"ok": True, "head_sha": "new", "pushed": True, "branch": "late"},
-            },
-            "steer_applied",
-        )
-    )
+    apply_steer(hub, result["worker_id"], "trg-late", steer_result("new"))
     trigger = conn.execute("SELECT state, reason FROM triggers WHERE id = 'trg-late'").fetchone()
     dispatch = conn.execute("SELECT head_sha FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
     assert (trigger["state"], trigger["reason"], dispatch["head_sha"]) == (
@@ -351,3 +454,304 @@ def test_revoking_a_token_closes_the_live_connection(rig):
     asyncio.run(hub._handle({"t": "node.heartbeat"}, "n1", ws))
     assert ws.sent[-1]["reason"] == "node_token_revoked"
     assert ws.closed is True
+
+
+def retained_followup(conn, hub, ws):
+    """A completed first result plus one real, still-delivering follow-up trigger."""
+    ticket_id, first = completed(conn, hub, ws)
+    return ticket_id, first, followup(conn, hub, first["worker_id"])
+
+
+def dispatch_row(conn, dispatch_id):
+    return conn.execute(
+        "SELECT * FROM dispatches WHERE id = ?", (dispatch_id,)
+    ).fetchone()
+
+
+def test_a_retained_followup_updates_the_authoritative_result(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    ticket_id, first, trigger_id = retained_followup(conn, hub, ws)
+    assert pr.calls == ["abc1234"]
+
+    apply_steer(hub, first["worker_id"], trigger_id, steer_result())
+
+    trigger = conn.execute("SELECT * FROM triggers WHERE id = ?", (trigger_id,)).fetchone()
+    dispatch = dispatch_row(conn, first["dispatch_id"])
+    worker = worker_row(conn, first["worker_id"])
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    assert (trigger["state"], trigger["worker_id"]) == ("done", first["worker_id"])
+    assert (dispatch["state"], dispatch["head_sha"], dispatch["pushed"]) == (
+        "done",
+        "def5678",
+        1,
+    )
+    assert json.loads(dispatch["result"])["head_sha"] == "def5678"
+    assert (worker["state"], worker["branch"], worker["head_sha"]) == (
+        "idle",
+        "fix/sk-1",
+        "def5678",
+    )
+    assert ticket["status"] == "review"
+    assert verification_heads(conn, ticket_id) == ["abc1234", "def5678"]
+    # The recorded PR is updated by the push; the follow-up makes no new external call.
+    assert pr.calls == ["abc1234"]
+    assert any(item.get("t") == "steer.ack" for item in ws.sent)
+
+
+def test_a_replayed_followup_changes_nothing_and_calls_no_pr(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    ticket_id, first, trigger_id = retained_followup(conn, hub, ws)
+    apply_steer(hub, first["worker_id"], trigger_id, steer_result())
+    before = conn.execute(
+        "SELECT head_sha, result, pushed, push_error FROM dispatches WHERE id = ?",
+        (first["dispatch_id"],),
+    ).fetchone()
+
+    apply_steer(hub, first["worker_id"], trigger_id, steer_result("deadbeef"))
+
+    after = conn.execute(
+        "SELECT head_sha, result, pushed, push_error FROM dispatches WHERE id = ?",
+        (first["dispatch_id"],),
+    ).fetchone()
+    assert tuple(after) == tuple(before)
+    assert verification_heads(conn, ticket_id) == ["abc1234", "def5678"]
+    assert pr.calls == ["abc1234"]
+    assert sum(item.get("t") == "steer.ack" for item in ws.sent) == 2
+
+
+def _close_ticket(conn, hub, ticket_id, worker_id, trigger_id):
+    conn.execute("UPDATE tickets SET status = 'done' WHERE id = ?", (ticket_id,))
+
+
+def _return_ticket(conn, hub, ticket_id, worker_id, trigger_id):
+    conn.execute("UPDATE tickets SET status = 'staged' WHERE id = ?", (ticket_id,))
+
+
+def _release_worker(conn, hub, ticket_id, worker_id, trigger_id):
+    asyncio.run(hub.release_worker(worker_id, "human"))
+
+
+@pytest.mark.parametrize(
+    "reject",
+    [_close_ticket, _return_ticket, _release_worker],
+    ids=["closed-ticket", "returned-ticket", "released-worker"],
+)
+def test_ineligible_followups_are_routed_late(rig, reject):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, first, trigger_id = retained_followup(conn, hub, ws)
+    reject(conn, hub, ticket_id, first["worker_id"], trigger_id)
+
+    apply_steer(hub, first["worker_id"], trigger_id, steer_result("bad9999"))
+
+    trigger = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert (trigger["state"], trigger["reason"]) == ("routed", "steer_late")
+    assert dispatch_row(conn, first["dispatch_id"])["head_sha"] == "abc1234"
+    assert worker_row(conn, first["worker_id"])["head_sha"] == "abc1234"
+    assert verification_heads(conn, ticket_id) == ["abc1234"]
+
+
+def test_a_foreign_delivery_is_left_unchanged(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, first, trigger_id = retained_followup(conn, hub, ws)
+    conn.execute("UPDATE triggers SET worker_id = 'w-other' WHERE id = ?", (trigger_id,))
+    before = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+
+    apply_steer(hub, first["worker_id"], trigger_id, steer_result("bad9999"))
+
+    after = conn.execute(
+        "SELECT state, reason, worker_id FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert (after["state"], after["reason"]) == (before["state"], before["reason"])
+    assert after["worker_id"] == "w-other"
+    assert dispatch_row(conn, first["dispatch_id"])["head_sha"] == "abc1234"
+    assert verification_heads(conn, ticket_id) == ["abc1234"]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param({"ok": False, "summary": "agent failed"}, id="ok-false"),
+        pytest.param({"ok": True, "branch": "fix/sk-1"}, id="no-head"),
+        pytest.param({}, id="empty"),
+    ],
+)
+def test_a_failed_followup_keeps_the_result_and_replays_cleanly(rig, result):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    ticket_id, first, trigger_id = retained_followup(conn, hub, ws)
+    before = conn.execute(
+        "SELECT head_sha, result, pushed, push_error FROM dispatches WHERE id = ?",
+        (first["dispatch_id"],),
+    ).fetchone()
+
+    apply_steer(hub, first["worker_id"], trigger_id, result)
+    apply_steer(hub, first["worker_id"], trigger_id, result)
+
+    trigger = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    after = conn.execute(
+        "SELECT head_sha, result, pushed, push_error FROM dispatches WHERE id = ?",
+        (first["dispatch_id"],),
+    ).fetchone()
+    assert (trigger["state"], trigger["reason"]) == ("routed", "steer_failed")
+    assert conn.execute(
+        "SELECT 1 FROM audit WHERE action = 'trigger.steer_failed'"
+    ).fetchone()
+    assert tuple(after) == tuple(before)
+    assert worker_row(conn, first["worker_id"])["head_sha"] == "abc1234"
+    assert verification_heads(conn, ticket_id) == ["abc1234"]
+    assert pr.calls == ["abc1234"]
+    assert sum(item.get("t") == "steer.ack" for item in ws.sent) == 2
+
+
+def test_a_failed_verification_on_a_successful_followup_is_recorded(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    ticket_id, first, trigger_id = retained_followup(conn, hub, ws)
+
+    apply_steer(
+        hub, first["worker_id"], trigger_id, steer_result(verification="failed")
+    )
+
+    trigger = conn.execute("SELECT state FROM triggers WHERE id = ?", (trigger_id,)).fetchone()
+    states = [
+        row["state"]
+        for row in conn.execute(
+            "SELECT state FROM verifications WHERE ticket_id = ? ORDER BY rowid",
+            (ticket_id,),
+        )
+    ]
+    assert trigger["state"] == "done"
+    assert dispatch_row(conn, first["dispatch_id"])["head_sha"] == "def5678"
+    assert states == ["passed", "failed"]
+    assert pr.calls == ["abc1234"]
+
+
+def test_an_inflight_followup_updates_the_running_dispatch_and_opens_one_pr(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    ticket_id, result = dispatched(conn, hub, ws)
+    trigger_id = followup(conn, hub, result["worker_id"])
+
+    apply_steer(hub, result["worker_id"], trigger_id, steer_result("mid1234"))
+    apply_steer(hub, result["worker_id"], trigger_id, steer_result("mid1234"))
+
+    dispatch = dispatch_row(conn, result["dispatch_id"])
+    trigger = conn.execute("SELECT state FROM triggers WHERE id = ?", (trigger_id,)).fetchone()
+    assert (dispatch["state"], dispatch["head_sha"]) == ("dispatched", "mid1234")
+    assert dispatch["pr_url"]
+    assert trigger["state"] == "done"
+    assert verification_heads(conn, ticket_id) == ["mid1234"]
+    assert pr.calls == ["mid1234"]
+
+
+@pytest.mark.parametrize(
+    "kind, expected_state, expected_reason",
+    [
+        ("steer_accepted", "delivering", None),
+        ("worker.out_of_scope", "routed", "worker_out_of_scope"),
+    ],
+)
+def test_steer_status_frames_touch_only_owned_deliveries(
+    rig, kind, expected_state, expected_reason
+):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, first = dispatched(conn, hub, ws)
+    trigger_id = followup(conn, hub, first["worker_id"])
+    before = conn.execute("SELECT reason FROM triggers WHERE id = ?", (trigger_id,)).fetchone()
+
+    send_status_frame(hub, first["worker_id"], trigger_id, kind)
+
+    after = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert after["state"] == expected_state
+    assert after["reason"] == (expected_reason if expected_reason is not None else before["reason"])
+
+
+@pytest.mark.parametrize("kind", ["steer_accepted", "worker.out_of_scope"])
+@pytest.mark.parametrize("state", ["done", "routed"])
+def test_steer_status_frames_never_revive_terminal_triggers(rig, kind, state):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, first = dispatched(conn, hub, ws)
+    trigger_id = followup(conn, hub, first["worker_id"])
+    conn.execute(
+        "UPDATE triggers SET state = ?, reason = 'kept' WHERE id = ?", (state, trigger_id)
+    )
+
+    send_status_frame(hub, first["worker_id"], trigger_id, kind)
+
+    after = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert (after["state"], after["reason"]) == (state, "kept")
+
+
+@pytest.mark.parametrize("kind", ["steer_accepted", "worker.out_of_scope"])
+def test_steer_status_frames_ignore_another_workers_delivery(rig, kind):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, first = dispatched(conn, hub, ws)
+    trigger_id = followup(conn, hub, first["worker_id"])
+    before = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+
+    send_status_frame(hub, "w-other", trigger_id, kind)
+
+    after = conn.execute(
+        "SELECT state, reason, worker_id FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert (after["state"], after["reason"]) == (before["state"], before["reason"])
+    assert after["worker_id"] == first["worker_id"]
+
+
+def test_reconcile_does_not_resurrect_a_released_worker(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, result = dispatched(conn, hub, ws)
+    asyncio.run(hub.release_worker(result["worker_id"], "human"))
+
+    unknown, replay = hub._reconcile_workers(
+        "n1",
+        [{"worker_id": result["worker_id"], "busy": False, "session_id": "session-1"}],
+    )
+
+    assert unknown == [result["worker_id"]]
+    assert replay == []
+    worker = conn.execute(
+        "SELECT state FROM workers WHERE id = ?", (result["worker_id"],)
+    ).fetchone()
+    assert worker["state"] == "released"
