@@ -368,9 +368,26 @@ class PullRequestService:
         base = self.base_for(repo_target, repo)
         code = str(ticket.get("code") or "")
         title = str(ticket.get("title") or "").strip() or "Skein fix"
+        head = str(result.get("branch"))
+        # PR creation is an external side effect. A control-plane crash after the forge
+        # accepted the request but before the dispatch row stored the URL must converge on
+        # the same PR, not open a second one. Forges that can look up an open PR expose
+        # ``find_open``; older plugins simply skip this preflight.
+        find = getattr(forge, "find_open", None)
+        if callable(find):
+            existing = find(repo, head)
+            if existing is not None:
+                if not existing.base:
+                    existing = PullRequest(
+                        number=existing.number,
+                        url=existing.url,
+                        state=existing.state,
+                        base=base,
+                    )
+                return existing
         pr = forge.create(
             repo=repo,
-            head=str(result.get("branch")),
+            head=head,
             base=base,
             title=f"{code}: {title}" if code else title,
             body=self._body(ticket, result, base),

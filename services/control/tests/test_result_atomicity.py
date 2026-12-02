@@ -255,3 +255,23 @@ def test_result_for_a_different_dispatch_cannot_complete_the_active_attempt(rig)
     assert dispatch_row(conn, started["dispatch_id"])["state"] == "dispatched"
     assert ticket_row(conn, ticket_id)["status"] == "running"
     assert verifications(conn, ticket_id) == []
+
+
+def test_pr_recovery_skips_a_result_ignored_by_ticket_state(rig):
+    """An ignored result is terminal bookkeeping, not a delivery waiting for a person.
+
+    Startup recovery must not turn it into a draft PR later.
+    """
+    conn, tokens = rig
+    ws = FakeWS()
+    pr = FakePR()
+    hub = connect(conn, tokens, ws, retain=True, pr=pr)
+    ticket_id, started = start_dispatch(conn, hub, ws)
+    conn.execute("UPDATE tickets SET status = 'done' WHERE id = ?", (ticket_id,))
+
+    apply_result(conn, hub, started["worker_id"], FIRST_RESULT)
+
+    assert dispatch_row(conn, started["dispatch_id"])["state"] == "done"
+    assert dispatch_row(conn, started["dispatch_id"])["pr_url"] == ""
+    assert asyncio.run(hub.recover_pending_prs()) == 0
+    assert pr.calls == []

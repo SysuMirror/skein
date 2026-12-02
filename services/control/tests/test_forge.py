@@ -105,7 +105,9 @@ def test_service_uses_repo_target_mapping_and_builds_body() -> None:
     calls = []
 
     def http(method, url, payload):
-        calls.append((url, payload))
+        calls.append((method, url, payload))
+        if method == "GET":
+            return 200, []
         return 201, {"number": 9, "html_url": "https://github.com/o/r/pull/9"}
 
     service = PullRequestService(
@@ -129,7 +131,8 @@ def test_service_uses_repo_target_mapping_and_builds_body() -> None:
 
     assert pr is not None
     assert pr.base == "main"
-    _, payload = calls[0]
+    method, _, payload = next(call for call in calls if call[0] == "POST")
+    assert method == "POST"
     assert payload["head"] == "fix/sk-9"
     assert payload["base"] == "main"
     assert payload["title"] == "SK-9: 修登录"
@@ -245,6 +248,8 @@ class FakeForge:
 
     def __init__(self) -> None:
         self.created: list[dict] = []
+        self.found: list[tuple[str, str]] = []
+        self.open: dict[tuple[str, str], PullRequest] = {}
 
     def repo_from_remote(self, remote: str) -> str | None:
         if remote.startswith("example-forge://"):
@@ -257,11 +262,17 @@ class FakeForge:
     def has_branch(self, repo: str, branch: str) -> bool:
         return branch == "develop"
 
+    def find_open(self, repo: str, head: str) -> PullRequest | None:
+        self.found.append((repo, head))
+        return self.open.get((repo, head))
+
     def create(self, repo, head, base, title, body, draft=True):
         self.created.append(
             {"repo": repo, "head": head, "base": base, "title": title, "draft": draft}
         )
-        return PullRequest(number=1, url=f"https://forge.example.com/{repo}/pulls/1", base=base)
+        pr = PullRequest(number=1, url=f"https://forge.example.com/{repo}/pulls/1", base=base)
+        self.open[(repo, head)] = pr
+        return pr
 
 
 def test_a_new_forge_plugs_in_without_touching_the_service() -> None:
@@ -287,6 +298,25 @@ def test_forges_are_tried_in_order_until_one_recognises_the_remote() -> None:
     )
     assert pr is not None
     assert fake.created and fake.created[0]["repo"] == "o/r"
+
+
+def test_open_for_reuses_the_open_pr_after_an_interrupted_record() -> None:
+    """Crash after the forge accepted the PR but before SQLite stored its URL.
+
+    The retry must converge on the same PR; it must not open a second one.
+    """
+    forge = FakeForge()
+    service = PullRequestService(forge)
+    ticket = {"code": "SK-3", "title": "补空态"}
+    result = {"ok": True, "pushed": True, "branch": "fix/sk-3", "remote": "example-forge://o/r"}
+
+    first = service.open_for(ticket, result)
+    second = service.open_for(ticket, result)
+
+    assert first is not None and second is not None
+    assert first.url == second.url
+    assert len(forge.created) == 1
+    assert forge.found == [("o/r", "fix/sk-3"), ("o/r", "fix/sk-3")]
 
 
 def test_build_forges_follows_the_configuration() -> None:

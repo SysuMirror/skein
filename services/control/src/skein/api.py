@@ -277,16 +277,34 @@ def create_app(
                 log.exception("dispatch recovery failed")
             await asyncio.sleep(15)
 
+    async def pr_recovery_loop() -> None:
+        # Separate from orphan recovery: a slow forge call must not delay the 15s
+        # dispatch rescue loop.
+        while True:
+            try:
+                attempted = await hub.recover_pending_prs()
+                if attempted:
+                    log.info("recovered or retried %s draft PR(s)", attempted)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("draft PR recovery failed")
+            await asyncio.sleep(60)
+
     @app.on_event("startup")
     async def start_recovery() -> None:
-        app.state.recovery_task = asyncio.create_task(recovery_loop())
+        app.state.recovery_tasks = [
+            asyncio.create_task(recovery_loop()),
+            asyncio.create_task(pr_recovery_loop()),
+        ]
 
     @app.on_event("shutdown")
     async def close_authenticator() -> None:
-        task = getattr(app.state, "recovery_task", None)
-        if task is not None:
+        tasks = list(getattr(app.state, "recovery_tasks", []))
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         close = getattr(authenticator, "aclose", None)
         if callable(close):
             await close()

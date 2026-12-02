@@ -36,6 +36,11 @@ class ForgeClient(Protocol):
     def create(self, repo, head, base, title, body, draft=True) -> PullRequest: ...
 ```
 
+`find_open(repo, head) -> PullRequest | None` is optional but recommended: the control
+plane retries draft-PR creation after a crash between the forge call and the SQLite write.
+A forge that can look up an open PR by head branch makes that retry converge on the same
+PR instead of opening a second one.
+
 Register a builder:
 
 ```python

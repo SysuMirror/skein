@@ -63,6 +63,10 @@ class ChannelHub:
         self._credentials: dict[str, str] = {}
         # Keep successful sends until the node acknowledges or this socket closes.
         self._steer_sends: dict[str, tuple[WebSocket, asyncio.Future[bool]]] = {}
+        # PR creation is external and retried after restarts; never call it twice at once.
+        self._pr_inflight: set[str] = set()
+        # dispatch id -> (attempts, next attempt monotonic wall time)
+        self._pr_retry: dict[str, tuple[int, float]] = {}
 
     # ---------------- connection ----------------
 
@@ -473,9 +477,27 @@ class ChannelHub:
     async def _on_result(self, msg: dict, worker: sqlite3.Row) -> None:
         result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
         claimed_id = str(msg.get("dispatch_id") or "")
+        if claimed_id:
+            prior = self._conn.execute(
+                "SELECT * FROM dispatches WHERE id = ?", (claimed_id,)
+            ).fetchone()
+        else:
+            prior = self._latest_dispatch(str(worker["id"]))
+        replayed = prior is not None and str(prior["state"]) in scheduler.FINAL_STATES
         dispatch, moved = self._commit_result(worker, result, claimed_id)
         if moved:
             await self._open_pr(dispatch, result)
+        elif dispatch is not None and replayed:
+            # A crash after the receipt transaction but before the forge call leaves a
+            # done, pushed dispatch without a PR. A replayed result must finish that
+            # external step instead of only acknowledging the frame. A result that was
+            # ignored because the ticket left ``assigned``/``running`` is not a replay
+            # and must not open a PR for work the control plane already discarded.
+            fresh = self._conn.execute(
+                "SELECT * FROM dispatches WHERE id = ?", (dispatch["id"],)
+            ).fetchone()
+            if fresh is not None and self._pr_pending(fresh):
+                await self._open_pr(fresh, self._stored_result(fresh))
         # ACK the frame's own outbox key. Older nodes omitted the dispatch ID.
         ack_id = claimed_id or (str(dispatch["id"]) if dispatch is not None else "")
         if ack_id:
@@ -623,15 +645,82 @@ class ChannelHub:
             ),
         )
 
+    @staticmethod
+    def _stored_result(dispatch: sqlite3.Row) -> dict:
+        try:
+            value = json.loads(str(dispatch["result"] or "{}"))
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _pr_pending(self, dispatch: sqlite3.Row) -> bool:
+        """True when a finished, pushed delivery still has no recorded draft PR."""
+        if self._pr is None or str(dispatch["state"]) != "done":
+            return False
+        if not int(dispatch["pushed"] or 0) or str(dispatch["pr_url"] or ""):
+            return False
+        result = self._stored_result(dispatch)
+        if not result.get("pushed") or not result.get("branch"):
+            return False
+        ticket = self._conn.execute(
+            "SELECT status FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
+        ).fetchone()
+        # Only a delivery waiting for a person is recoverable. A result ignored
+        # because the ticket had already left assigned/running must stay undelivered.
+        return ticket is not None and str(ticket["status"]) == "review"
+
+    async def recover_pending_prs(self, limit: int = 50) -> int:
+        """Retry draft-PR creation for deliveries committed without a recorded URL.
+
+        Required after a crash between ``_commit_result`` and ``_open_pr``, and after a
+        crash between the forge accepting the PR and the dispatch row storing its URL.
+        ``PullRequestService.open_for`` looks up an existing open PR first, so every retry
+        converges on the same PR. Failures back off per dispatch for this process.
+        """
+        if self._pr is None:
+            return 0
+        rows = self._conn.execute(
+            "SELECT d.* FROM dispatches AS d JOIN tickets AS t ON t.id = d.ticket_id"
+            " WHERE d.state = 'done' AND d.pushed = 1 AND d.pr_url = ''"
+            " AND t.status = 'review'"
+            " ORDER BY d.updated_at LIMIT ?",
+            (limit,),
+        ).fetchall()
+        attempted = 0
+        for row in rows:
+            result = self._stored_result(row)
+            if not result.get("pushed") or not result.get("branch"):
+                continue
+            attempted += 1
+            await self._open_pr(row, result)
+        return attempted
+
     async def _open_pr(self, dispatch: sqlite3.Row, result: dict) -> None:
         if self._pr is None or not result.get("pushed") or not result.get("branch"):
             return
+        dispatch_id = str(dispatch["id"])
+        if dispatch_id in self._pr_inflight:
+            return
+        current = self._conn.execute(
+            "SELECT * FROM dispatches WHERE id = ?", (dispatch_id,)
+        ).fetchone()
+        if current is None:
+            return
+        if str(current["state"]) in ("failed", "cancelled"):
+            return
+        if str(current["pr_url"] or ""):
+            return
+        now = time.time()
+        previous = self._pr_retry.get(dispatch_id)
+        if previous is not None and previous[1] > now:
+            return
         ticket = self._conn.execute(
             "SELECT code, title, summary FROM tickets WHERE id = ?",
-            (dispatch["ticket_id"],),
+            (current["ticket_id"],),
         ).fetchone()
         if ticket is None:
             return
+        self._pr_inflight.add(dispatch_id)
         try:
             pr = await asyncio.to_thread(
                 self._pr.open_for,
@@ -642,31 +731,42 @@ class ChannelHub:
                 },
                 result,
             )
+            if pr is None:
+                return
+            self._conn.execute(
+                "UPDATE dispatches SET pr_url = ?, pr_base = ?, updated_at = ?"
+                " WHERE id = ? AND pr_url = ''",
+                (pr.url, pr.base, time.time(), dispatch_id),
+            )
+            self._pr_retry.pop(dispatch_id, None)
+            db.record_audit(
+                self._conn,
+                "skein",
+                "pr",
+                {
+                    "ticket_id": current["ticket_id"],
+                    "dispatch_id": dispatch_id,
+                    "branch": str(result.get("branch") or ""),
+                    "base": pr.base,
+                    "url": pr.url,
+                },
+            )
         except Exception as exc:  # noqa: BLE001
+            attempts = (previous[0] if previous is not None else 0) + 1
+            delay = min(300.0, 15.0 * (2 ** min(attempts, 4)))
+            self._pr_retry[dispatch_id] = (attempts, time.time() + delay)
             db.record_audit(
                 self._conn,
                 "skein",
                 "pr_error",
-                {"ticket_id": dispatch["ticket_id"], "error": str(exc)[:300]},
+                {
+                    "ticket_id": current["ticket_id"],
+                    "dispatch_id": dispatch_id,
+                    "error": str(exc)[:300],
+                },
             )
-            return
-        if pr is None:
-            return
-        self._conn.execute(
-            "UPDATE dispatches SET pr_url = ?, pr_base = ?, updated_at = ? WHERE id = ?",
-            (pr.url, pr.base, time.time(), dispatch["id"]),
-        )
-        db.record_audit(
-            self._conn,
-            "skein",
-            "pr",
-            {
-                "ticket_id": dispatch["ticket_id"],
-                "branch": str(result.get("branch") or ""),
-                "base": pr.base,
-                "url": pr.url,
-            },
-        )
+        finally:
+            self._pr_inflight.discard(dispatch_id)
 
     def _record_verification(
         self,

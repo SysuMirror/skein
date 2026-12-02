@@ -951,3 +951,59 @@ def test_a_late_steer_for_an_older_dispatch_cannot_revise_the_newest(rig):
     assert conn.execute(
         "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
     ).fetchone()["status"] == "review"
+
+
+def test_a_result_committed_before_a_crash_still_opens_the_pr(rig):
+    """The receipt transaction succeeded; the process died before the forge call.
+
+    Startup recovery must finish the external step exactly once.
+    """
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    _, result = dispatched(conn, hub, ws)
+
+    dispatch, moved = hub._commit_result(
+        worker_row(conn, result["worker_id"]), FIRST_RESULT, result["dispatch_id"]
+    )
+
+    assert moved and dispatch is not None
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert (row["state"], row["pushed"], row["pr_url"]) == ("done", 1, "")
+    assert pr.calls == []
+
+    assert asyncio.run(hub.recover_pending_prs()) == 1
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert row["pr_url"] == "https://example.com/pull/1"
+    assert pr.calls == ["abc1234"]
+
+    assert asyncio.run(hub.recover_pending_prs()) == 0
+    assert pr.calls == ["abc1234"]
+
+
+def test_a_replayed_result_finishes_the_pr_step(rig):
+    """The node replays its outbox after a restart; the already-done dispatch still
+    needs the missing draft PR, and the replay must not create a second one."""
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    _, result = dispatched(conn, hub, ws)
+    hub._commit_result(
+        worker_row(conn, result["worker_id"]), FIRST_RESULT, result["dispatch_id"]
+    )
+    assert dispatch_row(conn, result["dispatch_id"])["pr_url"] == ""
+
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+
+    assert dispatch_row(conn, result["dispatch_id"])["pr_url"] == "https://example.com/pull/1"
+    assert pr.calls == ["abc1234"]
+    assert any(item.get("t") == "result.ack" for item in ws.sent)
