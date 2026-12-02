@@ -7,12 +7,14 @@
 // environment allowlist; it never sees the node token.
 import WebSocket from 'ws';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TranscriptSync } from './transcript-sync.mjs';
 import { PendingFrames } from './outbox.mjs';
+import { writeStateFile } from './state-file.mjs';
+import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
 import { workerEnvironment } from './worker-env.mjs';
 
@@ -59,14 +61,12 @@ for (const [workerId, worker] of Object.entries(state.workers)) {
 const steerQueues = new Map(
   Object.entries(state.steers && typeof state.steers === 'object' ? state.steers : {}),
 );
-for (const workerId of steerQueues.keys()) {
-  if (!state.workers[workerId]) steerQueues.delete(workerId);
-}
 const saveState = () => {
   state.steers = Object.fromEntries(steerQueues);
-  writeFileSync(stateFile, JSON.stringify(state, null, 2));
+  writeStateFile(stateFile, state);
 };
 const pendingFrames = new PendingFrames(join(stateDir, 'pending-frames.json'));
+const steerInbox = new SteerInbox(state.workers, steerQueues, pendingFrames, saveState);
 
 const transcriptSync = CONTROL_URL
   ? new TranscriptSync({
@@ -517,20 +517,7 @@ async function processSteers(workerId) {
   const collected = collectResult(worker, { id: worker.ticket_id }, base, worker.branch);
   collected.summary = result.summary;
   collected.ok = result.ok;
-  for (const item of batch) {
-    sendQueued(`steer:${item.trigger_id}`, {
-      t: 'steer_applied',
-      worker_id: workerId,
-      trigger_id: item.trigger_id,
-      result: collected,
-    });
-  }
-  const remaining = (steerQueues.get(workerId) || []).filter(
-    (item) => !batch.some((done) => done.trigger_id === item.trigger_id),
-  );
-  if (remaining.length) steerQueues.set(workerId, remaining);
-  else steerQueues.delete(workerId);
-  saveState();
+  steerInbox.complete(workerId, batch, collected, send);
 }
 
 function maybeProcessSteers(workerId) {
@@ -586,7 +573,7 @@ function connect() {
     } else if (message.t === 'result.ack') {
       pendingFrames.ack(`result:${message.dispatch_id}`);
     } else if (message.t === 'steer.ack') {
-      pendingFrames.ack(`steer:${message.trigger_id}`);
+      steerInbox.acknowledge(message);
     } else if (message.t === 'worker.create') {
       createWorker(message).catch((error) =>
         send({ t: 'worker.create_failed', worker_id: message.worker_id, reason: error.message }),
@@ -603,12 +590,7 @@ function connect() {
         });
       });
     } else if (message.t === 'worker.steer') {
-      const queue = steerQueues.get(message.worker_id) || [];
-      queue.push({ trigger_id: message.trigger_id, text: message.text });
-      steerQueues.set(message.worker_id, queue);
-      saveState();
-      send({ t: 'steer_accepted', worker_id: message.worker_id, trigger_id: message.trigger_id });
-      maybeProcessSteers(message.worker_id);
+      if (steerInbox.receive(message, send)) maybeProcessSteers(message.worker_id);
     } else if (message.t === 'worker.release') {
       releaseWorker(message.worker_id, message.reason || 'control plane');
       send({ t: 'worker.released', worker_id: message.worker_id });

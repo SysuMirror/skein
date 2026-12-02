@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeStateFile } from './state-file.mjs';
 
 // Frames that must survive a broken socket. They stay here until the control plane acks
 // them; reconnects replay the file. Duplicate delivery is safe because the control plane
@@ -20,14 +21,23 @@ export class PendingFrames {
   }
 
   add(id, frame) {
-    if (!id || !frame) return;
-    const existing = this.items.find((item) => item.id === id);
-    if (existing) {
-      existing.frame = frame;
-    } else {
-      this.items.push({ id, frame });
+    this.addAll([{ id, frame }]);
+  }
+
+  addAll(entries) {
+    for (const { id, frame } of entries) {
+      if (!id || !frame) continue;
+      const existing = this.items.find((item) => item.id === id);
+      if (existing) existing.frame = frame;
+      else this.items.push({ id, frame });
     }
     this._save();
+  }
+
+  findSteer(workerId, triggerId) {
+    return this.items.find(({ frame }) =>
+      frame.t === 'steer_applied' && frame.worker_id === workerId && frame.trigger_id === triggerId,
+    );
   }
 
   ack(id) {
@@ -47,6 +57,6 @@ export class PendingFrames {
   }
 
   _save() {
-    writeFileSync(this.path, JSON.stringify(this.items, null, 2));
+    writeStateFile(this.path, this.items);
   }
 }
