@@ -755,3 +755,138 @@ def test_reconcile_does_not_resurrect_a_released_worker(rig):
         "SELECT state FROM workers WHERE id = ?", (result["worker_id"],)
     ).fetchone()
     assert worker["state"] == "released"
+
+
+@pytest.mark.parametrize("kind", ["worker.create_failed", "nack"])
+def test_a_stale_failure_cannot_restage_a_replacement_dispatch(rig, kind):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id = make_ticket(conn)
+    stale = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert stale["ok"], stale
+    # X is cancelled before its worker is created; the ticket is dispatched again.
+    assert asyncio.run(hub.cancel_ticket(ticket_id)) is True
+    replacement = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert replacement["ok"], replacement
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": replacement["worker_id"],
+                "dispatch_id": replacement["dispatch_id"],
+                "session_id": "session-2",
+            },
+            "n1",
+            worker_row(conn, replacement["worker_id"]),
+            ws,
+        )
+    )
+    hub._on_ack(
+        {"t": "ack", "worker_id": replacement["worker_id"]},
+        worker_row(conn, replacement["worker_id"]),
+    )
+
+    asyncio.run(
+        hub._handle(
+            {
+                "t": kind,
+                "worker_id": stale["worker_id"],
+                "dispatch_id": stale["dispatch_id"],
+                "reason": "late failure",
+            },
+            "n1",
+            ws,
+        )
+    )
+
+    assert dispatch_row(conn, replacement["dispatch_id"])["state"] == "dispatched"
+    assert dispatch_row(conn, stale["dispatch_id"])["state"] == "failed"
+    assert worker_row(conn, stale["worker_id"])["state"] == "released"
+    assert conn.execute(
+        "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["status"] == "running"
+
+    # The replacement still lands in review and the ticket cannot be dispatched again.
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": replacement["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, replacement["worker_id"]),
+        )
+    )
+    assert conn.execute(
+        "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["status"] == "review"
+    assert asyncio.run(hub.dispatch_ticket(ticket_id, "app")) == {
+        "ok": False,
+        "reason": "not_staged",
+        "status": "review",
+    }
+
+
+def test_a_late_steer_for_an_older_dispatch_cannot_revise_the_newest(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, older = completed(conn, hub, ws)
+
+    # Old saved state: the ticket went back to work and a newer attempt finished while
+    # the older retained worker kept its active write subscription.
+    conn.execute("UPDATE tickets SET status = 'staged' WHERE id = ?", (ticket_id,))
+    newer = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert newer["ok"], newer
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": newer["worker_id"],
+                "dispatch_id": newer["dispatch_id"],
+                "session_id": "session-2",
+            },
+            "n1",
+            worker_row(conn, newer["worker_id"]),
+            ws,
+        )
+    )
+    newer_result = {
+        **FIRST_RESULT,
+        "head_sha": "bbb2222",
+        "verification": {**FIRST_RESULT["verification"], "head_sha": "bbb2222"},
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": newer["worker_id"], "result": newer_result},
+            worker_row(conn, newer["worker_id"]),
+        )
+    )
+    # The older attempt was touched last, but creation order is what owns the ticket.
+    conn.execute(
+        "UPDATE dispatches SET updated_at = ? WHERE id = ?",
+        (time.time() + 60, older["dispatch_id"]),
+    )
+    now = time.time()
+    conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, text, state, ticket_id, worker_id,"
+        "  created_at, updated_at)"
+        " SELECT 'trg-old', 'community', 'old-1', thread_id, 'late', 'delivering', id, ?, ?, ?"
+        " FROM tickets WHERE id = ?",
+        (older["worker_id"], now - 120, now, ticket_id),
+    )
+
+    apply_steer(hub, older["worker_id"], "trg-old", steer_result("bad9999"))
+
+    trigger = conn.execute(
+        "SELECT state, reason FROM triggers WHERE id = 'trg-old'"
+    ).fetchone()
+    assert (trigger["state"], trigger["reason"]) == ("routed", "steer_late")
+    assert dispatch_row(conn, older["dispatch_id"])["head_sha"] == "abc1234"
+    assert dispatch_row(conn, newer["dispatch_id"])["head_sha"] == "bbb2222"
+    assert (
+        json.loads(dispatch_row(conn, newer["dispatch_id"])["result"])["head_sha"]
+        == "bbb2222"
+    )
+    assert verification_heads(conn, ticket_id) == ["abc1234", "bbb2222"]
+    assert conn.execute(
+        "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["status"] == "review"

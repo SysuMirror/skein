@@ -630,9 +630,11 @@ class ChannelHub:
         if dispatch is None:
             return
         reason = str(msg.get("reason") or "nack")
-        self._fail_dispatch(str(dispatch["id"]), reason)
+        if not self._fail_dispatch(str(dispatch["id"]), reason):
+            return
         self._conn.execute(
-            "UPDATE workers SET state = 'idle', updated_at = ? WHERE id = ?",
+            "UPDATE workers SET state = 'idle', updated_at = ?"
+            " WHERE id = ? AND state != 'released'",
             (time.time(), worker["id"]),
         )
 
@@ -756,7 +758,11 @@ class ChannelHub:
     def _eligible_steer_dispatch(
         self, worker_id: str, trigger_id: str
     ) -> sqlite3.Row | None:
-        """The one dispatch this worker's delivering trigger may update, if any."""
+        """The one dispatch this worker's delivering trigger may update, if any.
+
+        Only the ticket's most recently created dispatch is authoritative: an older
+        attempt's retained worker cannot revise the result of a newer attempt.
+        """
         return self._conn.execute(
             "SELECT d.id, d.ticket_id, d.state, d.pr_url FROM dispatches AS d"
             " JOIN tickets AS t ON t.id = d.ticket_id"
@@ -775,7 +781,12 @@ class ChannelHub:
             "        AND t.status IN ('assigned', 'running'))"
             "    OR (d.state = 'done' AND t.status = 'review')"
             "  )"
-            " ORDER BY d.updated_at DESC LIMIT 1",
+            "  AND d.id = ("
+            "       SELECT newer.id FROM dispatches AS newer"
+            "        WHERE newer.ticket_id = d.ticket_id"
+            "        ORDER BY newer.created_at DESC, newer.rowid DESC LIMIT 1"
+            "  )"
+            " ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
             (trigger_id, worker_id),
         ).fetchone()
 
@@ -956,9 +967,6 @@ class ChannelHub:
             except Exception as exc:  # noqa: BLE001
                 log.debug("cancel send failed: %s", exc)
         self._fail_dispatch(str(row["id"]), "cancelled")
-        store.transition_ticket(
-            self._conn, ticket_id, ("assigned", "running"), "staged"
-        )
         await self.release_worker(str(row["worker_id"]), "cancelled")
         db.record_audit(
             self._conn,
@@ -968,16 +976,23 @@ class ChannelHub:
         )
         return True
 
-    def _fail_dispatch(self, dispatch_id: str, reason: str) -> None:
+    def _fail_dispatch(self, dispatch_id: str, reason: str) -> bool:
+        """Fail one active dispatch and restage its ticket only if that change landed.
+
+        A dispatch that is already terminal (a cancelled or finished attempt) must not
+        restage the ticket: a replacement dispatch may own that ticket by now.
+        """
         dispatch = self._dispatch(dispatch_id)
         if dispatch is None:
-            return
-        scheduler.update_dispatch(
+            return False
+        if not scheduler.update_dispatch(
             self._conn, dispatch_id, state="failed", detail=reason[:500], keep_final=True
-        )
+        ):
+            return False
         store.transition_ticket(
             self._conn, str(dispatch["ticket_id"]), ("assigned", "running"), "staged"
         )
+        return True
 
     def _dispatch(self, dispatch_id: str) -> sqlite3.Row | None:
         return self._conn.execute(
