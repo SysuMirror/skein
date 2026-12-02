@@ -1,8 +1,10 @@
+import json
 import time
 
 import pytest
 
-from skein import db, store, triggers
+from skein import admission, db, store, triggers
+from skein.store import kv_set
 
 
 @pytest.fixture()
@@ -57,6 +59,41 @@ def test_unmentioned_trigger_is_recorded_without_a_ticket(conn):
     assert result.state == "recorded"
     assert result.ticket_id == ""
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+
+
+def test_reply_to_agent_processes_without_a_mention(conn):
+    result = ingest(
+        conn,
+        external_id="event-2",
+        text="A reply to the agent.",
+        mentioned=False,
+        payload={"replies_to_agent": True},
+    )
+    assert result.state == "routed"
+    assert result.ticket_id
+
+
+def test_allowlist_false_ignores_a_followup_but_not_a_mention(conn):
+    kv_set(
+        conn,
+        admission.POLICIES_KEY,
+        json.dumps({"default": {}, "sources": {"community": {"allowlist": False}}}),
+    )
+    blocked = ingest(
+        conn,
+        external_id="event-2",
+        text="An unmentioned follow-up.",
+        mentioned=False,
+        payload={"replies_to_agent": True},
+    )
+    assert blocked.state == "ignored"
+    assert blocked.reason == "not_allowlisted"
+    assert blocked.ticket_id == ""
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+
+    mentioned = ingest(conn, external_id="event-3", text="A mentioned message.")
+    assert mentioned.state == "routed"
+    assert mentioned.ticket_id
 
 
 def test_followup_appends_to_the_active_ticket(conn):

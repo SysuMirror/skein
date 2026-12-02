@@ -13,6 +13,7 @@ from skein.admission import (
     Verdict,
     decide,
     load_policies,
+    parse_policies,
     policy_for,
     policy_from_dict,
     policy_to_dict,
@@ -101,6 +102,7 @@ def _defaults():
         "accept": True,
         "require_mention": True,
         "record_unmentioned": True,
+        "allowlist": True,
         "min_text_chars": 2,
     }
 
@@ -159,6 +161,7 @@ def test_load_policies_repairs_partial_and_skips_garbage(conn):
             "accept": True,
             "require_mention": False,
             "record_unmentioned": True,
+            "allowlist": True,
             "min_text_chars": 2,
         }
     }
@@ -172,3 +175,56 @@ def test_load_policies_ignores_bad_json(conn):
     assert load_policies(conn) == {"default": _defaults(), "sources": {}}
     kv_set(conn, POLICIES_KEY, "[]")
     assert policy_for(conn, "forum_post") == DEFAULT_POLICY
+
+
+def test_allowlist_round_trips_through_policy_dicts():
+    policy = SourcePolicy(allowlist=False, min_text_chars=5)
+    assert policy_to_dict(policy)["allowlist"] is False
+    assert policy_from_dict(policy_to_dict(policy)) == policy
+    assert policy_to_dict(DEFAULT_POLICY)["allowlist"] is True
+
+
+def test_stored_policy_without_allowlist_defaults_to_true(conn):
+    kv_set(
+        conn,
+        POLICIES_KEY,
+        json.dumps(
+            {
+                "default": {"min_text_chars": 4},
+                "sources": {"community": {"require_mention": False}},
+            }
+        ),
+    )
+    loaded = load_policies(conn)
+    assert loaded["default"]["allowlist"] is True
+    assert loaded["sources"]["community"]["allowlist"] is True
+    assert policy_for(conn, "community").allowlist is True
+
+
+def test_stored_policy_with_mistyped_allowlist_falls_back_to_default(conn):
+    kv_set(
+        conn,
+        POLICIES_KEY,
+        json.dumps(
+            {
+                "default": {"allowlist": 0},
+                "sources": {"community": {"allowlist": "no"}},
+            }
+        ),
+    )
+    loaded = load_policies(conn)
+    assert loaded["default"]["allowlist"] is True
+    assert loaded["sources"]["community"]["allowlist"] is True
+
+
+def test_parse_rejects_mistyped_and_unknown_policy_fields():
+    with pytest.raises(TypeError):
+        parse_policies({"default": {"allowlist": "yes"}, "sources": {}})
+    with pytest.raises(ValueError):
+        parse_policies({"default": {"allowlist": True, "bogus": 1}, "sources": {}})
+    with pytest.raises(ValueError):
+        parse_policies({"default": {}, "sources": {"community": {"allowed": False}}})
+    parsed = parse_policies(
+        {"default": {}, "sources": {"community": {"allowlist": False}}}
+    )
+    assert parsed["sources"]["community"]["allowlist"] is False

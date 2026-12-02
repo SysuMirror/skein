@@ -80,3 +80,11 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 本轮新增/修改测试后，控制面 237 项通过，Ruff 通过，控制台构建与文档链接检查通过。
 
 硬化后复跑 Docker compose 单轮演示通过：`SK-6C95F9C4` 进入 `review`，回执 `verification=passed exit=0 pushed=true`，测试容器已清理。
+
+## 第三轮：准入策略 API（接续，2026-12-02）
+
+- `SourcePolicy` 新增 `allowlist`（默认 `True`，缺失或类型错误时回退默认），策略字典、kv 读取与严格校验全部覆盖该字段。
+- `triggers.ingest` 不再写死 `in_allowlist=True`，改为读取来源策略的 `allowlist`；被关闭的来源仍会处理显式 @，但未点名的回复/普通消息会按 `not_allowlisted` 忽略。
+- 新增 `GET /internal/admission/policies`（`read`）与 `POST /internal/admission/policies`（`trigger.ingest`）；POST 整份替换策略，审计记录操作者。
+- `save_policies` 增加可选 `actor`，保持旧调用兼容。
+- 控制面测试增至 246 项，Ruff 与文档链接检查通过。

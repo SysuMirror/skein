@@ -97,6 +97,76 @@ def test_internal_trigger_requires_ingest_permission(rig):
     ).status_code == 200
 
 
+def _policies_body() -> dict:
+    return {
+        "default": {
+            "accept": True,
+            "require_mention": True,
+            "record_unmentioned": True,
+            "allowlist": True,
+            "min_text_chars": 2,
+        },
+        "sources": {},
+    }
+
+
+def test_admission_policies_round_trip(rig):
+    body = _policies_body()
+    body["sources"] = {"community": {"allowlist": False}}
+    saved = rig.client.post("/internal/admission/policies", json=body, headers=machine())
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["default"]["allowlist"] is True
+    assert saved.json()["sources"]["community"]["allowlist"] is False
+    loaded = rig.client.get("/internal/admission/policies", headers=machine()).json()
+    assert loaded == saved.json()
+    audits = rig.audit("admission.update")
+    assert len(audits) == 1
+    assert audits[0]["actor"] == "machine"
+    assert audits[0]["detail"]["after"] == saved.json()
+
+
+def test_admission_policies_require_permission(rig):
+    body = _policies_body()
+    assert rig.client.get("/internal/admission/policies").status_code == 401
+    assert (
+        rig.client.get(
+            "/internal/admission/policies", headers=signed_in("u2", "member")
+        ).status_code
+        == 200
+    )
+    assert (
+        rig.client.post(
+            "/internal/admission/policies",
+            json=body,
+            headers=signed_in("u2", "member"),
+        ).status_code
+        == 403
+    )
+    saved = rig.client.post(
+        "/internal/admission/policies", json=body, headers=signed_in("u1", "admin")
+    )
+    assert saved.status_code == 200, saved.text
+    loaded = rig.client.get(
+        "/internal/admission/policies", headers=signed_in("u2", "member")
+    ).json()
+    assert loaded == saved.json()
+    assert rig.audit("admission.update")[0]["actor"] == "u1"
+
+
+def test_admission_policies_reject_a_bad_body(rig):
+    mistyped = rig.client.post(
+        "/internal/admission/policies",
+        json={"default": {"allowlist": "yes"}, "sources": {}},
+        headers=machine(),
+    )
+    assert mistyped.status_code == 422
+    missing = rig.client.post(
+        "/internal/admission/policies", json={"default": {}}, headers=machine()
+    )
+    assert missing.status_code == 422
+    assert rig.audit("admission.update") == []
+
+
 def test_duplicate_followup_after_acceptance_is_not_sent_again(rig):
     ws = subscribed_worker(rig.client, rig.conn)
     body = {

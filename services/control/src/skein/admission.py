@@ -42,6 +42,7 @@ class SourcePolicy:
     accept: bool = True
     require_mention: bool = True
     record_unmentioned: bool = True
+    allowlist: bool = True
     min_text_chars: int = 2
 
 
@@ -54,7 +55,7 @@ class Decision:
 DEFAULT_POLICY = SourcePolicy()
 POLICIES_KEY = "admission:policies"
 
-_BOOL_FIELDS = ("accept", "require_mention", "record_unmentioned")
+_BOOL_FIELDS = ("accept", "require_mention", "record_unmentioned", "allowlist")
 _POLICY_FIELDS = frozenset((*_BOOL_FIELDS, "min_text_chars"))
 _SOURCE_NAME = re.compile(r"[a-z0-9:_-]{1,64}")
 _MIN_TEXT_CHARS = 200
@@ -64,6 +65,7 @@ class PolicyDict(TypedDict):
     accept: bool
     require_mention: bool
     record_unmentioned: bool
+    allowlist: bool
     min_text_chars: int
 
 
@@ -105,6 +107,7 @@ def policy_to_dict(policy: SourcePolicy) -> PolicyDict:
         "accept": policy.accept,
         "require_mention": policy.require_mention,
         "record_unmentioned": policy.record_unmentioned,
+        "allowlist": policy.allowlist,
         "min_text_chars": policy.min_text_chars,
     }
 
@@ -114,6 +117,7 @@ def policy_from_dict(data: object) -> SourcePolicy:
     accept = DEFAULT_POLICY.accept
     require_mention = DEFAULT_POLICY.require_mention
     record_unmentioned = DEFAULT_POLICY.record_unmentioned
+    allowlist = DEFAULT_POLICY.allowlist
     min_text_chars = DEFAULT_POLICY.min_text_chars
     if isinstance(data, dict):
         seen_accept = data.get("accept")
@@ -125,6 +129,9 @@ def policy_from_dict(data: object) -> SourcePolicy:
         seen_record = data.get("record_unmentioned")
         if isinstance(seen_record, bool):
             record_unmentioned = seen_record
+        seen_allowlist = data.get("allowlist")
+        if isinstance(seen_allowlist, bool):
+            allowlist = seen_allowlist
         seen_min = data.get("min_text_chars")
         if (
             isinstance(seen_min, int)
@@ -136,12 +143,13 @@ def policy_from_dict(data: object) -> SourcePolicy:
         accept=accept,
         require_mention=require_mention,
         record_unmentioned=record_unmentioned,
+        allowlist=allowlist,
         min_text_chars=min_text_chars,
     )
 
 
 def load_policies(conn: sqlite3.Connection) -> PoliciesDict:
-    """读 kv。没有行、JSON 非法或结构不对时回退默认，并补齐四个字段。"""
+    """读 kv。没有行、JSON 非法或结构不对时回退默认，并补齐全部字段。"""
     from skein import store
 
     parsed: object = None
@@ -218,8 +226,10 @@ def parse_policies(body: object) -> PoliciesDict:
     return {"default": default, "sources": sources}
 
 
-def save_policies(conn: sqlite3.Connection, body: object) -> PoliciesDict:
-    """校验后整份写入 kv，并记一条 human / admission.update 审计。"""
+def save_policies(
+    conn: sqlite3.Connection, body: object, actor: str = "human"
+) -> PoliciesDict:
+    """校验后整份写入 kv，并记一条 actor / admission.update 审计。"""
     from skein import store
 
     parsed = parse_policies(body)
@@ -230,7 +240,7 @@ def save_policies(conn: sqlite3.Connection, body: object) -> PoliciesDict:
         store.kv_set(conn, POLICIES_KEY, payload)
         db.record_audit(
             conn,
-            "human",
+            actor or "human",
             "admission.update",
             {"before": before, "after": parsed},
         )

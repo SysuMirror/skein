@@ -126,17 +126,17 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
         _check_replay(existing, envelope)
         return _result(existing, created=False)
 
+    policy = admission.policy_for(conn, envelope.source)
     event = admission.Event(
         source=envelope.source,
         origin_id=envelope.external_id,
         text=envelope.text,
         actor=envelope.actor or None,
         mentioned=envelope.mentioned,
-        in_allowlist=True,
+        in_allowlist=policy.allowlist,
         replies_to_agent=bool(envelope.payload.get("replies_to_agent")),
         parent_id=envelope.thread_key,
     )
-    policy = admission.policy_for(conn, envelope.source)
     decision = admission.decide(event, policy)
 
     trigger_id = db.new_id()

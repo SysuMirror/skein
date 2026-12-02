@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from skein import (
     __version__,
+    admission,
     db,
     llm_trace,
     logbuf,
@@ -197,6 +198,7 @@ def create_app(
     signed_in = require(ROUTER_CHAT, human=True)
     review_permission = require(TICKET_REVIEW, human=True)
     operate = require(TICKET_OPERATE)
+    ingest_permission = require(TRIGGER_INGEST)
 
     async def authenticate_node(
         x_skein_node_token: str = Header(default="")
@@ -473,6 +475,19 @@ def create_app(
             "ticket_id": result.ticket_id,
             "direct": delivery.direct,
         }
+
+    @app.get("/internal/admission/policies", dependencies=[require(READ)])
+    def get_admission_policies() -> dict:
+        return admission.load_policies(conn)
+
+    @app.post("/internal/admission/policies")
+    def set_admission_policies(
+        body: dict, principal: Principal = ingest_permission
+    ) -> dict:
+        try:
+            return admission.save_policies(conn, body, actor=principal.label)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/internal/nodes", dependencies=[require(READ)])
     def list_nodes() -> dict:
