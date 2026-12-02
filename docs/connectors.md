@@ -102,9 +102,15 @@ X-Skein-Webhook-Signature: v1=…
 ```
 
 The signature is `v1=<hex HMAC-SHA256(secret, "<timestamp>.<body>")>`. Reject anything older
-than a few minutes and compare in constant time. Callbacks are currently best-effort with no
-retries; treat `GET /api/v1/tickets/{ref}` as the source of truth. A retrying outbox is
-roadmap.
+than a few minutes and compare in constant time.
+
+Delivery is durable: when a ticket's status changes, the control plane commits the change and
+one outbox row in the same transaction, so the notification survives a restart. A background
+drain posts the signed body every few seconds; a failed post is retried with exponential
+backoff (first retry after 10 seconds, doubling up to a 5-minute cap) for at most ten
+attempts, then parked as `failed`. The webhook secret is never stored in the outbox; the
+drain reads it from the connector when it sends. A callback is still a hint: treat
+`GET /api/v1/tickets/{ref}` as the source of truth.
 
 ## A generic webhook example
 

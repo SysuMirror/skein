@@ -108,8 +108,8 @@ temporary limitation.
   rules-first auto-dispatch, or use a model for chat actions. It never merges.
 - A worker result becomes a receipt: command, exit code, log tail and head SHA. The branch and
   draft PR are recorded only when the node truthfully reports a push.
-- Not implemented yet: per-PR ephemeral verification, multi-repo ChangeSets, strong worker
-  isolation by default, and a retrying outbox for callbacks.
+- Not implemented yet: per-PR ephemeral verification, multi-repo ChangeSets, and strong
+  worker isolation by default.
 
 [status.md](status.md) is the authority for each row.
 

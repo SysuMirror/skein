@@ -311,11 +311,24 @@ def create_app(
                 log.exception("draft PR recovery failed")
             await asyncio.sleep(60)
 
+    async def callback_outbox_loop() -> None:
+        # Connector status callbacks: ticket_status only queues the outbox row; this
+        # drain delivers it and retries failures with backoff.
+        while True:
+            try:
+                await asyncio.to_thread(notifier.flush_due)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("callback outbox flush failed")
+            await asyncio.sleep(5)
+
     @app.on_event("startup")
     async def start_recovery() -> None:
         app.state.recovery_tasks = [
             asyncio.create_task(recovery_loop()),
             asyncio.create_task(pr_recovery_loop()),
+            asyncio.create_task(callback_outbox_loop()),
         ]
 
     @app.on_event("shutdown")

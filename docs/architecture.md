@@ -39,7 +39,7 @@ flowchart TB
     dispatch[Dispatch<br/>durable]
     verify[Verification / receipt]
     forge[Draft PRs]
-    outbox[Outbox]
+    outbox[Outbox<br/>signed connector callbacks]
     dom[("Domain store (SQLite)<br/>triggers · threads · tickets · workers<br/>dispatches · subscriptions · verifications")]
   end
   subgraph node [Node · dials out]
@@ -84,6 +84,7 @@ a separate process and no longer opens the database; it only calls the HTTP API.
 | `api.py` | HTTP surface and app wiring |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins |
 | `connectors.py`, `connectors_api.py` | Connector credentials; management endpoints |
+| `notify.py` | Connector status callbacks: the ticket change and its outbox row commit together; the drain posts signed bodies and retries with backoff |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `triggers.py` | The single ingest path: dedup, Thread, deterministic admission, ticket/direct-through |
 | `store.py` | Threads, tickets, guarded transitions |

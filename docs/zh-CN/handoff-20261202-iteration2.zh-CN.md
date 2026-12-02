@@ -88,3 +88,10 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 - 新增 `GET /internal/admission/policies`（`read`）与 `POST /internal/admission/policies`（`trigger.ingest`）；POST 整份替换策略，审计记录操作者。
 - `save_policies` 增加可选 `actor`，保持旧调用兼容。
 - 控制面测试增至 246 项，Ruff 与文档链接检查通过。
+
+## 第四轮：持久化回调 outbox（接续，2026-12-02）
+
+- 连接器状态回调不再由后台线程“发一次就算”：`Notifier.ticket_status` 在同一事务里更新 `tickets.public_status` 并写入一条 `outbox` 行（`kind=ticket.status`，按 `ticket:public_status` 去重，密钥不入库）。
+- `Notifier.flush_due` 由控制面每 5 秒在独立任务里排空：成功标记 `done`，失败按 5s 起、翻倍、封顶 300s 退避，10 次后置 `failed`；回调目标消失时直接关闭该行。
+- 进程重启后 pending 行仍会被下一轮排空，空壳 outbox 表开始真正承载投递。
+- 新增 8 项 outbox 测试；控制面共 254 项通过，Ruff 与文档链接检查通过。
