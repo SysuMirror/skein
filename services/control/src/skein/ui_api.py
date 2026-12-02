@@ -169,8 +169,9 @@ def _receipt_from_evidence(evidence: dict) -> dict | None:
         "diffstat": result.get("diffstat", ""),
         "pushed": bool(dispatch["pushed"]),
         "push_error": dispatch["push_error"],
-        "pr_url": dispatch["pr_url"],
-        "pr_base": dispatch["pr_base"],
+        # The PR can still point at an earlier push on this retained worker's branch.
+        "pr_url": dispatch["pr_url"] if dispatch["pushed"] else "",
+        "pr_base": dispatch["pr_base"] if dispatch["pushed"] else "",
     }
 
 

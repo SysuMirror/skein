@@ -164,6 +164,17 @@ def test_receipt_follows_the_newest_dispatch_by_creation(rig):
     assert detail["receipt"]["state"] == "missing"
 
 
+def test_unpushed_followup_does_not_offer_the_previous_pr_as_its_delivery(rig):
+    rig.conn.execute(
+        "UPDATE dispatches SET head_sha = 'local-b', pushed = 0, push_error = 'offline',"
+        " pr_url = 'https://example.com/pull/1', pr_base = 'main' WHERE id = 'd-1'"
+    )
+    detail = _detail(rig)
+    assert detail["dispatches"][0]["pr_url"] == "https://example.com/pull/1"
+    assert (detail["receipt"]["pr_url"], detail["receipt"]["pr_base"]) == ("", "")
+    assert detail["receipt"]["push_error"] == "offline"
+
+
 def test_receipt_does_not_mask_a_failed_latest_verification(rig):
     ticket_id = _ticket_id(rig)
     rig.conn.execute("UPDATE verifications SET created_at = 1 WHERE id = 'v-1'")
