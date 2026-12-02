@@ -12,7 +12,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 SCHEMA_VERSION = 2
@@ -297,11 +297,20 @@ def write_connection(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     if not path:
         yield conn
         return
-    private = connect(path)
-    try:
+    with closing(connect(path)) as private:
         yield private
-    finally:
-        private.close()
+
+
+@contextmanager
+def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Give a multi-query read one SQLite snapshot independent of the process connection."""
+    path = database_path(conn)
+    with closing(connect(path or ":memory:")) as reader:
+        if not path:
+            # An unnamed in-memory DB cannot be opened by a second connection.
+            conn.backup(reader)
+        reader.execute("BEGIN")
+        yield reader
 
 
 def migrate(conn: sqlite3.Connection) -> int:

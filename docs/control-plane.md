@@ -60,6 +60,12 @@ connectors and configuration.
 | GET/POST/PATCH/DELETE | `/internal/connectors*` | `connector.manage` | Connector credentials |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
+Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one
+database snapshot. On approval or rejection, clients can send the displayed `dispatch_id` and
+`head_sha`. If a supplied value has changed, the server returns HTTP 409 with `review_changed`.
+Clients that send only `decision` act on the current ticket. Rejection is available even while
+a follow-up is in flight or verification is missing or failed.
+
 ## Data
 
 `triggers`, `threads`, `tickets`, `workers`, `dispatches`, `subscriptions`, `verifications`,

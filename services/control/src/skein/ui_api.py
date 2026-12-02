@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
-from skein import store, watchdog
+from skein import db, store, watchdog
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
@@ -181,6 +181,11 @@ def ticket_detail(
     *,
     require_verification: bool = True,
 ) -> dict:
+    with db.read_snapshot(conn) as reader:
+        return _read_ticket_detail(reader, ticket_id, require_verification)
+
+
+def _read_ticket_detail(conn: sqlite3.Connection, ticket_id: str, require_verification: bool) -> dict:
     ticket = _first(
         conn,
         f"SELECT {_TICKET_FIELDS} FROM tickets WHERE id = ?",

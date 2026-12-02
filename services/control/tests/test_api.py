@@ -236,6 +236,25 @@ def test_review_from_a_stale_page_requires_a_refresh(rig):
     assert approved.status_code == 200, approved.text
 
 
+def test_reject_from_an_old_confirmation_does_not_reject_the_new_candidate(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "head-a")
+    url = f"/internal/tickets/{ticket_id}"
+    candidate = rig.client.get(url, headers=machine()).json()["review"]["candidate"]
+    rig.conn.execute("UPDATE dispatches SET head_sha = 'head-b' WHERE id = 'd-1'")
+
+    stale = _review(
+        rig, ticket_id, "reject", dispatch_id=candidate["dispatch_id"], head_sha=candidate["head_sha"]
+    )
+    assert (stale.status_code, stale.json().get("detail")) == (409, "review_changed")
+    assert rig.audit("review") == []
+    current = rig.client.get(url, headers=machine()).json()
+    assert current["ticket"]["status"] == "review"
+    assert current["review"]["verification_state"] == "missing"
+    # Legacy clients can still reject without a candidate or a passed check.
+    assert _review(rig, ticket_id, "reject").status_code == 200
+
+
 def test_review_blocks_approve_while_a_followup_is_in_flight(rig):
     ticket_id = _ticket_in_review(rig)
     _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)

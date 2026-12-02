@@ -217,8 +217,8 @@ def apply_review(
 
     Returns an empty string on success, otherwise the conflict reason. ``dispatch_id`` and
     ``head_sha`` are optional so older clients keep working; when present, even as an empty
-    string, they must match the current candidate. ``reject`` never needs a verification;
-    ``approve`` may require one, and always refuses a stale page or an in-flight follow-up.
+    string, they must match the current candidate for either decision. Approval also
+    checks the verification policy and waits for in-flight follow-ups.
 
     The transaction runs on a private connection when the database is file-backed: the
     process connection is shared with background threads and a ``BEGIN IMMEDIATE`` on it can
@@ -237,12 +237,12 @@ def apply_review(
             current = evidence["dispatch"]
             current_id = str(current["id"]) if current is not None else ""
             current_head = str(evidence["head_sha"])
+            if (dispatch_id is not None and dispatch_id != current_id) or (
+                head_sha is not None and head_sha != current_head
+            ):
+                review_conn.execute("ROLLBACK")
+                return "review_changed"
             if decision == "approve":
-                if (dispatch_id is not None and dispatch_id != current_id) or (
-                    head_sha is not None and head_sha != current_head
-                ):
-                    review_conn.execute("ROLLBACK")
-                    return "review_changed"
                 if require_verification and evidence["state"] != "passed":
                     review_conn.execute("ROLLBACK")
                     return "verification_required"

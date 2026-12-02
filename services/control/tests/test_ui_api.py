@@ -1,8 +1,11 @@
 import time
+from contextlib import closing
 
 import pytest
 from domain import seed
 from helpers import machine, make_app
+
+from skein import db, store, ui_api
 
 
 @pytest.fixture()
@@ -82,6 +85,32 @@ def test_ticket_detail_reports_the_configured_review_policy(tmp_path):
     seed(rig.conn)
 
     assert _detail(rig)["review"]["require_verification"] is False
+
+
+@pytest.mark.parametrize("in_memory", [False, True])
+def test_ticket_detail_uses_one_snapshot_during_a_followup(tmp_path, monkeypatch, in_memory):
+    with closing(db.connect(":memory:" if in_memory else tmp_path / "snapshot.db")) as writer:
+        db.migrate(writer)
+        ticket_id = seed(writer, ticket_status="review")["ticket_id"]
+        read_evidence = store.review_evidence
+
+        def finish_followup_then_read(reader, ticket_id):
+            # History has already been read. Finish B before reading the review candidate.
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE dispatches SET head_sha = 'B' WHERE id = 'd-1'")
+            writer.execute("UPDATE verifications SET head_sha = 'B' WHERE id = 'v-1'")
+            writer.execute("COMMIT")
+            return read_evidence(reader, ticket_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "review_evidence", finish_followup_then_read)
+            first = ui_api.ticket_detail(writer, ticket_id)
+        second = ui_api.ticket_detail(writer, ticket_id)
+
+    for detail, expected in ((first, "abc1234"), (second, "B")):
+        assert detail["dispatches"][0]["head_sha"] == expected
+        assert detail["verifications"][0]["head_sha"] == expected
+        assert detail["review"]["candidate"]["head_sha"] == detail["receipt"]["head_sha"] == expected
 
 
 def test_ticket_detail_reports_the_active_subscription_for_the_ticket(rig):
