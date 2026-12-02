@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NSkeleton, useDialog, useMessage } from "naive-ui";
 import {
+  ApiError,
   cancelTicket,
   fetchTicket,
   fetchTopology,
@@ -38,6 +39,13 @@ const DISPATCH_ERRORS: Record<string, string> = {
   ticket_not_found: "工单不存在",
 };
 
+const REVIEW_CONFLICTS: Record<string, string> = {
+  review_changed: "你打开确认框之后，这张单出现了新的执行结果。已刷新，请确认最新候选后再操作。",
+  ticket_not_in_review: "这张单已经不在待验收状态，已刷新。",
+  verification_required: "这次交付没有可用的通过检查，不能验收；可以驳回。",
+  followup_pending: "这张单还有后续正在交给执行，等它完成后再验收；现在可以驳回。",
+};
+
 const route = useRoute();
 const router = useRouter();
 const dialog = useDialog();
@@ -58,6 +66,8 @@ let poll: number | undefined;
 
 const ticket = computed(() => detail.value?.ticket ?? null);
 const delivery = computed<Receipt | null>(() => detail.value?.receipt ?? null);
+const review = computed(() => detail.value?.review ?? null);
+const candidate = computed(() => review.value?.candidate ?? null);
 const status = computed(() => ticket.value?.status ?? "");
 const mode = computed<"review" | "dispatch" | "cancel" | "none">(() => {
   if (status.value === "review") return "review";
@@ -67,19 +77,48 @@ const mode = computed<"review" | "dispatch" | "cancel" | "none">(() => {
 });
 const canOperate = computed(() => store.can("ticket.operate"));
 const canReview = computed(() => store.can("ticket.review"));
-const canApprove = computed(() => delivery.value?.state === "passed");
-const prUrl = computed(
+const followupPending = computed(() => review.value?.pending_followup === true);
+const verificationMissing = computed(() => {
+  const policy = review.value;
+  return !!policy && policy.require_verification && policy.verification_state !== "passed";
+});
+const canApprove = computed(
   () =>
-    delivery.value?.pr_url ||
-    detail.value?.dispatches.find((row) => row.pr_url)?.pr_url ||
-    "",
+    mode.value === "review" &&
+    review.value != null &&
+    !followupPending.value &&
+    !verificationMissing.value,
 );
-const prBase = computed(
-  () =>
-    delivery.value?.pr_base ||
-    detail.value?.dispatches.find((row) => row.pr_url)?.pr_base ||
-    "",
-);
+const decisionEyebrow = computed(() => {
+  if (mode.value === "review") return canReview.value ? "这一步由你决定" : "等管理员验收";
+  if (mode.value === "dispatch") return "还没派出去";
+  if (mode.value === "cancel") return "正在做";
+  return "已经结束";
+});
+const reviewHeadline = computed(() => {
+  if (followupPending.value) return "有后续正在交给执行";
+  if (verificationMissing.value) return "还不能验收：没有一次通过的检查";
+  return canReview.value ? "验收这次交付" : "这次交付可以验收";
+});
+const reviewCopy = computed(() => {
+  if (followupPending.value) {
+    return "这张单还有后续正在交给执行，等它完成后再验收；也可以先驳回。";
+  }
+  if (verificationMissing.value) {
+    return "等机器完成一次通过检查后，再回来验收。";
+  }
+  return canReview.value
+    ? "通过只代表你接受这次交付，不会合入代码；PR 仍是草稿。"
+    : "验收由管理员完成；通过不会合入代码，PR 仍是草稿。";
+});
+const prUrl = computed(() => delivery.value?.pr_url ?? "");
+const prBase = computed(() => delivery.value?.pr_base ?? "");
+const candidateLabel = computed(() => {
+  const value = candidate.value;
+  if (!value) return "";
+  const head = value.head_sha ? value.head_sha.slice(0, 12) : "无 head";
+  return `${value.dispatch_id.slice(0, 8)} · ${head}`;
+});
 const triggerTimeline = computed(() => detail.value?.triggers ?? []);
 
 function formatStamp(ts: number | null | undefined): string {
@@ -176,20 +215,37 @@ function pickTarget(target: string | null) {
   if (target) void sendDispatch(target);
 }
 
+interface ReviewTarget {
+  ticketId: string;
+  dispatchId: string;
+  headSha: string;
+}
+
+/** Freeze what the reviewer is confirming now; an SSE or poll refresh cannot swap it. */
+function reviewTarget(): ReviewTarget {
+  return {
+    ticketId: ticket.value?.id ?? "",
+    dispatchId: candidate.value?.dispatch_id ?? "",
+    headSha: candidate.value?.head_sha ?? "",
+  };
+}
+
 function approve() {
   if (!ticket.value || !canApprove.value || acting.value) return;
+  const target = reviewTarget();
   dialog.warning({
     title: "标为已验收？",
     content: "这只会把工单标成已验收，不会合入代码；PR 仍然是草稿。",
     positiveText: "标为已验收",
     negativeText: "取消",
     showIcon: false,
-    onPositiveClick: () => runReview("approve"),
+    onPositiveClick: () => runReview("approve", target),
   });
 }
 
 function reject() {
   if (!ticket.value || acting.value) return;
+  const target = reviewTarget();
   dialog.warning({
     title: "驳回这张工单？",
     content: "状态会变为已驳回，分支留在机器上，不会自动删除。",
@@ -197,19 +253,30 @@ function reject() {
     negativeText: "取消",
     showIcon: false,
     positiveButtonProps: { type: "error" },
-    onPositiveClick: () => runReview("reject"),
+    onPositiveClick: () => runReview("reject", target),
   });
 }
 
-async function runReview(decision: "approve" | "reject") {
-  if (!ticket.value || acting.value) return;
+async function runReview(decision: "approve" | "reject", target: ReviewTarget) {
+  if (!target.ticketId || acting.value) return;
   acting.value = decision;
   actionError.value = null;
   try {
-    await reviewTicket(ticket.value.id, decision);
+    await reviewTicket(target.ticketId, decision, {
+      dispatchId: target.dispatchId,
+      headSha: target.headSha,
+    });
     message.success(decision === "approve" ? "已验收，未合入" : "已驳回");
     await load();
   } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      const hint = REVIEW_CONFLICTS[err.message];
+      if (hint) {
+        actionError.value = hint;
+        await load();
+        return;
+      }
+    }
     actionError.value = err instanceof Error && err.message ? err.message : "操作失败";
   } finally {
     acting.value = null;
@@ -306,39 +373,12 @@ function back() {
 
       <section class="decision" :class="`decision--${mode}`">
         <div class="decision__copy">
-          <p class="decision__eyebrow">
-            {{
-              mode === "review"
-                ? canReview
-                  ? "这一步由你决定"
-                  : "等管理员验收"
-                : mode === "dispatch"
-                  ? "还没派出去"
-                  : mode === "cancel"
-                    ? "正在做"
-                    : "已经结束"
-            }}
-          </p>
+          <p class="decision__eyebrow">{{ decisionEyebrow }}</p>
           <template v-if="mode === 'review'">
-            <h3>
-              {{
-                !canReview
-                  ? canApprove
-                    ? "这次交付已通过检查"
-                    : "这次交付等着验收"
-                  : canApprove
-                    ? "验收这次交付"
-                    : "还不能验收：没有一次通过的检查"
-              }}
-            </h3>
-            <p>
-              {{
-                !canReview
-                  ? "验收由管理员完成；通过不会合入代码，PR 仍是草稿。"
-                  : canApprove
-                    ? "通过只代表你接受这次交付，不会合入代码；PR 仍是草稿。"
-                    : "等机器完成一次通过检查后，再回来验收。"
-              }}
+            <h3>{{ reviewHeadline }}</h3>
+            <p>{{ reviewCopy }}</p>
+            <p v-if="candidateLabel" class="decision__candidate mono">
+              候选 {{ candidateLabel }}
             </p>
           </template>
           <template v-else-if="mode === 'dispatch'">
@@ -433,8 +473,10 @@ function back() {
               <dd><pre class="diff">{{ delivery.diffstat || "无" }}</pre></dd>
               <dt>分支</dt>
               <dd class="mono">{{ delivery.branch || "—" }}</dd>
+              <dt>Head</dt>
+              <dd class="mono">{{ delivery.head_sha || "—" }}</dd>
               <dt>目标分支</dt>
-              <dd class="mono">{{ delivery.pr_base || prBase || "—" }}</dd>
+              <dd class="mono">{{ prBase || "—" }}</dd>
               <dt>推送</dt>
               <dd>{{ delivery.pushed ? "已推送" : "未推送" }}</dd>
             </dl>
@@ -669,6 +711,11 @@ function back() {
 
 .decision__note {
   color: var(--warn) !important;
+}
+
+.decision__candidate {
+  font: 11px/1.5 var(--mono);
+  opacity: 0.75;
 }
 
 .decision__error {

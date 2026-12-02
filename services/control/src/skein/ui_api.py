@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
-from skein import watchdog
+from skein import store, watchdog
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
@@ -146,33 +146,40 @@ def worker_rows(
     return _rows(conn, sql, tuple(params), _WORKER_FIELDS)
 
 
-def _receipt(dispatches: list[dict], verifications: list[dict]) -> dict | None:
-    if not dispatches:
+def _receipt_from_evidence(evidence: dict) -> dict | None:
+    dispatch = evidence["dispatch"]
+    if dispatch is None:
         return None
-    dispatch = dispatches[0]
-    verification = verifications[0] if verifications else None
-    result = dispatch.get("result") if isinstance(dispatch.get("result"), dict) else {}
+    verification = evidence["verification"]
+    result = _parse_json(dispatch["result"])
+    if not isinstance(result, dict):
+        result = {}
     return {
         "ticket_id": dispatch["ticket_id"],
         "dispatch_id": dispatch["id"],
-        "state": verification["state"] if verification else "missing",
-        "reported_by": "node" if verification else "",
-        "command": verification["command"] if verification else "",
-        "exit_code": verification["exit_code"] if verification else None,
-        "log_tail": verification["log_tail"] if verification else "",
-        "head_sha": (verification or {}).get("head_sha") or dispatch.get("head_sha", ""),
+        "state": evidence["state"],
+        "reported_by": "node" if verification is not None else "",
+        "command": verification["command"] if verification is not None else "",
+        "exit_code": verification["exit_code"] if verification is not None else None,
+        "log_tail": verification["log_tail"] if verification is not None else "",
+        "head_sha": evidence["head_sha"],
         "branch": result.get("branch", ""),
         "base_commit": result.get("base_commit", ""),
         "commits": result.get("commits", ""),
         "diffstat": result.get("diffstat", ""),
-        "pushed": bool(dispatch.get("pushed")),
-        "push_error": dispatch.get("push_error", ""),
-        "pr_url": dispatch.get("pr_url", ""),
-        "pr_base": dispatch.get("pr_base", ""),
+        "pushed": bool(dispatch["pushed"]),
+        "push_error": dispatch["push_error"],
+        "pr_url": dispatch["pr_url"],
+        "pr_base": dispatch["pr_base"],
     }
 
 
-def ticket_detail(conn: sqlite3.Connection, ticket_id: str) -> dict:
+def ticket_detail(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    *,
+    require_verification: bool = True,
+) -> dict:
     ticket = _first(
         conn,
         f"SELECT {_TICKET_FIELDS} FROM tickets WHERE id = ?",
@@ -190,7 +197,7 @@ def ticket_detail(conn: sqlite3.Connection, ticket_id: str) -> dict:
     dispatches = _rows(
         conn,
         f"SELECT {_DISPATCH_FIELDS} FROM dispatches WHERE ticket_id = ?"
-        " ORDER BY updated_at DESC, id DESC",
+        " ORDER BY created_at DESC, rowid DESC",
         (ticket_id,),
         _DISPATCH_FIELDS,
     )
@@ -198,7 +205,7 @@ def ticket_detail(conn: sqlite3.Connection, ticket_id: str) -> dict:
     verifications = _rows(
         conn,
         f"SELECT {_VERIFICATION_FIELDS} FROM verifications WHERE ticket_id = ?"
-        " ORDER BY created_at DESC",
+        " ORDER BY created_at DESC, rowid DESC",
         (ticket_id,),
         _VERIFICATION_FIELDS,
     )
@@ -209,6 +216,10 @@ def ticket_detail(conn: sqlite3.Connection, ticket_id: str) -> dict:
         (ticket_id,),
         _TRIGGER_FIELDS,
     )
+    # The receipt and the reviewed candidate are two views of the same evidence selection.
+    evidence = store.review_evidence(conn, ticket_id)
+    receipt = _receipt_from_evidence(evidence)
+    subscription = store.active_subscription(conn, ticket_id)
     return {
         "ticket": ticket,
         "thread": thread,
@@ -216,7 +227,22 @@ def ticket_detail(conn: sqlite3.Connection, ticket_id: str) -> dict:
         "dispatches": dispatches,
         "workers": workers,
         "verifications": verifications,
-        "receipt": _receipt(dispatches, verifications),
+        "receipt": receipt,
+        "review": {
+            "require_verification": bool(require_verification),
+            "pending_followup": store.review_followup_pending(conn, ticket_id),
+            "verification_state": evidence["state"],
+            "candidate": (
+                None
+                if receipt is None
+                else {
+                    "ticket_id": receipt["ticket_id"],
+                    "dispatch_id": receipt["dispatch_id"],
+                    "head_sha": receipt["head_sha"],
+                }
+            ),
+            "subscription": dict(subscription) if subscription is not None else None,
+        },
     }
 
 
@@ -334,6 +360,8 @@ def create_ui_router(
     conn: sqlite3.Connection,
     blob_root: str | Path,
     read: Any,
+    *,
+    require_verification: bool = True,
 ) -> APIRouter:
     router = APIRouter(
         dependencies=[read if isinstance(read, DependsParam) else Depends(read)]
@@ -341,7 +369,7 @@ def create_ui_router(
 
     @router.get("/internal/tickets/{ticket_id}")
     def get_ticket(ticket_id: str) -> dict:
-        return ticket_detail(conn, ticket_id)
+        return ticket_detail(conn, ticket_id, require_verification=require_verification)
 
     @router.get("/internal/triggers")
     def list_triggers(

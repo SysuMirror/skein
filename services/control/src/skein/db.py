@@ -11,6 +11,8 @@ import json
 import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA_VERSION = 2
@@ -273,6 +275,33 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+def database_path(conn: sqlite3.Connection) -> str:
+    """The file backing the main database, or ``""`` for an in-memory database."""
+    for row in conn.execute("PRAGMA database_list"):
+        if str(row["name"]) == "main":
+            return str(row["file"] or "")
+    return ""
+
+
+@contextmanager
+def write_connection(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Yield a connection for one short write transaction.
+
+    The process connection is shared with background threads. A file-backed database gets
+    its own connection, whose transaction cannot collide with them; an in-memory database
+    has only the caller's connection and keeps using it.
+    """
+    path = database_path(conn)
+    if not path:
+        yield conn
+        return
+    private = connect(path)
+    try:
+        yield private
+    finally:
+        private.close()
 
 
 def migrate(conn: sqlite3.Connection) -> int:

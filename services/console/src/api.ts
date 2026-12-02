@@ -122,6 +122,32 @@ export interface ThreadRecord {
   updated_at: number;
 }
 
+/** The exact delivery a reviewer is looking at: dispatch and head come from one selection. */
+export interface ReviewCandidate {
+  ticket_id: string;
+  dispatch_id: string;
+  head_sha: string;
+}
+
+/** The write subscription currently held for this ticket, if any. */
+export interface ReviewSubscription {
+  worker_id: string;
+  ticket_id: string;
+  thread_id: string;
+  mode: string;
+  state: string;
+  worker_state: string;
+}
+
+/** Server-side review policy and candidate for this ticket at read time. */
+export interface ReviewPolicy {
+  require_verification: boolean;
+  pending_followup: boolean;
+  verification_state: string;
+  candidate: ReviewCandidate | null;
+  subscription: ReviewSubscription | null;
+}
+
 export interface TicketDetailResponse {
   ticket: Ticket;
   thread: ThreadRecord | null;
@@ -130,6 +156,7 @@ export interface TicketDetailResponse {
   workers: WorkerRecord[];
   verifications: VerificationRecord[];
   receipt: Receipt | null;
+  review: ReviewPolicy;
 }
 
 export interface Signal {
@@ -355,10 +382,26 @@ export function cancelTicket(id: string): Promise<{ cancelled: boolean }> {
   return request(`/internal/tickets/${encodeURIComponent(id)}/cancel`, { method: "POST" });
 }
 
-export function reviewTicket(id: string, decision: "approve" | "reject"): Promise<{ ticket_id: string; status: string }> {
+export interface ReviewCandidateInput {
+  dispatchId: string;
+  headSha: string;
+}
+
+export function reviewTicket(
+  id: string,
+  decision: "approve" | "reject",
+  candidate: ReviewCandidateInput,
+): Promise<{ ticket_id: string; status: string }> {
+  // Send both fields even when empty: an explicit empty candidate asserts that there was
+  // no candidate at confirmation time, while an omitted field means an older client.
+  const body = {
+    decision,
+    dispatch_id: candidate.dispatchId,
+    head_sha: candidate.headSha,
+  };
   return request(`/internal/tickets/${encodeURIComponent(id)}/review`, {
     method: "POST",
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify(body),
   });
 }
 

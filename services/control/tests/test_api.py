@@ -80,14 +80,14 @@ def test_review_is_human_only(rig):
     now = time.time()
     rig.conn.execute(
         "INSERT INTO dispatches"
-        " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
-        " VALUES ('d-review', ?, 'n1', 'w-review', 'app', 'done', ?, ?)",
+        " (id, ticket_id, node_id, worker_id, repo_target, state, head_sha, created_at, updated_at)"
+        " VALUES ('d-review', ?, 'n1', 'w-review', 'app', 'done', 'sha-review', ?, ?)",
         (ticket_id, now, now),
     )
     rig.conn.execute(
         "INSERT INTO verifications"
-        " (id, ticket_id, dispatch_id, state, command, exit_code, log_tail, created_at)"
-        " VALUES ('v-review', ?, 'd-review', 'passed', 'make test', 0, 'ok', ?)",
+        " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail, created_at)"
+        " VALUES ('v-review', ?, 'd-review', 'sha-review', 'passed', 'make test', 0, 'ok', ?)",
         (ticket_id, now),
     )
     approved = rig.client.post(
@@ -96,6 +96,293 @@ def test_review_is_human_only(rig):
         headers=signed_in("u1", "admin"),
     )
     assert approved.status_code == 200
+    assert approved.json()["status"] == "done"
+
+
+def _ticket_in_review(rig, external_id: str = "event-review") -> str:
+    created = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": external_id,
+            "title": "Fix it",
+            "text": "Fix it.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    ticket_id = created["ticket_id"]
+    rig.conn.execute("UPDATE tickets SET status = 'review' WHERE id = ?", (ticket_id,))
+    return ticket_id
+
+
+def _add_dispatch(rig, ticket_id, dispatch_id, head_sha, *, created_at=None):
+    now = time.time() if created_at is None else created_at
+    rig.conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, head_sha, created_at, updated_at)"
+        " VALUES (?, ?, 'n1', ?, 'app', 'done', ?, ?, ?)",
+        (dispatch_id, ticket_id, f"w-{dispatch_id}", head_sha, now, now),
+    )
+
+
+def _add_verification(
+    rig, ticket_id, verification_id, dispatch_id, head_sha, state, *, created_at=None
+):
+    now = time.time() if created_at is None else created_at
+    rig.conn.execute(
+        "INSERT INTO verifications"
+        " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail, created_at)"
+        " VALUES (?, ?, ?, ?, ?, 'make test', 0, 'ok', ?)",
+        (verification_id, ticket_id, dispatch_id, head_sha, state, now),
+    )
+
+
+def _review(rig, ticket_id, decision, **extra):
+    return rig.client.post(
+        f"/internal/tickets/{ticket_id}/review",
+        json={"decision": decision, **extra},
+        headers=signed_in("u1", "admin"),
+    )
+
+
+@pytest.mark.parametrize("verification_state", [None, "failed", "passed"])
+def test_review_policy_gates_approve_but_not_reject(rig, verification_state):
+    ticket_id = _ticket_in_review(rig)
+    if verification_state is not None:
+        _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+        _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", verification_state, created_at=1)
+    approved = _review(rig, ticket_id, "approve")
+    if verification_state == "passed":
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "done"
+    else:
+        assert (approved.status_code, approved.json()["detail"]) == (
+            409,
+            "verification_required",
+        )
+        rejected = _review(rig, ticket_id, "reject")
+        assert rejected.status_code == 200, rejected.text
+        assert rejected.json()["status"] == "rejected"
+
+
+def test_review_never_inherits_an_older_attempts_verification(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-old", "sha-old", created_at=1)
+    _add_verification(rig, ticket_id, "v-old", "d-old", "sha-old", "passed", created_at=1)
+    _add_dispatch(rig, ticket_id, "d-new", "sha-new", created_at=2)
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "verification_required")
+    stale = _review(rig, ticket_id, "approve", dispatch_id="d-old", head_sha="sha-old")
+    assert (stale.status_code, stale.json()["detail"]) == (409, "review_changed")
+
+    _add_verification(rig, ticket_id, "v-new", "d-new", "sha-new", "passed", created_at=2)
+    approved = _review(rig, ticket_id, "approve", dispatch_id="d-new", head_sha="sha-new")
+    assert approved.status_code == 200, approved.text
+
+
+def test_review_requires_the_verification_to_match_the_head(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-new", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-old", "passed", created_at=1)
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "verification_required")
+
+
+@pytest.mark.parametrize("current_state", ["passed", "missing"])
+def test_late_failure_on_previous_head_does_not_replace_current_receipt(rig, current_state):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "head-b")
+    if current_state == "passed":
+        _add_verification(rig, ticket_id, "v-b", "d-1", "head-b", "passed", created_at=1)
+    _add_verification(rig, ticket_id, "v-a", "d-1", "head-a", "failed", created_at=2)
+
+    detail = rig.client.get(f"/internal/tickets/{ticket_id}", headers=machine()).json()
+    assert detail["receipt"]["state"] == detail["review"]["verification_state"] == current_state
+    approve = _review(rig, ticket_id, "approve", dispatch_id="d-1", head_sha="head-b")
+    assert approve.status_code == (200 if current_state == "passed" else 409)
+
+
+def test_review_does_not_mask_a_failed_latest_verification(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-pass", "d-1", "sha-1", "passed", created_at=1)
+    _add_verification(rig, ticket_id, "v-fail", "d-1", "sha-1", "failed", created_at=2)
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "verification_required")
+
+    _add_verification(rig, ticket_id, "v-pass-2", "d-1", "sha-1", "passed", created_at=3)
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
+
+
+def test_review_from_a_stale_page_requires_a_refresh(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
+
+    stale_dispatch = _review(rig, ticket_id, "approve", dispatch_id="d-other", head_sha="sha-1")
+    assert (stale_dispatch.status_code, stale_dispatch.json()["detail"]) == (
+        409,
+        "review_changed",
+    )
+    stale_head = _review(rig, ticket_id, "approve", dispatch_id="d-1", head_sha="sha-other")
+    assert (stale_head.status_code, stale_head.json()["detail"]) == (409, "review_changed")
+
+    approved = _review(rig, ticket_id, "approve", dispatch_id="d-1", head_sha="sha-1")
+    assert approved.status_code == 200, approved.text
+
+
+def test_review_blocks_approve_while_a_followup_is_in_flight(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
+    thread_id = rig.conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO workers"
+        " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen, created_at, updated_at)"
+        " VALUES ('w-follow', 'n1', 'app', ?, ?, 'busy', ?, ?, ?)",
+        (ticket_id, thread_id, now, now, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+        " VALUES (?, 'w-follow', ?, 'write', 'active', ?)",
+        (thread_id, ticket_id, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, state, ticket_id, worker_id, created_at, updated_at)"
+        " VALUES ('trg-follow', 'community', 'follow-1', ?, 'delivering', ?, 'w-follow', ?, ?)",
+        (thread_id, ticket_id, now, now),
+    )
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "followup_pending")
+    rejected = _review(rig, ticket_id, "reject")
+    assert rejected.status_code == 200, rejected.text
+
+
+def test_review_does_not_invent_an_accepted_followup_state(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
+    thread_id = rig.conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO workers"
+        " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen, created_at, updated_at)"
+        " VALUES ('w-follow', 'n1', 'app', ?, ?, 'busy', ?, ?, ?)",
+        (ticket_id, thread_id, now, now, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+        " VALUES (?, 'w-follow', ?, 'write', 'active', ?)",
+        (thread_id, ticket_id, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, state, ticket_id, worker_id, created_at, updated_at)"
+        " VALUES ('trg-accepted', 'community', 'follow-2', ?, 'accepted', ?, 'w-follow', ?, ?)",
+        (thread_id, ticket_id, now, now),
+    )
+
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
+
+
+def test_foreign_followup_on_the_same_thread_does_not_block(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
+    thread_id = rig.conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO tickets"
+        " (id, code, thread_id, title, source, external_id, status, created_at, updated_at)"
+        " VALUES ('t-foreign', 'SK-FOREIGN', ?, 'Another ticket', 'community',"
+        " 'event-foreign', 'running', ?, ?)",
+        (thread_id, now, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO workers"
+        " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen, created_at, updated_at)"
+        " VALUES ('w-foreign', 'n1', 'app', 't-foreign', ?, 'busy', ?, ?, ?)",
+        (thread_id, now, now, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+        " VALUES (?, 'w-foreign', 't-foreign', 'write', 'active', ?)",
+        (thread_id, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, state, ticket_id, worker_id, created_at, updated_at)"
+        " VALUES ('trg-foreign', 'community', 'follow-foreign', ?, 'delivering',"
+        " 't-foreign', 'w-foreign', ?, ?)",
+        (thread_id, now, now),
+    )
+
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
+
+
+def test_review_distinguishes_an_empty_candidate_from_an_omitted_one(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
+
+    empty = _review(rig, ticket_id, "approve", dispatch_id="", head_sha="")
+    assert (empty.status_code, empty.json()["detail"]) == (409, "review_changed")
+
+    omitted = _review(rig, ticket_id, "approve")
+    assert omitted.status_code == 200, omitted.text
+
+
+def test_review_accepts_an_explicit_empty_candidate_when_policy_allows(tmp_path):
+    rig = make_app(tmp_path, review_require_verification=False)
+    ticket_id = _ticket_in_review(rig)
+
+    approved = _review(rig, ticket_id, "approve", dispatch_id="", head_sha="")
+    assert approved.status_code == 200, approved.text
+
+
+def test_review_audits_the_actual_candidate_and_policy_once(rig):
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
+
+    approved = _review(rig, ticket_id, "approve", dispatch_id="d-1", head_sha="sha-1")
+    assert approved.status_code == 200, approved.text
+    audits = rig.audit("review")
+    assert len(audits) == 1
+    assert audits[0]["actor"] == "u1"
+    assert audits[0]["detail"] == {
+        "ticket_id": ticket_id,
+        "decision": "approve",
+        "dispatch_id": "d-1",
+        "head_sha": "sha-1",
+        "verification_state": "passed",
+        "require_verification": True,
+        "status": "done",
+    }
+
+
+def test_review_can_approve_without_verification_when_policy_is_disabled(tmp_path):
+    rig = make_app(tmp_path, review_require_verification=False)
+    ticket_id = _ticket_in_review(rig)
+
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "done"
 
 

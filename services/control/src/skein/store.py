@@ -134,3 +134,141 @@ def transition_ticket(
         (to_state, time.time(), ticket_id, *from_states),
     )
     return cursor.rowcount == 1
+
+
+def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
+    """The newest dispatch for a ticket and the verification that can approve it.
+
+    Newest means creation order (``created_at``, then insertion order), never the most
+    recently *updated* row: a follow-up can update an old dispatch after a newer one exists.
+    A verification only counts when it names this ticket and the chosen dispatch and records
+    the same non-empty head SHA, so a newer attempt cannot inherit an older attempt's
+    approval and a foreign row cannot stand in for this ticket. The newest receipt for that
+    head wins, including a failed recheck.
+    """
+    dispatch = conn.execute(
+        "SELECT * FROM dispatches WHERE ticket_id = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    if dispatch is None:
+        return {"dispatch": None, "verification": None, "head_sha": "", "state": "missing"}
+    head_sha = str(dispatch["head_sha"] or "")
+    verification = None
+    if head_sha:
+        verification = conn.execute(
+            "SELECT * FROM verifications WHERE dispatch_id = ? AND ticket_id = ?"
+            " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (dispatch["id"], ticket_id, head_sha),
+        ).fetchone()
+    return {
+        "dispatch": dispatch,
+        "verification": verification,
+        "head_sha": head_sha,
+        "state": str(verification["state"]) if verification is not None else "missing",
+    }
+
+
+def active_subscription(conn: sqlite3.Connection, ticket_id: str) -> sqlite3.Row | None:
+    """The write subscription currently held for this exact ticket, if any."""
+    return conn.execute(
+        "SELECT s.worker_id, s.ticket_id, s.thread_id, s.mode, s.state,"
+        " w.state AS worker_state"
+        " FROM subscriptions AS s JOIN workers AS w ON w.id = s.worker_id"
+        " WHERE s.ticket_id = ? AND s.state = 'active' AND s.mode = 'write'"
+        " ORDER BY s.created_at DESC, s.worker_id LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+
+
+def review_followup_pending(conn: sqlite3.Connection, ticket_id: str) -> bool:
+    """True while this exact ticket has a follow-up in flight to its own worker.
+
+    Approving now would release the worker underneath that delivery and could accept a
+    head the follow-up is about to replace. Rejecting is unaffected. The trigger must name
+    the ticket and the worker, and that worker must still hold the ticket's active write
+    subscription: a follow-up on the same thread for another ticket or worker cannot block
+    this review.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM triggers AS t"
+        " JOIN subscriptions AS s ON s.thread_id = t.thread_id"
+        "   AND s.worker_id = t.worker_id"
+        "   AND s.ticket_id = t.ticket_id"
+        "   AND s.state = 'active' AND s.mode = 'write'"
+        " WHERE t.ticket_id = ? AND t.state = 'delivering'"
+        " LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    return row is not None
+
+
+def apply_review(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    decision: str,
+    *,
+    require_verification: bool,
+    actor: str = "human",
+    dispatch_id: str | None = None,
+    head_sha: str | None = None,
+) -> str:
+    """Enforce review policy, audit the decision and move the ticket in one transaction.
+
+    Returns an empty string on success, otherwise the conflict reason. ``dispatch_id`` and
+    ``head_sha`` are optional so older clients keep working; when present, even as an empty
+    string, they must match the current candidate. ``reject`` never needs a verification;
+    ``approve`` may require one, and always refuses a stale page or an in-flight follow-up.
+
+    The transaction runs on a private connection when the database is file-backed: the
+    process connection is shared with background threads and a ``BEGIN IMMEDIATE`` on it can
+    collide with their writes. In-memory databases keep using the caller's connection.
+    """
+    with db.write_connection(conn) as review_conn:
+        review_conn.execute("BEGIN IMMEDIATE")
+        try:
+            ticket = review_conn.execute(
+                "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+            if ticket is None or str(ticket["status"]) != "review":
+                review_conn.execute("ROLLBACK")
+                return "ticket_not_in_review"
+            evidence = review_evidence(review_conn, ticket_id)
+            current = evidence["dispatch"]
+            current_id = str(current["id"]) if current is not None else ""
+            current_head = str(evidence["head_sha"])
+            if decision == "approve":
+                if (dispatch_id is not None and dispatch_id != current_id) or (
+                    head_sha is not None and head_sha != current_head
+                ):
+                    review_conn.execute("ROLLBACK")
+                    return "review_changed"
+                if require_verification and evidence["state"] != "passed":
+                    review_conn.execute("ROLLBACK")
+                    return "verification_required"
+                if review_followup_pending(review_conn, ticket_id):
+                    review_conn.execute("ROLLBACK")
+                    return "followup_pending"
+            to_state = "done" if decision == "approve" else "rejected"
+            if not transition_ticket(review_conn, ticket_id, ("review",), to_state):
+                review_conn.execute("ROLLBACK")
+                return "ticket_not_in_review"
+            db.record_audit(
+                review_conn,
+                actor,
+                "review",
+                {
+                    "ticket_id": ticket_id,
+                    "decision": decision,
+                    "dispatch_id": current_id,
+                    "head_sha": current_head,
+                    "verification_state": evidence["state"],
+                    "require_verification": bool(require_verification),
+                    "status": to_state,
+                },
+            )
+            review_conn.execute("COMMIT")
+            return ""
+        except Exception:
+            review_conn.execute("ROLLBACK")
+            raise

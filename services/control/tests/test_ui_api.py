@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from domain import seed
 from helpers import machine, make_app
@@ -50,3 +52,150 @@ def test_topology(rig):
     topo = rig.client.get("/internal/topology", headers=machine()).json()
     assert set(topo) == {"nodes", "tickets", "dispatches", "workers"}
     assert topo["nodes"][0]["id"] == "n1"
+
+
+def _ticket_id(rig) -> str:
+    return rig.conn.execute("SELECT id FROM tickets").fetchone()["id"]
+
+
+def _detail(rig) -> dict:
+    return rig.client.get(f"/internal/tickets/{_ticket_id(rig)}", headers=machine()).json()
+
+
+def test_ticket_detail_reports_the_review_policy_and_candidate(rig):
+    ticket_id = _ticket_id(rig)
+    detail = _detail(rig)
+
+    assert detail["review"]["require_verification"] is True
+    assert detail["review"]["pending_followup"] is False
+    assert detail["review"]["verification_state"] == "passed"
+    assert detail["review"]["subscription"] is None
+    assert detail["review"]["candidate"] == {
+        "ticket_id": ticket_id,
+        "dispatch_id": detail["receipt"]["dispatch_id"],
+        "head_sha": detail["receipt"]["head_sha"],
+    }
+
+
+def test_ticket_detail_reports_the_configured_review_policy(tmp_path):
+    rig = make_app(tmp_path, review_require_verification=False)
+    seed(rig.conn)
+
+    assert _detail(rig)["review"]["require_verification"] is False
+
+
+def test_ticket_detail_reports_the_active_subscription_for_the_ticket(rig):
+    ticket_id = _ticket_id(rig)
+    thread_id = rig.conn.execute("SELECT thread_id FROM tickets").fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+        " VALUES (?, 'w-1', ?, 'write', 'active', ?)",
+        (thread_id, ticket_id, now),
+    )
+
+    assert _detail(rig)["review"]["subscription"] == {
+        "worker_id": "w-1",
+        "ticket_id": ticket_id,
+        "thread_id": thread_id,
+        "mode": "write",
+        "state": "active",
+        "worker_state": "idle",
+    }
+
+
+def test_ticket_detail_reports_a_pending_followup_for_this_ticket(rig):
+    ticket_id = _ticket_id(rig)
+    thread_id = rig.conn.execute("SELECT thread_id FROM tickets").fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+        " VALUES (?, 'w-1', ?, 'write', 'active', ?)",
+        (thread_id, ticket_id, now),
+    )
+    rig.conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, state, ticket_id, worker_id, created_at, updated_at)"
+        " VALUES ('trg-pending', 'community', 'follow-1', ?, 'delivering', ?, 'w-1', ?, ?)",
+        (thread_id, ticket_id, now, now),
+    )
+
+    assert _detail(rig)["review"]["pending_followup"] is True
+
+
+def test_receipt_ignores_a_verification_recorded_for_another_ticket(rig):
+    ticket_id = _ticket_id(rig)
+    thread_id = rig.conn.execute("SELECT thread_id FROM tickets").fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO tickets"
+        " (id, code, thread_id, title, source, external_id, status, created_at, updated_at)"
+        " VALUES ('t-foreign', 'SK-FOREIGN', ?, 'Other', 'community', 'event-foreign',"
+        " 'staged', ?, ?)",
+        (thread_id, now, now),
+    )
+    rig.conn.execute("DELETE FROM verifications WHERE ticket_id = ?", (ticket_id,))
+    rig.conn.execute(
+        "INSERT INTO verifications"
+        " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail, created_at)"
+        " VALUES ('v-foreign', 't-foreign', 'd-1', 'abc1234', 'passed', 'make test', 0, 'ok', ?)",
+        (now,),
+    )
+
+    detail = rig.client.get(f"/internal/tickets/{ticket_id}", headers=machine()).json()
+    assert detail["receipt"]["state"] == "missing"
+    assert detail["review"]["verification_state"] == "missing"
+
+
+def test_receipt_follows_the_newest_dispatch_by_creation(rig):
+    ticket_id = _ticket_id(rig)
+    rig.conn.execute("UPDATE dispatches SET created_at = 1 WHERE id = 'd-1'")
+    rig.conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, head_sha, created_at, updated_at)"
+        " VALUES ('d-2', ?, 'n1', 'w-2', 'app', 'done', 'def5678', 2, 2)",
+        (ticket_id,),
+    )
+
+    detail = _detail(rig)
+    assert detail["dispatches"][0]["id"] == "d-2"
+    assert detail["receipt"]["dispatch_id"] == "d-2"
+    assert detail["receipt"]["head_sha"] == "def5678"
+    assert detail["receipt"]["state"] == "missing"
+
+
+def test_receipt_does_not_mask_a_failed_latest_verification(rig):
+    ticket_id = _ticket_id(rig)
+    rig.conn.execute("UPDATE verifications SET created_at = 1 WHERE id = 'v-1'")
+    rig.conn.execute(
+        "INSERT INTO verifications"
+        " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail, created_at)"
+        " VALUES ('v-2', ?, 'd-1', 'abc1234', 'failed', 'make test', 1, 'boom', 2)",
+        (ticket_id,),
+    )
+
+    detail = _detail(rig)
+    assert detail["receipt"]["state"] == "failed"
+    assert detail["receipt"]["exit_code"] == 1
+
+
+def test_receipt_ignores_a_verification_for_another_head(rig):
+    ticket_id = _ticket_id(rig)
+    rig.conn.execute("UPDATE dispatches SET created_at = 1 WHERE id = 'd-1'")
+    rig.conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, head_sha, created_at, updated_at)"
+        " VALUES ('d-2', ?, 'n1', 'w-2', 'app', 'done', 'new-sha', 2, 2)",
+        (ticket_id,),
+    )
+    rig.conn.execute(
+        "INSERT INTO verifications"
+        " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail, created_at)"
+        " VALUES ('v-2', ?, 'd-2', 'old-sha', 'passed', 'make test', 0, 'ok', 2)",
+        (ticket_id,),
+    )
+
+    detail = _detail(rig)
+    assert detail["receipt"]["dispatch_id"] == "d-2"
+    assert detail["receipt"]["head_sha"] == "new-sha"
+    assert detail["receipt"]["state"] == "missing"

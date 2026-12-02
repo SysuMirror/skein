@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 
 from skein import (
     __version__,
-    db,
     llm_trace,
     logbuf,
     metrics,
@@ -76,6 +75,8 @@ class TurnIn(BaseModel):
 
 class ReviewIn(BaseModel):
     decision: str
+    dispatch_id: str | None = None
+    head_sha: str | None = None
 
 
 class LLMCallIn(BaseModel):
@@ -289,7 +290,14 @@ def create_app(
         if callable(close):
             await close()
 
-    app.include_router(create_ui_router(conn, blob_root, require(READ)))
+    app.include_router(
+        create_ui_router(
+            conn,
+            blob_root,
+            require(READ),
+            require_verification=review_require_verification,
+        )
+    )
     app.include_router(create_manage_router(connectors, require))
     app.include_router(create_node_token_router(node_token_store, require))
     public_api.install(
@@ -441,28 +449,22 @@ def create_app(
 
     @app.post("/internal/tickets/{ticket_id}/review")
     async def review_ticket(
-        ticket_id: str, body: ReviewIn, _: Principal = review_permission
+        ticket_id: str, body: ReviewIn, principal: Principal = review_permission
     ) -> dict:
         if body.decision not in ("approve", "reject"):
             raise HTTPException(status_code=400, detail="decision must be approve or reject")
-        if review_require_verification:
-            verification = conn.execute(
-                "SELECT state FROM verifications WHERE ticket_id = ?"
-                " ORDER BY created_at DESC LIMIT 1",
-                (ticket_id,),
-            ).fetchone()
-            if verification is None or str(verification["state"]) != "passed":
-                raise HTTPException(status_code=409, detail="verification_required")
-        status = "done" if body.decision == "approve" else "rejected"
-        if not store.transition_ticket(conn, ticket_id, ("review",), status):
-            raise HTTPException(status_code=409, detail="ticket_not_in_review")
-        principal = CURRENT_PRINCIPAL.get()
-        db.record_audit(
+        conflict = store.apply_review(
             conn,
-            principal.label if principal else "human",
-            "review",
-            {"ticket_id": ticket_id, "decision": body.decision},
+            ticket_id,
+            body.decision,
+            require_verification=review_require_verification,
+            actor=principal.label,
+            dispatch_id=body.dispatch_id.strip() if body.dispatch_id is not None else None,
+            head_sha=body.head_sha.strip() if body.head_sha is not None else None,
         )
+        if conflict:
+            raise HTTPException(status_code=409, detail=conflict)
+        status = "done" if body.decision == "approve" else "rejected"
         notifier.ticket_status(ticket_id, status)
         for row in conn.execute(
             "SELECT id FROM workers WHERE ticket_id = ? AND state != 'released'",
