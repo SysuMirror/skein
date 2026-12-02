@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NInput, NModal, useMessage } from "naive-ui";
-import { createTrigger, fetchTickets, type Ticket } from "../api";
+import { createManualTicket, fetchTickets, type Ticket } from "../api";
 import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { TICKET_STATUS_LABEL, sourceLabel, ticketStatusLabel } from "../labels";
@@ -139,20 +139,6 @@ function open(ticket: Ticket): void {
   void router.push(`/tickets/${encodeURIComponent(ticket.id)}`);
 }
 
-function randomId(): string {
-  if (typeof crypto !== "undefined") {
-    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-    if (typeof crypto.getRandomValues === "function") {
-      const bytes = new Uint8Array(16);
-      crypto.getRandomValues(bytes);
-      bytes[6] = (bytes[6] & 0x0f) | 0x40;
-      bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-    }
-  }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
 
 function openCreate(): void {
   if (!canFile.value) return;
@@ -168,13 +154,9 @@ async function submitCreate(): Promise<void> {
   }
   creating.value = true;
   try {
-    const result = await createTrigger({
-      source: "manual",
-      external_id: `console-${randomId()}`,
-      thread_key: `console-${randomId()}`,
+    const result = await createManualTicket({
       title,
       text: createSummary.value.trim() || title,
-      mentioned: true,
     });
     createOpen.value = false;
     createTitle.value = "";

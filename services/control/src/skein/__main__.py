@@ -77,6 +77,8 @@ def build(cfg: Config | None = None) -> tuple:
         connectors=connectors,
         notifier=Notifier(conn, connectors.callback_target, public_url=cfg.public_url),
         api_rate_limit=cfg.api_rate_limit,
+        api_body_limit=cfg.api_body_limit,
+        upload_body_limit=cfg.upload_body_limit,
         api_trace=cfg.api_trace,
         public_url=cfg.public_url,
         docs=cfg.api_docs,

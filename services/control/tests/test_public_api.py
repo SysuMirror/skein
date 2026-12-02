@@ -57,6 +57,32 @@ def test_create_trigger_creates_a_ticket(rig):
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
 
 
+def test_body_limit_rejects_an_oversized_trigger_before_parsing(rig):
+    client, _, key = rig
+    response = client.post(
+        "/api/v1/triggers",
+        json=trigger(description="x" * (300 * 1024)),
+        headers=headers(key),
+    )
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "payload_too_large"
+
+
+def test_wildcard_connector_reads_tickets_across_sources(rig):
+    client, conn, _ = rig
+    wildcard = ConnectorStore(conn).issue("all-sources", source="*")
+    created = client.post(
+        "/api/v1/triggers", json=trigger(), headers=headers(wildcard.key)
+    ).json()
+    ticket_id = created["ticket"]["id"]
+
+    listed = client.get("/api/v1/tickets", headers=headers(wildcard.key)).json()["tickets"]
+    assert [item["id"] for item in listed] == [ticket_id]
+    one = client.get(f"/api/v1/tickets/{ticket_id}", headers=headers(wildcard.key))
+    assert one.status_code == 200
+    assert one.json()["ticket"]["id"] == ticket_id
+
+
 def test_duplicate_trigger_is_idempotent(rig):
     client, _, key = rig
     first = client.post("/api/v1/triggers", json=trigger(), headers=headers(key))

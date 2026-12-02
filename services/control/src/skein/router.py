@@ -287,7 +287,8 @@ class Router:
             return []
         self._ensure_session("primary")
         rows = self._conn.execute(
-            "SELECT id, code, source FROM tickets WHERE status = 'staged'"
+            "SELECT id, code, source FROM tickets"
+            " WHERE status = 'staged' AND source != 'watchdog'"
             " ORDER BY created_at LIMIT ?",
             (self._max_batch,),
         ).fetchall()

@@ -246,8 +246,14 @@ def install(
         limit: int = DEFAULT_LIST_LIMIT,
     ) -> dict:
         size = max(1, min(int(limit), MAX_LIST_LIMIT))
-        sql = "SELECT * FROM tickets WHERE source = ?"
-        params: list[object] = [connector.source]
+        if connector.source == "*":
+            # An operator-issued multi-source connector sees the tickets it created
+            # across sources; a source-scoped connector still sees only its own.
+            sql = "SELECT * FROM tickets WHERE 1 = 1"
+            params: list[object] = []
+        else:
+            sql = "SELECT * FROM tickets WHERE source = ?"
+            params = [connector.source]
         if status:
             sql += " AND status = ?"
             params.append(status)
@@ -259,7 +265,7 @@ def install(
     @router.get("/tickets/{ref}")
     def get_ticket(ref: str, connector: Connector = Depends(authenticate)) -> dict:
         row = store.ticket_ref(conn, ref)
-        if row is None or row["source"] != connector.source:
+        if row is None or (connector.source != "*" and row["source"] != connector.source):
             raise ApiError(404, "not_found", "no such ticket")
         return {"ticket": _ticket_view(row, public_url)}
 

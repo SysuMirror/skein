@@ -322,6 +322,13 @@ export function fetchTriggers(params?: {
   return request<TriggerList>(withQuery("/internal/triggers", query));
 }
 
+export function createManualTicket(payload: {
+  title: string;
+  text?: string;
+}): Promise<{ created: boolean; trigger_id: string; state: string; ticket_id: string; direct: boolean }> {
+  return request("/internal/tickets", { method: "POST", body: JSON.stringify(payload) });
+}
+
 export function createTrigger(payload: {
   source: string;
   external_id: string;

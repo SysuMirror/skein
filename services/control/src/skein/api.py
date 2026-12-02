@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from skein import (
     __version__,
+    db,
     llm_trace,
     logbuf,
     metrics,
@@ -40,6 +41,7 @@ from skein.access import (
     TICKET_FILE,
     TICKET_OPERATE,
     TICKET_REVIEW,
+    TRIGGER_INGEST,
 )
 from skein.auth import (
     CURRENT_PRINCIPAL,
@@ -52,7 +54,7 @@ from skein.channel import ChannelHub
 from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
 from skein.llm import OpenAICompatModel
-from skein.middlewares import SameSiteOnly
+from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
@@ -112,6 +114,13 @@ class InternalTriggerIn(BaseModel):
     actor: str = ""
 
 
+class ManualTicketIn(BaseModel):
+    """A person filing a ticket from the console; the source is always ``manual``."""
+
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(default="", max_length=20_000)
+
+
 def create_app(
     conn: sqlite3.Connection,
     blob_root: str,
@@ -124,6 +133,8 @@ def create_app(
     connectors: ConnectorStore | None = None,
     notifier: Notifier | None = None,
     api_rate_limit: int = public_api.DEFAULT_RATE_LIMIT,
+    api_body_limit: int = 256 * 1024,
+    upload_body_limit: int = 16 * 1024 * 1024,
     api_trace: bool = False,
     public_url: str = "",
     docs: bool = False,
@@ -264,6 +275,13 @@ def create_app(
     app.state.authenticator = authenticator
     app.state.node_tokens = node_token_store
 
+    # Request bodies are capped before any model or database work: public connector
+    # payloads and node transcript uploads have different, explicit limits.
+    app.add_middleware(BodyLimit, limit=api_body_limit, under="/api/v1")
+    app.add_middleware(
+        BodyLimit, limit=upload_body_limit, under="/internal/worker/turn"
+    )
+
     async def recovery_loop() -> None:
         while True:
             try:
@@ -394,7 +412,38 @@ def create_app(
     def list_tickets(status: str | None = None, limit: int = 100) -> dict:
         return {"tickets": ticket_rows(conn, status=status, limit=limit)}
 
-    @app.post("/internal/triggers", dependencies=[require(TICKET_FILE)])
+    @app.post("/internal/tickets", dependencies=[require(TICKET_FILE)])
+    async def create_manual_ticket(body: ManualTicketIn) -> dict:
+        suffix = db.new_id()
+        try:
+            result = triggers.ingest(
+                conn,
+                triggers.TriggerIn(
+                    source="manual",
+                    external_id=f"console-{suffix}",
+                    thread_key=f"console-{suffix}",
+                    title=body.title,
+                    text=body.text,
+                    mentioned=True,
+                ),
+            )
+        except triggers.TriggerConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        delivery = await hub.deliver(result.trigger_id)
+        if delivery.retryable:
+            raise HTTPException(status_code=503, detail="steer_pending")
+        return {
+            "created": result.created,
+            "trigger_id": result.trigger_id,
+            "state": delivery.state,
+            "reason": delivery.reason,
+            "ticket_id": result.ticket_id,
+            "direct": delivery.direct,
+        }
+
+    @app.post("/internal/triggers", dependencies=[require(TRIGGER_INGEST)])
     async def create_trigger(body: InternalTriggerIn) -> dict:
         try:
             result = triggers.ingest(

@@ -3,7 +3,9 @@ import time
 
 import pytest
 from channel_helpers import steer_frames, subscribed_worker
-from helpers import machine, make_app, signed_in
+from helpers import header_config, machine, make_app, signed_in
+
+from skein.auth_providers.headers import HeaderAuthenticator
 
 
 @pytest.fixture()
@@ -23,6 +25,24 @@ def test_header_identity_is_resolved(rig):
     assert session["user"]["sub"] == "u9"
     assert session["permissions"]
     assert rig.client.post("/api/session/logout").status_code == 200
+
+
+def test_cross_site_write_with_the_session_cookie_is_rejected(tmp_path):
+    auth = HeaderAuthenticator(header_config(SKEIN_AUTH_SESSION_COOKIE="dev_sid"))
+    rig = make_app(tmp_path, authenticator=auth)
+    base = {**signed_in("u9", "owner"), "Cookie": "dev_sid=abc"}
+    assert (
+        rig.client.post(
+            "/api/session/logout", headers={**base, "Sec-Fetch-Site": "cross-site"}
+        ).status_code
+        == 403
+    )
+    assert (
+        rig.client.post(
+            "/api/session/logout", headers={**base, "Sec-Fetch-Site": "same-origin"}
+        ).status_code
+        == 200
+    )
 
 
 def test_internal_routes_require_a_credential(rig):
@@ -48,6 +68,33 @@ def test_create_trigger_and_read_the_ticket(rig):
     ).json()["ticket"]
     assert ticket["status"] == "staged"
     assert ticket["source"] == "community"
+
+
+def test_internal_trigger_requires_ingest_permission(rig):
+    """A member may file a manual ticket but may not forge an arbitrary source event."""
+    body = {
+        "source": "community",
+        "external_id": "event-member",
+        "title": "Forged",
+        "text": "not allowed",
+        "mentioned": True,
+    }
+    assert (
+        rig.client.post("/internal/triggers", json=body, headers=signed_in("u2", "member"))
+    ).status_code == 403
+    manual = rig.client.post(
+        "/internal/tickets",
+        json={"title": "手工建的票", "text": "从控制台提交"},
+        headers=signed_in("u2", "member"),
+    )
+    assert manual.status_code == 200, manual.text
+    ticket = rig.client.get(
+        f"/internal/tickets/{manual.json()['ticket_id']}", headers=machine()
+    ).json()["ticket"]
+    assert ticket["source"] == "manual"
+    assert (
+        rig.client.post("/internal/triggers", json=body, headers=signed_in("u1", "admin"))
+    ).status_code == 200
 
 
 def test_duplicate_followup_after_acceptance_is_not_sent_again(rig):

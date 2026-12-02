@@ -69,6 +69,8 @@ class Config:
     # Public connector API
     public_url: str = ""
     api_rate_limit: int = 60
+    api_body_limit: int = 256 * 1024
+    upload_body_limit: int = 16 * 1024 * 1024
     api_trace: bool = False
     api_docs: bool = False
     connectors: list[dict] = field(default_factory=list)
@@ -161,6 +163,10 @@ class Config:
         timeout = float(source.get("SKEIN_AUTH_TIMEOUT", base.auth_timeout_s) or 0)
         cache_ttl = float(source.get("SKEIN_AUTH_CACHE_TTL", base.auth_cache_ttl_s) or 0)
         rate = int(source.get("SKEIN_API_RATE_LIMIT", base.api_rate_limit) or 0)
+        body_limit = int(source.get("SKEIN_API_BODY_LIMIT", base.api_body_limit) or 0)
+        upload_limit = int(
+            source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
+        )
         return cls(
             db_path=source.get("SKEIN_DB", base.db_path),
             blob_root=source.get("SKEIN_BLOB_ROOT", base.blob_root),
@@ -191,6 +197,10 @@ class Config:
             github_pr_draft=_flag(source, "SKEIN_GITHUB_PR_DRAFT", True),
             public_url=source.get("SKEIN_PUBLIC_URL", base.public_url),
             api_rate_limit=rate if rate > 0 else base.api_rate_limit,
+            api_body_limit=body_limit if body_limit > 0 else base.api_body_limit,
+            upload_body_limit=(
+                upload_limit if upload_limit > 0 else base.upload_body_limit
+            ),
             api_trace=_flag(source, "SKEIN_API_TRACE", False),
             api_docs=_flag(source, "SKEIN_API_DOCS", False),
             connectors=connectors,

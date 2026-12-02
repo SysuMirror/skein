@@ -84,10 +84,9 @@ class NodeTokenStore:
         if row is not None:
             if str(row["node_id"]) != node_id:
                 raise ValueError(f"token is already bound to node {row['node_id']}")
-            if row["revoked_at"] is not None:
-                self._conn.execute(
-                    "UPDATE node_tokens SET revoked_at = NULL WHERE id = ?", (row["id"],)
-                )
+            # Revocation is permanent for this token. Re-declaring the same environment
+            # value after a restart must not revive a credential an operator revoked;
+            # issue or rotate a token instead.
             return False
         token_id = ID_PREFIX + secrets.token_hex(4)
         self._conn.execute(

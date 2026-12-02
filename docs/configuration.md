@@ -72,6 +72,8 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | --- | --- | --- |
 | `SKEIN_PUBLIC_URL` | empty | Public base URL used in ticket links and callbacks; empty = no links |
 | `SKEIN_API_RATE_LIMIT` | `60` | Requests per minute per connector credential |
+| `SKEIN_API_BODY_LIMIT` | `262144` | Maximum request body for `/api/v1/*`; larger requests get `413 payload_too_large` before parsing |
+| `SKEIN_UPLOAD_BODY_LIMIT` | `16777216` | Maximum body for node transcript uploads at `/internal/worker/turn` |
 | `SKEIN_API_TRACE` | `0` | Mount `POST /api/v1/llm/calls` |
 | `SKEIN_API_DOCS` | `0` | Expose `/docs` and `/openapi.json` |
 | `SKEIN_CONNECTORS` | `[]` | JSON list of connectors to declare: `[{"name","purpose","source","key","callback_url"?}]`. Declared connectors follow the file; console/CLI-issued ones are untouched. |

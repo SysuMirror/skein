@@ -82,7 +82,8 @@ the `ticket` is the one that worker is already handling.
 
 - Each connector has its own key: `Authorization: Bearer skein_ct_…`.
 - The source in the body must match the connector's declared source. A `*` source is allowed
-  for an operator-issued multi-source connector.
+  for an operator-issued multi-source connector. A `*` connector may read tickets across
+  sources; a source-scoped connector reads only the tickets its source produced.
 - The master token `SKEIN_TOKEN` is not accepted on `/api/v1/*`, and a connector key is not
   accepted on `/internal/*`.
 - Keys are shown once and stored as a SHA-256 hash; rotate or revoke them without touching

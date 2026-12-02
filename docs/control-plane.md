@@ -50,6 +50,7 @@ connectors and configuration.
 | GET | `/internal/summary`, `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers`, `/internal/threads/{id}`, `/internal/workers*`, `/internal/verifications`, `/internal/topology`, `/internal/nodes`, `/internal/signals`, `/internal/llm/*`, `/internal/logs` | `read` | Console queries |
 | GET | `/internal/stream` | `read` | SSE snapshot |
 | POST | `/internal/triggers` | `trigger.ingest` | Trusted automation submits a trigger |
+| POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
 | POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |

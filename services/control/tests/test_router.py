@@ -69,6 +69,22 @@ def test_rules_tick_dispatches_staged_tickets(conn):
     assert hub.dispatched == [(ticket_id, "app")]
 
 
+def test_rules_tick_skips_watchdog_tickets(conn):
+    """Infrastructure alerts must not become coding work for the rules Router."""
+    thread_id = store.ensure_thread(conn, "watchdog", "ops-1")
+    store.create_ticket(
+        conn,
+        title="node offline",
+        thread_id=thread_id,
+        source="watchdog",
+        external_id="ops-1",
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=None, mode="rules")
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+
+
 def test_model_chat_can_create_a_ticket(conn):
     model = FakeModel(
         {

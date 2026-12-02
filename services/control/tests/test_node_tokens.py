@@ -27,6 +27,17 @@ def test_node_tokens_are_bound_and_revocable(tmp_path):
     conn.close()
 
 
+def test_revoked_env_token_is_not_revived_by_redeclare(tmp_path):
+    conn = db.connect(tmp_path / "revived.db")
+    db.migrate(conn)
+    store = NodeTokenStore(conn)
+    issued = store.issue("n1")
+    assert store.revoke(issued.id)
+    assert store.declare("n1", issued.token) is False
+    assert store.authenticate(issued.token) is None
+    conn.close()
+
+
 def test_node_token_api_and_worker_ownership(tmp_path):
     rig = make_app(tmp_path)
     issued = rig.client.post(
