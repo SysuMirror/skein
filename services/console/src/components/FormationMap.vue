@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { Dispatch, NodeRecord, Signal, Ticket, WorkerRecord } from "../api";
-import { dispatchStatusLabel } from "../labels";
+import { NODE_STALE_S, dispatchStatusLabel } from "../labels";
 import { dedupeStuck } from "../home";
 
 const props = defineProps<{
@@ -136,7 +136,7 @@ const slots = computed<NodeSlot[]>(() => {
       y: slot.y,
       side: slot.side,
       online: node.status === "online",
-      stale: node.status === "online" && props.now - node.last_seen > 60,
+      stale: node.status === "online" && props.now - node.last_seen > NODE_STALE_S,
       busy: busyByNode.value.get(node.id) ?? 0,
       active: activeByNode.value.get(node.id) ?? 0,
       stuck: stuckByNode.value.get(node.id) ?? 0,

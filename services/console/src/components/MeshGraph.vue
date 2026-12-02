@@ -9,6 +9,7 @@ import type {
   WorkerRecord,
   Ticket,
 } from "../api";
+import { statusLabel, ticketStatusLabel, workerStatusLabel } from "../labels";
 import EmptyState from "./EmptyState.vue";
 
 const TICKET_CAP = 20;
@@ -27,6 +28,7 @@ const MAX_SPEED = 12;
 const QUIET = 0.5;
 const QUIET_FRAMES = 12;
 const FRAME_CAP = 480;
+const REDUCED_STEPS = 60;
 
 type Kind = "node" | "ticket" | "worker";
 
@@ -74,6 +76,8 @@ interface Built {
   bodies: Body[];
   pinned: Pinned[];
   links: Link[];
+  meshKeys: string[];
+  workersByHost: string[][];
   hiddenOrphans: number;
 }
 
@@ -140,6 +144,8 @@ let lastW = 0;
 let lastStructure = "";
 let lastVisual = "";
 let stableFrames = 0;
+let cachedBuilt: Built | null = null;
+let cachedBuiltKey = "";
 
 const source = computed(() =>
   buildSource(
@@ -152,7 +158,9 @@ const source = computed(() =>
 const empty = computed(() => source.value.empty);
 const structureKey = computed(() => signatureOf(source.value));
 const displayKey = computed(() => `${structureKey.value}||${labelsOf(source.value)}`);
-const info = computed(() => describeSelection(selectedKey.value, props.nodes, props.tickets, props.workers));
+const selection = computed(() =>
+  describeSelection(selectedKey.value, props.nodes, props.tickets, props.workers),
+);
 const footnote = computed(() => {
   const data = source.value;
   const parts: string[] = [];
@@ -168,6 +176,8 @@ watch(displayKey, () => {
   syncSelection();
   if (source.value.empty) {
     stop();
+    cachedBuilt = null;
+    cachedBuiltKey = "";
     lastStructure = structureKey.value;
     lastVisual = "";
     scene.value = blankScene();
@@ -208,16 +218,55 @@ onBeforeUnmount(() => {
   observer = null;
 });
 
+function detailRoute(kind: Kind, id: string): string {
+  const encoded = encodeURIComponent(id);
+  if (kind === "ticket") return `/tickets/${encoded}`;
+  if (kind === "node") return `/nodes/${encoded}`;
+  return `/workers/${encoded}`;
+}
+
 function pick(glyph: Glyph): void {
   if (glyph.kind === "ticket") {
-    void router.push("/tickets");
+    void router.push(detailRoute("ticket", glyph.id));
     return;
   }
   selectedKey.value = selectedKey.value === glyph.key ? null : glyph.key;
 }
 
+function openDetail(glyph: Glyph): void {
+  void router.push(detailRoute(glyph.kind, glyph.id));
+}
+
 function clearSelection(): void {
   selectedKey.value = null;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function getBuilt(width: number, height: number): Built {
+  const key = `${displayKey.value}@${width}x${height}`;
+  if (cachedBuilt && cachedBuiltKey === key) return cachedBuilt;
+  cachedBuilt = layout(width, height);
+  cachedBuiltKey = key;
+  return cachedBuilt;
+}
+
+function settleStatic(width: number, height: number): void {
+  const built = getBuilt(width, height);
+  const pad = pads(width, height, built.pinned.length > 0);
+  ensurePositions(built.bodies, width, pad);
+  const population = Math.max(1, built.bodies.length);
+  for (let i = 0; i < REDUCED_STEPS; i += 1) {
+    const energy = applyForces(built, width, pad);
+    if (energy / population < QUIET) break;
+  }
+  for (const point of pos.values()) {
+    point.vx = 0;
+    point.vy = 0;
+  }
+  publish(toScene(built, width, height));
 }
 
 function wake(): void {
@@ -225,7 +274,17 @@ function wake(): void {
     stop();
     return;
   }
+  const width = Math.floor(meshEl?.clientWidth ?? 0);
+  if (width < 40) {
+    stop();
+    return;
+  }
   lastStructure = structureKey.value;
+  if (prefersReducedMotion()) {
+    stop();
+    settleStatic(width, MESH_H);
+    return;
+  }
   frames = 0;
   cool = 0;
   stableFrames = 0;
@@ -244,7 +303,7 @@ function tick(): void {
   if (!running) return;
   const width = Math.floor(meshEl?.clientWidth ?? 0);
   if (width < 40) {
-    raf = requestAnimationFrame(tick);
+    stop();
     return;
   }
   const cooled = step(width, MESH_H);
@@ -259,14 +318,14 @@ function tick(): void {
 function publishNow(): void {
   const width = Math.floor(meshEl?.clientWidth ?? 0);
   if (width < 40 || source.value.empty) return;
-  const built = layout(width, MESH_H);
+  const built = getBuilt(width, MESH_H);
   const pad = pads(width, MESH_H, built.pinned.length > 0);
   ensurePositions(built.bodies, width, pad);
   publish(toScene(built, width, MESH_H));
 }
 
 function step(width: number, height: number): boolean {
-  const built = layout(width, height);
+  const built = getBuilt(width, height);
   const pad = pads(width, height, built.pinned.length > 0);
   ensurePositions(built.bodies, width, pad);
   const energy = applyForces(built, width, pad);
@@ -315,6 +374,8 @@ function pads(width: number, height: number, hasOrphans: boolean): Pad {
 
 function layout(width: number, height: number): Built {
   const data = source.value;
+  const nodeById = new Map(props.nodes.map((node) => [node.id, node]));
+  const ticketById = new Map(props.tickets.map((ticket) => [ticket.id, ticket]));
   const nodeIds = new Set(data.nodes.map((node) => node.id));
   const bodies: Body[] = [];
   for (const node of data.nodes) {
@@ -364,7 +425,7 @@ function layout(width: number, height: number): Built {
       id: worker.id,
       label: "",
       sub: "",
-      title: workerTitle(worker, props.nodes, props.tickets),
+      title: workerTitle(worker, nodeById, ticketById),
       color: "var(--cyan)",
       off: false,
       ax: 0.32,
@@ -391,13 +452,26 @@ function layout(width: number, height: number): Built {
     });
   }
 
-  const pinned = placeOrphans(orphans, width, height);
+  const pinned = placeOrphans(orphans, width, height, nodeById, ticketById);
   // 先放节点，Worker才能挂到已经存在的锚点上。绘制顺序在 toScene 里另排。
   bodies.sort((a, b) => initRank(a.kind) - initRank(b.kind) || a.key.localeCompare(b.key));
+  const meshKeys: string[] = [];
+  const byHost = new Map<string, string[]>();
+  for (const body of bodies) {
+    if (body.kind !== "worker") {
+      meshKeys.push(body.key);
+    } else if (body.anchorKey) {
+      const list = byHost.get(body.anchorKey);
+      if (list) list.push(body.key);
+      else byHost.set(body.anchorKey, [body.key]);
+    }
+  }
   return {
     bodies,
     pinned: pinned.shown,
     links,
+    meshKeys,
+    workersByHost: [...byHost.values()],
     hiddenOrphans: pinned.hidden,
   };
 }
@@ -406,6 +480,8 @@ function placeOrphans(
   workers: WorkerRecord[],
   width: number,
   height: number,
+  nodeById: ReadonlyMap<string, NodeRecord>,
+  ticketById: ReadonlyMap<string, Ticket>,
 ): { shown: Pinned[]; hidden: number } {
   const ordered = [...workers].sort((a, b) => a.id.localeCompare(b.id));
   const margin = 22;
@@ -424,7 +500,7 @@ function placeOrphans(
       id: worker.id,
       x: round1(start + gap * index),
       y,
-      title: workerTitle(worker, props.nodes, props.tickets),
+      title: workerTitle(worker, nodeById, ticketById),
       color: "var(--muted)",
     })),
     hidden: Math.max(0, ordered.length - shown.length),
@@ -458,16 +534,8 @@ function ensurePositions(bodies: Body[], width: number, pad: Pad): void {
 }
 
 function applyForces(built: Built, width: number, pad: Pad): number {
-  const meshKeys = built.bodies.filter((body) => body.kind !== "worker").map((body) => body.key);
-  repel(meshKeys, MESH_CUTOFF, MESH_REPULSE);
-  const byHost = new Map<string, string[]>();
-  for (const body of built.bodies) {
-    if (body.kind !== "worker" || !body.anchorKey) continue;
-    const list = byHost.get(body.anchorKey) ?? [];
-    list.push(body.key);
-    byHost.set(body.anchorKey, list);
-  }
-  for (const list of byHost.values()) repel(list, 36, 180);
+  repel(built.meshKeys, MESH_CUTOFF, MESH_REPULSE);
+  for (const list of built.workersByHost) repel(list, 36, 180);
 
   for (const link of built.links) {
     if (link.kind === "attach") {
@@ -699,20 +767,23 @@ function describeSelection(
   nodes: readonly NodeRecord[],
   tickets: readonly Ticket[],
   workers: readonly WorkerRecord[],
-): string {
-  if (!key) return "";
+): { text: string; to: string } | null {
+  if (!key) return null;
   const split = key.indexOf(":");
   const kind = key.slice(0, split);
   const id = key.slice(split + 1);
   if (kind === "node") {
     const node = nodes.find((item) => item.id === id);
-    return node ? nodeTitle(node) : "";
+    return node ? { text: nodeTitle(node), to: detailRoute("node", node.id) } : null;
   }
   if (kind === "worker") {
     const worker = workers.find((item) => item.id === id);
-    return worker ? workerTitle(worker, nodes, tickets) : "";
+    if (!worker) return null;
+    const nodeById = new Map(nodes.map((item) => [item.id, item]));
+    const ticketById = new Map(tickets.map((item) => [item.id, item]));
+    return { text: workerTitle(worker, nodeById, ticketById), to: detailRoute("worker", worker.id) };
   }
-  return "";
+  return null;
 }
 
 function nodeTitle(node: NodeRecord): string {
@@ -734,17 +805,17 @@ function ticketTitle(ticket: Ticket): string {
 
 function workerTitle(
   worker: WorkerRecord,
-  nodes: readonly NodeRecord[],
-  tickets: readonly Ticket[],
+  nodeById: ReadonlyMap<string, NodeRecord>,
+  ticketById: ReadonlyMap<string, Ticket>,
 ): string {
-  const node = worker.node_id ? nodes.find((item) => item.id === worker.node_id) : undefined;
+  const node = worker.node_id ? nodeById.get(worker.node_id) : undefined;
   let where = "未关联节点";
   if (worker.node_id && node) where = `节点 ${node.name.trim() || node.id}`;
   else if (worker.node_id) where = "节点不在图中";
-  const parts = [`Worker ${worker.id}`, where, worker.state];
+  const parts = [`Worker ${worker.id}`, where, workerStatusLabel(worker.state)];
   if (worker.repo_target) parts.push(worker.repo_target);
   if (worker.ticket_id) {
-    const ticket = tickets.find((item) => item.id === worker.ticket_id);
+    const ticket = ticketById.get(worker.ticket_id);
     parts.push(ticket ? `工单 ${ticket.code.trim() || ticket.id}` : "工单未收入本图");
   }
   return parts.join(" · ");
@@ -752,32 +823,33 @@ function workerTitle(
 
 function nodeTone(status: string): { label: string; color: string; off: boolean } {
   const value = status.trim().toLowerCase();
-  if (value === "online") return { label: "在线", color: "var(--cyan)", off: false };
-  if (value === "offline") return { label: "离线", color: "var(--bad)", off: true };
-  return { label: "未知", color: "var(--muted)", off: true };
+  if (value === "online") return { label: statusLabel("online"), color: "var(--cyan)", off: false };
+  if (value === "offline") return { label: statusLabel("offline"), color: "var(--bad)", off: true };
+  return { label: statusLabel(value, "未知"), color: "var(--muted)", off: true };
 }
 
 function ticketTone(status: string): { label: string; color: string } {
-  switch (status.trim().toLowerCase()) {
+  const value = status.trim().toLowerCase();
+  switch (value) {
     case "review":
-      return { label: "待验收", color: "var(--violet)" };
+      return { label: ticketStatusLabel(value), color: "var(--violet)" };
     case "staged":
-      return { label: "待派", color: "var(--amber)" };
+      return { label: ticketStatusLabel(value), color: "var(--amber)" };
     case "running":
-      return { label: "进行中", color: "var(--blue)" };
+      return { label: ticketStatusLabel(value), color: "var(--blue)" };
     case "done":
-      return { label: "完成", color: "var(--ok)" };
+      return { label: ticketStatusLabel(value), color: "var(--ok)" };
     case "rejected":
-      return { label: "驳回", color: "var(--bad)" };
+      return { label: ticketStatusLabel(value), color: "var(--bad)" };
     case "assigned":
-      return { label: "已派", color: "var(--cyan)" };
+      return { label: ticketStatusLabel(value), color: "var(--cyan)" };
     case "pending":
-      return { label: "待处理", color: "var(--amber)" };
+      return { label: statusLabel(value), color: "var(--amber)" };
     case "failed":
     case "error":
-      return { label: "失败", color: "var(--bad)" };
+      return { label: statusLabel(value), color: "var(--bad)" };
     default:
-      return { label: "其他", color: "var(--muted)" };
+      return { label: statusLabel(value, "其他"), color: "var(--muted)" };
   }
 }
 
@@ -838,7 +910,10 @@ function clamp(value: number, min: number, max: number): number {
   <EmptyState v-if="empty" title="暂无拓扑数据" />
   <div v-else class="board">
     <div ref="mesh" class="mesh" :style="{ height: `${MESH_H}px` }">
-      <p v-if="info" class="info" role="status">{{ info }}</p>
+      <div v-if="selection" class="info" role="status">
+        <span class="info__text" :title="selection.text">{{ selection.text }}</span>
+        <router-link :to="selection.to" class="info__link">打开详情 →</router-link>
+      </div>
       <svg
         v-if="scene.w > 0"
         class="mesh__svg"
@@ -870,6 +945,7 @@ function clamp(value: number, min: number, max: number): number {
           tabindex="0"
           :aria-label="glyph.title"
           @click.stop="pick(glyph)"
+          @dblclick.stop="openDetail(glyph)"
           @keydown.enter.prevent.stop="pick(glyph)"
           @keydown.space.prevent.stop="pick(glyph)"
         >
@@ -921,7 +997,7 @@ function clamp(value: number, min: number, max: number): number {
         </svg>
         实线派单 · 节点到工单
       </span>
-      <p class="legend__hint">点击工单进入工单列表，点击节点或Worker查看信息</p>
+      <p class="legend__hint">点击工单打开详情，点击节点或 Worker 查看信息并可进入详情（双击直达）</p>
     </div>
     <p v-if="footnote" class="note">{{ footnote }}</p>
   </div>
@@ -1054,15 +1130,45 @@ function clamp(value: number, min: number, max: number): number {
   top: 8px;
   right: 12px;
   left: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin: 0;
-  overflow: hidden;
   color: var(--text);
   font-size: 12px;
   letter-spacing: 0.02em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   text-shadow: 0 0 8px rgba(4, 6, 14, 0.95);
   pointer-events: none;
+}
+
+.info__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.info__link {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid rgba(79, 216, 235, 0.45);
+  background: rgba(4, 6, 14, 0.85);
+  color: var(--cyan);
+  font-size: 11px;
+  text-decoration: none;
+  pointer-events: auto;
+}
+
+.info__link:hover,
+.info__link:focus-visible {
+  border-color: var(--cyan);
+  color: #fff;
+}
+
+.info__link:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .legend,
@@ -1099,10 +1205,6 @@ function clamp(value: number, min: number, max: number): number {
 
 .legend__item--bad {
   color: var(--bad);
-}
-
-.legend__item--violet {
-  color: var(--violet);
 }
 
 .legend__item--ticket {

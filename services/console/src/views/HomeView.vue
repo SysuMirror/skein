@@ -21,8 +21,10 @@ import CountUp from "../components/CountUp.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import FlowRibbon, { type FlowStage } from "../components/FlowRibbon.vue";
 import FormationMap from "../components/FormationMap.vue";
+import RepoTargetPicker from "../components/RepoTargetPicker.vue";
 import StatusTag from "../components/StatusTag.vue";
 import {
+  NODE_STALE_S,
   dispatchStatusLabel,
   signalLabel,
   sourceLabel,
@@ -89,6 +91,7 @@ const dispatchErrors = ref<Record<string, string>>({});
 const picker = ref<{ id: string; code: string; targets: string[] } | null>(null);
 
 let alive = true;
+let loadSeq = 0;
 let timer: number | undefined;
 let clock: number | undefined;
 
@@ -260,7 +263,7 @@ const nodeRows = computed<NodeHealthRow[]>(() => {
         busy: busyByNode.get(node.id) ?? 0,
         active: activeByNode.get(node.id) ?? 0,
         age,
-        stale: node.status === "online" && age > 60,
+        stale: node.status === "online" && age > NODE_STALE_S,
       };
     });
 });
@@ -497,6 +500,7 @@ function scrollTo(id: string) {
 }
 
 async function load(fromUser = false) {
+  const token = ++loadSeq;
   if (fromUser) refreshing.value = true;
   if (!summary.value && !topology.value) loading.value = true;
   const results = await Promise.allSettled([
@@ -506,7 +510,7 @@ async function load(fromUser = false) {
     fetchTickets({ limit: 100 }),
     fetchTriggers({ limit: 20 }),
   ]);
-  if (!alive) return;
+  if (!alive || token !== loadSeq) return;
   const [sum, topo, signalList, ticketList, triggerList] = results;
   if (sum.status === "fulfilled") summary.value = sum.value;
   if (topo.status === "fulfilled") topology.value = topo.value;
@@ -524,12 +528,14 @@ async function load(fromUser = false) {
 }
 
 function applySnapshot(snapshot: Snapshot) {
+  loadSeq += 1;
   summary.value = snapshot.summary;
   topology.value = snapshot.topology;
   signals.value = snapshot.signals;
   tickets.value = snapshot.tickets;
   triggers.value = snapshot.triggers;
   loading.value = false;
+  refreshing.value = false;
   error.value = null;
 }
 
@@ -604,7 +610,7 @@ watch(
 
 onMounted(() => {
   if (live.snapshot) applySnapshot(live.snapshot);
-  void load();
+  else void load();
   timer = window.setInterval(() => {
     if (live.state !== "open") void load();
   }, 15000);
@@ -1039,23 +1045,13 @@ onUnmounted(() => {
       总量取控制面摘要；列表取最近 100 张工单、500 次派工与 20 条反馈。
     </p>
 
-    <div v-if="picker" class="picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
-      <div class="picker__panel">
-        <h3 id="picker-title">把 {{ picker.code }} 派到哪个仓库？</h3>
-        <div class="picker__options">
-          <button
-            v-for="target in picker.targets"
-            :key="target"
-            type="button"
-            class="picker__option mono"
-            @click="pickTarget(target)"
-          >
-            {{ target }}
-          </button>
-        </div>
-        <button type="button" class="picker__cancel" @click="pickTarget(null)">取消</button>
-      </div>
-    </div>
+    <repo-target-picker
+      :show="picker != null"
+      :ticket-code="picker?.code"
+      :targets="picker?.targets ?? []"
+      @select="pickTarget"
+      @close="pickTarget(null)"
+    />
   </section>
 </template>
 
@@ -1990,59 +1986,6 @@ onUnmounted(() => {
   font-size: 10px;
   line-height: 1.5;
   opacity: 0.75;
-}
-
-.picker {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(4, 6, 14, 0.72);
-}
-
-.picker__panel {
-  width: min(420px, 90vw);
-  padding: 20px 22px;
-  border: 1px solid var(--line);
-  background: var(--bg-elevated);
-}
-
-.picker__panel h3 {
-  margin: 0 0 14px;
-  color: var(--text);
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.picker__options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.picker__option,
-.picker__cancel {
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.picker__option:hover,
-.picker__cancel:hover {
-  border-color: var(--cyan);
-  color: var(--cyan);
-}
-
-.picker__cancel {
-  margin-top: 14px;
-  color: var(--muted);
 }
 
 @media (max-width: 1280px) {

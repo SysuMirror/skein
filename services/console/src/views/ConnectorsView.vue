@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { useMessage } from "naive-ui";
+import { computed, onMounted, ref, watch } from "vue";
+import { useDialog, useMessage } from "naive-ui";
 import {
   fetchConnectors,
   issueConnector,
@@ -15,9 +15,11 @@ import ErrorBar from "../components/ErrorBar.vue";
 import { useConsoleStore } from "../store";
 
 const store = useConsoleStore();
+const dialog = useDialog();
 const message = useMessage();
+const canManage = computed(() => store.can("connector.manage"));
 const connectors = ref<ConnectorRecord[]>([]);
-const loading = ref(true);
+const loading = ref(false);
 const error = ref<string | null>(null);
 const issuing = ref(false);
 const issued = ref<IssuedConnector | null>(null);
@@ -43,6 +45,7 @@ function errorText(err: unknown): string {
 }
 
 async function load() {
+  if (!canManage.value) return;
   loading.value = true;
   error.value = null;
   try {
@@ -55,6 +58,34 @@ async function load() {
     error.value = errorText(err);
   } finally {
     loading.value = false;
+  }
+}
+
+async function copySecret(value: string) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(value);
+      message.success("已复制到剪贴板");
+      return;
+    }
+  } catch {
+    // 回退到旧版复制路径
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    const ok = document.execCommand("copy");
+    if (ok) message.success("已复制到剪贴板");
+    else message.warning("请手动选中密钥复制");
+  } catch {
+    message.warning("请手动选中密钥复制");
+  } finally {
+    document.body.removeChild(textarea);
   }
 }
 
@@ -84,29 +115,47 @@ async function issue() {
   }
 }
 
-async function rotate(item: ConnectorRecord) {
-  if (!window.confirm(`轮换 ${item.name} 的密钥？旧密钥立即失效。`)) return;
-  try {
-    issued.value = await rotateConnector(item.id);
-    message.success("已轮换；新密钥只显示这一次");
-    await load();
-  } catch (err) {
-    message.error(errorText(err));
-  }
+function rotate(item: ConnectorRecord) {
+  dialog.warning({
+    title: `轮换 ${item.name} 的密钥？`,
+    content: "旧密钥立即失效，新密钥只显示这一次。",
+    positiveText: "确认轮换",
+    negativeText: "取消",
+    showIcon: false,
+    onPositiveClick: async () => {
+      try {
+        issued.value = await rotateConnector(item.id);
+        message.success("已轮换；新密钥只显示这一次");
+        await load();
+      } catch (err) {
+        message.error(errorText(err));
+      }
+    },
+  });
 }
 
-async function revoke(item: ConnectorRecord) {
-  if (!window.confirm(`吊销 ${item.name}？该凭证立即失效。`)) return;
-  try {
-    await revokeConnector(item.id);
-    message.success("已吊销");
-    await load();
-  } catch (err) {
-    message.error(errorText(err));
-  }
+function revoke(item: ConnectorRecord) {
+  dialog.warning({
+    title: `吊销 ${item.name}？`,
+    content: "该凭证立即失效，无法恢复。",
+    positiveText: "确认吊销",
+    negativeText: "取消",
+    showIcon: false,
+    positiveButtonProps: { type: "error" },
+    onPositiveClick: async () => {
+      try {
+        await revokeConnector(item.id);
+        message.success("已吊销");
+        await load();
+      } catch (err) {
+        message.error(errorText(err));
+      }
+    },
+  });
 }
 
 async function saveCallback(item: ConnectorRecord) {
+  if (item.revoked_at != null) return;
   try {
     const result = await updateConnector(item.id, {
       callback_url: (callbackDrafts.value[item.id] || "").trim(),
@@ -127,13 +176,27 @@ function formatStamp(ts: number | null): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+watch(canManage, (allowed) => {
+  if (allowed) void load();
+});
+
 onMounted(() => {
-  void load();
+  if (canManage.value) void load();
 });
 </script>
 
 <template>
-  <section class="connectors">
+  <section v-if="!canManage" class="connectors">
+    <header class="head">
+      <div>
+        <h2>连接器</h2>
+        <p class="muted">
+          当前账号没有管理连接器的权限：查看、签发、轮换与吊销连接器凭证仅对管理员开放。
+        </p>
+      </div>
+    </header>
+  </section>
+  <section v-else class="connectors">
     <header class="head">
       <div>
         <h2>连接器</h2>
@@ -148,7 +211,7 @@ onMounted(() => {
 
     <ErrorBar v-if="error" :message="error" @retry="load" />
 
-    <section v-if="store.can('connector.manage')" class="panel">
+    <section class="panel">
       <h3>签发连接器</h3>
       <div class="form">
         <label>名称<input v-model="form.name" placeholder="inbox" /></label>
@@ -165,15 +228,24 @@ onMounted(() => {
     </section>
 
     <section v-if="issued?.key || issued?.callback_secret" class="panel panel--issued">
-      <h3>只显示这一次</h3>
+      <div class="issued__head">
+        <h3>只显示这一次</h3>
+        <button type="button" class="mini" @click="issued = null">关闭</button>
+      </div>
       <dl class="kv">
         <template v-if="issued.key">
           <dt>连接器密钥</dt>
-          <dd class="mono key">{{ issued.key }}</dd>
+          <dd class="secret-row">
+            <span class="mono key">{{ issued.key }}</span>
+            <button type="button" class="mini" @click="copySecret(issued.key)">复制</button>
+          </dd>
         </template>
         <template v-if="issued.callback_secret">
           <dt>回调签名密钥</dt>
-          <dd class="mono key">{{ issued.callback_secret }}</dd>
+          <dd class="secret-row">
+            <span class="mono key">{{ issued.callback_secret }}</span>
+            <button type="button" class="mini" @click="copySecret(issued.callback_secret)">复制</button>
+          </dd>
         </template>
       </dl>
       <p class="muted small">
@@ -208,8 +280,19 @@ onMounted(() => {
               <td>{{ item.purpose || "—" }}</td>
               <td>
                 <div class="callback">
-                  <input v-model="callbackDrafts[item.id]" placeholder="https://…" />
-                  <button type="button" class="mini" @click="saveCallback(item)">保存</button>
+                  <input
+                    v-model="callbackDrafts[item.id]"
+                    placeholder="https://…"
+                    :disabled="item.revoked_at != null"
+                  />
+                  <button
+                    type="button"
+                    class="mini"
+                    :disabled="item.revoked_at != null"
+                    @click="saveCallback(item)"
+                  >
+                    保存
+                  </button>
                 </div>
               </td>
               <td class="mono">{{ formatStamp(item.last_used_at) }}</td>
@@ -246,8 +329,9 @@ onMounted(() => {
       <h3>提交一个 trigger</h3>
       <pre class="code">{{ example }}</pre>
       <p class="muted small">
-        参考 [docs/connectors.md]：幂等键是 <span class="mono">(source, external_id)</span>；
-        同一个 <span class="mono">thread_key</span> 的后续事件会进入同一个工单或同一个 worker。
+        参考仓库连接器文档 <span class="mono">docs/connectors.md</span>：幂等键是
+        <span class="mono">(source, external_id)</span>；同一个 <span class="mono">thread_key</span>
+        的后续事件会进入同一个工单或同一个 worker。
       </p>
     </section>
   </section>
@@ -309,6 +393,30 @@ onMounted(() => {
   background: rgba(12, 24, 42, 0.85);
 }
 
+.issued__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.issued__head h3 {
+  margin: 0;
+}
+
+.secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -364,7 +472,7 @@ input:focus {
 }
 
 .kv dt {
-  color: var(--dim);
+  color: var(--muted);
 }
 
 .kv dd {
@@ -395,7 +503,7 @@ table.dense td {
 }
 
 table.dense th {
-  color: var(--dim);
+  color: var(--muted);
   font-weight: 500;
 }
 

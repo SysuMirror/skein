@@ -6,6 +6,7 @@ interface SignalField {
   value: string;
   mono: boolean;
   wide?: boolean;
+  to?: string;
 }
 
 const props = defineProps<{
@@ -21,7 +22,7 @@ const shownId = computed(() => (props.id.trim() ? props.id : "—"));
   <article class="signal" :class="`signal--${tone}`">
     <div class="signal__row">
       <div class="field field--id">
-        <span class="field__label">id</span>
+        <span class="field__label">编号</span>
         <span class="field__value mono" :title="shownId">{{ shownId }}</span>
       </div>
       <div
@@ -31,7 +32,23 @@ const shownId = computed(() => (props.id.trim() ? props.id : "—"));
         :class="{ 'field--wide': field.wide }"
       >
         <span class="field__label">{{ field.label }}</span>
-        <span class="field__value" :class="{ mono: field.mono }" :title="field.mono ? field.value : undefined">{{ field.value }}</span>
+        <router-link
+          v-if="field.to"
+          :to="field.to"
+          class="field__value field__link"
+          :class="{ mono: field.mono }"
+          :title="field.mono ? field.value : undefined"
+        >
+          {{ field.value }}
+        </router-link>
+        <span
+          v-else
+          class="field__value"
+          :class="{ mono: field.mono }"
+          :title="field.mono ? field.value : undefined"
+        >
+          {{ field.value }}
+        </span>
       </div>
     </div>
   </article>
@@ -128,5 +145,20 @@ const shownId = computed(() => (props.id.trim() ? props.id : "—"));
 
 .field--wide .field__value {
   white-space: pre-wrap;
+}
+
+.field__link {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.field__link:hover,
+.field__link:focus-visible {
+  text-decoration: underline;
+}
+
+.field__link:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
 }
 </style>

@@ -10,8 +10,10 @@ import {
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
+import { ticketStatusLabel, triggerStatusLabel } from "../labels";
+import { useLiveStore } from "../live";
 
-const POLL_MS = 5000;
+const POLL_MS = 15000;
 const LIMIT = 200;
 const STATE_FILTERS = [
   { value: "", label: "全部" },
@@ -23,6 +25,7 @@ const STATE_FILTERS = [
   { value: "done", label: "完成" },
 ] as const;
 
+const live = useLiveStore();
 const triggers = ref<TriggerRecord[]>([]);
 const state = ref("");
 const source = ref("");
@@ -38,7 +41,15 @@ const threadError = ref<string | null>(null);
 
 let alive = true;
 let seq = 0;
+let threadSeq = 0;
 let timer = 0;
+let lastSnapTriggerSig = "";
+
+const snapshotTriggerSig = computed(() => {
+  const list = live.snapshot?.triggers;
+  if (!list) return "";
+  return list.map((item) => `${item.id}:${item.state}:${item.updated_at}`).join(",");
+});
 
 const filtered = computed(() => {
   const wanted = source.value.trim().toLowerCase();
@@ -55,19 +66,6 @@ const emptyDescription = computed(() =>
     ? "当前筛选没有命中。换一个状态或来源后再看。"
     : "控制面当前没有 trigger。",
 );
-
-const STATE_LABEL: Record<string, string> = {
-  queued: "排队",
-  routed: "已建单",
-  delivering: "直通",
-  recorded: "记录",
-  ignored: "忽略",
-  done: "完成",
-};
-
-function stateLabel(value: string): string {
-  return STATE_LABEL[value] ?? (value || "—");
-}
 
 function formatStamp(ts: number): string {
   const date = new Date(ts);
@@ -97,7 +95,6 @@ async function load(fromUser = false) {
   try {
     const result = await fetchTriggers({
       state: state.value || undefined,
-      source: source.value.trim() || undefined,
       limit: LIMIT,
     });
     if (!alive || token !== seq) return;
@@ -117,25 +114,31 @@ async function load(fromUser = false) {
 }
 
 async function openRow(item: TriggerRecord) {
+  const token = ++threadSeq;
   active.value = item;
   drawerOpen.value = true;
   detail.value = null;
   threadError.value = null;
   if (!item.thread_id) {
+    threadLoading.value = false;
     threadError.value = "该 trigger 没有关联 Thread";
     return;
   }
   threadLoading.value = true;
   try {
-    detail.value = await fetchThread(item.thread_id);
+    const result = await fetchThread(item.thread_id);
+    if (!alive || token !== threadSeq) return;
+    detail.value = result;
   } catch (err) {
+    if (!alive || token !== threadSeq) return;
     threadError.value = err instanceof Error && err.message ? err.message : "读取 Thread 失败";
   } finally {
-    threadLoading.value = false;
+    if (alive && token === threadSeq) threadLoading.value = false;
   }
 }
 
 function closeDrawer() {
+  threadSeq += 1;
   drawerOpen.value = false;
 }
 
@@ -143,13 +146,37 @@ function onDrawerShow(value: boolean) {
   if (!value) closeDrawer();
 }
 
-watch([state, source], () => {
+watch(state, () => {
   void load(true);
 });
 
-onMounted(() => {
+watch(snapshotTriggerSig, (sig) => {
+  if (!sig || sig === lastSnapTriggerSig) return;
+  lastSnapTriggerSig = sig;
+  const snap = live.snapshot;
+  if (snap && !state.value && snap.summary.triggers.total <= snap.triggers.length) {
+    seq += 1;
+    triggers.value = snap.triggers;
+    error.value = null;
+    loading.value = false;
+    refreshedAt.value = live.updatedAt || Date.now();
+    return;
+  }
   void load();
-  timer = window.setInterval(() => void load(), POLL_MS);
+});
+
+onMounted(() => {
+  lastSnapTriggerSig = snapshotTriggerSig.value;
+  const snap = live.snapshot;
+  if (snap && !state.value && snap.summary.triggers.total <= snap.triggers.length) {
+    triggers.value = snap.triggers;
+    refreshedAt.value = live.updatedAt || Date.now();
+  } else {
+    void load();
+  }
+  timer = window.setInterval(() => {
+    if (!document.hidden && live.state !== "open") void load();
+  }, POLL_MS);
 });
 
 onUnmounted(() => {
@@ -193,32 +220,54 @@ onUnmounted(() => {
 
     <div class="panel">
       <div v-if="loading" class="muted pad">正在读取触发…</div>
-      <table v-else-if="filtered.length" class="dense">
-        <thead>
-          <tr>
-            <th>时间</th>
-            <th>来源</th>
-            <th>外部编号</th>
-            <th>状态</th>
-            <th>工单</th>
-            <th>提及</th>
-            <th>文本</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="item in filtered" :key="item.id" class="row" @click="openRow(item)">
-            <td class="mono">
-              <time>{{ formatUnix(item.created_at) }}</time>
-            </td>
-            <td>{{ item.source || "—" }}</td>
-            <td class="mono" :title="item.external_id">{{ item.external_id }}</td>
-            <td><status-tag :status="item.state" :label="stateLabel(item.state)" /></td>
-            <td class="mono">{{ item.ticket_id ? item.ticket_id.slice(0, 8) : "—" }}</td>
-            <td>{{ item.mentioned ? "是" : "否" }}</td>
-            <td class="text" :title="item.text">{{ preview(item.text) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else-if="filtered.length" class="scroll">
+        <table class="dense">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>来源</th>
+              <th>外部编号</th>
+              <th>状态</th>
+              <th>工单</th>
+              <th>提及</th>
+              <th>文本</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="item in filtered"
+              :key="item.id"
+              class="row"
+              tabindex="0"
+              role="button"
+              :aria-label="`查看 ${item.external_id || item.id} 的 Thread`"
+              @click="openRow(item)"
+              @keydown.enter.self.prevent="openRow(item)"
+              @keydown.space.self.prevent="openRow(item)"
+            >
+              <td class="mono">
+                <time>{{ formatUnix(item.created_at) }}</time>
+              </td>
+              <td>{{ item.source || "—" }}</td>
+              <td class="mono" :title="item.external_id">{{ item.external_id }}</td>
+              <td><status-tag :status="item.state" :label="triggerStatusLabel(item.state)" /></td>
+              <td class="mono">
+                <router-link
+                  v-if="item.ticket_id"
+                  :to="`/tickets/${encodeURIComponent(item.ticket_id)}`"
+                  class="link"
+                  @click.stop
+                >
+                  {{ item.ticket_id.slice(0, 8) }}
+                </router-link>
+                <span v-else>—</span>
+              </td>
+              <td>{{ item.mentioned ? "是" : "否" }}</td>
+              <td class="text" :title="item.text">{{ preview(item.text) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <empty-state v-else title="没有触发" :description="emptyDescription" />
     </div>
 
@@ -244,16 +293,22 @@ onUnmounted(() => {
           <p v-if="!detail.tickets.length" class="muted">无</p>
           <ul v-else class="list">
             <li v-for="ticket in detail.tickets" :key="ticket.id">
-              <span class="mono">{{ ticket.code }}</span>
-              <span>{{ ticket.title }}</span>
-              <status-tag :status="ticket.status" />
+              <router-link
+                :to="`/tickets/${encodeURIComponent(ticket.id)}`"
+                class="ticket-link"
+                @click="closeDrawer"
+              >
+                <span class="mono">{{ ticket.code }}</span>
+                <span>{{ ticket.title }}</span>
+              </router-link>
+              <status-tag :status="ticket.status" :label="ticketStatusLabel(ticket.status)" />
             </li>
           </ul>
           <h3>触发</h3>
           <article v-for="item in detail.triggers" :key="item.id" class="trigger">
             <div class="trigger__meta">
               <span class="mono">{{ item.source }} / {{ item.external_id }}</span>
-              <status-tag :status="item.state" :label="stateLabel(item.state)" />
+              <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
             </div>
             <p class="muted">{{ formatUnix(item.created_at) }} · {{ item.reason || "—" }}</p>
             <pre class="text-block">{{ item.text || "无" }}</pre>
@@ -344,6 +399,10 @@ onUnmounted(() => {
   padding: 18px;
 }
 
+.scroll {
+  overflow-x: auto;
+}
+
 table.dense {
   width: 100%;
   border-collapse: collapse;
@@ -359,7 +418,7 @@ table.dense td {
 }
 
 table.dense th {
-  color: var(--dim);
+  color: var(--muted);
   font-weight: 500;
   letter-spacing: 0.08em;
 }
@@ -368,8 +427,14 @@ table.dense th {
   cursor: pointer;
 }
 
-.row:hover {
-  background: rgba(79, 216, 235, 0.06);
+.row:hover,
+.row:focus-visible {
+  background: rgba(79, 216, 235, 0.08);
+}
+
+.row:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: -1px;
 }
 
 .text {
@@ -388,7 +453,7 @@ table.dense th {
 }
 
 .kv dt {
-  color: var(--dim);
+  color: var(--muted);
 }
 
 .kv dd {
@@ -410,6 +475,32 @@ table.dense th {
   display: flex;
   gap: 10px;
   align-items: center;
+}
+
+.link,
+.ticket-link {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.ticket-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.link:hover,
+.link:focus-visible,
+.ticket-link:hover,
+.ticket-link:focus-visible {
+  text-decoration: underline;
+}
+
+.link:focus-visible,
+.ticket-link:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .trigger {

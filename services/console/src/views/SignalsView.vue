@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { fetchSignals, type Signal } from "../api";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import SignalCard from "../components/SignalCard.vue";
+import { useLiveStore } from "../live";
 
 interface SignalField {
   label: string;
   value: string;
   mono: boolean;
   wide?: boolean;
+  to?: string;
 }
 
 interface SignalGroup {
@@ -28,6 +30,7 @@ const GROUP_ORDER = [
 const KNOWN_KINDS = new Set<string>(GROUP_ORDER);
 const POLL_MS = 10_000;
 
+const live = useLiveStore();
 const signals = ref<Signal[] | null>(null);
 const error = ref("");
 const refreshing = ref(false);
@@ -59,10 +62,20 @@ function field(
   value: string | null | undefined,
   mono: boolean,
   wide = false,
+  to?: string,
 ): SignalField {
   const item: SignalField = { label, value: text(value), mono };
   if (wide) item.wide = true;
+  if (to) item.to = to;
   return item;
+}
+
+function ticketLink(id?: string | null): string | undefined {
+  return id && id.trim() ? `/tickets/${encodeURIComponent(id)}` : undefined;
+}
+
+function nodeLink(id?: string | null): string | undefined {
+  return id && id.trim() ? `/nodes/${encodeURIComponent(id)}` : undefined;
 }
 
 function formatMinutes(ageS: number | undefined): string {
@@ -106,18 +119,21 @@ function fieldsOf(signal: Signal): SignalField[] {
   switch (kindOf(signal)) {
     case "dispatch_timeout":
       return [
-        field("工单 id", signal.ticket_id, true),
-        field("节点 id", signal.node_id, true),
+        field("工单", signal.ticket_id, true, false, ticketLink(signal.ticket_id)),
+        field("节点", signal.node_id, true, false, nodeLink(signal.node_id)),
         field("已等待", formatMinutes(signal.age_s), true),
       ];
     case "dispatch_failed":
       return [
-        field("ticket_id", signal.ticket_id, true),
-        field("node_id", signal.node_id, true),
-        field("detail", signal.detail, false, true),
+        field("工单", signal.ticket_id, true, false, ticketLink(signal.ticket_id)),
+        field("节点", signal.node_id, true, false, nodeLink(signal.node_id)),
+        field("详情", signal.detail, false, true),
       ];
     case "node_offline_with_work":
-      return [field("node_id", signal.node_id, true), field("ticket_id", signal.ticket_id, true)];
+      return [
+        field("节点", signal.node_id, true, false, nodeLink(signal.node_id)),
+        field("工单", signal.ticket_id, true, false, ticketLink(signal.ticket_id)),
+      ];
     default:
       return unknownFields(signal);
   }
@@ -125,11 +141,15 @@ function fieldsOf(signal: Signal): SignalField[] {
 
 function unknownFields(signal: Signal): SignalField[] {
   const items: SignalField[] = [];
-  if (signal.ticket_id) items.push(field("ticket_id", signal.ticket_id, true));
-  if (signal.node_id) items.push(field("node_id", signal.node_id, true));
+  if (signal.ticket_id) {
+    items.push(field("工单", signal.ticket_id, true, false, ticketLink(signal.ticket_id)));
+  }
+  if (signal.node_id) {
+    items.push(field("节点", signal.node_id, true, false, nodeLink(signal.node_id)));
+  }
   if (typeof signal.age_s === "number") items.push(field("已等待", formatMinutes(signal.age_s), true));
-  if (signal.detail) items.push(field("detail", signal.detail, false, true));
-  if (items.length === 0) items.push(field("kind", signal.kind, true));
+  if (signal.detail) items.push(field("详情", signal.detail, false, true));
+  if (items.length === 0) items.push(field("类型", signal.kind, true));
   return items;
 }
 
@@ -177,6 +197,23 @@ async function load(): Promise<void> {
   }
 }
 
+function applySignals(list: Signal[], updatedAt: number): void {
+  requestSeq += 1;
+  signals.value = list;
+  error.value = "";
+  lastRefreshAt.value = updatedAt || Date.now();
+  refreshing.value = false;
+}
+
+watch(
+  () => live.snapshot,
+  (snap) => {
+    if (snap && Array.isArray(snap.signals)) {
+      applySignals(snap.signals, live.updatedAt);
+    }
+  },
+);
+
 function refresh(): void {
   void load();
   startPoll();
@@ -185,7 +222,7 @@ function refresh(): void {
 function startPoll(): void {
   stopPoll();
   pollTimer = setInterval(() => {
-    void load();
+    if (live.state !== "open") void load();
   }, POLL_MS);
 }
 
@@ -197,7 +234,11 @@ function stopPoll(): void {
 }
 
 onMounted(() => {
-  void load();
+  if (live.snapshot && Array.isArray(live.snapshot.signals)) {
+    applySignals(live.snapshot.signals, live.updatedAt);
+  } else {
+    void load();
+  }
   startPoll();
 });
 
@@ -238,7 +279,7 @@ onBeforeUnmount(() => {
     <EmptyState
       v-else-if="showEmpty"
       title="暂无信号"
-      description="派工超时、作业失败、写回失败、节点离线会出现在这里。"
+      description="派工超时、派工失败、节点离线但有在途工单会出现在这里。"
     />
 
     <div v-else-if="groups.length > 0" class="groups">

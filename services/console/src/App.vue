@@ -168,7 +168,8 @@ const RUNS_NAV = computed(() =>
 
 const booting = computed(() => !store.booted);
 
-const landing = computed(() => store.booted && !store.connected);
+const landing = computed(() => store.booted && !store.connected && route.path !== "/about");
+const publicAbout = computed(() => store.booted && !store.connected && route.path === "/about");
 const landingStatus = computed(() =>
   store.authDown ? "身份服务不可用" : store.error ? "连接异常" : "控制面在线",
 );
@@ -197,12 +198,26 @@ watch(
   { immediate: true },
 );
 
+async function refreshAll() {
+  await store.refresh();
+  if (store.connected) {
+    await live.refreshNow();
+  }
+}
+
+const latestRefreshAt = computed(() => {
+  const sessionAt = store.lastRefreshAt ?? 0;
+  const liveAt = live.updatedAt || 0;
+  const latest = Math.max(sessionAt, liveAt);
+  return latest > 0 ? latest : null;
+});
+
 const refreshLabel = computed(() =>
-  store.lastRefreshAt == null ? "尚未刷新" : formatStamp(store.lastRefreshAt),
+  latestRefreshAt.value == null ? "尚未刷新" : formatStamp(latestRefreshAt.value),
 );
 
 const refreshIso = computed(() =>
-  store.lastRefreshAt == null ? undefined : new Date(store.lastRefreshAt).toISOString(),
+  latestRefreshAt.value == null ? undefined : new Date(latestRefreshAt.value).toISOString(),
 );
 
 function formatStamp(ts: number): string {
@@ -228,6 +243,10 @@ const subItems = computed(() => (section.value === "runs" ? RUNS_NAV.value : [])
 
 function navActive(key: string) {
   if (key === "/fleet") return section.value === "runs";
+  return route.path === key || route.path.startsWith(`${key}/`);
+}
+
+function subnavActive(key: string) {
   return route.path === key || route.path.startsWith(`${key}/`);
 }
 
@@ -333,6 +352,12 @@ onMounted(() => {
           </div>
         </div>
 
+        <div v-else-if="publicAbout" class="public-page">
+          <main class="main">
+            <router-view />
+          </main>
+        </div>
+
         <div v-else class="shell">
           <header class="topbar">
             <div class="brand">
@@ -359,14 +384,14 @@ onMounted(() => {
               </div>
               <div class="topbar__clock">
                 <span>最近刷新</span>
-                <time :key="store.lastRefreshAt ?? 0" class="mono" :datetime="refreshIso">{{ refreshLabel }}</time>
+                <time :key="latestRefreshAt ?? 0" class="mono" :datetime="refreshIso">{{ refreshLabel }}</time>
               </div>
               <n-button
                 class="topbar__refresh"
                 quaternary
                 size="small"
-                :loading="store.refreshing"
-                @click="store.refresh()"
+                :loading="store.refreshing || live.refreshing"
+                @click="refreshAll"
               >
                 刷新
               </n-button>
@@ -386,8 +411,8 @@ onMounted(() => {
               :key="item.key"
               type="button"
               class="subnav__item"
-              :class="{ active: route.path === item.key }"
-              :aria-current="route.path === item.key ? 'page' : undefined"
+              :class="{ active: subnavActive(item.key) }"
+              :aria-current="subnavActive(item.key) ? 'page' : undefined"
               @click="openNav(item.key)"
             >
               {{ item.label }}

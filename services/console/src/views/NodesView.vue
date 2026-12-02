@@ -6,9 +6,9 @@ import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import NodeCard from "../components/NodeCard.vue";
 import NodeDetailDrawer from "../components/NodeDetailDrawer.vue";
+import { NODE_STALE_S, statusLabel as labelOfStatus } from "../labels";
+import { useLiveStore } from "../live";
 
-/** 心跳超过该秒数、且状态不是 offline 时，只标「疑似离线」。 */
-const HEARTBEAT_STALE_S = 45;
 const POLL_MS = 10000;
 
 interface NodeCardModel {
@@ -31,6 +31,7 @@ interface NodeCardModel {
 const nodes = ref<NodeRecord[]>([]);
 const route = useRoute();
 const router = useRouter();
+const live = useLiveStore();
 const selectedNodeId = ref<string | null>(null);
 const loaded = ref(false);
 const loading = ref(true);
@@ -72,58 +73,6 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function zhStatus(raw: string): string {
-  switch (raw.trim().toLowerCase()) {
-    case "online":
-      return "在线";
-    case "offline":
-      return "离线";
-    case "running":
-      return "进行中";
-    case "failed":
-    case "error":
-      return "失败";
-    case "done":
-    case "succeeded":
-      return "完成";
-    case "success":
-    case "ok":
-      return "成功";
-    case "pending":
-      return "待处理";
-    case "idle":
-      return "空闲";
-    case "busy":
-      return "忙碌";
-    case "creating":
-      return "创建中";
-    case "assigned":
-      return "已派";
-    case "staged":
-      return "待派";
-    case "review":
-      return "待验收";
-    case "rejected":
-      return "驳回";
-    case "cancelled":
-    case "canceled":
-      return "已取消";
-    case "queued":
-      return "排队";
-    case "active":
-      return "活跃";
-    case "approved":
-      return "已通过";
-    case "warning":
-    case "warn":
-      return "警告";
-    case "unauthorized":
-      return "未授权";
-    default:
-      return raw.trim();
-  }
-}
-
 function toCard(node: NodeRecord, index: number, now: number): NodeCardModel {
   const name = asText(node.name).trim();
   const nodeId = asText(node.id);
@@ -131,33 +80,33 @@ function toCard(node: NodeRecord, index: number, now: number): NodeCardModel {
   const normalized = rawStatus.toLowerCase();
   const offline = normalized === "offline";
   const age = heartbeatAge(node.last_seen, now);
-  const fresh = age != null && age <= HEARTBEAT_STALE_S;
+  const fresh = age != null && age <= NODE_STALE_S;
   let status = rawStatus || "neutral";
   let statusLabel = rawStatus || "未知";
   let heartbeatStale = false;
   let online = false;
   if (offline) {
     status = "offline";
-    statusLabel = "离线";
+    statusLabel = labelOfStatus("offline");
   } else if (!fresh) {
     status = "warn";
     statusLabel = "疑似离线";
     heartbeatStale = true;
   } else if (normalized === "online") {
     status = "online";
-    statusLabel = "在线";
+    statusLabel = labelOfStatus("online");
     online = true;
   } else if (rawStatus) {
-    statusLabel = zhStatus(rawStatus);
+    statusLabel = labelOfStatus(normalized, rawStatus);
   }
   const stamp = formatUnix(node.last_seen);
   const relative = formatAge(age);
   const heartbeat = stamp === "—" ? "—" : relative ? `${stamp} ${relative}` : stamp;
   const heartbeatTitle = heartbeatStale
-    ? `已超过 ${HEARTBEAT_STALE_S} 秒没有心跳，记录状态仍不是 offline`
+    ? `已超过 ${NODE_STALE_S} 秒没有心跳，记录状态仍不是 offline`
     : "";
   const statusTitle = heartbeatStale
-    ? `记录状态 ${rawStatus || "空"}。心跳超过 ${HEARTBEAT_STALE_S} 秒，不用离线的红色。`
+    ? `记录状态 ${rawStatus || "空"}。心跳超过 ${NODE_STALE_S} 秒，不用离线的红色。`
     : rawStatus && statusLabel !== rawStatus
       ? rawStatus
       : "";
@@ -233,10 +182,31 @@ async function load() {
   }
 }
 
+function applyNodes(list: NodeRecord[]) {
+  requestSeq += 1;
+  nowSec.value = Date.now() / 1000;
+  nodes.value = list;
+  error.value = "";
+  loaded.value = true;
+  loading.value = false;
+}
+
+watch(
+  () => live.snapshot?.topology.nodes,
+  (list) => {
+    if (Array.isArray(list)) applyNodes(list);
+  },
+);
+
 onMounted(() => {
-  void load();
-  timer = window.setInterval(() => {
+  if (Array.isArray(live.snapshot?.topology.nodes)) {
+    applyNodes(live.snapshot.topology.nodes);
+  } else {
     void load();
+  }
+  timer = window.setInterval(() => {
+    nowSec.value = Date.now() / 1000;
+    if (live.state !== "open") void load();
   }, POLL_MS);
 });
 
@@ -251,7 +221,7 @@ onBeforeUnmount(() => {
     <header class="page-head">
       <h2 id="nodes-heading" class="page__title">节点</h2>
       <div class="page-head__actions">
-        <p class="count" title="在线数 / 总数。在线指状态为 online，且最近心跳不超过 45 秒">
+        <p class="count" :title="`在线数 / 总数。在线指状态为 online，且最近心跳不超过 ${NODE_STALE_S} 秒`">
           <span class="muted">在线</span>
           <span class="mono">{{ countText }}</span>
         </p>

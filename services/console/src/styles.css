@@ -143,7 +143,7 @@ input {
   justify-content: center;
   gap: 10px;
   background: radial-gradient(120% 90% at 50% 0%, var(--bg1) 0%, var(--bg0) 60%, #02030a 100%);
-  color: var(--dim);
+  color: var(--muted);
   font-family: var(--mono);
   font-size: 12px;
   letter-spacing: 2px;
@@ -567,6 +567,7 @@ input {
   }
 }
 
+.public-page,
 .shell {
   position: relative;
   z-index: 1;
@@ -574,6 +575,10 @@ input {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+.public-page .main {
+  padding-top: 28px;
 }
 
 .topbar {
@@ -917,6 +922,30 @@ input {
   background: transparent;
 }
 
+@media (max-width: 1180px) {
+  .main {
+    padding: 8px 18px 24px;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    padding: 6px 12px;
+  }
+
+  .subnav {
+    padding: 0 12px;
+  }
+
+  .main {
+    padding: 8px 12px 20px;
+  }
+
+  .hud-corner {
+    display: none;
+  }
+}
+
 .page__title {
   margin: 0 0 12px;
   color: var(--text);
@@ -956,5 +985,15 @@ input {
 
   to {
     opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot__dot,
+  .landing__frame,
+  .conn.live .conn__dot,
+  .conn.push .conn__dot,
+  .topbar__clock time {
+    animation: none;
   }
 }

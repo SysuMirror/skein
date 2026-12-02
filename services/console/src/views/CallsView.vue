@@ -17,6 +17,8 @@ const callsLoading = ref(false);
 const error = ref<string | null>(null);
 let timer: number | undefined;
 let alive = true;
+let sessionsInFlight = false;
+let openSeq = 0;
 
 function stamp(ts: number): string {
   const date = new Date(ts * 1000);
@@ -26,43 +28,51 @@ function stamp(ts: number): string {
   )}`;
 }
 
-async function loadSessions() {
-  if (loading.value) return;
-  loading.value = true;
-  error.value = null;
+async function loadSessions(silent = false) {
+  if (sessionsInFlight) return;
+  sessionsInFlight = true;
+  if (!silent) {
+    loading.value = true;
+    error.value = null;
+  }
   try {
     const body = await fetchLLMSessions(100);
     if (!alive) return;
     sessions.value = body.sessions;
+    error.value = null;
     if (!selected.value && sessions.value.length) {
-      await open(sessions.value[0].session_id);
+      await open(sessions.value[0].session_id, silent);
     } else if (selected.value) {
-      await open(selected.value);
+      await open(selected.value, true);
     }
   } catch (err) {
     if (alive) error.value = err instanceof Error ? err.message : "会话加载失败";
   } finally {
-    loading.value = false;
+    sessionsInFlight = false;
+    if (!silent) loading.value = false;
   }
 }
 
-async function open(sessionId: string) {
+async function open(sessionId: string, silent = false) {
+  const seq = ++openSeq;
   selected.value = sessionId;
-  callsLoading.value = true;
+  if (!silent) callsLoading.value = true;
   try {
     const body = await fetchLLMCalls(sessionId, 200);
-    if (alive) calls.value = body.calls;
+    if (!alive || seq !== openSeq || selected.value !== sessionId) return;
+    calls.value = body.calls;
   } catch (err) {
-    if (alive) error.value = err instanceof Error ? err.message : "调用加载失败";
+    if (!alive || seq !== openSeq) return;
+    error.value = err instanceof Error ? err.message : "调用加载失败";
   } finally {
-    callsLoading.value = false;
+    if (alive && seq === openSeq) callsLoading.value = false;
   }
 }
 
 onMounted(() => {
-  void loadSessions();
+  void loadSessions(false);
   timer = window.setInterval(() => {
-    void loadSessions();
+    if (!document.hidden) void loadSessions(true);
   }, 10000);
 });
 
@@ -81,12 +91,12 @@ onBeforeUnmount(() => {
           每次对话和模型调用 · {{ sessions.length }} 个会话
         </p>
       </div>
-      <button type="button" class="ghost" :disabled="loading" @click="loadSessions">
+      <button type="button" class="ghost" :disabled="loading" @click="loadSessions(false)">
         {{ loading ? "刷新中" : "刷新" }}
       </button>
     </header>
 
-    <ErrorBar v-if="error" :message="error" @retry="loadSessions" />
+    <ErrorBar v-if="error" :message="error" @retry="loadSessions(false)" />
 
     <div class="calls__split">
       <aside class="calls__sessions">
@@ -170,6 +180,32 @@ onBeforeUnmount(() => {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.ghost {
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ghost:hover:not(:disabled),
+.ghost:focus-visible:not(:disabled) {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.ghost:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .calls__split {

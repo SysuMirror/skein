@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { useRouter } from "vue-router";
+import { useConsoleStore } from "../store";
 
 const router = useRouter();
+const store = useConsoleStore();
 </script>
 
 <template>
@@ -9,7 +11,7 @@ const router = useRouter();
     <header class="about__head">
       <h2>Skein 是什么</h2>
       <button type="button" class="ghost" @click="router.push('/inbox')">
-        回到今日 →
+        {{ store.connected ? "回到今日 →" : "返回登录页 →" }}
       </button>
     </header>
 
@@ -85,6 +87,11 @@ const router = useRouter();
   font-size: 12px;
   letter-spacing: 0.1em;
   cursor: pointer;
+}
+
+.ghost:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .about__lead {

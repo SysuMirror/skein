@@ -2,21 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { fetchSummary, fetchTopology, type Summary, type Topology } from "../api";
 import ErrorBar from "../components/ErrorBar.vue";
+import MeshGraph from "../components/MeshGraph.vue";
 import StatusTag from "../components/StatusTag.vue";
-import TopologyBoard from "../components/TopologyBoard.vue";
+import { dispatchStatusLabel } from "../labels";
 import { useLiveStore, type Snapshot } from "../live";
 
 const POLL_MS = 10000;
 const DISPATCH_ROWS = 8;
-
-const STATE_LABEL: Record<string, string> = {
-  pending: "待执行",
-  dispatched: "已派",
-  created: "已建会话",
-  done: "完成",
-  failed: "失败",
-  queued: "排队",
-};
 
 const live = useLiveStore();
 
@@ -69,11 +61,13 @@ const recentDispatches = computed(() => {
     .slice(0, DISPATCH_ROWS)
     .map((item) => ({
       id: item.id,
+      ticketId: item.ticket_id,
       code: tickets.get(item.ticket_id) ?? item.ticket_id.slice(0, 8),
       repo_target: item.repo_target || "—",
+      nodeId: item.node_id,
       node: item.node_id || "—",
       state: item.state,
-      stateLabel: STATE_LABEL[item.state] ?? item.state,
+      stateLabel: dispatchStatusLabel(item.state),
       detail: detailText(item.detail),
       at: formatStamp(item.updated_at),
       failed: item.state === "failed",
@@ -108,6 +102,7 @@ async function load() {
 }
 
 function applySnapshot(snap: Snapshot) {
+  seq += 1;
   summary.value = snap.summary;
   topology.value = snap.topology;
   loading.value = false;
@@ -123,7 +118,7 @@ watch(
 
 onMounted(() => {
   if (live.snapshot) applySnapshot(live.snapshot);
-  void load();
+  else void load();
   timer = window.setInterval(() => {
     if (live.state !== "open") void load();
   }, POLL_MS);
@@ -187,9 +182,22 @@ onUnmounted(() => {
               :class="{ 'is-failed': row.failed }"
             >
               <td class="mono">{{ row.at }}</td>
-              <td class="mono">{{ row.code }}</td>
+              <td class="mono">
+                <router-link :to="`/tickets/${encodeURIComponent(row.ticketId)}`" class="link">
+                  {{ row.code }}
+                </router-link>
+              </td>
               <td class="mono">{{ row.repo_target }}</td>
-              <td class="mono">{{ row.node }}</td>
+              <td class="mono">
+                <router-link
+                  v-if="row.nodeId"
+                  :to="`/nodes/${encodeURIComponent(row.nodeId)}`"
+                  class="link"
+                >
+                  {{ row.node }}
+                </router-link>
+                <span v-else>—</span>
+              </td>
               <td><status-tag :status="row.state" :label="row.stateLabel" /></td>
               <td>
                 <span class="detail" :title="row.detail || undefined">{{ row.detail || "—" }}</span>
@@ -200,7 +208,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <TopologyBoard
+    <MeshGraph
       v-if="topology"
       :nodes="topology.nodes"
       :tickets="topology.tickets"
@@ -377,6 +385,25 @@ onUnmounted(() => {
 }
 
 .dense tr.is-failed .mono {
+  color: var(--bad);
+}
+
+.link {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.link:hover,
+.link:focus-visible {
+  text-decoration: underline;
+}
+
+.link:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.dense tr.is-failed .link {
   color: var(--bad);
 }
 </style>

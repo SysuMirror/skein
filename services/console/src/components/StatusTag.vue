@@ -1,26 +1,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { statusLabel } from "../labels";
+import { statusLabel, statusTone } from "../labels";
 
 const props = defineProps<{
   status: string;
   label?: string;
 }>();
 
-const tone = computed(() => {
-  const value = props.status.toLowerCase();
-  if (["ok", "online", "done", "succeeded", "success", "active", "approved", "passed"].includes(value)) {
-    return "ok";
-  }
-  if (["warn", "warning", "review", "pending", "staged", "running", "assigned"].includes(value)) {
-    return "warn";
-  }
-  if (["bad", "offline", "rejected", "failed", "error", "unauthorized"].includes(value)) {
-    return "bad";
-  }
-  if (value === "info") return "info";
-  return "neutral";
-});
+const tone = computed(() => statusTone(props.status));
 
 const text = computed(() => props.label ?? statusLabel(props.status));
 </script>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
   fetchRouterState,
   fetchRouterThread,
@@ -11,19 +11,41 @@ import {
 import ErrorBar from "../components/ErrorBar.vue";
 import { useConsoleStore } from "../store";
 
+interface RouterActionView {
+  tool: string;
+  label: string;
+  summary: string;
+  ticketId?: string;
+  error?: string;
+}
+
+interface AgentMessage extends RouterMessageRecord {
+  actions?: RouterActionView[];
+  failed?: boolean;
+}
+
 const SESSION = "primary";
 const SUGGESTIONS = [
   "现在有什么要我处理？",
   "哪张单卡住了？",
   "节点都在吗？",
-  "把最老的一张 staged 工单派给可用的仓库目标",
+  "把最老的一张待派工单派给可用的仓库目标",
 ];
 
+const TOOL_LABELS: Record<string, string> = {
+  create_ticket: "建单",
+  dispatch: "派工",
+  cancel: "取消执行",
+  inspect: "查看工单",
+};
+
 const store = useConsoleStore();
-const messages = ref<RouterMessageRecord[]>([]);
+const canChat = computed(() => store.can("router.chat"));
+const messages = ref<AgentMessage[]>([]);
 const draft = ref("");
 const loading = ref(false);
 const error = ref<string | null>(null);
+const lastFailedText = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
 const routerState = ref<RouterState | null>(null);
 const pauseBusy = ref(false);
@@ -72,22 +94,85 @@ async function loadThread() {
   }
 }
 
-async function send(text?: string) {
+function formatActions(actions: unknown[], tools: string[]): RouterActionView[] {
+  const out: RouterActionView[] = [];
+  for (const raw of actions) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const tool = typeof item.tool === "string" ? item.tool : "";
+    const label = TOOL_LABELS[tool] ?? (tool || "操作");
+    const errText = typeof item.error === "string" && item.error ? item.error : undefined;
+    const nestedTicket =
+      item.ticket && typeof item.ticket === "object"
+        ? (item.ticket as Record<string, unknown>)
+        : null;
+    const ticketId =
+      typeof item.ticket_id === "string" && item.ticket_id
+        ? item.ticket_id
+        : typeof nestedTicket?.id === "string" && nestedTicket.id
+          ? nestedTicket.id
+          : undefined;
+    const parts: string[] = [];
+    if (typeof nestedTicket?.code === "string" && nestedTicket.code) parts.push(nestedTicket.code);
+    else if (ticketId) parts.push(ticketId.slice(0, 8));
+    if (typeof item.repo_target === "string" && item.repo_target) parts.push(item.repo_target);
+    if (item.cancelled === true) parts.push("已取消");
+    else if (item.ok === true) parts.push("成功");
+    if (errText) parts.push(errText);
+    out.push({
+      tool,
+      label,
+      summary: parts.join(" · ") || "已执行",
+      ticketId,
+      error: errText,
+    });
+  }
+  if (!out.length && tools.length) {
+    for (const tool of tools) {
+      if (!tool) continue;
+      out.push({ tool, label: TOOL_LABELS[tool] ?? tool, summary: "已执行" });
+    }
+  }
+  return out;
+}
+
+async function send(text?: string, isRetry = false) {
   const message = (text ?? draft.value).trim();
   if (!message || loading.value) return;
   error.value = null;
-  messages.value.push({ role: "user", content: message });
-  draft.value = "";
+  if (isRetry) {
+    if (messages.value.length && messages.value[messages.value.length - 1].failed) {
+      messages.value.pop();
+    }
+    const last = messages.value[messages.value.length - 1];
+    if (!last || last.role !== "user" || last.content !== message) {
+      messages.value.push({ role: "user", content: message });
+    }
+  } else {
+    messages.value.push({ role: "user", content: message });
+    draft.value = "";
+  }
   loading.value = true;
   await scrollBottom();
   try {
     const body = await sendRouterMessage(message, SESSION);
-    messages.value.push({ role: "assistant", content: body.reply });
+    lastFailedText.value = null;
+    const actions = formatActions(
+      Array.isArray(body.actions) ? body.actions : [],
+      Array.isArray(body.tools) ? body.tools : [],
+    );
+    messages.value.push({
+      role: "assistant",
+      content: body.reply,
+      actions: actions.length ? actions : undefined,
+    });
   } catch (err) {
+    lastFailedText.value = message;
     error.value = err instanceof Error ? err.message : "Router 调用失败";
     messages.value.push({
       role: "assistant",
       content: "这次没连上模型或控制面，稍后再试。",
+      failed: true,
     });
   } finally {
     loading.value = false;
@@ -95,7 +180,27 @@ async function send(text?: string) {
   }
 }
 
+function retryLast() {
+  if (lastFailedText.value) {
+    void send(lastFailedText.value, true);
+    return;
+  }
+  error.value = null;
+  if (canChat.value) {
+    void loadThread();
+    void loadState();
+  }
+}
+
+watch(canChat, (allowed) => {
+  if (allowed) {
+    void loadThread();
+    void loadState();
+  }
+});
+
 onMounted(() => {
+  if (!canChat.value) return;
   void loadThread();
   void loadState();
 });
@@ -148,7 +253,7 @@ onMounted(() => {
       </div>
     </header>
 
-    <ErrorBar v-if="error" :message="error" @retry="() => send()" />
+    <ErrorBar v-if="error" :message="error" @retry="retryLast" />
 
     <div ref="scroller" class="agent__body">
       <div v-if="!messages.length" class="agent__welcome">
@@ -180,6 +285,24 @@ onMounted(() => {
           <span v-if="message.created_at">{{ stamp(message.created_at) }}</span>
         </div>
         <div class="bubble__text">{{ message.content }}</div>
+        <ul v-if="message.actions?.length" class="bubble__actions" aria-label="执行的动作">
+          <li
+            v-for="(act, idx) in message.actions"
+            :key="`${index}-${idx}`"
+            class="bubble__action"
+            :class="{ 'is-error': Boolean(act.error) }"
+          >
+            <span class="bubble__action-tag">{{ act.label }}</span>
+            <span class="mono">{{ act.summary }}</span>
+            <router-link
+              v-if="act.ticketId"
+              :to="`/tickets/${encodeURIComponent(act.ticketId)}`"
+              class="bubble__action-link"
+            >
+              查看工单 →
+            </router-link>
+          </li>
+        </ul>
       </article>
 
       <article v-if="loading" class="bubble bubble--agent">
@@ -359,7 +482,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 6px;
-  color: var(--dim);
+  color: var(--muted);
   font-size: 11px;
 }
 
@@ -369,6 +492,50 @@ onMounted(() => {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.bubble__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid rgba(48, 58, 84, 0.6);
+  list-style: none;
+  font-size: 11px;
+}
+
+.bubble__action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.bubble__action.is-error {
+  color: var(--bad);
+}
+
+.bubble__action-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  color: var(--cyan);
+}
+
+.bubble__action.is-error .bubble__action-tag {
+  border-color: rgba(242, 109, 125, 0.5);
+  color: var(--bad);
+}
+
+.bubble__action-link {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.bubble__action-link:hover,
+.bubble__action-link:focus-visible {
+  text-decoration: underline;
 }
 
 .agent__compose {

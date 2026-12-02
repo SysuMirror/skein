@@ -110,6 +110,7 @@ export interface Receipt {
   diffstat: string;
   pushed: boolean;
   push_error: string;
+  recovered?: boolean;
   pr_url: string;
   pr_base: string;
 }

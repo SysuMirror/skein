@@ -5,10 +5,11 @@ import { NSkeleton, useDialog, useMessage } from "naive-ui";
 import {
   ApiError,
   cancelTicket,
+  fetchNodes,
   fetchTicket,
-  fetchTopology,
   request,
   reviewTicket,
+  type NodeRecord,
   type Receipt,
   type TicketDetailResponse,
 } from "../api";
@@ -21,6 +22,7 @@ import {
   workerStatusLabel,
 } from "../labels";
 import ErrorBar from "../components/ErrorBar.vue";
+import RepoTargetPicker from "../components/RepoTargetPicker.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { useLiveStore } from "../live";
 import { useConsoleStore } from "../store";
@@ -148,6 +150,15 @@ function jsonText(value: unknown): string {
   }
 }
 
+function extractTargets(nodes: readonly NodeRecord[]): string[] {
+  const targets = new Set<string>();
+  for (const node of nodes) {
+    if (node.status !== "online") continue;
+    for (const target of node.repo_targets ?? []) targets.add(target);
+  }
+  return [...targets].sort();
+}
+
 async function load() {
   const id = typeof route.params.id === "string" ? route.params.id : "";
   if (!id) return;
@@ -160,14 +171,14 @@ async function load() {
     detail.value = body;
     repoTargets.value = [];
     if (body.ticket.status !== "staged" || !canOperate.value) return;
-    const topology = await fetchTopology();
-    if (!alive || seq !== loadSeq) return;
-    const targets = new Set<string>();
-    for (const node of topology.nodes) {
-      if (node.status !== "online") continue;
-      for (const target of node.repo_targets ?? []) targets.add(target);
+    const snapNodes = live.snapshot?.topology.nodes;
+    if (Array.isArray(snapNodes)) {
+      repoTargets.value = extractTargets(snapNodes);
+    } else {
+      const nodeList = await fetchNodes();
+      if (!alive || seq !== loadSeq) return;
+      repoTargets.value = extractTargets(nodeList.nodes);
     }
-    repoTargets.value = [...targets].sort();
   } catch (err) {
     if (!alive || seq !== loadSeq) return;
     error.value = err instanceof Error && err.message ? err.message : "读取工单失败";
@@ -322,8 +333,12 @@ watch(
 watch(
   () => live.snapshot,
   (snapshot) => {
+    if (!snapshot) return;
+    if (Array.isArray(snapshot.topology?.nodes)) {
+      repoTargets.value = extractTargets(snapshot.topology.nodes);
+    }
     const current = ticket.value;
-    if (!snapshot || !current) return;
+    if (!current) return;
     const fresh = snapshot.tickets.find((item) => item.id === current.id);
     if (!fresh) return;
     if (fresh.status !== current.status || fresh.updated_at !== current.updated_at) {
@@ -346,14 +361,27 @@ onUnmounted(() => {
   if (poll !== undefined) window.clearInterval(poll);
 });
 
+const hasBackHistory = computed(
+  () =>
+    typeof window !== "undefined" &&
+    typeof window.history.state?.back === "string" &&
+    window.history.state.back.length > 0,
+);
+
 function back() {
-  void router.push("/inbox");
+  if (hasBackHistory.value) {
+    router.back();
+    return;
+  }
+  void router.push("/tickets");
 }
 </script>
 
 <template>
   <section class="ticket-page">
-    <button type="button" class="back" @click="back">← 今日</button>
+    <button type="button" class="back" @click="back">
+      {{ hasBackHistory ? "← 返回" : "← 工单" }}
+    </button>
 
     <div v-if="loading && !detail" class="state" aria-busy="true">
       <n-skeleton text :repeat="8" :animated="false" />
@@ -468,18 +496,26 @@ function back() {
                 :label="delivery.reported_by === 'node' && delivery.state === 'passed' ? '节点声称通过' : verificationLabel(delivery.state)"
               />
               <span class="muted">{{ delivery.reported_by === "node" ? "节点上报，控制面未复核" : "" }}</span>
+              <span v-if="delivery.recovered" class="muted">节点重启后从已提交工作恢复，未重跑 Agent</span>
             </div>
             <dl class="kv">
               <dt>检查命令</dt>
               <dd class="mono">{{ delivery.command || "未配置" }}</dd>
               <dt>退出码</dt>
               <dd class="mono">{{ delivery.exit_code ?? "—" }}</dd>
+              <dt>提交 Head</dt>
+              <dd class="mono">{{ delivery.head_sha || "—" }}</dd>
+              <dt>基线提交</dt>
+              <dd class="mono">{{ delivery.base_commit || "—" }}</dd>
+              <dt>提交记录</dt>
+              <dd>
+                <pre v-if="delivery.commits" class="diff">{{ delivery.commits }}</pre>
+                <span v-else class="muted">—</span>
+              </dd>
               <dt>变更</dt>
               <dd><pre class="diff">{{ delivery.diffstat || "无" }}</pre></dd>
               <dt>分支</dt>
               <dd class="mono">{{ delivery.branch || "—" }}</dd>
-              <dt>Head</dt>
-              <dd class="mono">{{ delivery.head_sha || "—" }}</dd>
               <dt>目标分支</dt>
               <dd class="mono">{{ prBase || "—" }}</dd>
               <dt>推送</dt>
@@ -529,8 +565,21 @@ function back() {
             </thead>
             <tbody>
               <tr v-for="worker in detail.workers" :key="worker.id">
-                <td class="mono">{{ worker.id.slice(0, 8) }}</td>
-                <td class="mono">{{ worker.node_id }}</td>
+                <td class="mono">
+                  <router-link :to="`/workers/${encodeURIComponent(worker.id)}`" class="link">
+                    {{ worker.id.slice(0, 8) }}
+                  </router-link>
+                </td>
+                <td class="mono">
+                  <router-link
+                    v-if="worker.node_id"
+                    :to="`/nodes/${encodeURIComponent(worker.node_id)}`"
+                    class="link"
+                  >
+                    {{ worker.node_id }}
+                  </router-link>
+                  <span v-else>—</span>
+                </td>
                 <td class="mono">{{ worker.repo_target }}</td>
                 <td>{{ workerStatusLabel(worker.state) }}</td>
                 <td class="mono">{{ worker.branch || "—" }}</td>
@@ -548,7 +597,16 @@ function back() {
             <tbody>
               <tr v-for="dispatch in detail.dispatches" :key="dispatch.id">
                 <td class="mono">{{ dispatch.id.slice(0, 8) }}</td>
-                <td class="mono">{{ dispatch.node_id }}</td>
+                <td class="mono">
+                  <router-link
+                    v-if="dispatch.node_id"
+                    :to="`/nodes/${encodeURIComponent(dispatch.node_id)}`"
+                    class="link"
+                  >
+                    {{ dispatch.node_id }}
+                  </router-link>
+                  <span v-else>—</span>
+                </td>
                 <td class="mono">{{ dispatch.repo_target }}</td>
                 <td>{{ dispatchStatusLabel(dispatch.state) }}</td>
                 <td>{{ dispatch.detail || "—" }}</td>
@@ -582,23 +640,13 @@ function back() {
       </details>
     </template>
 
-    <div v-if="picker" class="picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
-      <div class="picker__panel">
-        <h3 id="picker-title">把 {{ ticket?.code }} 派到哪个仓库？</h3>
-        <div class="picker__options">
-          <button
-            v-for="target in picker.targets"
-            :key="target"
-            type="button"
-            class="picker__option mono"
-            @click="pickTarget(target)"
-          >
-            {{ target }}
-          </button>
-        </div>
-        <button type="button" class="picker__cancel" @click="pickTarget(null)">取消</button>
-      </div>
-    </div>
+    <repo-target-picker
+      :show="picker != null"
+      :ticket-code="ticket?.code"
+      :targets="picker?.targets ?? []"
+      @select="pickTarget"
+      @close="pickTarget(null)"
+    />
   </section>
 </template>
 
@@ -849,8 +897,22 @@ function back() {
   margin: 10px 0 0;
 }
 
-.pr-line a {
+.pr-line a,
+.link {
   color: var(--cyan);
+  text-decoration: none;
+}
+
+.pr-line a:hover,
+.pr-line a:focus-visible,
+.link:hover,
+.link:focus-visible {
+  text-decoration: underline;
+}
+
+.link:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .timeline {
@@ -934,59 +996,6 @@ table.dense th {
 
 .raw .diff {
   margin-top: 8px;
-}
-
-.picker {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(4, 6, 14, 0.72);
-}
-
-.picker__panel {
-  width: min(420px, 90vw);
-  padding: 20px 22px;
-  border: 1px solid var(--line);
-  background: var(--bg-elevated);
-}
-
-.picker__panel h3 {
-  margin: 0 0 14px;
-  color: var(--text);
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.picker__options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.picker__option,
-.picker__cancel {
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.picker__option:hover,
-.picker__cancel:hover {
-  border-color: var(--cyan);
-  color: var(--cyan);
-}
-
-.picker__cancel {
-  margin-top: 14px;
-  color: var(--muted);
 }
 
 @media (max-width: 760px) {

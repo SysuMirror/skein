@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { statusTone } from "../labels";
 import StatusTag from "./StatusTag.vue";
 
 const props = defineProps<{
@@ -21,20 +22,7 @@ const emit = defineEmits<{
   (event: "select", nodeId: string): void;
 }>();
 
-const tone = computed(() => {
-  const value = props.status.toLowerCase();
-  if (["ok", "online", "done", "succeeded", "success", "active", "approved"].includes(value)) {
-    return "ok";
-  }
-  if (["warn", "warning", "review", "pending", "staged", "running"].includes(value)) {
-    return "warn";
-  }
-  if (["bad", "offline", "rejected", "failed", "error", "unauthorized"].includes(value)) {
-    return "bad";
-  }
-  if (value === "info") return "info";
-  return "neutral";
-});
+const tone = computed(() => statusTone(props.status));
 
 const rawCode = computed(() => props.statusLabel === props.status && props.status !== "neutral");
 </script>

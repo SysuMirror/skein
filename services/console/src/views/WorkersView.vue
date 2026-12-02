@@ -10,11 +10,14 @@ import {
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
+import { dispatchStatusLabel, workerStatusLabel } from "../labels";
+import { useLiveStore } from "../live";
 
 const POLL_MS = 10000;
 
 const route = useRoute();
 const router = useRouter();
+const live = useLiveStore();
 const workers = ref<WorkerRecord[]>([]);
 const loaded = ref(false);
 const loading = ref(true);
@@ -104,14 +107,35 @@ function syncRoute(): void {
 
 watch(() => route.params.id, syncRoute, { immediate: true });
 
+function applyWorkers(list: WorkerRecord[]) {
+  listSeq += 1;
+  workers.value = list;
+  error.value = "";
+  loaded.value = true;
+  loading.value = false;
+}
+
+watch(
+  () => live.snapshot?.topology.workers,
+  (list) => {
+    if (Array.isArray(list)) applyWorkers(list);
+  },
+);
+
 async function refresh() {
   await loadList();
   if (selectedId.value) await loadDetail(selectedId.value);
 }
 
 onMounted(() => {
-  void loadList();
-  timer = window.setInterval(() => void loadList(), POLL_MS);
+  if (Array.isArray(live.snapshot?.topology.workers)) {
+    applyWorkers(live.snapshot.topology.workers);
+  } else {
+    void loadList();
+  }
+  timer = window.setInterval(() => {
+    if (live.state !== "open") void loadList();
+  }, POLL_MS);
 });
 
 onBeforeUnmount(() => {
@@ -184,7 +208,7 @@ onBeforeUnmount(() => {
             <span>最近 {{ formatUnix(row.last_seen) }}</span>
           </span>
           <span class="session__status">
-            <StatusTag :status="row.state" :label="row.state" />
+            <StatusTag :status="row.state" :label="workerStatusLabel(row.state)" />
           </span>
         </button>
       </div>
@@ -201,13 +225,36 @@ onBeforeUnmount(() => {
             <dt>Worker</dt>
             <dd class="mono">{{ detail.worker.id }}</dd>
             <dt>节点</dt>
-            <dd class="mono">{{ detail.worker.node_id }}</dd>
+            <dd class="mono">
+              <router-link
+                v-if="detail.worker.node_id"
+                :to="`/nodes/${encodeURIComponent(detail.worker.node_id)}`"
+                class="link"
+              >
+                {{ detail.worker.node_id }}
+              </router-link>
+              <span v-else>—</span>
+            </dd>
             <dt>仓库目标</dt>
             <dd class="mono">{{ detail.worker.repo_target }}</dd>
             <dt>工单</dt>
-            <dd class="mono">{{ detail.worker.ticket_id || "—" }}</dd>
+            <dd class="mono">
+              <router-link
+                v-if="detail.worker.ticket_id"
+                :to="`/tickets/${encodeURIComponent(detail.worker.ticket_id)}`"
+                class="link"
+              >
+                {{ detail.worker.ticket_id }}
+              </router-link>
+              <span v-else>—</span>
+            </dd>
             <dt>状态</dt>
-            <dd><StatusTag :status="detail.worker.state" :label="detail.worker.state" /></dd>
+            <dd>
+              <StatusTag
+                :status="detail.worker.state"
+                :label="workerStatusLabel(detail.worker.state)"
+              />
+            </dd>
             <dt>分支</dt>
             <dd class="mono">{{ detail.worker.branch || "—" }}</dd>
             <dt>Head</dt>
@@ -222,7 +269,12 @@ onBeforeUnmount(() => {
           <p v-if="!detail.dispatch" class="muted">无</p>
           <dl v-else class="kv">
             <dt>状态</dt>
-            <dd><StatusTag :status="detail.dispatch.state" :label="detail.dispatch.state" /></dd>
+            <dd>
+              <StatusTag
+                :status="detail.dispatch.state"
+                :label="dispatchStatusLabel(detail.dispatch.state)"
+              />
+            </dd>
             <dt>仓库目标</dt>
             <dd class="mono">{{ detail.dispatch.repo_target }}</dd>
             <dt>推送</dt>
@@ -393,13 +445,28 @@ onBeforeUnmount(() => {
 }
 
 .kv dt {
-  color: var(--dim);
+  color: var(--muted);
 }
 
 .kv dd {
   margin: 0;
   color: var(--text);
   word-break: break-word;
+}
+
+.link {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.link:hover,
+.link:focus-visible {
+  text-decoration: underline;
+}
+
+.link:focus-visible {
+  outline: 1px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .turn {
@@ -413,7 +480,7 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--line);
-  color: var(--dim);
+  color: var(--muted);
   font-size: 11px;
 }
 

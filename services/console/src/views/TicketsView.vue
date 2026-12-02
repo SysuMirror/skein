@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NInput, NModal, useMessage } from "naive-ui";
 import { createTrigger, fetchTickets, type Ticket } from "../api";
 import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { TICKET_STATUS_LABEL, sourceLabel, ticketStatusLabel } from "../labels";
+import { useLiveStore, type Snapshot } from "../live";
+import { useConsoleStore } from "../store";
 
 const FILTERS = [
   { value: "", label: "全部" },
@@ -15,6 +17,9 @@ const FILTERS = [
 const route = useRoute();
 const router = useRouter();
 const message = useMessage();
+const live = useLiveStore();
+const store = useConsoleStore();
+const canFile = computed(() => store.can("ticket.file"));
 
 function filterFromQuery(): string {
   const raw = route.query.status;
@@ -31,6 +36,13 @@ const createOpen = ref(false);
 const createTitle = ref("");
 const createSummary = ref("");
 const creating = ref(false);
+
+let alive = true;
+let loadSeq = 0;
+
+onBeforeUnmount(() => {
+  alive = false;
+});
 
 const countText = computed(() => (loading.value ? "读取中" : `${tickets.value.length} 条`));
 const empty = computed(() => !loading.value && !error.value && tickets.value.length === 0);
@@ -49,6 +61,7 @@ function timeAgo(ts: number): string {
 }
 
 async function load(kind: "load" | "refresh"): Promise<void> {
+  const token = ++loadSeq;
   if (kind === "load") loading.value = true;
   else refreshing.value = true;
   error.value = null;
@@ -57,21 +70,50 @@ async function load(kind: "load" | "refresh"): Promise<void> {
       status: statusFilter.value || undefined,
       limit: 100,
     });
+    if (!alive || token !== loadSeq) return;
     if (!Array.isArray(result.tickets)) throw new Error("工单列表格式错误");
     tickets.value = result.tickets;
   } catch (err) {
+    if (!alive || token !== loadSeq) return;
     error.value = errorText(err);
     if (kind === "load") tickets.value = [];
   } finally {
+    if (alive && token === loadSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
+  }
+}
+
+function applySnapshotTickets(snap: Snapshot, initial: boolean): boolean {
+  const filter = statusFilter.value;
+  if (!filter) {
+    loadSeq += 1;
+    tickets.value = snap.tickets;
     loading.value = false;
     refreshing.value = false;
+    error.value = null;
+    return true;
   }
+  if (snap.summary.tickets.total <= snap.tickets.length) {
+    loadSeq += 1;
+    tickets.value = snap.tickets.filter((item) => item.status === filter);
+    loading.value = false;
+    refreshing.value = false;
+    error.value = null;
+    return true;
+  }
+  if (!initial) {
+    void load("refresh");
+  }
+  return false;
 }
 
 function applyFilter(value: string): void {
   if (statusFilter.value === value) return;
   statusFilter.value = value;
   void router.replace({ path: "/tickets", query: value ? { status: value } : {} });
+  if (live.snapshot && applySnapshotTickets(live.snapshot, true)) return;
   void load("load");
 }
 
@@ -81,7 +123,15 @@ watch(
     const next = filterFromQuery();
     if (next === statusFilter.value) return;
     statusFilter.value = next;
+    if (live.snapshot && applySnapshotTickets(live.snapshot, true)) return;
     void load("load");
+  },
+);
+
+watch(
+  () => live.snapshot,
+  (snap) => {
+    if (snap) applySnapshotTickets(snap, false);
   },
 );
 
@@ -89,11 +139,28 @@ function open(ticket: Ticket): void {
   void router.push(`/tickets/${encodeURIComponent(ticket.id)}`);
 }
 
+function randomId(): string {
+  if (typeof crypto !== "undefined") {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    if (typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function openCreate(): void {
+  if (!canFile.value) return;
   createOpen.value = true;
 }
 
 async function submitCreate(): Promise<void> {
+  if (!canFile.value) return;
   const title = createTitle.value.trim();
   if (!title || creating.value) {
     if (!title) message.warning("请填写标题");
@@ -103,8 +170,8 @@ async function submitCreate(): Promise<void> {
   try {
     const result = await createTrigger({
       source: "manual",
-      external_id: `console-${crypto.randomUUID()}`,
-      thread_key: `console-${crypto.randomUUID()}`,
+      external_id: `console-${randomId()}`,
+      thread_key: `console-${randomId()}`,
       title,
       text: createSummary.value.trim() || title,
       mentioned: true,
@@ -121,7 +188,9 @@ async function submitCreate(): Promise<void> {
   }
 }
 
-void load("load");
+if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
+  void load("load");
+}
 </script>
 
 <template>
@@ -136,7 +205,7 @@ void load("load");
         <button type="button" class="ghost" :disabled="refreshing" @click="load('refresh')">
           {{ refreshing ? "刷新中" : "刷新" }}
         </button>
-        <button type="button" class="primary" @click="openCreate">建单</button>
+        <button v-if="canFile" type="button" class="primary" @click="openCreate">建单</button>
       </div>
     </header>
 
@@ -168,7 +237,7 @@ void load("load");
         }}
       </p>
       <div class="empty__actions">
-        <button type="button" class="primary" @click="openCreate">建一张工单</button>
+        <button v-if="canFile" type="button" class="primary" @click="openCreate">建一张工单</button>
         <button type="button" class="ghost" @click="applyFilter('')">看全部</button>
       </div>
     </div>

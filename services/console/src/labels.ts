@@ -1,3 +1,27 @@
+/** 节点心跳超过该秒数且状态非 offline 时，判定为心跳过期 / 疑似离线（与后端 repair 阈值一致）。 */
+export const NODE_STALE_S = 60;
+
+export type StatusTone = "ok" | "warn" | "bad" | "info" | "neutral";
+
+export function statusTone(status: string): StatusTone {
+  const value = status.trim().toLowerCase();
+  if (
+    ["ok", "online", "done", "succeeded", "success", "active", "approved", "passed"].includes(
+      value,
+    )
+  ) {
+    return "ok";
+  }
+  if (["warn", "warning", "review", "pending", "staged", "running", "assigned"].includes(value)) {
+    return "warn";
+  }
+  if (["bad", "offline", "rejected", "failed", "error", "unauthorized"].includes(value)) {
+    return "bad";
+  }
+  if (value === "info") return "info";
+  return "neutral";
+}
+
 export const TICKET_STATUS_LABEL: Record<string, string> = {
   staged: "待派",
   assigned: "已派到机器",
@@ -14,9 +38,18 @@ export const STATUS_LABEL: Record<string, string> = {
   dispatched: "已派发",
   failed: "失败",
   cancelled: "已取消",
+  canceled: "已取消",
   passed: "检查通过",
   error: "检查异常",
   missing: "无检查",
+  succeeded: "已完成",
+  success: "成功",
+  ok: "正常",
+  active: "活跃",
+  approved: "已通过",
+  warning: "警告",
+  warn: "警告",
+  unauthorized: "未授权",
   idle: "空闲",
   busy: "正在做",
   creating: "创建中",
