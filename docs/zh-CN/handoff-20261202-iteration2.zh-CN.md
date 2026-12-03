@@ -101,3 +101,13 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 - `SKEIN_ROUTER=off` 时，即使配置了模型客户端，`Router.chat` 也只返回离线状态，不再偷偷调用模型。
 - `create_ticket` 把模型给出的标题写入 `TriggerIn.title`，不再塞进 payload；建单后的工单标题与模型输入一致。
 - 控制面测试 255 项通过，Ruff 通过。
+
+## 真实中断演练（接续，2026-12-03）
+
+新增 `deploy/scripts/drill-interrupt.py`，用真实 Docker 控制面/节点和一个可切换正常、500、接受后挂起的假 Forge，连续执行三类中断。`python deploy/scripts/drill-interrupt.py all` 全部通过：
+
+- **A1 控制面在回执提交后、PR 落库前被杀**：重启后启动恢复补建恰好一个 PR（`.../pull/1`）。
+- **A2 假 Forge 已接受 PR 后挂起，控制面被杀**：节点重放结果，控制面通过 `find_open` 收敛到现有 PR，没有重复建单。
+- **B 节点在 Agent 提交后、验证期间被杀**：重启后从 worktree 恢复提交，回执 `recovered=true`，提交数恰好 1，Agent 未重跑，恢复结果正常开出 PR。
+
+演练容器与卷在脚本结束时清理。
