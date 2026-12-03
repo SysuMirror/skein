@@ -40,6 +40,14 @@ Tools:
 - inspect {"ticket": "SK-... or id"}
 """
 
+MODEL_TICK_INTERVAL = 30.0
+
+PROACTIVE_INSTRUCTION = """\
+This is a proactive tick, not a chat turn. No person is waiting for a reply, so the
+"reply" field is only an internal note. Only the dispatch and cancel tools are allowed
+here; do not create tickets.
+"""
+
 
 class Router:
     def __init__(
@@ -61,6 +69,7 @@ class Router:
         self._max_batch = max(1, min(max_batch, 32))
         self._max_per_source_per_day = max(0, max_per_source_per_day)
         self._max_active = max(0, max_active)
+        self._last_model_tick = 0.0
 
     # ---------------- chat ----------------
 
@@ -95,10 +104,41 @@ class Router:
                 if not isinstance(action, dict):
                     continue
                 executed.append(await self._execute(action, principal))
+            prompt_tokens = result.prompt_tokens
+            completion_tokens = result.completion_tokens
             if any(item.get("error") for item in executed):
                 reply += "\n\nSome actions failed: " + "; ".join(
                     str(item.get("error")) for item in executed if item.get("error")
                 )
+            inspect_results = [
+                item
+                for item in executed
+                if item.get("tool") == "inspect" and not item.get("error")
+            ]
+            if inspect_results:
+                # One follow-up so the model can answer from what inspect found.
+                # Actions from the follow-up are not executed.
+                try:
+                    followup = await self._model_client.complete(
+                        self._model,
+                        [
+                            *messages,
+                            {"role": "assistant", "content": result.content},
+                            {
+                                "role": "user",
+                                "content": "Tool results:\n"
+                                + json.dumps(inspect_results, ensure_ascii=False),
+                            },
+                        ],
+                    )
+                    prompt_tokens += followup.prompt_tokens
+                    completion_tokens += followup.completion_tokens
+                    followup_parsed = parse_json_object(followup.content) or {}
+                    followup_reply = str(followup_parsed.get("reply") or "").strip()
+                    if followup_reply:
+                        reply = followup_reply
+                except ModelError:
+                    log.warning("router inspect follow-up failed; keeping the first reply")
             self._save(session_id, "assistant", reply)
             self._record_turn(
                 turn_id,
@@ -108,8 +148,8 @@ class Router:
                 [],
                 executed,
                 self._model,
-                result.prompt_tokens,
-                result.completion_tokens,
+                prompt_tokens,
+                completion_tokens,
                 int((time.monotonic() - started) * 1000),
             )
             return {"reply": reply, "actions": executed, "tools": [a.get("tool") for a in executed]}
@@ -270,14 +310,21 @@ class Router:
             await asyncio.sleep(2.0)
 
     async def tick(self) -> list[dict]:
-        """Auto-dispatch staged tickets when exactly one repository target is available.
+        """Run one proactive step over the staged tickets.
 
-        This is the rules-first proactive step. It never guesses between multiple targets;
-        it leaves that decision to a person or the next Router turn. A persisted pause and
-        per-source/global budgets are checked before every dispatch.
+        In ``rules`` mode a staged ticket is dispatched only when exactly one repository
+        target is online; the Router never guesses between multiple targets and leaves
+        that decision to a person or the next Router turn. In ``model`` mode one
+        throttled model call chooses the actions. A persisted pause and the global
+        active budget are checked before every dispatch.
         """
         if self.paused():
             return []
+        if self._mode == "model" and self._model_client is not None and self._model:
+            return await self._model_tick()
+        return await self._rules_tick()
+
+    async def _rules_tick(self) -> list[dict]:
         targets = self._hub.available_repo_targets()
         if len(targets) != 1:
             return []
@@ -323,6 +370,98 @@ class Router:
                 0,
             )
         return dispatched
+
+    async def _model_tick(self) -> list[dict]:
+        """One throttled model call that chooses actions for the staged tickets."""
+        now = time.monotonic()
+        if self._last_model_tick and now - self._last_model_tick < MODEL_TICK_INTERVAL:
+            return []
+        active = self._active_dispatches()
+        if self._max_active and active >= self._max_active:
+            self._block("*", "active_cap")
+            return []
+        rows = self._conn.execute(
+            "SELECT id, code, title, source FROM tickets"
+            " WHERE status = 'staged' AND source != 'watchdog'"
+            " ORDER BY created_at LIMIT ?",
+            (self._max_batch,),
+        ).fetchall()
+        if not rows:
+            return []
+        staged = [dict(row) for row in rows]
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    SYSTEM
+                    + "\n\n"
+                    + PROACTIVE_INSTRUCTION
+                    + "\n\nCurrent state:\n"
+                    + json.dumps(self._state_context(), ensure_ascii=False)
+                    + "\n\nStaged tickets:\n"
+                    + json.dumps(staged, ensure_ascii=False)
+                ),
+            }
+        ]
+        self._last_model_tick = time.monotonic()
+        self._ensure_session("primary")
+        turn_id = db.new_id()
+        started = time.monotonic()
+        try:
+            result = await self._model_client.complete(self._model, messages)
+            parsed = parse_json_object(result.content) or {}
+            actions = parsed.get("actions")
+            actions = actions if isinstance(actions, list) else []
+            # A proactive tick may only move existing work. Do not let the model
+            # create tickets or inspect arbitrary state outside this contract.
+            allowed = {"dispatch", "cancel"}
+            candidates = [
+                action
+                for action in actions[:4]
+                if isinstance(action, dict)
+                and str(action.get("tool") or action.get("name") or "") in allowed
+            ]
+            executed = [await self._execute(action, None) for action in candidates]
+            codes: dict[str, str] = {}
+            for row in staged:
+                codes[str(row["id"])] = str(row["code"])
+                codes[str(row["code"])] = str(row["code"])
+            dispatched: list[dict] = []
+            for action, item in zip(candidates, executed):
+                if item.get("error") or item.get("tool") != "dispatch":
+                    continue
+                args = action.get("args") if isinstance(action.get("args"), dict) else {}
+                ref = str(args.get("ticket") or "")
+                payload = {key: value for key, value in item.items() if key != "tool"}
+                dispatched.append({"ticket": codes.get(ref) or ref, **payload})
+            self._record_turn(
+                turn_id,
+                "primary",
+                "done",
+                len(staged),
+                [],
+                executed,
+                self._model,
+                result.prompt_tokens,
+                result.completion_tokens,
+                int((time.monotonic() - started) * 1000),
+            )
+            return dispatched
+        except ModelError as exc:
+            self._record_turn(
+                turn_id,
+                "primary",
+                "failed",
+                len(staged),
+                [],
+                [],
+                self._model,
+                0,
+                0,
+                int((time.monotonic() - started) * 1000),
+                str(exc),
+            )
+            return []
 
     # ---------------- storage ----------------
 

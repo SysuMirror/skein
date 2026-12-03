@@ -88,7 +88,7 @@ a separate process and no longer opens the database; it only calls the HTTP API.
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `triggers.py` | The single ingest path: dedup, Thread, deterministic admission, ticket/direct-through |
 | `store.py` | Threads, tickets, guarded transitions |
-| `router.py` | Router chat and the rules-first dispatcher |
+| `router.py` | Router chat and the proactive dispatcher (rules or model) |
 | `llm.py` | One OpenAI-compatible model client |
 | `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release |
 | `scheduler.py` | Node registry, repo targets, capacity |
@@ -218,8 +218,12 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 - `SKEIN_ROUTER=off`: no proactive loop; a person dispatches.
 - `rules`: a staged ticket is auto-dispatched only when exactly one repository target is
   online; the Router records what it did.
-- `model`: chat can choose `create_ticket`, `dispatch`, `cancel` or `inspect`; the control
-  plane re-checks every action and enforces permissions.
+- `model`: the model drives the proactive tick and the chat. The tick asks the model once
+  what to do with the staged tickets, throttled to one call per 30 seconds per Router,
+  and only `dispatch` and `cancel` are offered there. Chat can choose `create_ticket`,
+  `dispatch`, `cancel` or `inspect`; when `inspect` runs, its result is fed back to the
+  model once so the answer can use it. The control plane re-checks every action and
+  enforces permissions.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.

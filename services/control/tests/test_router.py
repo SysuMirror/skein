@@ -6,7 +6,7 @@ import pytest
 
 from skein import db, store
 from skein.auth import Principal
-from skein.llm import ChatResult
+from skein.llm import ChatResult, ModelError
 from skein.router import Router
 
 
@@ -30,20 +30,50 @@ class FakeHub:
 class FakeModel:
     def __init__(self, payload):
         self.payload = payload
+        self.calls = 0
+        self.requests = []
 
     async def complete(self, model, messages):
+        self.calls += 1
+        self.requests.append(messages)
         return ChatResult(json.dumps(self.payload), 10, 5)
 
 
-class ExplodingModel:
-    """Fails the test if the Router calls it while the mode is off."""
+class SequenceModel:
+    """Returns one canned payload per call, in order, and records every request."""
+
+    def __init__(self, payloads):
+        self.payloads = list(payloads)
+        self.calls = 0
+        self.requests = []
+
+    async def complete(self, model, messages):
+        self.calls += 1
+        self.requests.append(messages)
+        payload = self.payloads[min(self.calls - 1, len(self.payloads) - 1)]
+        return ChatResult(json.dumps(payload), 10, 5)
+
+
+class BrokenModel:
+    """Always raises ModelError, like an unreachable gateway."""
 
     def __init__(self):
         self.calls = 0
 
     async def complete(self, model, messages):
         self.calls += 1
-        raise AssertionError("the model must not be called in off mode")
+        raise ModelError("gateway down")
+
+
+class ExplodingModel:
+    """Fails the test if the Router calls it."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def complete(self, model, messages):
+        self.calls += 1
+        raise AssertionError("the model must not be called")
 
 
 @pytest.fixture()
@@ -102,6 +132,18 @@ def test_rules_tick_skips_watchdog_tickets(conn):
     router = Router(conn, hub, model_client=None, mode="rules")
     assert asyncio.run(router.tick()) == []
     assert hub.dispatched == []
+
+
+def test_rules_tick_does_not_use_a_configured_model(conn):
+    """Rules mode keeps dispatching by the rule, even with a model configured."""
+    ticket_id = make_ticket(conn)
+    hub = FakeHub()
+    model = ExplodingModel()
+    router = Router(conn, hub, model_client=model, model="test", mode="rules")
+    dispatched = asyncio.run(router.tick())
+    assert dispatched
+    assert hub.dispatched == [(ticket_id, "app")]
+    assert model.calls == 0
 
 
 def test_model_chat_can_create_a_ticket(conn):
@@ -182,3 +224,117 @@ def test_router_source_budget_and_active_cap(conn):
     assert asyncio.run(router.tick()) == []
     assert hub.dispatched == []
     assert router.state()["blocked"]["reason"] == "active_cap"
+
+
+def test_model_tick_dispatches_a_ticket_chosen_by_the_model(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    hub = FakeHub()
+    model = FakeModel(
+        {
+            "reply": "Dispatching the staged ticket.",
+            "actions": [
+                {"tool": "dispatch", "args": {"ticket": code, "repo_target": "app"}}
+            ],
+        }
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    dispatched = asyncio.run(router.tick())
+    assert hub.dispatched == [(ticket_id, "app")]
+    assert dispatched and dispatched[0]["ticket"] == code
+    assert conn.execute("SELECT COUNT(*) FROM router_turns").fetchone()[0] == 1
+    row = conn.execute(
+        "SELECT state, model, batch_size FROM router_turns"
+    ).fetchone()
+    assert row["state"] == "done"
+    assert row["model"] == "test"
+    assert row["batch_size"] == 1
+
+
+def test_model_tick_with_no_staged_tickets_never_calls_the_model(conn):
+    model = ExplodingModel()
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert model.calls == 0
+
+
+def test_model_tick_is_throttled(conn):
+    make_ticket(conn)
+    model = FakeModel({"reply": "Nothing to do.", "actions": []})
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert asyncio.run(router.tick()) == []
+    assert model.calls == 1
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert model.calls == 2
+
+
+def test_model_tick_records_a_failed_turn_when_the_model_fails(conn):
+    make_ticket(conn)
+    model = BrokenModel()
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert model.calls == 1
+    row = conn.execute(
+        "SELECT state, model, batch_size, error FROM router_turns"
+    ).fetchone()
+    assert row["state"] == "failed"
+    assert row["model"] == "test"
+    assert row["batch_size"] == 1
+    assert "gateway down" in row["error"]
+
+
+def test_chat_feeds_inspect_results_back_to_the_model(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    final_reply = "It is staged and waiting for a repository."
+    model = SequenceModel(
+        [
+            {
+                "reply": "Let me look.",
+                "actions": [{"tool": "inspect", "args": {"ticket": code}}],
+            },
+            {"reply": final_reply, "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    result = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "what is happening with it?")
+    )
+    assert model.calls == 2
+    assert result["reply"] == final_reply
+    assert result["tools"] == ["inspect"]
+    followup_messages = model.requests[1]
+    assert followup_messages[-2]["role"] == "assistant"
+    assert followup_messages[-1]["role"] == "user"
+    assert "Tool results:" in followup_messages[-1]["content"]
+    assert code in followup_messages[-1]["content"]
+    row = conn.execute(
+        "SELECT prompt_tokens, completion_tokens FROM router_turns"
+    ).fetchone()
+    assert row["prompt_tokens"] == 20
+    assert row["completion_tokens"] == 10
+
+
+def test_model_tick_does_not_create_tickets(conn):
+    """A proactive tick may only dispatch or cancel existing work."""
+    make_ticket(conn)
+    before = conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
+    model = FakeModel(
+        {
+            "reply": "I will create another one.",
+            "actions": [
+                {"tool": "create_ticket", "args": {"title": "sneaky ticket"}}
+            ],
+        }
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert model.calls == 1
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == before

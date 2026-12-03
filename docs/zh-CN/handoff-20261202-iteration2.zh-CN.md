@@ -111,3 +111,10 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 - **B 节点在 Agent 提交后、验证期间被杀**：重启后从 worktree 恢复提交，回执 `recovered=true`，提交数恰好 1，Agent 未重跑，恢复结果正常开出 PR。
 
 演练容器与卷在脚本结束时清理。
+
+## 第六轮：Router 决策（接续，2026-12-03）
+
+- `SKEIN_ROUTER=model` 时，后台 `tick` 不再走规则派工：每 30 秒最多一次模型调用，把 staged 工单（排除 watchdog）交给模型选择，执行 dispatch/cancel；不调用模型时零成本。模型失败记录 failed turn 并返回空。
+- 主动 tick 只允许 dispatch/cancel；即使模型返回 create_ticket 也会被过滤，不会凭空建单。
+- Chat 执行 `inspect` 后，把工具结果回喂模型一次，使用第二轮 reply；第二轮 actions 不执行，token 计入同一 turn。
+- 控制面 262 项测试通过，Ruff 与文档链接检查通过。

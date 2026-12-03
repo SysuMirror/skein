@@ -53,9 +53,9 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Capability | Status | Notes |
 |---|---|---|
 | Persistent Router session | Implemented | `router_sessions` / `router_messages` / `router_turns` |
-| Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway; offline reports state |
+| Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway: chat and a throttled proactive tick let the model choose actions, and inspect results are fed back once; offline reports state |
 | Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online |
-| Router pause + budgets | Implemented | `GET/POST /internal/router/state`; per-source daily and global active caps; Agent page toggle |
+| Router pause + budgets | Implemented | `GET/POST /internal/router/state`; rules ticks enforce the per-source daily and global active caps, the model tick enforces the global active cap; Agent page toggle |
 | Trigger batching | Roadmap | The loop dispatches one ticket at a time today |
 | Orphaned dispatch recovery | Implemented | `repair.py`; offline/timeout dispatches return tickets to `staged` and release workers |
 | Durable result / steer delivery | Implemented | Node outbox + control acks; replayed after reconnect (`services/node-agent/outbox.mjs`) |
