@@ -42,9 +42,6 @@ export interface TriggerRecord {
   updated_at: number;
 }
 
-/** @deprecated use TriggerRecord */
-export type ControlEvent = TriggerRecord;
-
 export interface Dispatch {
   id: string;
   ticket_id: string;
@@ -239,10 +236,6 @@ export interface WorkerList {
   workers: WorkerRecord[];
 }
 
-export interface VerificationList {
-  verifications: VerificationRecord[];
-}
-
 async function detailOf(response: Response): Promise<string> {
   const fallback = `HTTP ${response.status}`;
   try {
@@ -329,18 +322,6 @@ export function createManualTicket(payload: {
   return request("/internal/tickets", { method: "POST", body: JSON.stringify(payload) });
 }
 
-export function createTrigger(payload: {
-  source: string;
-  external_id: string;
-  thread_key?: string;
-  title: string;
-  text: string;
-  mentioned?: boolean;
-  actor?: string;
-}): Promise<{ created: boolean; trigger_id: string; state: string; ticket_id: string; direct: boolean }> {
-  return request("/internal/triggers", { method: "POST", body: JSON.stringify(payload) });
-}
-
 export function fetchSignals(): Promise<SignalList> {
   return request<SignalList>("/internal/signals");
 }
@@ -365,25 +346,12 @@ export function fetchWorker(id: string): Promise<WorkerDetailResponse> {
   return request<WorkerDetailResponse>(`/internal/workers/${encodeURIComponent(id)}`);
 }
 
-export function fetchVerifications(ticketId = "", limit = 200): Promise<VerificationList> {
-  const query = new URLSearchParams();
-  if (ticketId) query.set("ticket_id", ticketId);
-  query.set("limit", String(limit));
-  return request<VerificationList>(withQuery("/internal/verifications", query));
-}
-
 export function fetchThread(id: string): Promise<ThreadDetailResponse> {
   return request<ThreadDetailResponse>(`/internal/threads/${encodeURIComponent(id)}`);
 }
 
 export function fetchTopology(): Promise<Topology> {
   return request<Topology>("/internal/topology");
-}
-
-export function dispatchTicket(id: string, repoTarget: string): Promise<{ ok: boolean; reason?: string }> {
-  return request(`/internal/tickets/${encodeURIComponent(id)}/dispatch?repo_target=${encodeURIComponent(repoTarget)}`, {
-    method: "POST",
-  });
 }
 
 export function cancelTicket(id: string): Promise<{ cancelled: boolean }> {

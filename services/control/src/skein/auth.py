@@ -67,10 +67,6 @@ class Principal:
         return self.kind == MACHINE
 
     @property
-    def is_signed_in(self) -> bool:
-        return self.kind == SESSION
-
-    @property
     def admin(self) -> bool:
         return access.at_least(self.role, access.ADMIN)
 

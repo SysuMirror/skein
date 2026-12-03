@@ -51,10 +51,6 @@ def bearer(request: Request) -> str:
     return credential.strip() if scheme.lower() == "bearer" else ""
 
 
-def error_body(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"detail": {"code": code, "message": message}})
-
-
 def rate_headers(limit: int, retry_after: float) -> dict[str, str]:
     return {
         "Retry-After": str(int(retry_after) + 1),

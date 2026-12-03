@@ -79,16 +79,6 @@ def create_ticket(
     return ticket_id
 
 
-def ticket_by_external(
-    conn: sqlite3.Connection, source: str, external_id: str
-) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT * FROM tickets WHERE source = ? AND external_id = ?"
-        " ORDER BY created_at DESC LIMIT 1",
-        (source, external_id),
-    ).fetchone()
-
-
 def active_ticket_for_thread(
     conn: sqlite3.Connection, thread_id: str
 ) -> sqlite3.Row | None:
