@@ -127,3 +127,15 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
   - Chat 的 inspect 回喂：模型执行 inspect 后基于工单状态回答，返回 `staged`，turn 记录 prompt/completion tokens。
   - 主动 tick：模型从 staged 工单中选择并 dispatch，`router_turns` 记录 dispatch action 与 token 用量。
 - 控制面 265 项测试通过，Ruff 与文档链接检查通过。
+
+## 第八轮：MVP 放行条件（接续，2026-12-03）
+
+按 `architecture-mvp-20261203.zh-CN.md` 的 P0/P1 顺序处理：
+
+- **远端交付门禁。** `SKEIN_REVIEW_REQUIRE_DELIVERY=1` 时，approve 还要求最新派工成功推送；配置了 Forge 时自动要求已记录的 draft PR URL，推送失败或 PR 未落库只能驳回。控制台补充 `delivery_required` / `pr_required` 提示。
+- **systemd 安装。** `install-control.sh` 的 OPTIONAL 列表补上 `SKEIN_GITHUB_REPOS`（原来在 JSON_VARS 里但从未写出），并补上新的 body limit、Router budget、review delivery 等配置键。
+- **备份恢复。** `backup-skein.sh` 同时备份 SQLite 和 `SKEIN_BLOB_ROOT`，生成 sha256 清单；没有数据库时成功跳过，不再让定时任务报错；安装脚本的 cron 传入 blob 与备份目录；部署文档补恢复步骤。
+- **模型 tick 批次。** 先按来源统计并排除已满日预算的来源，再取 `LIMIT`；满额来源不再占住队首遮住其他来源。
+- **慢 Git。** 节点推送与 worktree add 改为异步 `git` 子进程，事件循环和心跳不被阻塞，取消可终止推送；新增 `git-run.test.mjs`，用 1 秒 pre-receive hook 验证推送期间定时器持续触发。
+
+验证：控制面 268 项、节点 46 项通过；Ruff、控制台构建、文档链接、两个 shell 脚本语法检查通过。真实 60 秒 Git 延迟和空环境恢复演练尚未执行。
