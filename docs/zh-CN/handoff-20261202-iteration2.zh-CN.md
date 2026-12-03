@@ -118,3 +118,12 @@ Codex 分支此前只带 `api.ts` 与 `TicketDetailView.vue` 的验收改动；�
 - 主动 tick 只允许 dispatch/cancel；即使模型返回 create_ticket 也会被过滤，不会凭空建单。
 - Chat 执行 `inspect` 后，把工具结果回喂模型一次，使用第二轮 reply；第二轮 actions 不执行，token 计入同一 turn。
 - 控制面 262 项测试通过，Ruff 与文档链接检查通过。
+
+## 第七轮：模型 tick 预算与 GLM 能量源（接续，2026-12-03）
+
+- 模型 tick 在调用模型前先过滤掉当日来源配额已满的 staged 工单；全部超额时不调用模型。执行每条 dispatch 前再复查来源日配额和全局 active 上限，避免模型一次返回多个动作绕过预算。
+- 修复模型 tick 只发 system 消息导致 GLM 返回 400 的问题：改为 system 指令 + user 状态/工单上下文两条消息。
+- 把 GLM 5.3 Flash 接成系统的真实模型后端（`SKEIN_LLM_BASE=https://open.bigmodel.cn/api/paas/v4`、`SKEIN_LLM_KEY`、`SKEIN_ROUTER=model`、`SKEIN_ROUTER_MODEL=glm-5.3-flash`）并实测：
+  - Chat 的 inspect 回喂：模型执行 inspect 后基于工单状态回答，返回 `staged`，turn 记录 prompt/completion tokens。
+  - 主动 tick：模型从 staged 工单中选择并 dispatch，`router_turns` 记录 dispatch action 与 token 用量。
+- 控制面 265 项测试通过，Ruff 与文档链接检查通过。

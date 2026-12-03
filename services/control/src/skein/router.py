@@ -386,22 +386,32 @@ class Router:
             " ORDER BY created_at LIMIT ?",
             (self._max_batch,),
         ).fetchall()
-        if not rows:
+        staged = []
+        for row in rows:
+            source = str(row["source"])
+            if (
+                self._max_per_source_per_day
+                and self._dispatched_today(source) >= self._max_per_source_per_day
+            ):
+                self._block(source, "source_daily_cap")
+                continue
+            staged.append(dict(row))
+        if not staged:
             return []
-        staged = [dict(row) for row in rows]
         messages = [
             {
                 "role": "system",
+                "content": SYSTEM + "\n\n" + PROACTIVE_INSTRUCTION,
+            },
+            {
+                "role": "user",
                 "content": (
-                    SYSTEM
-                    + "\n\n"
-                    + PROACTIVE_INSTRUCTION
-                    + "\n\nCurrent state:\n"
+                    "Current state:\n"
                     + json.dumps(self._state_context(), ensure_ascii=False)
                     + "\n\nStaged tickets:\n"
                     + json.dumps(staged, ensure_ascii=False)
                 ),
-            }
+            },
         ]
         self._last_model_tick = time.monotonic()
         self._ensure_session("primary")
@@ -421,19 +431,35 @@ class Router:
                 if isinstance(action, dict)
                 and str(action.get("tool") or action.get("name") or "") in allowed
             ]
-            executed = [await self._execute(action, None) for action in candidates]
+            executed: list[dict] = []
             codes: dict[str, str] = {}
             for row in staged:
                 codes[str(row["id"])] = str(row["code"])
                 codes[str(row["code"])] = str(row["code"])
             dispatched: list[dict] = []
-            for action, item in zip(candidates, executed):
-                if item.get("error") or item.get("tool") != "dispatch":
-                    continue
+            for action in candidates:
+                name = str(action.get("tool") or action.get("name") or "")
                 args = action.get("args") if isinstance(action.get("args"), dict) else {}
                 ref = str(args.get("ticket") or "")
-                payload = {key: value for key, value in item.items() if key != "tool"}
-                dispatched.append({"ticket": codes.get(ref) or ref, **payload})
+                if name == "dispatch":
+                    ticket = store.ticket_ref(self._conn, ref)
+                    if ticket is not None:
+                        source = str(ticket["source"])
+                        if (
+                            self._max_per_source_per_day
+                            and self._dispatched_today(source)
+                            >= self._max_per_source_per_day
+                        ):
+                            self._block(source, "source_daily_cap")
+                            continue
+                    if self._max_active and self._active_dispatches() >= self._max_active:
+                        self._block("*", "active_cap")
+                        continue
+                item = await self._execute(action, None)
+                executed.append(item)
+                if name == "dispatch" and not item.get("error"):
+                    payload = {key: value for key, value in item.items() if key != "tool"}
+                    dispatched.append({"ticket": codes.get(ref) or ref, **payload})
             self._record_turn(
                 turn_id,
                 "primary",

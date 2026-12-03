@@ -244,6 +244,7 @@ def test_model_tick_dispatches_a_ticket_chosen_by_the_model(conn):
     assert hub.dispatched == [(ticket_id, "app")]
     assert dispatched and dispatched[0]["ticket"] == code
     assert conn.execute("SELECT COUNT(*) FROM router_turns").fetchone()[0] == 1
+    assert [message["role"] for message in model.requests[0]] == ["system", "user"]
     row = conn.execute(
         "SELECT state, model, batch_size FROM router_turns"
     ).fetchone()
@@ -338,3 +339,114 @@ def test_model_tick_does_not_create_tickets(conn):
     assert asyncio.run(router.tick()) == []
     assert model.calls == 1
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == before
+
+
+class RecordingHub(FakeHub):
+    """FakeHub that also records a dispatch row, so budget queries see the work."""
+
+    def __init__(self, conn):
+        super().__init__()
+        self.conn = conn
+
+    async def dispatch_ticket(self, ticket_id, repo_target):
+        result = await super().dispatch_ticket(ticket_id, repo_target)
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO dispatches"
+            " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
+            " VALUES (?, ?, 'n1', 'w-1', ?, 'dispatched', ?, ?)",
+            (f"d-{len(self.dispatched)}", ticket_id, repo_target, now, now),
+        )
+        return result
+
+
+def test_model_tick_filters_a_source_over_its_daily_budget(conn):
+    ticket_id = make_ticket(conn)
+    now = time.time()
+    conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
+        " VALUES ('d-budget', ?, 'n1', 'w-old', 'app', 'failed', ?, ?)",
+        (ticket_id, now, now),
+    )
+    model = ExplodingModel()
+    router = Router(
+        conn,
+        FakeHub(),
+        model_client=model,
+        model="test",
+        mode="model",
+        max_per_source_per_day=1,
+    )
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert model.calls == 0
+    assert router.state()["blocked"]["reason"] == "source_daily_cap"
+
+
+def test_model_tick_stops_at_the_source_budget_within_one_batch(conn):
+    first = make_ticket(conn, "event-1")
+    second = make_ticket(conn, "event-2")
+    codes = {
+        row["id"]: row["code"]
+        for row in conn.execute("SELECT id, code FROM tickets").fetchall()
+    }
+    model = FakeModel(
+        {
+            "reply": "Dispatch both.",
+            "actions": [
+                {"tool": "dispatch", "args": {"ticket": codes[first], "repo_target": "app"}},
+                {"tool": "dispatch", "args": {"ticket": codes[second], "repo_target": "app"}},
+            ],
+        }
+    )
+    hub = RecordingHub(conn)
+    router = Router(
+        conn,
+        hub,
+        model_client=model,
+        model="test",
+        mode="model",
+        max_per_source_per_day=1,
+    )
+    router._last_model_tick = 0.0
+    dispatched = asyncio.run(router.tick())
+    assert len(dispatched) == 1
+    assert len(hub.dispatched) == 1
+    assert router.state()["blocked"]["reason"] == "source_daily_cap"
+    tool_calls = json.loads(
+        conn.execute("SELECT tool_calls FROM router_turns").fetchone()["tool_calls"]
+    )
+    assert len(tool_calls) == 1
+
+
+def test_model_tick_stops_at_the_active_cap_within_one_batch(conn):
+    first = make_ticket(conn, "event-1")
+    second = make_ticket(conn, "event-2")
+    codes = {
+        row["id"]: row["code"]
+        for row in conn.execute("SELECT id, code FROM tickets").fetchall()
+    }
+    model = FakeModel(
+        {
+            "reply": "Dispatch both.",
+            "actions": [
+                {"tool": "dispatch", "args": {"ticket": codes[first], "repo_target": "app"}},
+                {"tool": "dispatch", "args": {"ticket": codes[second], "repo_target": "app"}},
+            ],
+        }
+    )
+    hub = RecordingHub(conn)
+    router = Router(
+        conn,
+        hub,
+        model_client=model,
+        model="test",
+        mode="model",
+        max_active=1,
+    )
+    router._last_model_tick = 0.0
+    dispatched = asyncio.run(router.tick())
+    assert len(dispatched) == 1
+    assert len(hub.dispatched) == 1
+    assert router.state()["blocked"]["reason"] == "active_cap"

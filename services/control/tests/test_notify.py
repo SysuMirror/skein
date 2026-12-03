@@ -123,7 +123,7 @@ def test_status_change_without_callback_target_skips_the_row(tmp_path):
     assert poster.calls == []
     statuses = conn.execute(
         "SELECT public_status FROM tickets WHERE id IN (?, ?, ?)"
-        " ORDER BY created_at",
+        " ORDER BY rowid",
         (orphan, revoked, empty_url),
     ).fetchall()
     assert [str(row[0]) for row in statuses] == ["working", "fixed", "working"]

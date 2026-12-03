@@ -220,10 +220,11 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   online; the Router records what it did.
 - `model`: the model drives the proactive tick and the chat. The tick asks the model once
   what to do with the staged tickets, throttled to one call per 30 seconds per Router,
-  and only `dispatch` and `cancel` are offered there. Chat can choose `create_ticket`,
-  `dispatch`, `cancel` or `inspect`; when `inspect` runs, its result is fed back to the
-  model once so the answer can use it. The control plane re-checks every action and
-  enforces permissions.
+  and only `dispatch` and `cancel` are offered there. Both ticks enforce the per-source
+  daily cap and the global active cap. Chat can choose `create_ticket`, `dispatch`,
+  `cancel` or `inspect`; when `inspect` runs, its result is fed back to the model once so
+  the answer can use it. The control plane re-checks every action and enforces
+  permissions.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.
