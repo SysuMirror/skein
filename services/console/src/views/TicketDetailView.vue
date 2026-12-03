@@ -45,6 +45,8 @@ const REVIEW_CONFLICTS: Record<string, string> = {
   review_changed: "你打开确认框之后，这张单出现了新的执行结果。已刷新，请确认最新候选后再操作。",
   ticket_not_in_review: "这张单已经不在待验收状态，已刷新。",
   verification_required: "这次交付没有可用的通过检查，不能验收；可以驳回。",
+  delivery_required: "这次交付还没有成功推送到远端，不能验收；可以驳回或等恢复。",
+  pr_required: "草稿 PR 还没有记录到，不能验收；稍后刷新再试。",
   followup_pending: "这张单还有后续正在交给执行，等它完成后再验收；现在可以驳回。",
 };
 

@@ -148,6 +148,7 @@ def create_app(
     console_dir: str | None = None,
     retain_workers: bool = True,
     review_require_verification: bool = True,
+    review_require_delivery: bool = False,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -166,6 +167,7 @@ def create_app(
         retain_workers=retain_workers,
     )
     app.state.hub = hub
+    pr_enabled = pr_service is not None
     model = OpenAICompatModel(llm_base, llm_key) if llm_base and llm_key else None
     router = Router(
         conn,
@@ -549,6 +551,8 @@ def create_app(
             ticket_id,
             body.decision,
             require_verification=review_require_verification,
+            require_delivery=review_require_delivery or pr_enabled,
+            require_pr=pr_enabled,
             actor=principal.label,
             dispatch_id=body.dispatch_id.strip() if body.dispatch_id is not None else None,
             head_sha=body.head_sha.strip() if body.head_sha is not None else None,

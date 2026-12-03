@@ -105,6 +105,7 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `SKEIN_REVIEW_REQUIRE_VERIFICATION` | `1` | Approve only when the latest verification passed; `0` is for demos without a verification command |
+| `SKEIN_REVIEW_REQUIRE_DELIVERY` | `0` | Approve only after a successful push. When a forge is configured, approval also requires the recorded draft PR URL, regardless of this flag |
 
 ## Watchdog
 

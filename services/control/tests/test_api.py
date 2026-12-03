@@ -286,13 +286,25 @@ def _ticket_in_review(rig, external_id: str = "event-review") -> str:
     return ticket_id
 
 
-def _add_dispatch(rig, ticket_id, dispatch_id, head_sha, *, created_at=None):
+def _add_dispatch(
+    rig, ticket_id, dispatch_id, head_sha, *, created_at=None, pushed=0, pr_url=""
+):
     now = time.time() if created_at is None else created_at
     rig.conn.execute(
         "INSERT INTO dispatches"
-        " (id, ticket_id, node_id, worker_id, repo_target, state, head_sha, created_at, updated_at)"
-        " VALUES (?, ?, 'n1', ?, 'app', 'done', ?, ?, ?)",
-        (dispatch_id, ticket_id, f"w-{dispatch_id}", head_sha, now, now),
+        " (id, ticket_id, node_id, worker_id, repo_target, state, head_sha, pushed,"
+        "  pr_url, created_at, updated_at)"
+        " VALUES (?, ?, 'n1', ?, 'app', 'done', ?, ?, ?, ?, ?)",
+        (
+            dispatch_id,
+            ticket_id,
+            f"w-{dispatch_id}",
+            head_sha,
+            pushed,
+            pr_url,
+            now,
+            now,
+        ),
     )
 
 
@@ -334,6 +346,38 @@ def test_review_policy_gates_approve_but_not_reject(rig, verification_state):
         rejected = _review(rig, ticket_id, "reject")
         assert rejected.status_code == 200, rejected.text
         assert rejected.json()["status"] == "rejected"
+
+
+def test_approval_requires_delivery_when_configured(tmp_path):
+    rig = make_app(tmp_path, review_require_delivery=True)
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", pushed=0)
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed")
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "delivery_required")
+
+    rig.conn.execute("UPDATE dispatches SET pushed = 1 WHERE id = 'd-1'")
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
+
+
+def test_approval_requires_a_recorded_pr_when_a_forge_is_configured(tmp_path):
+    from channel_helpers import FakePR
+
+    rig = make_app(tmp_path, pr_service=FakePR())
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1", pushed=1, pr_url="")
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed")
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "pr_required")
+
+    rig.conn.execute(
+        "UPDATE dispatches SET pr_url = 'https://example.com/pull/1' WHERE id = 'd-1'"
+    )
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
 
 
 def test_review_never_inherits_an_older_attempts_verification(rig):

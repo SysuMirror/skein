@@ -57,6 +57,9 @@ class Config:
     retain_workers: bool = True
     # A ticket can only be approved after the latest verification passed.
     review_require_verification: bool = True
+    # When true, approval also requires a successful push. A configured forge also makes
+    # approval require the recorded draft PR, so a failed remote delivery cannot be accepted.
+    review_require_delivery: bool = False
 
     # Code hosting
     forge: str = "github"
@@ -188,6 +191,9 @@ class Config:
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
             review_require_verification=_flag(
                 source, "SKEIN_REVIEW_REQUIRE_VERIFICATION", True
+            ),
+            review_require_delivery=_flag(
+                source, "SKEIN_REVIEW_REQUIRE_DELIVERY", False
             ),
             forge=source.get("SKEIN_FORGE", base.forge),
             github_token=source.get("SKEIN_GITHUB_TOKEN", base.github_token),

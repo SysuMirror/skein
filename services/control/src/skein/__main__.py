@@ -91,6 +91,7 @@ def build(cfg: Config | None = None) -> tuple:
         console_dir=cfg.console_dir or None,
         retain_workers=cfg.retain_workers,
         review_require_verification=cfg.review_require_verification,
+        review_require_delivery=cfg.review_require_delivery,
     )
     return app, cfg, conn
 

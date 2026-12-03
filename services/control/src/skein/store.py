@@ -199,6 +199,8 @@ def apply_review(
     decision: str,
     *,
     require_verification: bool,
+    require_delivery: bool = False,
+    require_pr: bool = False,
     actor: str = "human",
     dispatch_id: str | None = None,
     head_sha: str | None = None,
@@ -236,6 +238,14 @@ def apply_review(
                 if require_verification and evidence["state"] != "passed":
                     review_conn.execute("ROLLBACK")
                     return "verification_required"
+                if require_delivery:
+                    dispatch = evidence["dispatch"]
+                    if dispatch is None or not int(dispatch["pushed"] or 0):
+                        review_conn.execute("ROLLBACK")
+                        return "delivery_required"
+                    if require_pr and not str(dispatch["pr_url"] or ""):
+                        review_conn.execute("ROLLBACK")
+                        return "pr_required"
                 if review_followup_pending(review_conn, ticket_id):
                     review_conn.execute("ROLLBACK")
                     return "followup_pending"
