@@ -73,8 +73,9 @@ const delivery = computed<Receipt | null>(() => detail.value?.receipt ?? null);
 const review = computed(() => detail.value?.review ?? null);
 const candidate = computed(() => review.value?.candidate ?? null);
 const status = computed(() => ticket.value?.status ?? "");
-const mode = computed<"review" | "dispatch" | "cancel" | "none">(() => {
+const mode = computed<"review" | "revising" | "dispatch" | "cancel" | "none">(() => {
   if (status.value === "review") return "review";
+  if (status.value === "revising") return "revising";
   if (status.value === "staged") return "dispatch";
   if (status.value === "assigned" || status.value === "running") return "cancel";
   return "none";
@@ -95,6 +96,7 @@ const canApprove = computed(
 );
 const decisionEyebrow = computed(() => {
   if (mode.value === "review") return canReview.value ? "这一步由你决定" : "等管理员验收";
+  if (mode.value === "revising") return "正在修改";
   if (mode.value === "dispatch") return "还没派出去";
   if (mode.value === "cancel") return "正在做";
   return "已经结束";
@@ -234,6 +236,7 @@ function pickTarget(target: string | null) {
 
 interface ReviewTarget {
   ticketId: string;
+  candidateId: string;
   dispatchId: string;
   headSha: string;
 }
@@ -242,6 +245,7 @@ interface ReviewTarget {
 function reviewTarget(): ReviewTarget {
   return {
     ticketId: ticket.value?.id ?? "",
+    candidateId: candidate.value?.candidate_id ?? "",
     dispatchId: candidate.value?.dispatch_id ?? "",
     headSha: candidate.value?.head_sha ?? "",
   };
@@ -280,6 +284,7 @@ async function runReview(decision: "approve" | "reject", target: ReviewTarget) {
   actionError.value = null;
   try {
     await reviewTicket(target.ticketId, decision, {
+      candidateId: target.candidateId,
       dispatchId: target.dispatchId,
       headSha: target.headSha,
     });
@@ -351,8 +356,14 @@ watch(
 
 onMounted(() => {
   poll = window.setInterval(() => {
-    // A retained worker can replace the receipt while the ticket stays in review.
-    if (!loading.value && (mode.value === "review" || (live.state !== "open" && mode.value === "cancel"))) {
+    // A retained or replacement worker can replace the candidate while the ticket stays
+    // in review/revising; without SSE, also track an in-flight dispatch.
+    if (
+      !loading.value &&
+      (mode.value === "review" ||
+        mode.value === "revising" ||
+        (live.state !== "open" && mode.value === "cancel"))
+    ) {
       void load();
     }
   }, 10000);
@@ -416,6 +427,13 @@ function back() {
               候选 {{ candidateLabel }}
             </p>
           </template>
+          <template v-else-if="mode === 'revising'">
+            <h3>正在按新要求修改</h3>
+            <p>新候选出来后会回到待验收；现在不能验收，可以驳回这次交付。</p>
+            <p v-if="candidateLabel" class="decision__candidate mono">
+              当前候选 {{ candidateLabel }}
+            </p>
+          </template>
           <template v-else-if="mode === 'dispatch'">
             <h3>把这张工单派给一个仓库</h3>
             <p>
@@ -447,6 +465,11 @@ function back() {
             >
               {{ acting === "approve" ? "处理中" : "标为已验收" }}
             </button>
+            <button type="button" class="danger" :disabled="acting != null" @click="reject">
+              驳回这张
+            </button>
+          </template>
+          <template v-else-if="mode === 'revising' && canReview">
             <button type="button" class="danger" :disabled="acting != null" @click="reject">
               驳回这张
             </button>
@@ -728,6 +751,10 @@ function back() {
 
 .decision--review {
   border-top: 2px solid var(--warn);
+}
+
+.decision--revising {
+  border-top: 2px solid var(--cyan);
 }
 
 .decision--dispatch {

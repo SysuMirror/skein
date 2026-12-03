@@ -75,6 +75,7 @@ def test_ticket_detail_reports_the_review_policy_and_candidate(rig):
     assert detail["review"]["subscription"] is None
     assert detail["review"]["candidate"] == {
         "ticket_id": ticket_id,
+        "candidate_id": "",
         "dispatch_id": detail["receipt"]["dispatch_id"],
         "head_sha": detail["receipt"]["head_sha"],
     }

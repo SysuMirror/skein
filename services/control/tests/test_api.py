@@ -602,6 +602,7 @@ def test_review_audits_the_actual_candidate_and_policy_once(rig):
     assert audits[0]["detail"] == {
         "ticket_id": ticket_id,
         "decision": "approve",
+        "candidate_id": "",
         "dispatch_id": "d-1",
         "head_sha": "sha-1",
         "verification_state": "passed",

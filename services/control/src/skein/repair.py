@@ -49,7 +49,18 @@ def converge(conn: sqlite3.Connection, *, now: float | None = None) -> list[dict
         )
         if cursor.rowcount != 1:
             continue
-        store.transition_ticket(conn, str(row["ticket_id"]), ("assigned", "running"), "staged")
+        ticket_id = str(row["ticket_id"])
+        candidate = store.current_candidate(conn, ticket_id)
+        if candidate is not None:
+            # The worker was not the only owner of the work: keep the candidate as the
+            # ticket's review anchor instead of sending it back to a candidate-less stage.
+            store.transition_ticket(
+                conn, ticket_id, ("assigned", "running", "revising"), "review"
+            )
+        else:
+            store.transition_ticket(
+                conn, ticket_id, ("assigned", "running"), "staged"
+            )
         conn.execute(
             "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
             (current, row["worker_id"]),
@@ -69,6 +80,7 @@ def converge(conn: sqlite3.Connection, *, now: float | None = None) -> list[dict
                 "worker_id": row["worker_id"],
                 "node_id": row["node_id"],
                 "reason": reason,
+                "candidate_id": candidate["id"] if candidate is not None else "",
             },
         )
         changed.append(

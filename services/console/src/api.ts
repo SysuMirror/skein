@@ -95,6 +95,8 @@ export interface VerificationRecord {
 export interface Receipt {
   ticket_id: string;
   dispatch_id: string;
+  candidate_id?: string;
+  candidate_state?: string;
   state: string;
   reported_by?: string;
   command: string;
@@ -123,6 +125,7 @@ export interface ThreadRecord {
 /** The exact delivery a reviewer is looking at: dispatch and head come from one selection. */
 export interface ReviewCandidate {
   ticket_id: string;
+  candidate_id: string;
   dispatch_id: string;
   head_sha: string;
 }
@@ -359,6 +362,7 @@ export function cancelTicket(id: string): Promise<{ cancelled: boolean }> {
 }
 
 export interface ReviewCandidateInput {
+  candidateId: string;
   dispatchId: string;
   headSha: string;
 }
@@ -368,10 +372,11 @@ export function reviewTicket(
   decision: "approve" | "reject",
   candidate: ReviewCandidateInput,
 ): Promise<{ ticket_id: string; status: string }> {
-  // Send both fields even when empty: an explicit empty candidate asserts that there was
+  // Send every field even when empty: an explicit empty candidate asserts that there was
   // no candidate at confirmation time, while an omitted field means an older client.
   const body = {
     decision,
+    candidate_id: candidate.candidateId,
     dispatch_id: candidate.dispatchId,
     head_sha: candidate.headSha,
   };

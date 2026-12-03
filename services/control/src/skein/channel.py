@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 from skein import db, scheduler, store, triggers
 from skein.forge import PullRequestService
 from skein.node_tokens import NodeTokenStore
+from skein.notify import Notifier
 
 log = logging.getLogger("skein.channel")
 
@@ -69,12 +70,14 @@ class ChannelHub:
         repo_targets: dict[str, str] | None = None,
         pr_service: PullRequestService | None = None,
         retain_workers: bool = True,
+        notifier: Notifier | None = None,
     ) -> None:
         self._conn = conn
         self._node_tokens = node_tokens
         self._repos = repo_targets or {}
         self._pr = pr_service
         self._retain = retain_workers
+        self._notifier = notifier
         self._sockets: dict[str, WebSocket] = {}
         self._credentials: dict[str, str] = {}
         # Keep successful sends until the node acknowledges or this socket closes.
@@ -177,8 +180,10 @@ class ChannelHub:
         )
         await ws.send_json({"t": "node.registered", "node_id": node_id})
         # A reconnect may follow a crash before the first send. Recover unaccepted
-        # deliveries from the database; the node's ACK is the only success fact.
+        # deliveries and resume requests from the database; the node's ACK is the only
+        # success fact.
         await self._resume_steers(node_id, ws)
+        await self._resume_pending_triggers(node_id, ws)
         return node_id
 
     def _reconcile_workers(
@@ -391,6 +396,125 @@ class ChannelHub:
             "node_id": node_id,
         }
 
+    async def resume_ticket(
+        self, ticket_id: str, repo_target: str | None = None
+    ) -> dict:
+        """Start a new worker from the ticket's current candidate.
+
+        This is the durable "change your mind" path: the previous worker is gone, but the
+        ticket still owns a ready candidate. The new worker checks out that exact head
+        before it runs, so a follow-up never silently starts from the repository's default
+        HEAD.
+        """
+        ticket = store.ticket_ref(self._conn, ticket_id)
+        if ticket is None:
+            return {"ok": False, "reason": "ticket_not_found", "ticket_id": ticket_id}
+        if str(ticket["status"]) not in ("review", "revising"):
+            return {"ok": False, "reason": "not_reviewable", "status": ticket["status"]}
+        active = self.active_dispatch(str(ticket["id"]))
+        if active is not None:
+            return {
+                "ok": False,
+                "reason": "already_dispatched",
+                "dispatch_id": active["id"],
+                "state": active["state"],
+            }
+        candidate = store.current_candidate(self._conn, str(ticket["id"]))
+        if candidate is None or not str(candidate["head_sha"] or ""):
+            return {"ok": False, "reason": "no_candidate"}
+        target = (repo_target or str(candidate["repo_target"] or "")).strip()
+        if not target:
+            return {
+                "ok": False,
+                "reason": "repo_target_required",
+                "repo_targets": self.available_repo_targets(),
+            }
+        node_id = scheduler.pick_node(self._conn, target)
+        if node_id is None:
+            return {"ok": False, "reason": "no_node", "repo_target": target}
+        ws = self._sockets.get(node_id)
+        if ws is None:
+            return {"ok": False, "reason": "node_not_connected", "repo_target": target}
+
+        worker_id = "w-" + db.new_id()[:8]
+        dispatch_id = "d-" + db.new_id()[:8]
+        now = time.time()
+        resume = {
+            "head_sha": str(candidate["head_sha"]),
+            "branch": str(candidate["branch"] or ""),
+        }
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not store.transition_ticket(
+                self._conn, str(ticket["id"]), ("review", "revising"), "revising"
+            ):
+                self._conn.execute("ROLLBACK")
+                return {"ok": False, "reason": "not_reviewable"}
+            self._conn.execute(
+                "INSERT INTO workers"
+                " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
+                "  created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'creating', ?, ?, ?)",
+                (worker_id, node_id, target, ticket["id"], ticket["thread_id"], now, now, now),
+            )
+            self._conn.execute(
+                "INSERT INTO dispatches"
+                " (id, ticket_id, node_id, worker_id, repo_target, state, resume_head_sha,"
+                "  resume_branch, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+                (
+                    dispatch_id,
+                    ticket["id"],
+                    node_id,
+                    worker_id,
+                    target,
+                    resume["head_sha"],
+                    resume["branch"],
+                    now,
+                    now,
+                ),
+            )
+            db.record_audit(
+                self._conn,
+                "dispatch",
+                "dispatch.resume",
+                {
+                    "ticket_id": ticket["id"],
+                    "dispatch_id": dispatch_id,
+                    "worker_id": worker_id,
+                    "node_id": node_id,
+                    "repo_target": target,
+                    "candidate_id": candidate["id"],
+                    "resume_head_sha": resume["head_sha"],
+                },
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+        try:
+            await ws.send_json(
+                {
+                    "t": "worker.create",
+                    "worker_id": worker_id,
+                    "dispatch_id": dispatch_id,
+                    "repo_target": target,
+                    "repo": self._repos.get(target, ""),
+                    "resume": resume,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._fail_dispatch(dispatch_id, f"send failed: {exc}")
+            return {"ok": False, "reason": "send_failed", "detail": str(exc)}
+        return {
+            "ok": True,
+            "dispatch_id": dispatch_id,
+            "worker_id": worker_id,
+            "node_id": node_id,
+            "candidate_id": candidate["id"],
+        }
+
     async def _on_worker_created(
         self, msg: dict, node_id: str, worker: sqlite3.Row, ws: WebSocket
     ) -> None:
@@ -444,6 +568,12 @@ class ChannelHub:
         ).fetchone()
         if ticket is None:
             return
+        resume = {}
+        if str(dispatch["resume_head_sha"] or ""):
+            resume = {
+                "head_sha": str(dispatch["resume_head_sha"]),
+                "branch": str(dispatch["resume_branch"] or ""),
+            }
         await ws.send_json(
             {
                 "t": "dispatch",
@@ -457,6 +587,7 @@ class ChannelHub:
                     "source": ticket["source"] or "",
                     "thread_id": ticket["thread_id"],
                     "repo_target": dispatch["repo_target"],
+                    "resume": resume,
                 },
             }
         )
@@ -510,6 +641,10 @@ class ChannelHub:
         replayed = prior is not None and str(prior["state"]) in scheduler.FINAL_STATES
         dispatch, moved = self._commit_result(worker, result, claimed_id)
         if moved:
+            if dispatch is not None:
+                self._notify_candidate(
+                    store.current_candidate(self._conn, str(dispatch["ticket_id"]))
+                )
             await self._open_pr(dispatch, result)
         elif dispatch is not None and replayed:
             # A crash after the receipt transaction but before the forge call leaves a
@@ -576,7 +711,10 @@ class ChannelHub:
         )
         self._record_verification(dispatch, result, conn=conn)
         store.transition_ticket(
-            conn, str(dispatch["ticket_id"]), ("assigned", "running"), "staged"
+            conn,
+            str(dispatch["ticket_id"]),
+            ("assigned", "running", "revising"),
+            "review" if self._has_candidate(conn, dispatch) else "staged",
         )
         self._settle_worker(
             conn,
@@ -626,10 +764,12 @@ class ChannelHub:
         moved = store.transition_ticket(
             conn,
             str(dispatch["ticket_id"]),
-            ("assigned", "running"),
+            ("assigned", "running", "revising"),
             "review",
         )
-        if not moved:
+        if moved:
+            self._record_candidate(conn, dispatch, result)
+        else:
             db.record_audit(
                 conn,
                 "node",
@@ -676,6 +816,45 @@ class ChannelHub:
         except (TypeError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
+
+    def _has_candidate(self, conn: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
+        row = conn.execute(
+            "SELECT current_candidate_id FROM tickets WHERE id = ?",
+            (dispatch["ticket_id"],),
+        ).fetchone()
+        return bool(row is not None and row["current_candidate_id"])
+
+    def _record_candidate(
+        self, conn: sqlite3.Connection, dispatch: sqlite3.Row, result: dict
+    ) -> sqlite3.Row | None:
+        candidate_id, _ = store.create_candidate(
+            conn,
+            ticket_id=str(dispatch["ticket_id"]),
+            dispatch_id=str(dispatch["id"]),
+            worker_id=str(dispatch["worker_id"]),
+            repo_target=str(dispatch["repo_target"]),
+            base_sha=str(result.get("base_commit") or ""),
+            head_sha=str(result.get("head_sha") or ""),
+            branch=str(result.get("branch") or ""),
+        )
+        if not candidate_id:
+            return None
+        return conn.execute(
+            "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
+        ).fetchone()
+
+    def _notify_candidate(self, candidate: sqlite3.Row | None) -> None:
+        if self._notifier is None or candidate is None:
+            return
+        previous = str(candidate["previous_head_sha"] or "")
+        if not previous:
+            return
+        self._notifier.ticket_candidate(
+            str(candidate["ticket_id"]),
+            str(candidate["id"]),
+            str(candidate["head_sha"]),
+            previous,
+        )
 
     def _pr_pending(self, dispatch: sqlite3.Row) -> bool:
         """True when a finished, pushed delivery still has no recorded draft PR."""
@@ -948,6 +1127,7 @@ class ChannelHub:
                 return "replay", None
             self._update_dispatch_result(dispatch, result, now)
             self._record_verification(dispatch, result)
+            self._record_candidate(self._conn, dispatch, result)
             self._conn.execute(
                 "UPDATE workers SET branch = ?, head_sha = ?, last_seen = ?, updated_at = ?"
                 " WHERE id = ? AND state IN ('idle', 'busy')",
@@ -970,6 +1150,8 @@ class ChannelHub:
                 },
             )
             self._conn.execute("COMMIT")
+            candidate = store.current_candidate(self._conn, str(dispatch["ticket_id"]))
+            self._notify_candidate(candidate)
             return "applied", dispatch
         except Exception:
             self._conn.execute("ROLLBACK")
@@ -984,7 +1166,7 @@ class ChannelHub:
         attempt's retained worker cannot revise the result of a newer attempt.
         """
         return self._conn.execute(
-            "SELECT d.id, d.ticket_id, d.node_id, d.state, d.pr_url FROM dispatches AS d"
+            "SELECT d.* FROM dispatches AS d"
             " JOIN tickets AS t ON t.id = d.ticket_id"
             " JOIN workers AS w ON w.id = d.worker_id"
             " JOIN triggers AS tr ON tr.id = ?"
@@ -1088,6 +1270,8 @@ class ChannelHub:
         if row is None:
             return TriggerDelivery("", "")
         state, reason = str(row["state"]), str(row["reason"])
+        if state == "resume":
+            return await self._deliver_resume(row)
         if state != "delivering":
             return TriggerDelivery(state, reason)
         if reason == STEER_ACCEPTED_REASON:
@@ -1097,7 +1281,12 @@ class ChannelHub:
         node_id = self._steer_route(worker_id, trigger_id)
         if node_id is None:
             triggers.fallback_followup(self._conn, trigger_id, str(row["text"]))
-            return self._read_delivery(trigger_id)
+            fresh = self._read_delivery(trigger_id)
+            if fresh.state == "resume":
+                resume_row = self._trigger(trigger_id)
+                if resume_row is not None:
+                    return await self._deliver_resume(resume_row)
+            return fresh
         ws = self._sockets.get(node_id)
         if ws is None:
             return TriggerDelivery(state, reason, retryable=True)
@@ -1108,8 +1297,47 @@ class ChannelHub:
             return fresh
         if self._steer_route(worker_id, trigger_id) is None:
             triggers.fallback_followup(self._conn, trigger_id, str(row["text"]))
-            return self._read_delivery(trigger_id)
+            fresh = self._read_delivery(trigger_id)
+            if fresh.state == "resume":
+                resume_row = self._trigger(trigger_id)
+                if resume_row is not None:
+                    return await self._deliver_resume(resume_row)
+            return fresh
         return TriggerDelivery(fresh.state, fresh.reason, retryable=True)
+
+    async def _deliver_resume(self, row: sqlite3.Row) -> TriggerDelivery:
+        ticket_id = str(row["ticket_id"] or "")
+        if not ticket_id:
+            return TriggerDelivery("routed", "resume_ticket_missing")
+        result = await self.resume_ticket(ticket_id)
+        now = time.time()
+        if result.get("ok"):
+            self._conn.execute(
+                "UPDATE triggers SET state = 'routed', reason = 'resume_dispatched',"
+                " worker_id = ?, updated_at = ? WHERE id = ? AND state = 'resume'",
+                (result.get("worker_id") or None, now, row["id"]),
+            )
+            db.record_audit(
+                self._conn,
+                "skein",
+                "trigger.resume_dispatched",
+                {
+                    "trigger_id": row["id"],
+                    "ticket_id": ticket_id,
+                    "dispatch_id": result.get("dispatch_id"),
+                    "worker_id": result.get("worker_id"),
+                },
+            )
+            return TriggerDelivery("routed", "resume_dispatched")
+        reason = str(result.get("reason") or "resume_failed")
+        if reason in ("no_node", "node_not_connected"):
+            return TriggerDelivery("resume", reason, retryable=True)
+        self._conn.execute(
+            "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"
+            " WHERE id = ? AND state = 'resume'",
+            (reason, now, row["id"]),
+        )
+        return TriggerDelivery("routed", reason)
 
     async def steer(self, worker_id: str, trigger_id: str, text: str) -> bool:
         node_id = self._steer_route(worker_id, trigger_id)
@@ -1185,6 +1413,17 @@ class ChannelHub:
             if self._sockets.get(node_id) is not ws:
                 return
             await self.deliver(str(row["id"]))
+
+    async def _resume_pending_triggers(self, node_id: str, ws: WebSocket) -> None:
+        """Retry candidate resumes that were waiting for a capable node."""
+        rows = self._conn.execute(
+            "SELECT * FROM triggers WHERE state = 'resume'"
+            " ORDER BY created_at, rowid LIMIT 50"
+        ).fetchall()
+        for row in rows:
+            if self._sockets.get(node_id) is not ws:
+                return
+            await self._deliver_resume(row)
 
     def _trigger(self, trigger_id: str) -> sqlite3.Row | None:
         return self._conn.execute(
@@ -1332,9 +1571,16 @@ class ChannelHub:
             self._conn, dispatch_id, state="failed", detail=reason[:500], keep_final=True
         ):
             return False
-        store.transition_ticket(
-            self._conn, str(dispatch["ticket_id"]), ("assigned", "running"), "staged"
-        )
+        ticket_id = str(dispatch["ticket_id"])
+        candidate = store.current_candidate(self._conn, ticket_id)
+        if str(dispatch["resume_head_sha"] or "") or candidate is not None:
+            store.transition_ticket(
+                self._conn, ticket_id, ("assigned", "running", "revising"), "review"
+            )
+        else:
+            store.transition_ticket(
+                self._conn, ticket_id, ("assigned", "running"), "staged"
+            )
         return True
 
     def _dispatch(self, dispatch_id: str) -> sqlite3.Row | None:

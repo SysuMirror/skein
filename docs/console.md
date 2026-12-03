@@ -24,11 +24,12 @@
 
 Interaction conventions:
 
-- **The delivery receipt** (ticket page) shows the verification command, exit code, log
-  tail, head SHA, branch, whether the branch was pushed, the base branch and the draft PR when
-  one exists. The verification is labeled **node-reported**, and approval is refused unless
-  the latest verification passed. An unpushed branch is stated plainly; there is no shared
-  test environment.
+- **The delivery receipt** (ticket page) is bound to the current candidate: verification
+  command, exit code, log tail, head SHA, branch, whether the branch was pushed, the base
+  branch and the draft PR. The verification is labeled **node-reported**, and approval is
+  refused unless the latest verification of that candidate passed. While a follow-up is being
+  built the ticket is `revising`: approval is disabled, rejection still uses the last ready
+  candidate. An unpushed branch is stated plainly; there is no shared test environment.
 - **Recent dispatches** (operations overview) lists time, ticket, repository target, node,
   state and detail, with failed rows highlighted — a failed dispatch has to be visible without
   asking.
@@ -106,8 +107,8 @@ dashboard. Nodes sit on two wings, review tickets ring the human gate at the ape
 dispatches draw arcs toward it. Every mark maps to a real node, worker, ticket or dispatch;
 empty wings stay empty and say so.
 
-- Every ticket shown in the lanes maps to a real staged, review or stuck object; empty lanes
-  say what is missing instead of showing demo data.
+- Every ticket shown in the lanes maps to a real staged, review, revising or stuck object;
+  empty lanes say what is missing instead of showing demo data.
 - All looping animation respects `prefers-reduced-motion: reduce`.
 - UI copy is Chinese for now; identifiers appear only where they help troubleshooting. Making
   the copy translatable (i18n extraction) is a known follow-up.

@@ -104,10 +104,20 @@ const canManageConnectors = computed(() => store.can("connector.manage"));
 const byStatus = computed<Record<string, number>>(
   () => summary.value?.tickets.by_status ?? {},
 );
-const reviewTickets = computed(() =>
+const reviewingTickets = computed(() =>
   tickets.value
     .filter((ticket) => ticket.status === "review")
     .sort((a, b) => a.updated_at - b.updated_at),
+);
+const revisingTickets = computed(() =>
+  tickets.value
+    .filter((ticket) => ticket.status === "revising")
+    .sort((a, b) => a.updated_at - b.updated_at),
+);
+const reviewTickets = computed(() =>
+  [...reviewingTickets.value, ...revisingTickets.value].sort(
+    (a, b) => a.updated_at - b.updated_at,
+  ),
 );
 const stagedTickets = computed(() =>
   tickets.value
@@ -129,8 +139,12 @@ const activeDispatchList = computed(() =>
 );
 const activeCount = computed(() => activeDispatchList.value.length);
 const reviewCount = computed(() =>
-  Math.max(byStatus.value.review ?? 0, reviewTickets.value.length),
+  Math.max(byStatus.value.review ?? 0, reviewingTickets.value.length),
 );
+const revisingCount = computed(() =>
+  Math.max(byStatus.value.revising ?? 0, revisingTickets.value.length),
+);
+const pendingReviewCount = computed(() => reviewCount.value + revisingCount.value);
 const stagedCount = computed(() =>
   Math.max(byStatus.value.staged ?? 0, stagedTickets.value.length),
 );
@@ -201,6 +215,7 @@ const situation = computed(() => {
     const wait = maxReviewAge.value ? `（最久 ${formatAge(maxReviewAge.value)}）` : "";
     parts.push(`${reviewCount.value} 件${who}${wait}`);
   }
+  if (revisingCount.value) parts.push(`${revisingCount.value} 件正在修改`);
   if (stagedCount.value) parts.push(`${stagedCount.value} 张待派`);
   if (stuck.value.length) parts.push(`${stuck.value.length} 处卡住`);
   if (!parts.length) {
@@ -329,7 +344,11 @@ const flowStages = computed<FlowStage[]>(() => {
       key: "review",
       label: "待验收",
       value: reviewCount.value,
-      sub: maxReviewAge.value ? `最久等了 ${formatAge(maxReviewAge.value)}` : "人审是硬闸",
+      sub: revisingCount.value
+        ? `${revisingCount.value} 张修改中`
+        : maxReviewAge.value
+          ? `最久等了 ${formatAge(maxReviewAge.value)}`
+          : "人审是硬闸",
       tone: "amber",
       to: "/tickets",
     },
@@ -387,13 +406,17 @@ function ageClass(ticket: Ticket): string {
 }
 
 function reviewMeta(ticket: Ticket): string {
-  const parts = [sourceLabel(ticket.source)];
+  const parts: string[] = [];
+  if (ticket.status === "revising") parts.push("修改中");
+  parts.push(sourceLabel(ticket.source));
   const dispatch = latestByTicket.value.get(ticket.id);
   if (dispatch) {
     parts.push(nodeName(dispatch.node_id));
     parts.push(dispatch.pushed ? "已推送" : "未推送");
   }
-  parts.push(`等验收 ${waitText(ticket)}`);
+  parts.push(
+    ticket.status === "revising" ? `已等 ${waitText(ticket)}` : `等验收 ${waitText(ticket)}`,
+  );
   return parts.join(" · ");
 }
 
@@ -671,7 +694,13 @@ onUnmounted(() => {
                 <span class="tile__label">待你验收</span>
                 <b class="tile__value"><count-up :value="reviewCount" /></b>
                 <span class="tile__hint">
-                  {{ reviewCount ? `最久等了 ${formatAge(maxReviewAge)}` : "看证据再决定" }}
+                  {{
+                    reviewCount
+                      ? `最久等了 ${formatAge(maxReviewAge)}`
+                      : revisingCount
+                        ? `${revisingCount} 张正在修改`
+                        : "看证据再决定"
+                  }}
                 </span>
               </button>
               <button type="button" class="tile tile--staged" @click="scrollTo('lane-dispatch')">
@@ -767,7 +796,7 @@ onUnmounted(() => {
                   <template v-if="maxReviewAge"> · 最久 {{ formatAge(maxReviewAge) }}</template>
                 </p>
               </div>
-              <span class="lane__count mono">{{ reviewCount }}</span>
+              <span class="lane__count mono">{{ pendingReviewCount }}</span>
               <div class="aging" :title="agingTitle(reviewAging)" aria-hidden="true">
                 <i
                   v-for="(count, index) in reviewAging"
@@ -790,7 +819,7 @@ onUnmounted(() => {
                   <span class="row__meta">{{ reviewMeta(ticket) }}</span>
                 </button>
                 <button type="button" class="row__action" @click="openTicket(ticket.id)">
-                  看证据
+                  {{ ticket.status === "revising" ? "看进度" : "看证据" }}
                 </button>
               </article>
             </div>
@@ -798,12 +827,12 @@ onUnmounted(() => {
               没有等你决定的交付。做完的修改会停在这里，系统不会自己合入。
             </p>
             <button
-              v-if="reviewCount > 4"
+              v-if="pendingReviewCount > 4"
               type="button"
               class="lane__more"
-              @click="openTickets('review')"
+              @click="openTickets()"
             >
-              还有 {{ reviewCount - 4 }} 张 · 全部 →
+              还有 {{ pendingReviewCount - 4 }} 张 · 全部 →
             </button>
           </section>
 

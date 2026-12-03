@@ -28,6 +28,7 @@ log = logging.getLogger("skein.notify")
 TIMESTAMP_TOLERANCE_S = 300
 PUBLIC_STATUS = {"working": "working", "done": "fixed", "rejected": "need_info"}
 OUTBOX_KIND = "ticket.status"
+OUTBOX_KIND_CANDIDATE = "ticket.candidate"
 FLUSH_LIMIT = 50
 MAX_ATTEMPTS = 10
 RETRY_BASE_S = 5
@@ -184,6 +185,69 @@ class Notifier:
                 writer.execute("ROLLBACK")
                 raise
         return public
+
+    def ticket_candidate(
+        self,
+        ticket_id: str,
+        candidate_id: str,
+        head_sha: str,
+        previous_head_sha: str,
+    ) -> str | None:
+        """Queue a candidate-change callback without moving the public status.
+
+        A follow-up can replace the reviewed head while the ticket remains in review. The
+        status callback deliberately does not repeat for that change; this is the separate
+        event that lets the original channel know which delivery it should look at.
+        """
+        if not candidate_id:
+            return None
+        row = self._conn.execute(
+            "SELECT code, title, status, source, external_id, requester, public_status,"
+            " connector_id FROM tickets WHERE id = ?",
+            (ticket_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        connector_id = str(row["connector_id"] or "")
+        target = self._resolve(connector_id) if connector_id else None
+        if target is None or not target.url:
+            return None
+        now = time.time()
+        payload = {
+            "event": "ticket.candidate",
+            "connector_id": connector_id,
+            "ticket": {
+                "id": ticket_id,
+                "code": row["code"],
+                "title": row["title"],
+                "status": row["status"],
+                "public_status": row["public_status"],
+                "source": row["source"],
+                "external_id": row["external_id"],
+                "requester": row["requester"],
+            },
+            "candidate": {
+                "id": candidate_id,
+                "head_sha": head_sha,
+                "previous_head_sha": previous_head_sha,
+            },
+        }
+        with db.write_connection(self._conn) as writer:
+            writer.execute(
+                "INSERT OR IGNORE INTO outbox"
+                " (id, kind, dedup_key, payload, state, attempts, next_attempt_at,"
+                "  last_error, created_at)"
+                " VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?)",
+                (
+                    db.new_id(),
+                    OUTBOX_KIND_CANDIDATE,
+                    f"{ticket_id}:{candidate_id}",
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return candidate_id
 
     def flush_due(self, now: float | None = None, limit: int = FLUSH_LIMIT) -> dict:
         """Deliver every pending callback whose next attempt is due.

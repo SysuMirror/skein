@@ -24,6 +24,7 @@ def test_schema_has_only_the_new_core(tmp_path):
         "tickets",
         "workers",
         "dispatches",
+        "candidates",
         "subscriptions",
         "router_sessions",
         "router_messages",

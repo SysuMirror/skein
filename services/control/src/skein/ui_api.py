@@ -25,7 +25,7 @@ from skein.summary import summary as build_summary
 
 _TICKET_FIELDS = (
     "id, code, thread_id, title, summary, source, external_id, requester, status,"
-    " public_status, created_at, updated_at"
+    " public_status, current_candidate_id, created_at, updated_at"
 )
 _TRIGGER_FIELDS = (
     "id, source, external_id, connector_id, thread_id, actor, text, mentioned, state,"
@@ -151,12 +151,15 @@ def _receipt_from_evidence(evidence: dict) -> dict | None:
     if dispatch is None:
         return None
     verification = evidence["verification"]
+    candidate = evidence.get("candidate")
     result = _parse_json(dispatch["result"])
     if not isinstance(result, dict):
         result = {}
     return {
         "ticket_id": dispatch["ticket_id"],
         "dispatch_id": dispatch["id"],
+        "candidate_id": candidate["id"] if candidate is not None else "",
+        "candidate_state": candidate["state"] if candidate is not None else "",
         "state": evidence["state"],
         "reported_by": "node" if verification is not None else "",
         "command": verification["command"] if verification is not None else "",
@@ -239,13 +242,17 @@ def _read_ticket_detail(conn: sqlite3.Connection, ticket_id: str, require_verifi
         "receipt": receipt,
         "review": {
             "require_verification": bool(require_verification),
-            "pending_followup": store.review_followup_pending(conn, ticket_id),
+            "pending_followup": (
+                store.review_followup_pending(conn, ticket_id)
+                or str(ticket["status"]) == "revising"
+            ),
             "verification_state": evidence["state"],
             "candidate": (
                 None
                 if receipt is None
                 else {
                     "ticket_id": receipt["ticket_id"],
+                    "candidate_id": receipt["candidate_id"],
                     "dispatch_id": receipt["dispatch_id"],
                     "head_sha": receipt["head_sha"],
                 }

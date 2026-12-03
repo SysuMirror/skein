@@ -443,3 +443,26 @@ test('recovery reports busy and rejects concurrent dispatch while async verifica
   assert.equal(persisted.workers.w5.inflight, undefined);
   assert.equal(existsSync(join(ws.stateDir, 'missing-claude-bin')), false);
 });
+
+test('worker.create with resume checks out the candidate head', async (t) => {
+  const ws = makeWorkspace(t, 'w6');
+  const headSha = commitChange(ws.worktree, 'fix/t-6', 'fix.txt', 'resumed\n', 'T-6 resume');
+  git(ws.worktree, 'checkout', '--detach', ws.base);
+
+  const server = await startFakeControlPlane(t);
+  spawnNodeAgent(t, { url: server.url, stateDir: ws.stateDir });
+  await server.waitFor((f) => f.t === 'node.register');
+  server.send({ t: 'node.registered', node_id: 'n-test' });
+  server.send({
+    t: 'worker.create',
+    worker_id: 'w6',
+    dispatch_id: 'd-6',
+    repo_target: 'demo',
+    repo: ws.repo,
+    resume: { head_sha: headSha, branch: 'fix/t-6' },
+  });
+
+  const created = await server.waitFor((f) => f.t === 'worker.created' && f.worker_id === 'w6');
+  assert.ok(created);
+  assert.equal(git(ws.worktree, 'rev-parse', 'HEAD'), headSha);
+});

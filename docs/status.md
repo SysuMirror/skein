@@ -31,6 +31,8 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Node-side verification and receipt | Implemented (`VERIFY_COMMAND`; command, exit code, log tail, head SHA) | `node-agent.mjs`, `channel.py`; `tests/test_channel.py` |
 | Draft PR | Implemented | `services/control/src/skein/forge.py`; `tests/test_forge.py` |
 | Human-only review | Implemented (`ticket.review`) | `access.py`, `api.py`; `tests/test_access.py`, `test_api.py` |
+| Candidate-bound review | Implemented | Every delivered head becomes a candidate; approval names it; old candidates are superseded, never accepted by a stale confirmation (`store.py`, `api.py`; `tests/test_candidate_continuity.py`) |
+| Follow-up resume | Implemented | A Thread follow-up after the worker is gone starts a new worker from the current candidate's head (`triggers.py`, `channel.py`, `node-agent.mjs`; `tests/test_candidate_continuity.py`, `services/node-agent/test/interrupted.test.mjs`) |
 | Router chat (offline state report) | Implemented | `router.py`; `tests/test_router.py` |
 | Rules-first proactive dispatch | Implemented (`SKEIN_ROUTER=rules`) | `router.py`; `tests/test_router.py` |
 | Watchdog facts over HTTP | Implemented | `watchdog.py`, `watchdog_agent.py`; `tests/test_watchdog.py` |
@@ -57,7 +59,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online |
 | Router pause + budgets | Implemented | `GET/POST /internal/router/state`; rules and model ticks enforce the per-source daily and global active caps; Agent page toggle |
 | Trigger batching | Roadmap | The loop dispatches one ticket at a time today |
-| Orphaned dispatch recovery | Implemented | `repair.py`; offline/timeout dispatches return tickets to `staged` and release workers |
+| Orphaned dispatch recovery | Implemented | `repair.py`; a dispatched candidate keeps the ticket in `review`, a dispatch without one returns it to `staged`, and the worker is released |
 | Durable result / steer delivery | Implemented | Node outbox + control acks; replayed after reconnect (`services/node-agent/outbox.mjs`) |
 
 ## Isolation and credentials

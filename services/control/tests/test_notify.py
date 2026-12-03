@@ -246,3 +246,37 @@ def test_missing_target_at_drain_time_marks_done_without_sending(tmp_path):
     row = rows(conn)[0]
     assert row["state"] == "done"
     assert row["last_error"] == "no_callback_target"
+
+
+def test_candidate_change_is_a_separate_durable_event(tmp_path):
+    conn = fresh(tmp_path)
+    ticket_id = seed_ticket(conn, 1)
+    notifier = Notifier(conn, targets()[1], poster=Poster())
+    notifier.ticket_status(ticket_id, "working")
+
+    assert notifier.ticket_candidate(ticket_id, "c-1", "b" * 40, "a" * 40) == "c-1"
+    queued = rows(conn)
+    assert len(queued) == 2
+    row = next(item for item in queued if item["kind"] == "ticket.candidate")
+    payload = json.loads(row["payload"])
+    assert payload["event"] == "ticket.candidate"
+    assert payload["ticket"]["public_status"] == "working"
+    assert payload["candidate"] == {
+        "id": "c-1",
+        "head_sha": "b" * 40,
+        "previous_head_sha": "a" * 40,
+    }
+    assert conn.execute(
+        "SELECT public_status FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()[0] == "working"
+
+    assert notifier.ticket_candidate(ticket_id, "c-1", "b" * 40, "a" * 40) == "c-1"
+    assert len(rows(conn)) == 2
+
+
+def test_candidate_change_without_callback_target_queues_nothing(tmp_path):
+    conn = fresh(tmp_path)
+    ticket_id = seed_ticket(conn, 1, connector_id="")
+    notifier = Notifier(conn, targets()[1], poster=Poster())
+    assert notifier.ticket_candidate(ticket_id, "c-1", "b" * 40, "a" * 40) is None
+    assert rows(conn) == []

@@ -433,7 +433,12 @@ async function collectResult(worker, ticket, base, branch, workerId) {
 }
 
 async function createWorker(message) {
-  const { worker_id: workerId, dispatch_id: dispatchId, repo_target: repoTarget } = message;
+  const {
+    worker_id: workerId,
+    dispatch_id: dispatchId,
+    repo_target: repoTarget,
+    resume = null,
+  } = message;
   const repo = message.repo || REPO_MAP[repoTarget] || '';
   if (releasing.has(workerId)) {
     send({ t: 'worker.create_failed', worker_id: workerId, reason: 'worker is releasing' });
@@ -452,6 +457,14 @@ async function createWorker(message) {
     return;
   }
   const worktree = await ensureWorktree(workerId, repo);
+  if (resume?.head_sha) {
+    // A follow-up must start from the candidate the person is revising, not from the
+    // repository's default HEAD.
+    await gitAsync(worktree, ['checkout', '--detach', String(resume.head_sha)], {
+      workerId,
+      timeout: 120_000,
+    });
+  }
   const home = makeHome(workerId, repo);
   state.workers[workerId] = {
     session_id: '',

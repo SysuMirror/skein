@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     requester   TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'staged',
     public_status TEXT NOT NULL DEFAULT 'received',
+    current_candidate_id TEXT,
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
     UNIQUE (source, external_id)
@@ -103,12 +104,31 @@ CREATE TABLE IF NOT EXISTS dispatches (
     push_error  TEXT NOT NULL DEFAULT '',
     pr_url      TEXT NOT NULL DEFAULT '',
     pr_base     TEXT NOT NULL DEFAULT '',
+    resume_head_sha TEXT NOT NULL DEFAULT '',
+    resume_branch   TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_dispatches_ticket ON dispatches (ticket_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_dispatches_node ON dispatches (node_id, state);
 CREATE INDEX IF NOT EXISTS idx_dispatches_worker ON dispatches (worker_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS candidates (
+    id              TEXT PRIMARY KEY,
+    ticket_id       TEXT NOT NULL REFERENCES tickets(id),
+    dispatch_id     TEXT NOT NULL REFERENCES dispatches(id),
+    worker_id       TEXT NOT NULL DEFAULT '',
+    repo_target     TEXT NOT NULL DEFAULT '',
+    base_sha        TEXT NOT NULL DEFAULT '',
+    head_sha        TEXT NOT NULL,
+    branch          TEXT NOT NULL DEFAULT '',
+    previous_head_sha TEXT NOT NULL DEFAULT '',
+    state           TEXT NOT NULL DEFAULT 'ready',
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_candidates_ticket ON candidates (ticket_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_candidates_dispatch ON candidates (dispatch_id);
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     thread_id   TEXT NOT NULL REFERENCES threads(id),

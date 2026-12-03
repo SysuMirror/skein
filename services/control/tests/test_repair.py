@@ -63,3 +63,26 @@ def test_stale_dispatch_on_a_live_node_times_out(tmp_path):
     changed = repair.converge(conn)
     assert len(changed) == 1 and changed[0]["reason"] == "dispatch_timeout"
     conn.close()
+
+
+def test_orphan_recovery_keeps_the_current_candidate(tmp_path):
+    conn, ticket_id = make_dispatch(tmp_path)
+    store.transition_ticket(conn, ticket_id, ("assigned",), "review")
+    candidate_id, _ = store.create_candidate(
+        conn,
+        ticket_id=ticket_id,
+        dispatch_id="d-1",
+        worker_id="w-1",
+        repo_target="app",
+        base_sha="base",
+        head_sha="a" * 40,
+        branch="fix/sk-1",
+    )
+    changed = repair.converge(conn, now=time.time() + repair.NODE_GRACE_S + 1)
+    assert len(changed) == 1
+    assert conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()[0] == "review"
+    assert conn.execute(
+        "SELECT state FROM candidates WHERE id = ?", (candidate_id,)
+    ).fetchone()[0] == "ready"
+    assert conn.execute("SELECT state FROM workers WHERE id = 'w-1'").fetchone()[0] == "released"
+    conn.close()

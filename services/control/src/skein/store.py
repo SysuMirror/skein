@@ -12,7 +12,7 @@ import time
 
 from skein import db
 
-ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review")
+ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
 
 
 def kv_get(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
@@ -126,23 +126,130 @@ def transition_ticket(
     return cursor.rowcount == 1
 
 
-def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
-    """The newest dispatch for a ticket and the verification that can approve it.
+def current_candidate(conn: sqlite3.Connection, ticket_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT c.* FROM candidates AS c"
+        " JOIN tickets AS t ON t.current_candidate_id = c.id"
+        " WHERE t.id = ?",
+        (ticket_id,),
+    ).fetchone()
 
-    Newest means creation order (``created_at``, then insertion order), never the most
-    recently *updated* row: a follow-up can update an old dispatch after a newer one exists.
-    A verification only counts when it names this ticket and the chosen dispatch and records
-    the same non-empty head SHA, so a newer attempt cannot inherit an older attempt's
-    approval and a foreign row cannot stand in for this ticket. The newest receipt for that
-    head wins, including a failed recheck.
+
+def create_candidate(
+    conn: sqlite3.Connection,
+    *,
+    ticket_id: str,
+    dispatch_id: str,
+    worker_id: str,
+    repo_target: str,
+    base_sha: str,
+    head_sha: str,
+    branch: str,
+) -> tuple[str, str]:
+    """Make a delivered head the ticket's current candidate.
+
+    A ticket can accumulate candidates as people change their mind. Exactly one is
+    ``ready`` at a time; the previous one becomes ``superseded`` but is never deleted, so
+    an approval aimed at that older head can be rejected rather than silently accepted.
     """
+    head = str(head_sha or "").strip()
+    if not head:
+        return "", ""
+    now = time.time()
+    previous = conn.execute(
+        "SELECT id, head_sha FROM candidates"
+        " WHERE ticket_id = ? AND state = 'ready'"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    previous_head = str(previous["head_sha"]) if previous is not None else ""
+    if previous is not None:
+        conn.execute(
+            "UPDATE candidates SET state = 'superseded', updated_at = ? WHERE id = ?",
+            (now, previous["id"]),
+        )
+    candidate_id = "c-" + db.new_id()[:12]
+    conn.execute(
+        "INSERT INTO candidates"
+        " (id, ticket_id, dispatch_id, worker_id, repo_target, base_sha, head_sha,"
+        "  branch, previous_head_sha, state, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)",
+        (
+            candidate_id,
+            ticket_id,
+            dispatch_id,
+            worker_id,
+            repo_target,
+            str(base_sha or ""),
+            head,
+            str(branch or ""),
+            previous_head,
+            now,
+            now,
+        ),
+    )
+    conn.execute(
+        "UPDATE tickets SET current_candidate_id = ?, updated_at = ? WHERE id = ?",
+        (candidate_id, now, ticket_id),
+    )
+    db.record_audit(
+        conn,
+        "skein",
+        "candidate.ready",
+        {
+            "ticket_id": ticket_id,
+            "candidate_id": candidate_id,
+            "dispatch_id": dispatch_id,
+            "head_sha": head,
+            "previous_head_sha": previous_head,
+        },
+    )
+    return candidate_id, previous_head
+
+
+def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
+    """The current candidate for a ticket and the verification that can approve it.
+
+    The candidate is the durable anchor. It survives a worker being released or replaced
+    and it is what the review decision compares against, instead of the most recently
+    updated dispatch row. Tickets created before candidates existed fall back to the newest
+    dispatch so a partially upgraded local database still renders.
+    """
+    candidate = current_candidate(conn, ticket_id)
+    if candidate is not None:
+        dispatch = conn.execute(
+            "SELECT * FROM dispatches WHERE id = ? AND ticket_id = ?",
+            (candidate["dispatch_id"], ticket_id),
+        ).fetchone()
+        head_sha = str(candidate["head_sha"] or "")
+        verification = None
+        if dispatch is not None and head_sha:
+            verification = conn.execute(
+                "SELECT * FROM verifications WHERE dispatch_id = ? AND ticket_id = ?"
+                " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (dispatch["id"], ticket_id, head_sha),
+            ).fetchone()
+        return {
+            "dispatch": dispatch,
+            "verification": verification,
+            "head_sha": head_sha,
+            "state": str(verification["state"]) if verification is not None else "missing",
+            "candidate": candidate,
+        }
+
     dispatch = conn.execute(
         "SELECT * FROM dispatches WHERE ticket_id = ?"
         " ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (ticket_id,),
     ).fetchone()
     if dispatch is None:
-        return {"dispatch": None, "verification": None, "head_sha": "", "state": "missing"}
+        return {
+            "dispatch": None,
+            "verification": None,
+            "head_sha": "",
+            "state": "missing",
+            "candidate": None,
+        }
     head_sha = str(dispatch["head_sha"] or "")
     verification = None
     if head_sha:
@@ -156,6 +263,7 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
         "verification": verification,
         "head_sha": head_sha,
         "state": str(verification["state"]) if verification is not None else "missing",
+        "candidate": None,
     }
 
 
@@ -204,13 +312,15 @@ def apply_review(
     actor: str = "human",
     dispatch_id: str | None = None,
     head_sha: str | None = None,
+    candidate_id: str | None = None,
 ) -> str:
     """Enforce review policy, audit the decision and move the ticket in one transaction.
 
-    Returns an empty string on success, otherwise the conflict reason. ``dispatch_id`` and
-    ``head_sha`` are optional so older clients keep working; when present, even as an empty
-    string, they must match the current candidate for either decision. Approval also
-    checks the verification policy and waits for in-flight follow-ups.
+    Returns an empty string on success, otherwise the conflict reason. ``dispatch_id``,
+    ``head_sha`` and ``candidate_id`` are optional so older clients keep working; when
+    present, even as an empty string, they must match the current candidate for either
+    decision. A ticket in ``revising`` may be rejected against its last ready candidate, but
+    approval waits until the new candidate lands.
 
     The transaction runs on a private connection when the database is file-backed: the
     process connection is shared with background threads and a ``BEGIN IMMEDIATE`` on it can
@@ -222,13 +332,24 @@ def apply_review(
             ticket = review_conn.execute(
                 "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
-            if ticket is None or str(ticket["status"]) != "review":
+            if ticket is None or str(ticket["status"]) not in ("review", "revising"):
                 review_conn.execute("ROLLBACK")
                 return "ticket_not_in_review"
+            current_status = str(ticket["status"])
+            if current_status == "revising" and decision == "approve":
+                review_conn.execute("ROLLBACK")
+                return "followup_pending"
             evidence = review_evidence(review_conn, ticket_id)
             current = evidence["dispatch"]
             current_id = str(current["id"]) if current is not None else ""
             current_head = str(evidence["head_sha"])
+            current_candidate = evidence["candidate"]
+            current_candidate_id = (
+                str(current_candidate["id"]) if current_candidate is not None else ""
+            )
+            if candidate_id is not None and candidate_id != current_candidate_id:
+                review_conn.execute("ROLLBACK")
+                return "review_changed"
             if (dispatch_id is not None and dispatch_id != current_id) or (
                 head_sha is not None and head_sha != current_head
             ):
@@ -250,7 +371,9 @@ def apply_review(
                     review_conn.execute("ROLLBACK")
                     return "followup_pending"
             to_state = "done" if decision == "approve" else "rejected"
-            if not transition_ticket(review_conn, ticket_id, ("review",), to_state):
+            if not transition_ticket(
+                review_conn, ticket_id, ("review", "revising"), to_state
+            ):
                 review_conn.execute("ROLLBACK")
                 return "ticket_not_in_review"
             db.record_audit(
@@ -260,6 +383,7 @@ def apply_review(
                 {
                     "ticket_id": ticket_id,
                     "decision": decision,
+                    "candidate_id": current_candidate_id,
                     "dispatch_id": current_id,
                     "head_sha": current_head,
                     "verification_state": evidence["state"],

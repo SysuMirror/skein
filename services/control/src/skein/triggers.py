@@ -151,6 +151,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
 
         thread_id = store.ensure_thread(conn, envelope.source, envelope.thread_key)
         state = "ignored" if decision.verdict is admission.Verdict.IGNORE else "recorded"
+        reason = decision.reason
         ticket_id = ""
         worker_id = ""
         if decision.verdict is admission.Verdict.PROCESS:
@@ -169,6 +170,16 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                         " updated_at = ? WHERE id = ?",
                         (addition, now, ticket_id),
                     )
+                    candidate = store.current_candidate(conn, ticket_id)
+                    if (
+                        str(active["status"]) == "review"
+                        and candidate is not None
+                        and str(candidate["head_sha"] or "")
+                    ):
+                        state = "resume"
+                        reason = "resume_requested"
+                    else:
+                        state = "routed"
                 else:
                     ticket_id = store.create_ticket(
                         conn,
@@ -180,7 +191,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                         requester=envelope.actor,
                         connector_id=envelope.connector_id,
                     )
-                state = "routed"
+                state = state if state == "resume" else "routed"
 
         conn.execute(
             "INSERT INTO triggers"
@@ -198,7 +209,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                 int(envelope.mentioned),
                 json.dumps(envelope.payload, ensure_ascii=False),
                 state,
-                decision.reason,
+                reason,
                 ticket_id or None,
                 worker_id or None,
                 now,
@@ -214,7 +225,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                 "source": envelope.source,
                 "external_id": envelope.external_id,
                 "state": state,
-                "reason": decision.reason,
+                "reason": reason,
                 "ticket_id": ticket_id,
                 "worker_id": worker_id,
             },
@@ -237,19 +248,39 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
 
 
 def fallback_followup(conn: sqlite3.Connection, trigger_id: str, text: str) -> bool:
-    """The direct-through delivery failed: keep the message on the ticket, never ``delivering``."""
+    """The direct-through delivery failed: keep the message on the ticket.
+
+    If the ticket is waiting for review and already owns a candidate, the message becomes
+    a resume request rather than a dead ``routed`` row. The caller can then start a new
+    worker from that candidate instead of silently leaving the follow-up in the summary.
+    """
     row = conn.execute(
         "SELECT state, ticket_id, text FROM triggers WHERE id = ?", (trigger_id,)
     ).fetchone()
     if row is None or str(row["state"]) != "delivering":
         return False
     now = time.time()
-    conn.execute(
-        "UPDATE triggers SET state = 'routed', reason = 'steer_unavailable', updated_at = ?"
-        " WHERE id = ?",
-        (now, trigger_id),
-    )
     ticket_id = str(row["ticket_id"] or "")
+    ticket = (
+        conn.execute(
+            "SELECT status, current_candidate_id FROM tickets WHERE id = ?",
+            (ticket_id,),
+        ).fetchone()
+        if ticket_id
+        else None
+    )
+    resume = (
+        ticket is not None
+        and str(ticket["status"]) == "review"
+        and bool(ticket["current_candidate_id"])
+    )
+    state = "resume" if resume else "routed"
+    reason = "resume_requested" if resume else "steer_unavailable"
+    conn.execute(
+        "UPDATE triggers SET state = ?, reason = ?, updated_at = ?"
+        " WHERE id = ?",
+        (state, reason, now, trigger_id),
+    )
     if ticket_id and text.strip():
         addition = f"\n\n[followup] {text.strip()[:2000]}"
         conn.execute(
@@ -260,7 +291,7 @@ def fallback_followup(conn: sqlite3.Connection, trigger_id: str, text: str) -> b
     db.record_audit(
         conn,
         "skein",
-        "trigger.steer_unavailable",
+        "trigger.resume_requested" if resume else "trigger.steer_unavailable",
         {"trigger_id": trigger_id, "ticket_id": ticket_id},
     )
     return True

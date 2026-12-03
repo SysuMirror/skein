@@ -78,6 +78,7 @@ class TurnIn(BaseModel):
 
 class ReviewIn(BaseModel):
     decision: str
+    candidate_id: str | None = None
     dispatch_id: str | None = None
     head_sha: str | None = None
 
@@ -159,12 +160,17 @@ def create_app(
     )
     transcripts = TranscriptStore(conn, blob_root)
     node_token_store = node_tokens or NodeTokenStore(conn)
+    if connectors is None:
+        connectors = ConnectorStore(conn)
+    if notifier is None:
+        notifier = Notifier(conn, connectors.callback_target, public_url=public_url)
     hub = ChannelHub(
         conn,
         node_token_store,
         repo_targets or {},
         pr_service=pr_service,
         retain_workers=retain_workers,
+        notifier=notifier,
     )
     app.state.hub = hub
     pr_enabled = pr_service is not None
@@ -178,11 +184,6 @@ def create_app(
         max_per_source_per_day=router_max_per_source_per_day,
         max_active=router_max_active,
     )
-
-    if connectors is None:
-        connectors = ConnectorStore(conn)
-    if notifier is None:
-        notifier = Notifier(conn, connectors.callback_target, public_url=public_url)
 
     def require(*permissions: str, human: bool = False) -> Any:
         async def dependency(request: Request) -> Principal:
@@ -554,6 +555,9 @@ def create_app(
             require_delivery=review_require_delivery or pr_enabled,
             require_pr=pr_enabled,
             actor=principal.label,
+            candidate_id=(
+                body.candidate_id.strip() if body.candidate_id is not None else None
+            ),
             dispatch_id=body.dispatch_id.strip() if body.dispatch_id is not None else None,
             head_sha=body.head_sha.strip() if body.head_sha is not None else None,
         )

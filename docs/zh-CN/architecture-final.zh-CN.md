@@ -218,7 +218,7 @@ stateDiagram-v2
 | 验证过慢或子进程超时 | 验证目前用 `spawnSync`，会阻塞同进程心跳。编码的普通失败分支直接发送 result，未经过节点待确认文件。 | 验证与 Git 耗时操作异步执行。取消/超时后等待进程退出再清理，成功与失败均持久化结果。跨越心跳宽限的正常验证期间仍有心跳，一次失败只占一次派工。 |
 | 已写 dispatch 终态，后续回执或 `review` 尚未写入即崩溃 | 连接启用 autocommit。首次成功处理有多次独立写入。重放已终态 result 时会直接 ACK。 | 在同一事务中写结果、回执、候选、工单迁移以及对外意图。事务完成后 ACK。示例断点放在事务提交后、发送 ACK 前，重启后同一候选和回执均只有一份。 |
 | PR、推送或回调响应丢失 | 失败的 push 可保留 `push_error`。Forge 开单异常写 `pr_error` 审计。GitHub 适配器遇 422 会查询已有开放 PR。现有回调没有持久重试。 | 回查指定仓库、分支与目标基线后找回 PR。确认已有同一提交才视作推送成功。不确定的结果可见并待对账。回调使用稳定投递 ID，接收端可去重。无法确认时展示最后错误及人工重试入口。 |
-| 数据、磁盘或执行节点不可用 | schema 版本为 2。旧库版本拒绝启动。备份脚本仅备份数据库。仅凭 SQLite 无法还原转录字节或未推送的工作树。 | 恢复包涵盖一致的 DB 快照及其引用的 Blob。演练恢复后校验文件摘要、工单状态、未决投递与代码引用。要支持已有部署升级时先提供迁移与回滚演练。 |
+| 数据、磁盘或执行节点不可用 | schema 版本为 3。旧库版本拒绝启动。备份脚本仅备份数据库。仅凭 SQLite 无法还原转录字节或未推送的工作树。 | 恢复包涵盖一致的 DB 快照及其引用的 Blob。演练恢复后校验文件摘要、工单状态、未决投递与代码引用。要支持已有部署升级时先提供迁移与回滚演练。 |
 
 其中 0.1.x 先保证本地结果及审批事务完整，0.2 增加跨进程投递和出站意图的持久恢复。对应实现为 `services/control/src/skein/triggers.py:92-127`、`services/control/src/skein/public_api.py:218-226`、`services/control/src/skein/channel.py:138-188`、`services/control/src/skein/channel.py:446-540`、`services/control/src/skein/db.py:270-287`。已有测试覆盖终态拒绝迟到结果、重连补发、派工先落库等局部性质。上表的整条恢复轨迹是后续验收用例。[通道测试](../../services/control/tests/test_channel.py) · [回收测试](../../services/control/tests/test_repair.py) · [备份脚本](../../deploy/scripts/backup-skein.sh)
 
