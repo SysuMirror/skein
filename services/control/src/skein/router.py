@@ -380,22 +380,31 @@ class Router:
         if self._max_active and active >= self._max_active:
             self._block("*", "active_cap")
             return []
-        rows = self._conn.execute(
-            "SELECT id, code, title, source FROM tickets"
+        blocked_sources: list[str] = []
+        for row in self._conn.execute(
+            "SELECT DISTINCT source FROM tickets"
             " WHERE status = 'staged' AND source != 'watchdog'"
-            " ORDER BY created_at LIMIT ?",
-            (self._max_batch,),
-        ).fetchall()
-        staged = []
-        for row in rows:
+        ).fetchall():
             source = str(row["source"])
             if (
                 self._max_per_source_per_day
                 and self._dispatched_today(source) >= self._max_per_source_per_day
             ):
                 self._block(source, "source_daily_cap")
-                continue
-            staged.append(dict(row))
+                blocked_sources.append(source)
+        sql = (
+            "SELECT id, code, title, source FROM tickets"
+            " WHERE status = 'staged' AND source != 'watchdog'"
+        )
+        params: list[object] = []
+        if blocked_sources:
+            marks = ",".join("?" for _ in blocked_sources)
+            sql += f" AND source NOT IN ({marks})"
+            params.extend(blocked_sources)
+        sql += " ORDER BY created_at LIMIT ?"
+        params.append(self._max_batch)
+        rows = self._conn.execute(sql, tuple(params)).fetchall()
+        staged = [dict(row) for row in rows]
         if not staged:
             return []
         messages = [

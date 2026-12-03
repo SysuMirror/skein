@@ -450,3 +450,52 @@ def test_model_tick_stops_at_the_active_cap_within_one_batch(conn):
     assert len(dispatched) == 1
     assert len(hub.dispatched) == 1
     assert router.state()["blocked"]["reason"] == "active_cap"
+
+
+def test_model_tick_full_source_does_not_hide_another_source(conn):
+    """A source at its daily cap must be excluded before the batch limit."""
+    blocked = make_ticket(conn, "event-blocked")
+    thread_id = store.ensure_thread(conn, "forum", "forum-thread")
+    available = store.create_ticket(
+        conn,
+        title="Forum fix",
+        thread_id=thread_id,
+        source="forum",
+        external_id="event-forum",
+    )
+    available_code = conn.execute(
+        "SELECT code FROM tickets WHERE id = ?", (available,)
+    ).fetchone()["code"]
+    now = time.time()
+    conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
+        " VALUES ('d-blocked', ?, 'n1', 'w-old', 'app', 'failed', ?, ?)",
+        (blocked, now, now),
+    )
+    model = FakeModel(
+        {
+            "reply": "Dispatch the forum ticket.",
+            "actions": [
+                {
+                    "tool": "dispatch",
+                    "args": {"ticket": available_code, "repo_target": "app"},
+                }
+            ],
+        }
+    )
+    hub = FakeHub()
+    router = Router(
+        conn,
+        hub,
+        model_client=model,
+        model="test",
+        mode="model",
+        max_per_source_per_day=1,
+    )
+    router._last_model_tick = 0.0
+    dispatched = asyncio.run(router.tick())
+    assert model.calls == 1
+    assert hub.dispatched == [(available, "app")]
+    assert dispatched and dispatched[0]["ticket"] == available_code
+    assert router.state()["blocked"]["reason"] == "source_daily_cap"
