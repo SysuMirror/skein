@@ -94,15 +94,21 @@ anyone's SSO session.
 ## Backup
 
 `deploy/scripts/backup-skein.sh` takes a consistent snapshot through SQLite's online backup
-API (copying the file under WAL can be inconsistent):
+API (copying the file under WAL can be inconsistent) and archives `SKEIN_BLOB_ROOT` in the
+same run. A fresh install with no database prints a skip message and exits successfully, so
+the timer does not report a failure before the first ticket exists.
 
 ```bash
-SKEIN_DB=/var/lib/skein/skein.db SKEIN_BACKUP_DIR=/var/lib/skein/backups \
+SKEIN_DB=/var/lib/skein/skein.db SKEIN_BLOB_ROOT=/var/lib/skein/blobs \
+  SKEIN_BACKUP_DIR=/var/lib/skein/backups \
   bash deploy/scripts/backup-skein.sh
 ```
 
-Restore: stop `skein-control`, replace `skein.db` (remove `-wal`/`-shm`), start. Back up
-`SKEIN_BLOB_ROOT` together with the database — the sessions reference it.
+Each run writes `skein-<stamp>.db`, `skein-<stamp>.blobs.tar.gz` (when the blob directory
+exists) and `skein-<stamp>.sha256`. Restore: stop `skein-control`, replace `skein.db`
+(remove `-wal`/`-shm`), extract the blob archive so the `blobs/` directory lands at
+`SKEIN_BLOB_ROOT`, then start. The database rows reference transcripts in the blob store, so
+restoring only the database is incomplete.
 
 ## Self-checks
 
