@@ -12,6 +12,7 @@ import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TranscriptSync } from './transcript-sync.mjs';
+import { runGit } from './git-run.mjs';
 import { PendingFrames } from './outbox.mjs';
 import { writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
@@ -38,7 +39,7 @@ const PUSH_BRANCH = env.PUSH_BRANCH === '1';
 const VERIFY_COMMAND = env.VERIFY_COMMAND || '';
 const SANDBOX_ENABLED = env.SANDBOX_ENABLED === '1' && sandboxSupported();
 const WORKER_FULL_BYPASS = env.WORKER_FULL_BYPASS === '1';
-const HEARTBEAT_MS = 15_000;
+const HEARTBEAT_MS = Math.max(50, Number(env.HEARTBEAT_INTERVAL_MS || 15_000));
 const TASK_TIMEOUT_MS = 20 * 60_000;
 const VERIFY_TIMEOUT_MS = 10 * 60_000;
 
@@ -148,6 +149,18 @@ function git(repo, ...args) {
   }).trim();
 }
 
+function gitAsync(repo, args, { workerId = null, timeout = 300_000 } = {}) {
+  return runGit(repo, args, {
+    timeout,
+    onChild(child) {
+      if (workerId) busy.set(workerId, child);
+    },
+    onSettled(child) {
+      if (workerId && busy.get(workerId) === child) busy.delete(workerId);
+    },
+  });
+}
+
 function makeHome(workerId, repo) {
   const home = join(dirname(repo), `home-${workerId}`);
   mkdirSync(join(home, '.claude'), { recursive: true });
@@ -155,11 +168,11 @@ function makeHome(workerId, repo) {
   return home;
 }
 
-function ensureWorktree(workerId, repo) {
+async function ensureWorktree(workerId, repo) {
   const worktree = join(dirname(repo), `wt-${workerId}`);
   if (!existsSync(worktree)) {
-    execFileSync('git', ['-C', repo, 'worktree', 'add', '--detach', worktree], {
-      encoding: 'utf8',
+    await gitAsync(repo, ['worktree', 'add', '--detach', worktree], {
+      workerId,
       timeout: 120_000,
     });
   }
@@ -367,9 +380,12 @@ function startVerification(worktree, home, workerId) {
   return pending;
 }
 
-function pushBranch(worktree, branch) {
+async function pushBranch(worktree, branch, workerId) {
   try {
-    git(worktree, 'push', '-u', 'origin', branch);
+    await gitAsync(worktree, ['push', '-u', 'origin', branch], {
+      workerId,
+      timeout: 5 * 60_000,
+    });
     return { pushed: true, push_error: '' };
   } catch (error) {
     return { pushed: false, push_error: String(error.message || error).slice(0, 500) };
@@ -387,7 +403,10 @@ async function collectResult(worker, ticket, base, branch, workerId) {
   } catch {
     /* empty result */
   }
-  const push = PUSH_BRANCH && commits ? pushBranch(worker.worktree, branch) : { pushed: false, push_error: '' };
+  const push =
+    PUSH_BRANCH && commits
+      ? await pushBranch(worker.worktree, branch, workerId)
+      : { pushed: false, push_error: '' };
   const verification = await startVerification(worker.worktree, worker.home, workerId);
   if (verification?.aborted || turnAbandoned(workerId, worker, ticket?.id)) {
     if (ticket?.id) cancelled.delete(ticket.id);
@@ -432,7 +451,7 @@ async function createWorker(message) {
     });
     return;
   }
-  const worktree = ensureWorktree(workerId, repo);
+  const worktree = await ensureWorktree(workerId, repo);
   const home = makeHome(workerId, repo);
   state.workers[workerId] = {
     session_id: '',
