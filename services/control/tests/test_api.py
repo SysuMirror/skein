@@ -6,6 +6,7 @@ from channel_helpers import steer_frames, subscribed_worker
 from helpers import header_config, machine, make_app, signed_in
 
 from skein.auth_providers.headers import HeaderAuthenticator
+from skein.verifier import VerificationResult
 
 
 @pytest.fixture()
@@ -384,6 +385,26 @@ def test_approval_requires_independent_verification_when_configured(tmp_path):
     approved = _review(rig, ticket_id, "approve")
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "done"
+
+
+class _PassVerifier:
+    name = "fake"
+
+    def verify(self, *, repo_target, head_sha):
+        return VerificationResult(state="passed", head_sha=head_sha)
+
+
+def test_a_configured_verifier_turns_the_gate_on(tmp_path):
+    rig = make_app(tmp_path, verifier=_PassVerifier())
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1")
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed")
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (
+        409,
+        "control_verification_required",
+    )
 
 
 def test_approval_requires_a_recorded_pr_when_a_forge_is_configured(tmp_path):

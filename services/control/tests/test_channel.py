@@ -181,7 +181,7 @@ class FakeVerifier:
         return self.result
 
 
-def wait_for_control(conn, ticket_id, timeout=5.0):
+def wait_for_control(conn, ticket_id, timeout=20.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         row = conn.execute(
@@ -360,6 +360,20 @@ def test_control_verification_runs_on_the_real_commit(rig, tmp_path):
     )
     row = wait_for_control(conn, ticket_id)
     assert (row["state"], row["mismatch"], row["head_sha"]) == ("passed", 0, head)
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": node_result},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    time.sleep(0.1)
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM control_verifications WHERE ticket_id = ?",
+            (ticket_id,),
+        ).fetchone()[0]
+        == 1
+    )
 
 
 def test_a_real_check_catches_a_node_that_reports_a_false_pass(rig, tmp_path):

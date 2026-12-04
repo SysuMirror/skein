@@ -184,6 +184,7 @@ class LocalVerifier:
                     detail=added.stderr,
                 )
             env = _clean_env(str(Path(root) / "home"), root)
+            Path(root, "home").mkdir(exist_ok=True)
             state, exit_code, output, reason = self._run(command, checkout, env)
             return VerificationResult(
                 state=state,
