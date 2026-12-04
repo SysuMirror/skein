@@ -121,3 +121,50 @@ def test_rate_limit_and_log_format():
     cfg = Config.from_env({"SKEIN_API_RATE_LIMIT": "7", "SKEIN_LOG_FORMAT": "json"})
     assert cfg.api_rate_limit == 7
     assert cfg.log_format == "json"
+
+
+def test_local_verifier_defaults_to_requiring_independent_evidence():
+    cfg = Config.from_env(
+        {
+            "SKEIN_VERIFIER": "local",
+            "SKEIN_VERIFIER_REPOS": json.dumps({"app": "/srv/app"}),
+            "SKEIN_VERIFIER_COMMAND": "python -m pytest -q",
+        }
+    )
+    assert cfg.verifier_mode == "local"
+    assert cfg.verifier_repos == {"app": "/srv/app"}
+    assert cfg.verifier_timeout_s == 300
+    assert cfg.review_require_control_verification is True
+
+
+def test_local_verifier_requires_a_repo_and_command():
+    with pytest.raises(ValueError, match="SKEIN_VERIFIER_COMMAND"):
+        Config.from_env(
+            {
+                "SKEIN_VERIFIER": "local",
+                "SKEIN_VERIFIER_REPOS": json.dumps({"app": "/srv/app"}),
+            }
+        )
+    with pytest.raises(ValueError, match="SKEIN_VERIFIER_REPOS"):
+        Config.from_env(
+            {
+                "SKEIN_VERIFIER": "local",
+                "SKEIN_VERIFIER_COMMAND": "python -m pytest -q",
+            }
+        )
+    with pytest.raises(ValueError, match="SKEIN_VERIFIER"):
+        Config.from_env({"SKEIN_VERIFIER": "sometimes"})
+    with pytest.raises(ValueError, match="requires a configured verifier"):
+        Config.from_env({"SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION": "1"})
+
+
+def test_independent_evidence_can_be_explicitly_waived():
+    cfg = Config.from_env(
+        {
+            "SKEIN_VERIFIER": "local",
+            "SKEIN_VERIFIER_REPOS": json.dumps({"app": "/srv/app"}),
+            "SKEIN_VERIFIER_COMMAND": "true",
+            "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION": "0",
+        }
+    )
+    assert cfg.review_require_control_verification is False

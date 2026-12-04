@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -156,6 +156,28 @@ CREATE TABLE IF NOT EXISTS verifications (
     created_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_ticket ON verifications (ticket_id, created_at);
+
+CREATE TABLE IF NOT EXISTS control_verifications (
+    id          TEXT PRIMARY KEY,
+    ticket_id   TEXT NOT NULL REFERENCES tickets(id),
+    dispatch_id TEXT NOT NULL REFERENCES dispatches(id),
+    repo_target TEXT NOT NULL DEFAULT '',
+    head_sha    TEXT NOT NULL DEFAULT '',
+    node_state  TEXT NOT NULL DEFAULT '',
+    state       TEXT NOT NULL DEFAULT 'pending',
+    command     TEXT NOT NULL DEFAULT '',
+    exit_code   INTEGER,
+    log_tail    TEXT NOT NULL DEFAULT '',
+    reason      TEXT NOT NULL DEFAULT '',
+    mismatch    INTEGER NOT NULL DEFAULT 0,
+    started_at  REAL,
+    finished_at REAL,
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_control_verifications_ticket
+    ON control_verifications (ticket_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_control_verifications_dispatch
+    ON control_verifications (dispatch_id, head_sha);
 
 CREATE TABLE IF NOT EXISTS router_sessions (
     id          TEXT PRIMARY KEY,
@@ -334,9 +356,14 @@ def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 def migrate(conn: sqlite3.Connection) -> int:
-    """Create the current schema. Older databases are rejected, not migrated."""
+    """Create the current schema.
+
+    Version 3 is upgraded in place: the only change is the additive
+    ``control_verifications`` table, and every statement is ``IF NOT EXISTS``. Older
+    baselines are rejected rather than guessed at.
+    """
     current = conn.execute("PRAGMA user_version").fetchone()[0]
-    if current not in (0, SCHEMA_VERSION):
+    if current not in (0, 3, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )

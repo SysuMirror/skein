@@ -92,6 +92,13 @@ export interface VerificationRecord {
   created_at: number;
 }
 
+export interface ControlVerificationRecord extends VerificationRecord {
+  repo_target: string;
+  node_state: string;
+  reason: string;
+  mismatch: number;
+}
+
 export interface Receipt {
   ticket_id: string;
   dispatch_id: string;
@@ -99,6 +106,8 @@ export interface Receipt {
   candidate_state?: string;
   state: string;
   reported_by?: string;
+  control_state?: string;
+  control_reported_by?: string;
   command: string;
   exit_code: number | null;
   log_tail: string;
@@ -143,8 +152,10 @@ export interface ReviewSubscription {
 /** Server-side review policy and candidate for this ticket at read time. */
 export interface ReviewPolicy {
   require_verification: boolean;
+  require_control_verification: boolean;
   pending_followup: boolean;
   verification_state: string;
+  control_verification_state: string;
   candidate: ReviewCandidate | null;
   subscription: ReviewSubscription | null;
 }
@@ -156,6 +167,7 @@ export interface TicketDetailResponse {
   dispatches: Dispatch[];
   workers: WorkerRecord[];
   verifications: VerificationRecord[];
+  control_verifications: ControlVerificationRecord[];
   receipt: Receipt | null;
   review: ReviewPolicy;
 }

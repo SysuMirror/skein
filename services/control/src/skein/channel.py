@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 
@@ -25,6 +26,7 @@ from skein import db, scheduler, store, triggers
 from skein.forge import PullRequestService
 from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
+from skein.verifier import VerificationResult, Verifier
 
 log = logging.getLogger("skein.channel")
 
@@ -71,6 +73,7 @@ class ChannelHub:
         pr_service: PullRequestService | None = None,
         retain_workers: bool = True,
         notifier: Notifier | None = None,
+        verifier: Verifier | None = None,
     ) -> None:
         self._conn = conn
         self._node_tokens = node_tokens
@@ -78,8 +81,11 @@ class ChannelHub:
         self._pr = pr_service
         self._retain = retain_workers
         self._notifier = notifier
+        self._verifier = verifier
         self._sockets: dict[str, WebSocket] = {}
         self._credentials: dict[str, str] = {}
+        # (dispatch id, head sha) pairs currently being checked by the control plane.
+        self._control_inflight: set[tuple[str, str]] = set()
         # Keep successful sends until the node acknowledges or this socket closes.
         self._steer_sends: dict[str, tuple[WebSocket, asyncio.Future[bool]]] = {}
         # PR creation is external and retried after restarts; never call it twice at once.
@@ -661,6 +667,12 @@ class ChannelHub:
         ack_id = claimed_id or (str(dispatch["id"]) if dispatch is not None else "")
         if ack_id:
             await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=ack_id)
+        # Schedule after the receipt is durable and acknowledged: a crash before this line
+        # leaves no pending row, and startup recovery can schedule the missing check.
+        if dispatch is not None:
+            self._schedule_control_verification(
+                str(dispatch["id"]), str(dispatch["ticket_id"])
+            )
 
     def _commit_result(
         self, worker: sqlite3.Row, result: dict, claimed_id: str
@@ -1015,6 +1027,198 @@ class ChannelHub:
             },
         )
 
+    def _schedule_control_verification(self, dispatch_id: str, ticket_id: str) -> None:
+        """Start one independent check per candidate head, off the event loop.
+
+        The pending row is written before the thread starts so a second result cannot
+        schedule a duplicate, and so a crashed check is visible instead of silently absent.
+        """
+        verifier = self._verifier
+        if verifier is None:
+            return
+        row = self._conn.execute(
+            "SELECT d.repo_target, d.head_sha, d.state, t.status"
+            " FROM dispatches AS d JOIN tickets AS t ON t.id = d.ticket_id"
+            " WHERE d.id = ? AND d.ticket_id = ?",
+            (dispatch_id, ticket_id),
+        ).fetchone()
+        if row is None:
+            return
+        head_sha = str(row["head_sha"] or "")
+        if str(row["state"]) != "done" or not head_sha:
+            return
+        if str(row["status"]) not in ("review", "revising"):
+            return
+        key = (dispatch_id, head_sha)
+        if key in self._control_inflight:
+            return
+        existing = self._conn.execute(
+            "SELECT state FROM control_verifications"
+            " WHERE dispatch_id = ? AND head_sha = ?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            key,
+        ).fetchone()
+        if existing is not None and str(existing["state"]) in (
+            "pending",
+            "passed",
+            "failed",
+        ):
+            return
+        node = self._conn.execute(
+            "SELECT state FROM verifications WHERE dispatch_id = ? AND head_sha = ?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            key,
+        ).fetchone()
+        node_state = str(node["state"]) if node is not None else ""
+        verification_id = db.new_id()
+        repo_target = str(row["repo_target"] or "")
+        try:
+            self._conn.execute(
+                "INSERT INTO control_verifications"
+                " (id, ticket_id, dispatch_id, repo_target, head_sha, node_state, state,"
+                "  created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+                (
+                    verification_id,
+                    ticket_id,
+                    dispatch_id,
+                    repo_target,
+                    head_sha,
+                    node_state,
+                    time.time(),
+                ),
+            )
+        except sqlite3.Error:
+            log.exception("could not record a control verification for %s", dispatch_id)
+            return
+        self._control_inflight.add(key)
+        threading.Thread(
+            target=self._run_control_verification,
+            args=(
+                verification_id,
+                key,
+                ticket_id,
+                repo_target,
+                head_sha,
+                node_state,
+            ),
+            name=f"skein-verify-{dispatch_id[:8]}",
+            daemon=True,
+        ).start()
+
+    def _run_control_verification(
+        self,
+        verification_id: str,
+        key: tuple[str, str],
+        ticket_id: str,
+        repo_target: str,
+        head_sha: str,
+        node_state: str,
+    ) -> None:
+        started = time.time()
+        verifier = self._verifier
+        try:
+            if verifier is None:
+                result = VerificationResult(
+                    state="error",
+                    head_sha=head_sha,
+                    reason="verifier_off",
+                    started_at=started,
+                    finished_at=time.time(),
+                )
+            else:
+                result = verifier.verify(repo_target=repo_target, head_sha=head_sha)
+        except Exception as exc:  # a backend bug must not kill the review path
+            log.exception("control verification crashed for %s", head_sha)
+            result = VerificationResult(
+                state="error",
+                head_sha=head_sha,
+                reason="verifier_exception",
+                log_tail=str(exc)[:4000],
+                started_at=started,
+                finished_at=time.time(),
+            )
+        state = result.state if result.state in ("passed", "failed", "error") else "error"
+        mismatch = 1 if node_state == "passed" and state != "passed" else 0
+        conn: sqlite3.Connection | None = None
+        try:
+            with db.write_connection(self._conn) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                changed = conn.execute(
+                    "UPDATE control_verifications SET state = ?, command = ?,"
+                    " exit_code = ?, log_tail = ?, reason = ?, mismatch = ?, started_at = ?,"
+                    " finished_at = ? WHERE id = ? AND state = 'pending'",
+                    (
+                        state,
+                        str(result.command or "")[:1000],
+                        result.exit_code,
+                        str(result.log_tail or "")[:4000],
+                        str(result.reason or "")[:500],
+                        mismatch,
+                        result.started_at,
+                        result.finished_at,
+                        verification_id,
+                    ),
+                ).rowcount
+                if changed:
+                    detail = {
+                        "ticket_id": ticket_id,
+                        "dispatch_id": key[0],
+                        "head_sha": head_sha,
+                        "state": state,
+                        "node_state": node_state,
+                        "reason": str(result.reason or ""),
+                    }
+                    db.record_audit(conn, "control", "verification.control", detail)
+                    if mismatch:
+                        db.record_audit(conn, "control", "verification.mismatch", detail)
+                conn.execute("COMMIT")
+        except Exception:  # keep the thread's failure out of the event loop
+            if conn is not None:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            log.exception("could not persist control verification %s", verification_id)
+        finally:
+            self._control_inflight.discard(key)
+
+    def recover_control_verifications(self, *, stale_after_s: float = 0.0) -> int:
+        """Recover checks interrupted by a restart and schedule checks that never started.
+
+        Called once at startup, where no check can still be running in this process, so the
+        default cutoff is "any pending row".
+        """
+        if self._verifier is None:
+            return 0
+        cutoff = time.time() - max(0.0, stale_after_s)
+        pending = self._conn.execute(
+            "SELECT id, dispatch_id, ticket_id, head_sha FROM control_verifications"
+            " WHERE state = 'pending' AND created_at <= ?",
+            (cutoff,),
+        ).fetchall()
+        for row in pending:
+            self._conn.execute(
+                "UPDATE control_verifications SET state = 'error', reason = 'interrupted',"
+                " finished_at = ? WHERE id = ? AND state = 'pending'",
+                (time.time(), row["id"]),
+            )
+            self._control_inflight.discard((str(row["dispatch_id"]), str(row["head_sha"])))
+        for row in pending:
+            self._schedule_control_verification(
+                str(row["dispatch_id"]), str(row["ticket_id"])
+            )
+        missing = self._conn.execute(
+            "SELECT d.id, d.ticket_id FROM dispatches AS d"
+            " JOIN tickets AS t ON t.id = d.ticket_id"
+            " WHERE d.state = 'done' AND d.head_sha != ''"
+            " AND t.status IN ('review', 'revising')"
+            " AND NOT EXISTS (SELECT 1 FROM control_verifications AS c"
+            "  WHERE c.dispatch_id = d.id AND c.head_sha = d.head_sha)"
+        ).fetchall()
+        for row in missing:
+            self._schedule_control_verification(str(row["id"]), str(row["ticket_id"]))
+        return len(pending) + len(missing)
+
     def _on_nack(self, msg: dict, worker: sqlite3.Row) -> None:
         dispatch = self._latest_dispatch(str(worker["id"]))
         if dispatch is None:
@@ -1152,6 +1356,9 @@ class ChannelHub:
             self._conn.execute("COMMIT")
             candidate = store.current_candidate(self._conn, str(dispatch["ticket_id"]))
             self._notify_candidate(candidate)
+            self._schedule_control_verification(
+                str(dispatch["id"]), str(dispatch["ticket_id"])
+            )
             return "applied", dispatch
         except Exception:
             self._conn.execute("ROLLBACK")

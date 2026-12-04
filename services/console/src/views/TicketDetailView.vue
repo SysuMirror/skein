@@ -45,6 +45,7 @@ const REVIEW_CONFLICTS: Record<string, string> = {
   review_changed: "你打开确认框之后，这张单出现了新的执行结果。已刷新，请确认最新候选后再操作。",
   ticket_not_in_review: "这张单已经不在待验收状态，已刷新。",
   verification_required: "这次交付没有可用的通过检查，不能验收；可以驳回。",
+  control_verification_required: "控制面的独立复核还没有通过，不能验收；可以驳回或等复核完成。",
   delivery_required: "这次交付还没有成功推送到远端，不能验收；可以驳回或等恢复。",
   pr_required: "草稿 PR 还没有记录到，不能验收；稍后刷新再试。",
   followup_pending: "这张单还有后续正在交给执行，等它完成后再验收；现在可以驳回。",
@@ -70,6 +71,38 @@ let poll: number | undefined;
 
 const ticket = computed(() => detail.value?.ticket ?? null);
 const delivery = computed<Receipt | null>(() => detail.value?.receipt ?? null);
+const deliveryStatus = computed(() => {
+  const item = delivery.value;
+  if (!item) return "missing";
+  if (item.reported_by === "node" && item.state === "passed") {
+    if (item.control_state === "failed") return "failed";
+    if (item.control_state !== "passed") return "warn";
+  }
+  return item.state;
+});
+const deliveryLabel = computed(() => {
+  const item = delivery.value;
+  if (!item) return "";
+  if (item.reported_by === "node" && item.state === "passed") {
+    if (item.control_state === "passed") return "节点与控制面均通过";
+    if (item.control_state === "failed") return "控制面复核未通过";
+    if (item.control_state === "pending") return "控制面复核中";
+    return "节点声称通过";
+  }
+  return verificationLabel(item.state);
+});
+const deliveryNote = computed(() => {
+  const item = delivery.value;
+  if (!item) return "";
+  if (item.reported_by !== "node") {
+    return item.control_state === "passed" ? "控制面独立复核" : "";
+  }
+  if (item.control_state === "passed") return "节点上报，控制面已独立复核";
+  if (item.control_state === "failed") return "节点声称通过，但控制面复核失败";
+  if (item.control_state === "pending") return "节点上报，控制面正在复核";
+  if (item.control_state === "error") return "节点上报，控制面复核出错";
+  return "节点上报，控制面未复核";
+});
 const review = computed(() => detail.value?.review ?? null);
 const candidate = computed(() => review.value?.candidate ?? null);
 const status = computed(() => ticket.value?.status ?? "");
@@ -87,12 +120,21 @@ const verificationMissing = computed(() => {
   const policy = review.value;
   return !!policy && policy.require_verification && policy.verification_state !== "passed";
 });
+const controlVerificationMissing = computed(() => {
+  const policy = review.value;
+  return (
+    !!policy &&
+    policy.require_control_verification &&
+    policy.control_verification_state !== "passed"
+  );
+});
 const canApprove = computed(
   () =>
     mode.value === "review" &&
     review.value != null &&
     !followupPending.value &&
-    !verificationMissing.value,
+    !verificationMissing.value &&
+    !controlVerificationMissing.value,
 );
 const decisionEyebrow = computed(() => {
   if (mode.value === "review") return canReview.value ? "这一步由你决定" : "等管理员验收";
@@ -104,6 +146,7 @@ const decisionEyebrow = computed(() => {
 const reviewHeadline = computed(() => {
   if (followupPending.value) return "有后续正在交给执行";
   if (verificationMissing.value) return "还不能验收：没有一次通过的检查";
+  if (controlVerificationMissing.value) return "还不能验收：控制面的独立复核没有通过";
   return canReview.value ? "验收这次交付" : "这次交付可以验收";
 });
 const reviewCopy = computed(() => {
@@ -112,6 +155,11 @@ const reviewCopy = computed(() => {
   }
   if (verificationMissing.value) {
     return "等机器完成一次通过检查后，再回来验收。";
+  }
+  if (controlVerificationMissing.value) {
+    return review.value?.control_verification_state === "pending"
+      ? "控制面正在独立复核这次提交，等复核完成后再回来验收。"
+      : "节点报告与控制面的独立复核不一致或缺失，不能验收；可以驳回。";
   }
   return canReview.value
     ? "通过只代表你接受这次交付，不会合入代码；PR 仍是草稿。"
@@ -503,7 +551,9 @@ function back() {
       <section class="block">
         <div class="block__head">
           <h3>交付证据</h3>
-          <span v-if="delivery && mode !== 'cancel'" class="muted">控制面没有重跑检查</span>
+          <span v-if="delivery && mode !== 'cancel'" class="muted">
+            {{ delivery.control_reported_by ? "已记录控制面独立复核" : "控制面没有重跑检查" }}
+          </span>
         </div>
         <p v-if="mode === 'cancel'" class="muted">机器正在做，交付之后证据会出现在这里。</p>
         <p v-else-if="!delivery" class="muted">
@@ -517,10 +567,10 @@ function back() {
           <div class="evidence">
             <div class="evidence__state">
               <status-tag
-                :status="delivery.state === 'passed' && delivery.reported_by === 'node' ? 'warn' : delivery.state"
-                :label="delivery.reported_by === 'node' && delivery.state === 'passed' ? '节点声称通过' : verificationLabel(delivery.state)"
+                :status="deliveryStatus"
+                :label="deliveryLabel"
               />
-              <span class="muted">{{ delivery.reported_by === "node" ? "节点上报，控制面未复核" : "" }}</span>
+              <span class="muted">{{ deliveryNote }}</span>
               <span v-if="delivery.recovered" class="muted">节点重启后从已提交工作恢复，未重跑 Agent</span>
             </div>
             <dl class="kv">
@@ -641,7 +691,7 @@ function back() {
           </table>
 
           <h4>验证</h4>
-          <p v-if="!detail.verifications.length" class="muted">还没有验证记录。</p>
+          <p v-if="!detail.verifications.length" class="muted">还没有节点验证记录。</p>
           <table v-else class="dense">
             <thead>
               <tr><th>状态</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th></tr>
@@ -649,6 +699,30 @@ function back() {
             <tbody>
               <tr v-for="item in detail.verifications" :key="item.id">
                 <td>{{ verificationLabel(item.state) }}</td>
+                <td class="mono">{{ item.command || "—" }}</td>
+                <td class="mono">{{ item.exit_code ?? "—" }}</td>
+                <td class="mono">{{ item.head_sha || "—" }}</td>
+                <td class="mono">{{ formatStamp(item.created_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4>控制面独立复核</h4>
+          <p v-if="!detail.control_verifications?.length" class="muted">还没有控制面复核记录。</p>
+          <table v-else class="dense">
+            <thead>
+              <tr>
+                <th>状态</th><th>节点报告</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in detail.control_verifications" :key="item.id">
+                <td>
+                  {{ verificationLabel(item.state) }}
+                  <span v-if="item.mismatch" class="bad"> · 与节点不一致</span>
+                  <span v-else-if="item.reason" class="muted"> · {{ item.reason }}</span>
+                </td>
+                <td>{{ verificationLabel(item.node_state || "missing") }}</td>
                 <td class="mono">{{ item.command || "—" }}</td>
                 <td class="mono">{{ item.exit_code ?? "—" }}</td>
                 <td class="mono">{{ item.head_sha || "—" }}</td>

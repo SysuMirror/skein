@@ -63,6 +63,7 @@ from skein.router import Router
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
 from skein.ui_api import create_ui_router, ticket_rows
+from skein.verifier import Verifier
 
 log = logging.getLogger("skein.api")
 
@@ -150,6 +151,8 @@ def create_app(
     retain_workers: bool = True,
     review_require_verification: bool = True,
     review_require_delivery: bool = False,
+    verifier: Verifier | None = None,
+    review_require_control_verification: bool | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -164,6 +167,11 @@ def create_app(
         connectors = ConnectorStore(conn)
     if notifier is None:
         notifier = Notifier(conn, connectors.callback_target, public_url=public_url)
+    require_control = (
+        verifier is not None
+        if review_require_control_verification is None
+        else review_require_control_verification
+    )
     hub = ChannelHub(
         conn,
         node_token_store,
@@ -171,6 +179,7 @@ def create_app(
         pr_service=pr_service,
         retain_workers=retain_workers,
         notifier=notifier,
+        verifier=verifier,
     )
     app.state.hub = hub
     pr_enabled = pr_service is not None
@@ -328,6 +337,9 @@ def create_app(
 
     @app.on_event("startup")
     async def start_recovery() -> None:
+        recovered = await asyncio.to_thread(hub.recover_control_verifications)
+        if recovered:
+            log.info("recovered or scheduled %s control verification(s)", recovered)
         app.state.recovery_tasks = [
             asyncio.create_task(recovery_loop()),
             asyncio.create_task(pr_recovery_loop()),
@@ -351,6 +363,7 @@ def create_app(
             blob_root,
             require(READ),
             require_verification=review_require_verification,
+            require_control_verification=require_control,
         )
     )
     app.include_router(create_manage_router(connectors, require))
@@ -554,6 +567,7 @@ def create_app(
             require_verification=review_require_verification,
             require_delivery=review_require_delivery or pr_enabled,
             require_pr=pr_enabled,
+            require_control_verification=require_control,
             actor=principal.label,
             candidate_id=(
                 body.candidate_id.strip() if body.candidate_id is not None else None

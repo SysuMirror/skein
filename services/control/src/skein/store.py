@@ -207,6 +207,22 @@ def create_candidate(
     return candidate_id, previous_head
 
 
+def control_verification(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    dispatch_id: str,
+    head_sha: str,
+) -> sqlite3.Row | None:
+    """The control plane's own observation of this candidate head, if one exists."""
+    if not dispatch_id or not head_sha:
+        return None
+    return conn.execute(
+        "SELECT * FROM control_verifications WHERE dispatch_id = ? AND ticket_id = ?"
+        " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (dispatch_id, ticket_id, head_sha),
+    ).fetchone()
+
+
 def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
     """The current candidate for a ticket and the verification that can approve it.
 
@@ -223,17 +239,21 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
         ).fetchone()
         head_sha = str(candidate["head_sha"] or "")
         verification = None
+        control = None
         if dispatch is not None and head_sha:
             verification = conn.execute(
                 "SELECT * FROM verifications WHERE dispatch_id = ? AND ticket_id = ?"
                 " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (dispatch["id"], ticket_id, head_sha),
             ).fetchone()
+            control = control_verification(conn, ticket_id, str(dispatch["id"]), head_sha)
         return {
             "dispatch": dispatch,
             "verification": verification,
+            "control_verification": control,
             "head_sha": head_sha,
             "state": str(verification["state"]) if verification is not None else "missing",
+            "control_state": str(control["state"]) if control is not None else "missing",
             "candidate": candidate,
         }
 
@@ -246,23 +266,29 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
         return {
             "dispatch": None,
             "verification": None,
+            "control_verification": None,
             "head_sha": "",
             "state": "missing",
+            "control_state": "missing",
             "candidate": None,
         }
     head_sha = str(dispatch["head_sha"] or "")
     verification = None
+    control = None
     if head_sha:
         verification = conn.execute(
             "SELECT * FROM verifications WHERE dispatch_id = ? AND ticket_id = ?"
             " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (dispatch["id"], ticket_id, head_sha),
         ).fetchone()
+        control = control_verification(conn, ticket_id, str(dispatch["id"]), head_sha)
     return {
         "dispatch": dispatch,
         "verification": verification,
+        "control_verification": control,
         "head_sha": head_sha,
         "state": str(verification["state"]) if verification is not None else "missing",
+        "control_state": str(control["state"]) if control is not None else "missing",
         "candidate": None,
     }
 
@@ -309,6 +335,7 @@ def apply_review(
     require_verification: bool,
     require_delivery: bool = False,
     require_pr: bool = False,
+    require_control_verification: bool = False,
     actor: str = "human",
     dispatch_id: str | None = None,
     head_sha: str | None = None,
@@ -320,7 +347,8 @@ def apply_review(
     ``head_sha`` and ``candidate_id`` are optional so older clients keep working; when
     present, even as an empty string, they must match the current candidate for either
     decision. A ticket in ``revising`` may be rejected against its last ready candidate, but
-    approval waits until the new candidate lands.
+    approval waits until the new candidate lands. ``require_control_verification`` requires
+    the control plane's own observation of the same head, not only the node's report.
 
     The transaction runs on a private connection when the database is file-backed: the
     process connection is shared with background threads and a ``BEGIN IMMEDIATE`` on it can
@@ -359,6 +387,12 @@ def apply_review(
                 if require_verification and evidence["state"] != "passed":
                     review_conn.execute("ROLLBACK")
                     return "verification_required"
+                if (
+                    require_control_verification
+                    and evidence["control_state"] != "passed"
+                ):
+                    review_conn.execute("ROLLBACK")
+                    return "control_verification_required"
                 if require_delivery:
                     dispatch = evidence["dispatch"]
                     if dispatch is None or not int(dispatch["pushed"] or 0):
@@ -388,6 +422,8 @@ def apply_review(
                     "head_sha": current_head,
                     "verification_state": evidence["state"],
                     "require_verification": bool(require_verification),
+                    "control_verification_state": evidence["control_state"],
+                    "require_control_verification": bool(require_control_verification),
                     "status": to_state,
                 },
             )

@@ -43,6 +43,10 @@ _VERIFICATION_FIELDS = (
     "id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail,"
     " started_at, finished_at, created_at"
 )
+_CONTROL_VERIFICATION_FIELDS = (
+    "id, ticket_id, dispatch_id, repo_target, head_sha, node_state, state, command,"
+    " exit_code, log_tail, reason, mismatch, started_at, finished_at, created_at"
+)
 _NODE_FIELDS = (
     "id, name, host, repo_targets, capabilities, status, max_workers, last_seen"
 )
@@ -162,6 +166,10 @@ def _receipt_from_evidence(evidence: dict) -> dict | None:
         "candidate_state": candidate["state"] if candidate is not None else "",
         "state": evidence["state"],
         "reported_by": "node" if verification is not None else "",
+        "control_state": evidence["control_state"],
+        "control_reported_by": (
+            "control" if evidence.get("control_verification") is not None else ""
+        ),
         "command": verification["command"] if verification is not None else "",
         "exit_code": verification["exit_code"] if verification is not None else None,
         "log_tail": verification["log_tail"] if verification is not None else "",
@@ -186,12 +194,23 @@ def ticket_detail(
     ticket_id: str,
     *,
     require_verification: bool = True,
+    require_control_verification: bool = False,
 ) -> dict:
     with db.read_snapshot(conn) as reader:
-        return _read_ticket_detail(reader, ticket_id, require_verification)
+        return _read_ticket_detail(
+            reader,
+            ticket_id,
+            require_verification,
+            require_control_verification,
+        )
 
 
-def _read_ticket_detail(conn: sqlite3.Connection, ticket_id: str, require_verification: bool) -> dict:
+def _read_ticket_detail(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    require_verification: bool,
+    require_control_verification: bool,
+) -> dict:
     ticket = _first(
         conn,
         f"SELECT {_TICKET_FIELDS} FROM tickets WHERE id = ?",
@@ -221,6 +240,13 @@ def _read_ticket_detail(conn: sqlite3.Connection, ticket_id: str, require_verifi
         (ticket_id,),
         _VERIFICATION_FIELDS,
     )
+    control_verifications = _rows(
+        conn,
+        f"SELECT {_CONTROL_VERIFICATION_FIELDS} FROM control_verifications"
+        " WHERE ticket_id = ? ORDER BY created_at DESC, rowid DESC",
+        (ticket_id,),
+        _CONTROL_VERIFICATION_FIELDS,
+    )
     triggers = _rows(
         conn,
         f"SELECT {_TRIGGER_FIELDS} FROM triggers WHERE ticket_id = ?"
@@ -239,14 +265,17 @@ def _read_ticket_detail(conn: sqlite3.Connection, ticket_id: str, require_verifi
         "dispatches": dispatches,
         "workers": workers,
         "verifications": verifications,
+        "control_verifications": control_verifications,
         "receipt": receipt,
         "review": {
             "require_verification": bool(require_verification),
+            "require_control_verification": bool(require_control_verification),
             "pending_followup": (
                 store.review_followup_pending(conn, ticket_id)
                 or str(ticket["status"]) == "revising"
             ),
             "verification_state": evidence["state"],
+            "control_verification_state": evidence["control_state"],
             "candidate": (
                 None
                 if receipt is None
@@ -378,6 +407,7 @@ def create_ui_router(
     read: Any,
     *,
     require_verification: bool = True,
+    require_control_verification: bool = False,
 ) -> APIRouter:
     router = APIRouter(
         dependencies=[read if isinstance(read, DependsParam) else Depends(read)]
@@ -385,7 +415,12 @@ def create_ui_router(
 
     @router.get("/internal/tickets/{ticket_id}")
     def get_ticket(ticket_id: str) -> dict:
-        return ticket_detail(conn, ticket_id, require_verification=require_verification)
+        return ticket_detail(
+            conn,
+            ticket_id,
+            require_verification=require_verification,
+            require_control_verification=require_control_verification,
+        )
 
     @router.get("/internal/triggers")
     def list_triggers(

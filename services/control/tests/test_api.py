@@ -362,6 +362,30 @@ def test_approval_requires_delivery_when_configured(tmp_path):
     assert approved.status_code == 200, approved.text
 
 
+def test_approval_requires_independent_verification_when_configured(tmp_path):
+    rig = make_app(tmp_path, review_require_control_verification=True)
+    ticket_id = _ticket_in_review(rig)
+    _add_dispatch(rig, ticket_id, "d-1", "sha-1")
+    _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed")
+
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (
+        409,
+        "control_verification_required",
+    )
+
+    rig.conn.execute(
+        "INSERT INTO control_verifications"
+        " (id, ticket_id, dispatch_id, head_sha, node_state, state, command, exit_code,"
+        "  log_tail, mismatch, created_at)"
+        " VALUES ('cv-1', ?, 'd-1', 'sha-1', 'passed', 'passed', 'make test', 0, 'ok', 0, ?)",
+        (ticket_id, time.time()),
+    )
+    approved = _review(rig, ticket_id, "approve")
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "done"
+
+
 def test_approval_requires_a_recorded_pr_when_a_forge_is_configured(tmp_path):
     from channel_helpers import FakePR
 
@@ -607,6 +631,8 @@ def test_review_audits_the_actual_candidate_and_policy_once(rig):
         "head_sha": "sha-1",
         "verification_state": "passed",
         "require_verification": True,
+        "control_verification_state": "missing",
+        "require_control_verification": False,
         "status": "done",
     }
 

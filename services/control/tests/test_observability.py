@@ -15,11 +15,19 @@ def conn(tmp_path):
 
 
 def test_metrics_are_counts_only(conn):
+    conn.execute(
+        "INSERT INTO control_verifications"
+        " (id, ticket_id, dispatch_id, head_sha, node_state, state, mismatch, created_at)"
+        " VALUES ('cv-1', (SELECT id FROM tickets LIMIT 1), 'd-1', 'abc1234', 'passed',"
+        "         'failed', 1, 1)"
+    )
     text = metrics.render(conn)
     assert 'skein_triggers{state="routed"} 1' in text
     assert 'skein_tickets{status="staged"} 1' in text
     assert 'skein_workers{state="idle"} 1' in text
     assert 'skein_verifications{state="passed"} 1' in text
+    assert 'skein_control_verifications{state="failed"} 1' in text
+    assert "skein_verification_mismatch_total 1" in text
     assert 'skein_nodes{status="online"} 1' in text
     assert "Fix the login button" not in text
 

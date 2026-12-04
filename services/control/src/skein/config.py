@@ -16,6 +16,7 @@ from skein.forge import RepoTarget, normalize_repos
 
 _TRUE = ("1", "true", "yes")
 ROUTER_MODES = ("off", "rules", "model")
+VERIFIER_MODES = ("off", "local")
 AUTH_BUILTINS = ("http", "headers")
 
 
@@ -60,6 +61,17 @@ class Config:
     # When true, approval also requires a successful push. A configured forge also makes
     # approval require the recorded draft PR, so a failed remote delivery cannot be accepted.
     review_require_delivery: bool = False
+    # Independent verification: the control plane re-runs the check on the candidate head.
+    # ``off`` keeps the node receipt as the only evidence; ``local`` uses a disposable
+    # worktree of a control-side clone.
+    verifier_mode: str = "off"
+    verifier_repos: dict[str, str] = field(default_factory=dict)
+    verifier_command: str = ""
+    verifier_timeout_s: float = 300.0
+    verifier_fetch: bool = False
+    # Approval also requires the control plane's own verification to have passed. Defaults
+    # to true whenever a verifier is configured.
+    review_require_control_verification: bool = False
 
     # Code hosting
     forge: str = "github"
@@ -138,6 +150,41 @@ class Config:
         mode = (source.get("SKEIN_ROUTER", base.router_mode) or "off").strip().lower()
         if mode not in ROUTER_MODES:
             raise ValueError(f"SKEIN_ROUTER must be one of {', '.join(ROUTER_MODES)}")
+        verifier_mode = (
+            source.get("SKEIN_VERIFIER", base.verifier_mode) or "off"
+        ).strip().lower()
+        if verifier_mode not in VERIFIER_MODES:
+            raise ValueError(f"SKEIN_VERIFIER must be one of {', '.join(VERIFIER_MODES)}")
+        verifier_repos = _json(source, "SKEIN_VERIFIER_REPOS")
+        if not all(
+            isinstance(target, str)
+            and target.strip()
+            and isinstance(path, str)
+            and path.strip()
+            for target, path in verifier_repos.items()
+        ):
+            raise ValueError(
+                "SKEIN_VERIFIER_REPOS must map repo targets to non-empty paths"
+            )
+        verifier_command = (source.get("SKEIN_VERIFIER_COMMAND", "") or "").strip()
+        verifier_timeout = float(
+            source.get("SKEIN_VERIFIER_TIMEOUT", base.verifier_timeout_s) or 0
+        )
+        if verifier_timeout <= 0:
+            raise ValueError("SKEIN_VERIFIER_TIMEOUT must be greater than zero")
+        if verifier_mode == "local" and not verifier_command:
+            raise ValueError("SKEIN_VERIFIER_COMMAND is required for SKEIN_VERIFIER=local")
+        if verifier_mode == "local" and not verifier_repos:
+            raise ValueError("SKEIN_VERIFIER_REPOS is required for SKEIN_VERIFIER=local")
+        require_control = _flag(
+            source,
+            "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION",
+            verifier_mode == "local",
+        )
+        if require_control and verifier_mode == "off":
+            raise ValueError(
+                "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION requires a configured verifier"
+            )
         provider = (source.get("SKEIN_AUTH_PROVIDER", "") or "").strip()
         if provider and provider not in AUTH_BUILTINS and not provider.startswith("module:"):
             raise ValueError(
@@ -195,6 +242,12 @@ class Config:
             review_require_delivery=_flag(
                 source, "SKEIN_REVIEW_REQUIRE_DELIVERY", False
             ),
+            verifier_mode=verifier_mode,
+            verifier_repos={str(k): str(v) for k, v in verifier_repos.items()},
+            verifier_command=verifier_command,
+            verifier_timeout_s=verifier_timeout,
+            verifier_fetch=_flag(source, "SKEIN_VERIFIER_FETCH", False),
+            review_require_control_verification=require_control,
             forge=source.get("SKEIN_FORGE", base.forge),
             github_token=source.get("SKEIN_GITHUB_TOKEN", base.github_token),
             github_repos=github_repos,

@@ -1,5 +1,7 @@
 import asyncio
 import json
+import subprocess
+import sys
 import time
 
 import pytest
@@ -13,10 +15,11 @@ from channel_helpers import (
     worker_row,
 )
 
-from skein import db, triggers
+from skein import db, store, triggers
 from skein.channel import ChannelHub
 from skein.node_tokens import NodeTokenStore
 from skein.triggers import TriggerIn
+from skein.verifier import LocalVerifier, VerificationResult
 
 
 @pytest.fixture()
@@ -164,6 +167,224 @@ def verification_heads(conn, ticket_id):
             (ticket_id,),
         )
     ]
+
+
+class FakeVerifier:
+    name = "fake"
+
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    def verify(self, *, repo_target, head_sha):
+        self.calls.append((repo_target, head_sha))
+        return self.result
+
+
+def wait_for_control(conn, ticket_id, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        row = conn.execute(
+            "SELECT * FROM control_verifications WHERE ticket_id = ?"
+            " ORDER BY rowid DESC LIMIT 1",
+            (ticket_id,),
+        ).fetchone()
+        if row is not None and str(row["state"]) != "pending":
+            return row
+        time.sleep(0.01)
+    raise AssertionError("control verification did not finish")
+
+
+def hub_with_verifier(rig, verifier):
+    conn, base = rig
+    return ChannelHub(
+        conn,
+        base._node_tokens,
+        {"app": "/srv/app"},
+        retain_workers=True,
+        verifier=verifier,
+    )
+
+
+def test_node_passed_but_control_failed_blocks_review(rig):
+    conn, _ = rig
+    verifier = FakeVerifier(
+        VerificationResult(
+            state="failed",
+            command="python -m pytest -q",
+            exit_code=1,
+            log_tail="control observed a failure",
+            head_sha="abc1234",
+        )
+    )
+    hub = hub_with_verifier(rig, verifier)
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["node_state"], row["mismatch"]) == ("failed", "passed", 1)
+    assert verifier.calls == [("app", "abc1234")]
+    conflict = store.apply_review(
+        conn,
+        ticket_id,
+        "approve",
+        require_verification=True,
+        require_control_verification=True,
+    )
+    assert conflict == "control_verification_required"
+    assert store.apply_review(conn, ticket_id, "approve", require_verification=True) == ""
+
+
+def test_control_passed_satisfies_the_independent_gate(rig):
+    conn, _ = rig
+    verifier = FakeVerifier(
+        VerificationResult(
+            state="passed",
+            command="python -m pytest -q",
+            exit_code=0,
+            log_tail="control observed a pass",
+            head_sha="abc1234",
+        )
+    )
+    hub = hub_with_verifier(rig, verifier)
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["mismatch"]) == ("passed", 0)
+    assert (
+        store.apply_review(
+            conn,
+            ticket_id,
+            "approve",
+            require_verification=True,
+            require_control_verification=True,
+        )
+        == ""
+    )
+
+
+def test_recovery_schedules_a_missing_control_verification(rig):
+    conn, _ = rig
+    verifier = FakeVerifier(VerificationResult(state="passed", head_sha="abc1234"))
+    hub = hub_with_verifier(rig, verifier)
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    wait_for_control(conn, ticket_id)
+    conn.execute("DELETE FROM control_verifications WHERE ticket_id = ?", (ticket_id,))
+    assert hub.recover_control_verifications() == 1
+    row = wait_for_control(conn, ticket_id)
+    assert row["state"] == "passed"
+
+
+def _candidate_repo(path, content):
+    path.mkdir()
+    subprocess.run(
+        ["git", "-C", str(path), "init"], check=True, capture_output=True
+    )
+    (path / "ok.txt").write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(path), "add", "ok.txt"], check=True, capture_output=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.name=Skein Test",
+            "-c",
+            "user.email=skein@example.invalid",
+            "commit",
+            "-m",
+            "candidate",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _content_check_command() -> str:
+    code = (
+        "from pathlib import Path; import sys; "
+        "sys.exit(0 if Path('ok.txt').read_text().strip() == 'ok' else 1)"
+    )
+    return f'"{sys.executable}" -c "{code}"'
+
+
+def test_control_verification_runs_on_the_real_commit(rig, tmp_path):
+    conn, _ = rig
+    repo = tmp_path / "candidate"
+    head = _candidate_repo(repo, "ok\n")
+    hub = hub_with_verifier(
+        rig, LocalVerifier({"app": str(repo)}, _content_check_command())
+    )
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    node_result = {
+        **FIRST_RESULT,
+        "head_sha": head,
+        "verification": {**FIRST_RESULT["verification"], "head_sha": head},
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": node_result},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["mismatch"], row["head_sha"]) == ("passed", 0, head)
+
+
+def test_a_real_check_catches_a_node_that_reports_a_false_pass(rig, tmp_path):
+    conn, _ = rig
+    repo = tmp_path / "candidate"
+    head = _candidate_repo(repo, "bad\n")
+    hub = hub_with_verifier(
+        rig, LocalVerifier({"app": str(repo)}, _content_check_command())
+    )
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    node_result = {
+        **FIRST_RESULT,
+        "head_sha": head,
+        "verification": {**FIRST_RESULT["verification"], "head_sha": head},
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": node_result},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["node_state"], row["mismatch"]) == ("failed", "passed", 1)
 
 
 def test_register_rejects_a_bad_token(rig):

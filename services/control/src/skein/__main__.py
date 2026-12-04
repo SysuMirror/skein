@@ -21,6 +21,7 @@ from skein.connectors import ConnectorStore
 from skein.forge import PullRequestService, build_forges
 from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
+from skein.verifier import LocalVerifier
 
 USAGE = """usage: python -m skein [COMMAND]
 
@@ -29,6 +30,18 @@ USAGE = """usage: python -m skein [COMMAND]
   connector …      manage connector credentials for the public API
   version          print the version
 """
+
+
+def build_verifier(cfg: Config) -> LocalVerifier | None:
+    """The configured independent verifier, or None when review trusts the node alone."""
+    if cfg.verifier_mode == "off":
+        return None
+    return LocalVerifier(
+        cfg.verifier_repos,
+        cfg.verifier_command,
+        timeout_s=cfg.verifier_timeout_s,
+        fetch=cfg.verifier_fetch,
+    )
 
 
 def build(cfg: Config | None = None) -> tuple:
@@ -49,6 +62,12 @@ def build(cfg: Config | None = None) -> tuple:
         "human auth: %s",
         getattr(authenticator, "name", "none"),
     )
+    if cfg.verifier_mode == "local":
+        log.info(
+            "control verification: local, %s repo target(s), timeout %ss (trusted repositories only)",
+            len(cfg.verifier_repos),
+            int(cfg.verifier_timeout_s),
+        )
     connectors = ConnectorStore(conn)
     declared = connectors.declare(cfg.connectors)
     if declared:
@@ -92,6 +111,8 @@ def build(cfg: Config | None = None) -> tuple:
         retain_workers=cfg.retain_workers,
         review_require_verification=cfg.review_require_verification,
         review_require_delivery=cfg.review_require_delivery,
+        verifier=build_verifier(cfg),
+        review_require_control_verification=cfg.review_require_control_verification,
     )
     return app, cfg, conn
 

@@ -106,6 +106,27 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | --- | --- | --- |
 | `SKEIN_REVIEW_REQUIRE_VERIFICATION` | `1` | Approve only when the latest verification passed; `0` is for demos without a verification command |
 | `SKEIN_REVIEW_REQUIRE_DELIVERY` | `0` | Approve only after a successful push. When a forge is configured, approval also requires the recorded draft PR URL, regardless of this flag |
+| `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` | `1` when `SKEIN_VERIFIER=local`, else `0` | Approve only when the control plane's own check of the same head passed. Requires a configured verifier; set `0` only as a deliberate waiver |
+
+## Independent verification
+
+The node's receipt is evidence, but the control plane should not be the only party that
+cannot check it. With `SKEIN_VERIFIER=local`, each completed result schedules a second
+check on the control host: the candidate `head_sha` is resolved in the clone named by
+`SKEIN_VERIFIER_REPOS` for that repo target, a detached git worktree is created, and
+`SKEIN_VERIFIER_COMMAND` runs with a scrubbed environment and a timeout. The result is
+stored separately in `control_verifications`, never overwriting the node's row.
+
+`local` is an honesty and reproducibility check, not a security boundary. It runs
+candidate code as the control process's user; the scrubbed environment removes control
+credentials but cannot stop the child from reading files that user can read. Use it only
+for repositories whose candidate code is trusted, and use a container or microVM backend
+before accepting untrusted sources.
+
+If the control check fails while the node reported a pass, the row is marked
+`mismatch=1`, an audit record `verification.mismatch` is written, and approval is refused
+unless `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION=0`. Pending checks left by a restart are
+marked `interrupted` at startup and rescheduled once.
 
 ## Watchdog
 

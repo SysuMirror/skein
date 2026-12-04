@@ -39,6 +39,12 @@ def render(conn: sqlite3.Connection) -> str:
         ("skein_dispatches", "Dispatches by state.", "dispatches", "state"),
         ("skein_workers", "Workers by state.", "workers", "state"),
         ("skein_verifications", "Verifications by state.", "verifications", "state"),
+        (
+            "skein_control_verifications",
+            "Control-plane verifications by state.",
+            "control_verifications",
+            "state",
+        ),
         ("skein_router_turns", "Router turns by state.", "router_turns", "state"),
         ("skein_outbox", "Outbound messages by state.", "outbox", "state"),
         ("skein_nodes", "Nodes by status.", "nodes", "status"),
@@ -61,6 +67,17 @@ def render(conn: sqlite3.Connection) -> str:
         ),
     ):
         _total(lines, name, description, int(conn.execute(query).fetchone()[0]))
+    mismatches = int(
+        conn.execute(
+            "SELECT COALESCE(SUM(mismatch), 0) FROM control_verifications"
+        ).fetchone()[0]
+    )
+    lines.append(
+        "# HELP skein_verification_mismatch_total"
+        " Heads the node passed and the control plane did not."
+    )
+    lines.append("# TYPE skein_verification_mismatch_total counter")
+    lines.append(f"skein_verification_mismatch_total {mismatches}")
     lines.append("# HELP skein_uptime_seconds Seconds since the control plane started.")
     lines.append("# TYPE skein_uptime_seconds counter")
     lines.append(f"skein_uptime_seconds {int(time.monotonic() - _START)}")

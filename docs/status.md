@@ -78,8 +78,8 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Capability | Status | Notes |
 |---|---|---|
 | Per-change receipt | Implemented | Node `VERIFY_COMMAND`; the receipt is labeled node-reported |
-| Independent verification runner | Roadmap | The control plane does not rerun the command or check a SHA independently |
-| Review gate on verification and delivery | Implemented | `SKEIN_REVIEW_REQUIRE_VERIFICATION=1` blocks approval without a passed verification; `SKEIN_REVIEW_REQUIRE_DELIVERY=1` also requires a successful push, and a configured forge requires the recorded draft PR |
+| Independent verification runner | Implemented (local backend) | `SKEIN_VERIFIER=local` reruns the check on the candidate head in a disposable worktree and stores a separate `control_verifications` row. It is an honesty check, not a sandbox; container/microVM backends are roadmap |
+| Review gate on verification and delivery | Implemented | `SKEIN_REVIEW_REQUIRE_VERIFICATION=1` blocks approval without a passed node verification; `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` additionally requires the control plane's own pass; `SKEIN_REVIEW_REQUIRE_DELIVERY=1` also requires a successful push, and a configured forge requires the recorded draft PR |
 | Per-PR ephemeral environment | Roadmap | No preview backend yet |
 | Multi-repo ChangeSets | Roadmap | One ticket = one repository |
 | Retrying outbox for callbacks | Implemented | Status change + callback row commit together; a 5-second drain retries with backoff up to ten attempts (`services/control/src/skein/notify.py`) |

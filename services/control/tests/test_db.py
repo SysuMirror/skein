@@ -31,6 +31,7 @@ def test_schema_has_only_the_new_core(tmp_path):
         "router_turns",
         "outbox",
         "verifications",
+        "control_verifications",
         "nodes",
         "node_tokens",
         "connectors",
@@ -40,6 +41,23 @@ def test_schema_has_only_the_new_core(tmp_path):
     assert "prompt_revisions" not in tables
     assert {"users", "identities", "login_sessions"}.isdisjoint(tables)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+
+
+def test_v3_database_gains_control_verifications(tmp_path):
+    conn = sqlite3.connect(tmp_path / "v3.db")
+    conn.executescript(db.SCHEMA)
+    conn.execute("DROP TABLE control_verifications")
+    conn.execute("PRAGMA user_version = 3")
+    assert db.migrate(conn) == db.SCHEMA_VERSION
+    assert (
+        conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name = 'control_verifications'"
+        ).fetchone()
+        is not None
+    )
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    conn.close()
 
 
 def test_older_database_is_rejected_not_migrated(tmp_path):
