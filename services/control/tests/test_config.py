@@ -2,7 +2,9 @@ import json
 
 import pytest
 
+from skein.__main__ import build_verifier
 from skein.config import Config
+from skein.verifier import LocalVerifier
 
 
 def test_zero_config_defaults():
@@ -168,3 +170,15 @@ def test_independent_evidence_can_be_explicitly_waived():
         }
     )
     assert cfg.review_require_control_verification is False
+
+
+def test_build_verifier_follows_the_configured_mode():
+    assert build_verifier(Config.from_env({})) is None
+    cfg = Config.from_env(
+        {
+            "SKEIN_VERIFIER": "local",
+            "SKEIN_VERIFIER_REPOS": json.dumps({"app": "/srv/app"}),
+            "SKEIN_VERIFIER_COMMAND": "true",
+        }
+    )
+    assert isinstance(build_verifier(cfg), LocalVerifier)
