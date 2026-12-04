@@ -26,10 +26,12 @@ Interaction conventions:
 
 - **The delivery receipt** (ticket page) is bound to the current candidate: verification
   command, exit code, log tail, head SHA, branch, whether the branch was pushed, the base
-  branch and the draft PR. The verification is labeled **node-reported**, and approval is
-  refused unless the latest verification of that candidate passed. While a follow-up is being
-  built the ticket is `revising`: approval is disabled, rejection still uses the last ready
-  candidate. An unpushed branch is stated plainly; there is no shared test environment.
+  branch and the draft PR. The node's verification is labeled **node-reported**. When a
+  control-side verifier is configured, the page also shows the control plane's own check of
+  the same head and whether the two disagree; approval is refused unless the required
+  evidence passed. While a follow-up is being built the ticket is `revising`: approval is
+  disabled, rejection still uses the last ready candidate. An unpushed branch is stated
+  plainly; there is no shared test environment.
 - **Recent dispatches** (operations overview) lists time, ticket, repository target, node,
   state and detail, with failed rows highlighted — a failed dispatch has to be visible without
   asking.

@@ -74,14 +74,18 @@ a follow-up is in flight or verification is missing or failed.
 `router_sessions`, `router_messages`, `router_turns`, `outbox`, `audit`, `kv`, `nodes`,
 `node_tokens`, `llm_calls`, `transcript_turns`, `connectors`.
 
-The database is a clean baseline. There is no migration from older schema versions; an older
-database is rejected at startup and must be replaced.
+The database is a clean baseline. Version 3 upgrades in place to add the
+`control_verifications` table; older schema versions are rejected at startup and must be
+replaced.
 
 ## Known limitations
 
 - **Verification** is a command the node runs (`VERIFY_COMMAND`); the receipt labels it as
-  node-reported and review refuses without a passed verification. There is no independent
-  runner or per-PR environment backend yet.
+  node-reported and review refuses without a passed verification. With
+  `SKEIN_VERIFIER=local` the control plane also reruns the command on the candidate head in
+  a disposable worktree and stores a separate `control_verifications` row; this is an
+  honesty check on the control host, not a sandbox, and there is no per-PR environment
+  backend yet.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
 - **Multi-repo ChangeSets** are not implemented; one ticket is one repository.
