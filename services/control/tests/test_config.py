@@ -172,6 +172,24 @@ def test_independent_evidence_can_be_explicitly_waived():
     assert cfg.review_require_control_verification is False
 
 
+def test_control_gate_does_not_fail_open_on_an_empty_or_unknown_value():
+    base = {
+        "SKEIN_VERIFIER": "local",
+        "SKEIN_VERIFIER_REPOS": json.dumps({"app": "/srv/app"}),
+        "SKEIN_VERIFIER_COMMAND": "true",
+    }
+    empty = Config.from_env(
+        {**base, "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION": ""}
+    )
+    assert empty.review_require_control_verification is True
+    with pytest.raises(
+        ValueError, match="SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION"
+    ):
+        Config.from_env(
+            {**base, "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION": "on"}
+        )
+
+
 def test_build_verifier_follows_the_configured_mode():
     assert build_verifier(Config.from_env({})) is None
     cfg = Config.from_env(

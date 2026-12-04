@@ -113,6 +113,7 @@ def build(cfg: Config | None = None) -> tuple:
         review_require_delivery=cfg.review_require_delivery,
         verifier=build_verifier(cfg),
         review_require_control_verification=cfg.review_require_control_verification,
+        control_verification_stale_s=max(120.0, cfg.verifier_timeout_s * 2 + 60),
     )
     return app, cfg, conn
 

@@ -296,6 +296,85 @@ def test_recovery_schedules_a_missing_control_verification(rig):
     assert row["state"] == "passed"
 
 
+def _steer_then_fail(conn, hub, ws):
+    ticket_id, result = dispatched(conn, hub, ws)
+    trigger_id = followup(conn, hub, result["worker_id"])
+    apply_steer(hub, result["worker_id"], trigger_id, steer_result("mid1234"))
+    asyncio.run(
+        hub._on_result(
+            {
+                "t": "result",
+                "worker_id": result["worker_id"],
+                "result": {"ok": False, "summary": "node lost"},
+            },
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert (row["state"], row["head_sha"]) == ("failed", "mid1234")
+    return ticket_id
+
+
+def test_a_failed_turn_after_a_steer_still_schedules_the_candidate(rig):
+    conn, _ = rig
+    verifier = FakeVerifier(VerificationResult(state="passed", head_sha="mid1234"))
+    hub = hub_with_verifier(rig, verifier)
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id = _steer_then_fail(conn, hub, ws)
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["head_sha"]) == ("passed", "mid1234")
+    assert (
+        store.apply_review(
+            conn,
+            ticket_id,
+            "approve",
+            require_verification=True,
+            require_control_verification=True,
+        )
+        == ""
+    )
+
+
+def test_startup_recovery_schedules_a_candidate_from_a_failed_dispatch(rig):
+    conn, base = rig
+    ws = FakeWS()
+    register(base, ws)
+    ticket_id = _steer_then_fail(conn, base, ws)
+    assert (
+        conn.execute("SELECT COUNT(*) FROM control_verifications").fetchone()[0] == 0
+    )
+    verifier = FakeVerifier(VerificationResult(state="passed", head_sha="mid1234"))
+    hub = hub_with_verifier(rig, verifier)
+    assert hub.recover_control_verifications() >= 1
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["head_sha"]) == ("passed", "mid1234")
+
+
+def test_startup_recovery_retries_an_error_check(rig):
+    conn, _ = rig
+    failing = FakeVerifier(VerificationResult(state="error", reason="repo_not_configured"))
+    hub = hub_with_verifier(rig, failing)
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws)
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    row = wait_for_control(conn, ticket_id)
+    assert (row["state"], row["reason"]) == ("error", "repo_not_configured")
+
+    passing = FakeVerifier(VerificationResult(state="passed", head_sha="abc1234"))
+    hub2 = hub_with_verifier(rig, passing)
+    assert hub2.recover_control_verifications(retry_errors=True) >= 1
+    latest = wait_for_control(conn, ticket_id)
+    assert (latest["state"], latest["mismatch"]) == ("passed", 0)
+    assert passing.calls == [("app", "abc1234")]
+
+
 def _candidate_repo(path, content):
     path.mkdir()
     subprocess.run(

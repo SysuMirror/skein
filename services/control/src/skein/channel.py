@@ -1044,10 +1044,21 @@ class ChannelHub:
         ).fetchone()
         if row is None:
             return
-        head_sha = str(row["head_sha"] or "")
-        if str(row["state"]) != "done" or not head_sha:
-            return
         if str(row["status"]) not in ("review", "revising"):
+            return
+        candidate = store.current_candidate(self._conn, ticket_id)
+        if candidate is not None:
+            # The candidate is the review anchor and can outlive a failed dispatch.
+            if str(candidate["dispatch_id"]) != dispatch_id:
+                return
+            head_sha = str(candidate["head_sha"] or "")
+            repo_target = str(candidate["repo_target"] or row["repo_target"] or "")
+        else:
+            if str(row["state"]) != "done":
+                return
+            head_sha = str(row["head_sha"] or "")
+            repo_target = str(row["repo_target"] or "")
+        if not head_sha:
             return
         key = (dispatch_id, head_sha)
         if key in self._control_inflight:
@@ -1071,7 +1082,6 @@ class ChannelHub:
         ).fetchone()
         node_state = str(node["state"]) if node is not None else ""
         verification_id = db.new_id()
-        repo_target = str(row["repo_target"] or "")
         try:
             self._conn.execute(
                 "INSERT INTO control_verifications"
@@ -1182,11 +1192,17 @@ class ChannelHub:
         finally:
             self._control_inflight.discard(key)
 
-    def recover_control_verifications(self, *, stale_after_s: float = 0.0) -> int:
-        """Recover checks interrupted by a restart and schedule checks that never started.
+    def recover_control_verifications(
+        self, *, stale_after_s: float = 0.0, retry_errors: bool = False
+    ) -> int:
+        """Recover interrupted checks and schedule candidate heads that never had one.
 
-        Called once at startup, where no check can still be running in this process, so the
-        default cutoff is "any pending row".
+        Startup calls this with ``stale_after_s=0`` because no check can still be running
+        in a new process; the periodic loop passes a cutoff longer than the verifier
+        timeout. ``retry_errors`` is startup-only: it gives a check that failed for a
+        fixable reason (missing repo mapping, stale clone) one more run after the operator
+        changes the configuration. It is not used periodically, so a persistent error does
+        not create a new row every minute.
         """
         if self._verifier is None:
             return 0
@@ -1203,21 +1219,55 @@ class ChannelHub:
                 (time.time(), row["id"]),
             )
             self._control_inflight.discard((str(row["dispatch_id"]), str(row["head_sha"])))
+        scheduled = 0
         for row in pending:
             self._schedule_control_verification(
                 str(row["dispatch_id"]), str(row["ticket_id"])
             )
+            scheduled += 1
+        if retry_errors:
+            errors = self._conn.execute(
+                "SELECT c.dispatch_id, c.ticket_id FROM control_verifications AS c"
+                " JOIN tickets AS t ON t.id = c.ticket_id"
+                " WHERE c.state = 'error' AND t.status IN ('review', 'revising')"
+                " AND NOT EXISTS (SELECT 1 FROM control_verifications AS n"
+                "  WHERE n.dispatch_id = c.dispatch_id AND n.head_sha = c.head_sha"
+                "  AND n.rowid > c.rowid)"
+            ).fetchall()
+            for row in errors:
+                self._schedule_control_verification(
+                    str(row["dispatch_id"]), str(row["ticket_id"])
+                )
+                scheduled += 1
+        # The review anchor is the candidate: it can outlive a failed dispatch (a steer on
+        # an in-flight dispatch, then a node loss). Do not require the dispatch to be done.
         missing = self._conn.execute(
+            "SELECT c.dispatch_id, c.ticket_id FROM candidates AS c"
+            " JOIN tickets AS t ON t.id = c.ticket_id"
+            " WHERE c.state = 'ready' AND c.head_sha != ''"
+            " AND t.status IN ('review', 'revising')"
+            " AND NOT EXISTS (SELECT 1 FROM control_verifications AS v"
+            "  WHERE v.dispatch_id = c.dispatch_id AND v.head_sha = c.head_sha)"
+        ).fetchall()
+        for row in missing:
+            self._schedule_control_verification(
+                str(row["dispatch_id"]), str(row["ticket_id"])
+            )
+            scheduled += 1
+        # Legacy rows created before candidates existed still render from the dispatch.
+        legacy = self._conn.execute(
             "SELECT d.id, d.ticket_id FROM dispatches AS d"
             " JOIN tickets AS t ON t.id = d.ticket_id"
             " WHERE d.state = 'done' AND d.head_sha != ''"
             " AND t.status IN ('review', 'revising')"
+            " AND t.current_candidate_id IS NULL"
             " AND NOT EXISTS (SELECT 1 FROM control_verifications AS c"
             "  WHERE c.dispatch_id = d.id AND c.head_sha = d.head_sha)"
         ).fetchall()
-        for row in missing:
+        for row in legacy:
             self._schedule_control_verification(str(row["id"]), str(row["ticket_id"]))
-        return len(pending) + len(missing)
+            scheduled += 1
+        return scheduled
 
     def _on_nack(self, msg: dict, worker: sqlite3.Row) -> None:
         dispatch = self._latest_dispatch(str(worker["id"]))

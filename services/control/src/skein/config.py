@@ -24,6 +24,19 @@ def _flag(source: dict[str, str], key: str, default: bool) -> bool:
     return source.get(key, "1" if default else "0").strip().lower() in _TRUE
 
 
+def _strict_flag(source: dict[str, str], key: str, default: bool) -> bool:
+    """A security gate must not fail open on an empty or misspelled value."""
+    raw = source.get(key)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in _TRUE:
+        return True
+    if value in ("0", "false", "no"):
+        return False
+    raise ValueError(f"{key} must be one of 1, 0, true, false, yes, no")
+
+
 def _json(source: dict[str, str], key: str) -> dict:
     try:
         parsed = json.loads(source.get(key, "") or "{}")
@@ -176,7 +189,7 @@ class Config:
             raise ValueError("SKEIN_VERIFIER_COMMAND is required for SKEIN_VERIFIER=local")
         if verifier_mode == "local" and not verifier_repos:
             raise ValueError("SKEIN_VERIFIER_REPOS is required for SKEIN_VERIFIER=local")
-        require_control = _flag(
+        require_control = _strict_flag(
             source,
             "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION",
             verifier_mode == "local",

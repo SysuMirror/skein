@@ -56,12 +56,23 @@ OPTIONAL=(
 )
 # JSON 类变量：值里有引号/空格，必须整体加单引号
 JSON_VARS=" SKEIN_GITHUB_REPOS SKEIN_CONNECTORS SKEIN_AUTH_SETTINGS SKEIN_NODE_TOKENS SKEIN_VERIFIER_REPOS "
+# 含空格/引号的普通变量：整体加双引号，转义反斜杠和双引号
+QUOTED_VARS=" SKEIN_VERIFIER_COMMAND "
+
+quote_value() {
+  local value="$1"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
 
 emit_optional() {
   local name="$1"
   [ -n "${!name:-}" ] || return 0
   if [[ "$JSON_VARS" == *" $name "* ]]; then
     printf "%s='%s'\n" "$name" "${!name}"
+  elif [[ "$QUOTED_VARS" == *" $name "* ]]; then
+    printf '%s=%s\n' "$name" "$(quote_value "${!name}")"
   else
     printf "%s=%s\n" "$name" "${!name}"
   fi

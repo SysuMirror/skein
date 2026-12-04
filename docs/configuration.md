@@ -126,7 +126,10 @@ before accepting untrusted sources.
 If the control check fails while the node reported a pass, the row is marked
 `mismatch=1`, an audit record `verification.mismatch` is written, and approval is refused
 unless `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION=0`. Pending checks left by a restart are
-marked `interrupted` at startup and rescheduled once.
+marked `interrupted` and rescheduled; an `error` row gets one retry when the control plane
+starts, so fixing a repo mapping or clone and restarting is enough. A periodic recovery
+loop also schedules any current candidate head that never had a check, including one whose
+dispatch failed after a follow-up.
 
 ## Watchdog
 

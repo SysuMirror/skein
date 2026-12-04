@@ -153,6 +153,7 @@ def create_app(
     review_require_delivery: bool = False,
     verifier: Verifier | None = None,
     review_require_control_verification: bool | None = None,
+    control_verification_stale_s: float = 1800.0,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -335,15 +336,36 @@ def create_app(
                 log.exception("callback outbox flush failed")
             await asyncio.sleep(5)
 
+    async def control_verification_loop() -> None:
+        # A candidate can become reviewable without a result frame (a node loss after a
+        # steer), so find missing checks even when no result handler runs. Error rows are
+        # retried only at startup, not here, to avoid a new row every minute.
+        while True:
+            try:
+                scheduled = await asyncio.to_thread(
+                    hub.recover_control_verifications,
+                    stale_after_s=control_verification_stale_s,
+                )
+                if scheduled:
+                    log.info("scheduled %s control verification(s)", scheduled)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("control verification recovery failed")
+            await asyncio.sleep(60)
+
     @app.on_event("startup")
     async def start_recovery() -> None:
-        recovered = await asyncio.to_thread(hub.recover_control_verifications)
+        recovered = await asyncio.to_thread(
+            hub.recover_control_verifications, stale_after_s=0, retry_errors=True
+        )
         if recovered:
             log.info("recovered or scheduled %s control verification(s)", recovered)
         app.state.recovery_tasks = [
             asyncio.create_task(recovery_loop()),
             asyncio.create_task(pr_recovery_loop()),
             asyncio.create_task(callback_outbox_loop()),
+            asyncio.create_task(control_verification_loop()),
         ]
 
     @app.on_event("shutdown")
