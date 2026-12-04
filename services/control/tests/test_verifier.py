@@ -71,6 +71,8 @@ def test_local_verifier_reports_unknown_heads_and_targets(repo):
     verifier = LocalVerifier({"app": str(path)}, "echo verified")
     unknown = verifier.verify(repo_target="app", head_sha="deadbeef")
     assert (unknown.state, unknown.reason) == ("error", "head_not_found")
+    invalid = verifier.verify(repo_target="app", head_sha="--help")
+    assert (invalid.state, invalid.reason) == ("error", "head_sha_invalid")
     missing_target = verifier.verify(repo_target="other", head_sha=head)
     assert (missing_target.state, missing_target.reason) == (
         "error",

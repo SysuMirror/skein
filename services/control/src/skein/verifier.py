@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -26,6 +27,7 @@ from typing import Protocol
 log = logging.getLogger("skein.verifier")
 
 TAIL_CHARS = 4000
+_SHA = re.compile(r"[0-9a-fA-F]{4,64}")
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,9 @@ class LocalVerifier:
             return self._error(started, "command_not_configured", head_sha=head_sha)
         if not head_sha:
             return self._error(started, "head_sha_missing", command=command)
+        if not _SHA.fullmatch(head_sha):
+            # A node controls this value; never let it look like a git option or a ref.
+            return self._error(started, "head_sha_invalid", command=command)
         repo = self._repos.get(repo_target, "")
         if not repo:
             return self._error(
