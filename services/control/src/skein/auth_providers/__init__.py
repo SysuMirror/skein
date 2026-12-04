@@ -52,7 +52,7 @@ def _plugin(spec: str, config: Any) -> Authenticator:
 
 def build(config: Any) -> Authenticator | None:
     provider = (getattr(config, "auth_provider", "") or "").strip()
-    if not provider:
+    if not provider or provider.lower() == "none":
         return None
     if provider == "http":
         return HTTPAuthenticator(config)

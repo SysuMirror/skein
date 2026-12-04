@@ -215,6 +215,16 @@ function cleanupWorker(workerId) {
   console.log(`[node] worker ${workerId} released`);
 }
 
+function agentInvocation(command, args) {
+  // A JavaScript agent is run by the same Node runtime as this process. This keeps
+  // Node-based adapters (and the e2e test agent) portable, especially on Windows,
+  // where spawning a .js file directly is not possible.
+  if (/\.(mjs|cjs|js)$/i.test(command)) {
+    return { file: process.execPath, args: [command, ...args] };
+  }
+  return { file: command, args };
+}
+
 function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress = () => {} }) {
   return new Promise((resolve) => {
     const args = [
@@ -227,15 +237,16 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
     else args.push('--permission-mode', 'acceptEdits', '--allowedTools', SAFE_TOOLS);
     if (resume) args.push('--resume', resume);
 
-    let file = CLAUDE_BIN;
-    let execArgs = args;
+    const invocation = agentInvocation(CLAUDE_BIN, args);
+    let file = invocation.file;
+    let execArgs = invocation.args;
     if (SANDBOX_ENABLED) {
       execArgs = buildSandboxArgs({
         unit: unitName(`agent-${NODE_ID}`, workerId),
         workdir: worktree,
         home,
-        command: CLAUDE_BIN,
-        args,
+        command: file,
+        args: execArgs,
       });
       file = 'systemd-run';
     }
@@ -717,6 +728,7 @@ function connect() {
       host: hostname(),
       repo_targets: REPO_TARGETS,
       capabilities: ['steer', 'reuse', 'verify'],
+      push_branch: PUSH_BRANCH,
       max_workers: MAX_WORKERS,
       workers: Object.entries(state.workers).map(([id, worker]) => ({
         worker_id: id,
@@ -737,7 +749,14 @@ function connect() {
     } catch {
       return;
     }
-    if (message.t === 'node.registered') {
+    if (message.t === 'error') {
+      console.error(`[node] control rejected the registration: ${message.reason}`);
+      if (message.reason === 'push_requires_independent_verification') {
+        // The control will not accept a pushing node without independent verification.
+        // Exiting makes the misconfiguration visible to supervisord instead of retrying.
+        process.exit(1);
+      }
+    } else if (message.t === 'node.registered') {
       console.log(`[node] ${NODE_ID} registered (${REPO_TARGETS.join(',') || 'no repo targets'})`);
       flushPending();
       for (const workerId of steerQueues.keys()) maybeProcessSteers(workerId);

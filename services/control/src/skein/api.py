@@ -181,6 +181,7 @@ def create_app(
         retain_workers=retain_workers,
         notifier=notifier,
         verifier=verifier,
+        require_control_verification=require_control,
     )
     app.state.hub = hub
     pr_enabled = pr_service is not None

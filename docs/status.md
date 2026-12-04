@@ -28,6 +28,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Worktree and HOME per worker | Implemented | `services/node-agent/node-agent.mjs`; `services/node-agent/test/*` |
 | Worker retained through review | Implemented (default; `SKEIN_WORKER_RETAIN=0` releases on result) | `channel.py`, `node-agent.mjs`; `tests/test_channel.py` |
 | Truthful push result | Implemented | `node-agent.mjs`; `tests/test_channel.py` |
+| Push capability switch | Implemented | A node registering `push_branch` is refused unless `SKEIN_VERIFIER` and the control-verification review gate are both enabled; `channel.py`, `tests/test_channel.py` |
 | Node-side verification and receipt | Implemented (`VERIFY_COMMAND`; command, exit code, log tail, head SHA) | `node-agent.mjs`, `channel.py`; `tests/test_channel.py` |
 | Draft PR | Implemented | `services/control/src/skein/forge.py`; `tests/test_forge.py` |
 | Human-only review | Implemented (`ticket.review`) | `access.py`, `api.py`; `tests/test_access.py`, `test_api.py` |
@@ -79,6 +80,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 |---|---|---|
 | Per-change receipt | Implemented | Node `VERIFY_COMMAND`; the receipt is labeled node-reported |
 | Independent verification runner | Implemented (local backend) | `SKEIN_VERIFIER=local` reruns the check on the candidate head in a disposable worktree and stores a separate `control_verifications` row. It is an honesty check, not a sandbox; container/microVM backends are roadmap |
+| Real node + repository e2e | Implemented | `tests/test_e2e_real_node.py` drives the real node agent over WebSocket against a fixture repository; a committing agent fixes it and a false-green variant must be caught by the control verifier. CI job `e2e` |
 | Review gate on verification and delivery | Implemented | `SKEIN_REVIEW_REQUIRE_VERIFICATION=1` blocks approval without a passed node verification; `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` additionally requires the control plane's own pass; `SKEIN_REVIEW_REQUIRE_DELIVERY=1` also requires a successful push, and a configured forge requires the recorded draft PR |
 | Per-PR ephemeral environment | Roadmap | No preview backend yet |
 | Multi-repo ChangeSets | Roadmap | One ticket = one repository |
@@ -90,7 +92,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 |---|---|---|
 | Docker compose demo with a mock agent | Implemented | `docker-compose.yml`; `deploy/docker/*` |
 | Console on the new API | Implemented | Today, Tickets, Events, Workers, Nodes, Fleet, Connectors, Signals and the Router chat all use triggers, dispatches, receipts and verifications |
-| External login by default | Implemented | No built-in login; configure `SKEIN_AUTH_PROVIDER`; mock SSO in the demo |
+| External login by default | Implemented | No built-in login; configure `SKEIN_AUTH_PROVIDER`; `SKEIN_REQUIRE_AUTH=1` (the installer default) refuses to start without one; mock SSO in the demo |
 | Wheel that includes the console | Roadmap | The console is served from `services/console/dist` today |
 | Tagged release with checksums | Roadmap | No release tag exists yet |
 | English-first console | Roadmap | The console is Chinese-only today |

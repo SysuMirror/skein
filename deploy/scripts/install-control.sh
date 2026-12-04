@@ -3,9 +3,12 @@
 # Idempotent: re-running overwrites the env file and units (each keeps a .bak-<ts> copy).
 #
 # No built-in login: with no SKEIN_AUTH_* variables the console stays closed (the generated
-# master token still authenticates machines). Configure an external authenticator below to
-# open it. Put any of the variables in the calling environment; they are written to the env
-# file verbatim. The full list with explanations lives in .env.example at the repository root:
+# master token still authenticates machines). A normal deployment sets
+# SKEIN_REQUIRE_AUTH=1 (the default here) and must provide an external authenticator;
+# a closed development install may pass SKEIN_REQUIRE_AUTH=0. Configure the external
+# authenticator below to open the console. Put any of the variables in the calling
+# environment; they are written to the env file verbatim. The full list with explanations
+# lives in .env.example at the repository root:
 #   auth:       SKEIN_AUTH_PROVIDER, SKEIN_AUTH_LOGIN_URL / _LOGOUT_URL,
 #               SKEIN_AUTH_SESSION_COOKIE, SKEIN_AUTH_VERIFY_URL / _REVOKE_URL,
 #               SKEIN_AUTH_VERIFY_FORMAT, SKEIN_AUTH_CLIENT_ID / _CLIENT_SECRET,
@@ -79,6 +82,16 @@ emit_optional() {
 }
 
 echo "== 1/5 初始化数据目录 =="
+REQUIRE_AUTH=${SKEIN_REQUIRE_AUTH:-1}
+case "$REQUIRE_AUTH" in
+  0|1) ;;
+  *) echo "SKEIN_REQUIRE_AUTH must be 0 or 1" >&2; exit 1 ;;
+esac
+if [ "$REQUIRE_AUTH" = "1" ] && [ -z "${SKEIN_AUTH_PROVIDER:-}" ]; then
+  echo "SKEIN_AUTH_PROVIDER is required when SKEIN_REQUIRE_AUTH=1" >&2
+  echo "Set SKEIN_REQUIRE_AUTH=0 only for a closed development install." >&2
+  exit 1
+fi
 install -d -m 700 "$SKEIN_DATA"
 
 echo "== 2/5 写 $SKEIN_ENV =="
@@ -90,6 +103,7 @@ if [ -f "$SKEIN_ENV" ]; then cp "$SKEIN_ENV" "$SKEIN_ENV.bak-$TS"; fi
   echo "SKEIN_HOST=${LISTEN%:*}"
   echo "SKEIN_PORT=${LISTEN##*:}"
   echo "SKEIN_CONTROL_URL=http://$LISTEN"
+  echo "SKEIN_REQUIRE_AUTH=$REQUIRE_AUTH"
   # 没给令牌就生成一个；只在这里出现一次，请立刻保存
   echo "SKEIN_TOKEN=${SKEIN_TOKEN:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')}"
   if [ -z "${SKEIN_NODE_TOKENS:-}" ]; then

@@ -45,12 +45,22 @@ services:
       SKEIN_AUTH_LOGIN_URL: http://localhost:13099/login
       SKEIN_AUTH_LOGOUT_URL: http://localhost:13099/logout
       SKEIN_AUTH_DEFAULT_ROLE: member
+      # The demo node pushes, so the control plane must have independent verification
+      # and the review gate. It re-runs the trusted calculator check in a disposable
+      # worktree of the shared demo repository.
+      SKEIN_VERIFIER: local
+      SKEIN_VERIFIER_REPOS: '{"demo":"/srv/repos/app"}'
+      SKEIN_VERIFIER_COMMAND: "python3 -c 'import calculator; assert calculator.add(2, 3) == 5'"
+      SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION: "1"
       # A connector is declared here instead of issued from the console.
       SKEIN_CONNECTORS: '[{"name":"demo","purpose":"the docker compose demo","source":"demo","key":"skein_ct_demo0000000000000000000000000000000000000000"}]'
+    # The verifier needs to write a worktree into the node's demo repository volume.
+    user: "0:0"
     ports:
       - "7800:7800"
     volumes:
       - control-data:/data
+      - node-repos:/srv/repos
     depends_on:
       mock-auth:
         condition: service_healthy
@@ -78,6 +88,7 @@ services:
       REPO_TARGETS: demo
       REPO_MAP: '{"demo":"/srv/repos/app"}'
       MAX_WORKERS: '1'
+      # Allowed because the demo control has SKEIN_VERIFIER and the review gate above.
       PUSH_BRANCH: '1'
       VERIFY_COMMAND: "python3 -c 'import calculator; assert calculator.add(2, 3) == 5; assert calculator.add(-1, 4) == 3; assert calculator.add(5, -2) == 3; assert calculator.add(0, 0) == 0'"
     volumes:
