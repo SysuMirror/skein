@@ -491,6 +491,77 @@ def test_register_rejects_a_bad_token(rig):
     assert bad.sent[-1]["reason"] == "unauthorized"
 
 
+def test_register_rejects_push_without_independent_verification(rig):
+    _, hub = rig
+    ws = FakeWS()
+    assert asyncio.run(
+        hub._register(
+            {
+                "t": "node.register",
+                "node_id": "n1",
+                "token": "node-token",
+                "repo_targets": ["app"],
+                "push_branch": True,
+            },
+            ws,
+        )
+    ) is None
+    assert ws.sent[-1] == {
+        "t": "error",
+        "reason": "push_requires_independent_verification",
+    }
+
+
+def test_register_rejects_push_when_the_control_gate_is_off(rig):
+    conn, base = rig
+    hub = ChannelHub(
+        conn,
+        base._node_tokens,
+        {"app": "/srv/app"},
+        verifier=FakeVerifier(None),
+        require_control_verification=False,
+    )
+    ws = FakeWS()
+    assert asyncio.run(
+        hub._register(
+            {
+                "t": "node.register",
+                "node_id": "n1",
+                "token": "node-token",
+                "repo_targets": ["app"],
+                "push_branch": True,
+            },
+            ws,
+        )
+    ) is None
+    assert ws.sent[-1]["reason"] == "push_requires_independent_verification"
+
+
+def test_register_accepts_push_with_independent_verification(rig):
+    conn, base = rig
+    hub = ChannelHub(
+        conn,
+        base._node_tokens,
+        {"app": "/srv/app"},
+        verifier=FakeVerifier(None),
+        require_control_verification=True,
+    )
+    ws = FakeWS()
+    assert asyncio.run(
+        hub._register(
+            {
+                "t": "node.register",
+                "node_id": "n1",
+                "token": "node-token",
+                "repo_targets": ["app"],
+                "push_branch": True,
+            },
+            ws,
+        )
+    ) == "n1"
+    assert ws.sent[-1] == {"t": "node.registered", "node_id": "n1"}
+
+
 def test_pre_register_business_frames_are_rejected(rig):
     _, hub = rig
     ws = FakeWS([{"t": "result", "worker_id": "w-1", "result": {"ok": True}}])

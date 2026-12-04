@@ -118,7 +118,7 @@ function startFakeControlPlane(t) {
   });
 }
 
-function spawnNodeAgent(t, { url, stateDir, verifyCommand = '', agentMarker }) {
+function spawnNodeAgent(t, { url, stateDir, verifyCommand = '', agentMarker, pushBranch = '0' }) {
   const child = spawn(process.execPath, [AGENT_PATH], {
     env: {
       ...process.env,
@@ -127,7 +127,7 @@ function spawnNodeAgent(t, { url, stateDir, verifyCommand = '', agentMarker }) {
       NODE_ID: 'n-test',
       REPO_TARGETS: 'demo',
       NODE_STATE_DIR: stateDir,
-      PUSH_BRANCH: '0',
+      PUSH_BRANCH: pushBranch,
       VERIFY_COMMAND: verifyCommand,
       SANDBOX_ENABLED: '0',
       CLAUDE_BIN: agentMarker || join(stateDir, 'missing-claude-bin'),
@@ -465,4 +465,27 @@ test('worker.create with resume checks out the candidate head', async (t) => {
   const created = await server.waitFor((f) => f.t === 'worker.created' && f.worker_id === 'w6');
   assert.ok(created);
   assert.equal(git(ws.worktree, 'rev-parse', 'HEAD'), headSha);
+});
+
+test('a push-enabled node exits when the control rejects the capability', async (t) => {
+  const ws = makeWorkspace(t, 'w7');
+  const server = await startFakeControlPlane(t);
+  const node = spawnNodeAgent(t, {
+    url: server.url,
+    stateDir: ws.stateDir,
+    pushBranch: '1',
+  });
+
+  const reg = await server.waitFor((f) => f.t === 'node.register');
+  assert.equal(reg.push_branch, true);
+
+  const closed = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('node did not exit')), 5000);
+    node.child.once('close', (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+  server.send({ t: 'error', reason: 'push_requires_independent_verification' });
+  assert.equal(await closed, 1);
 });

@@ -3,6 +3,7 @@ import json
 import pytest
 
 from skein.__main__ import build_verifier
+from skein.auth_providers import build as build_login
 from skein.config import Config
 from skein.verifier import LocalVerifier
 
@@ -200,3 +201,36 @@ def test_build_verifier_follows_the_configured_mode():
         }
     )
     assert isinstance(build_verifier(cfg), LocalVerifier)
+
+
+def test_require_auth_rejects_a_closed_human_surface():
+    with pytest.raises(ValueError, match="SKEIN_AUTH_PROVIDER is required"):
+        Config.from_env({"SKEIN_REQUIRE_AUTH": "1"})
+    with pytest.raises(ValueError, match="none is not allowed"):
+        Config.from_env({"SKEIN_REQUIRE_AUTH": "1", "SKEIN_AUTH_PROVIDER": "none"})
+
+
+def test_require_auth_accepts_a_real_provider():
+    cfg = Config.from_env(
+        {
+            "SKEIN_REQUIRE_AUTH": "1",
+            "SKEIN_AUTH_PROVIDER": "headers",
+            "SKEIN_AUTH_PROXY_SECRET": "proxy-secret",
+        }
+    )
+    assert cfg.require_auth is True
+    assert cfg.auth_provider == "headers"
+
+
+def test_explicit_none_provider_is_development_only():
+    cfg = Config.from_env({"SKEIN_AUTH_PROVIDER": "none"})
+    assert cfg.require_auth is False
+    assert cfg.auth_provider == ""
+    assert build_login(cfg) is None
+
+
+def test_require_auth_does_not_fail_open_on_an_unknown_value():
+    with pytest.raises(ValueError, match="SKEIN_REQUIRE_AUTH"):
+        Config.from_env({"SKEIN_REQUIRE_AUTH": "on"})
+    with pytest.raises(ValueError, match="SKEIN_REQUIRE_AUTH"):
+        Config.from_env({"SKEIN_REQUIRE_AUTH": ""})

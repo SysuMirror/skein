@@ -28,6 +28,7 @@
   ├─ 在 worktree 里：git checkout -b fix/… → 改代码 → 自测 → commit
   ├─ 过程中流式回报 progress
   ├─ 结束：收集分支 / 提交 / diffstat；PUSH_BRANCH=1 时推送修复分支  → result
+  │  （控制面必须已启用独立复核与门禁，否则拒绝该节点注册）
   │
   └─ 清理：git worktree remove + 删 HOME（分支留在共享仓库里，供开 PR）
 ```

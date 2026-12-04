@@ -28,12 +28,15 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 
 Skein ships no human login. An external authenticator resolves every browser request; when
 none is configured the console and `/internal/*` stay closed, while machine credentials
-(master token, node token, connector keys) keep working. Roles come from the external
+(master token, node token, connector keys) keep working. A deployment that sets
+`SKEIN_REQUIRE_AUTH=1` cannot start with the human surface closed; the explicit provider
+value `none` is accepted only when that requirement is off. Roles come from the external
 identity system through the mapping below.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_AUTH_PROVIDER` | empty | `http`, `headers`, or `module:<module>:<factory>`. Empty = no human login. |
+| `SKEIN_REQUIRE_AUTH` | `0` | `1` refuses to start without a real human provider. The installer sets `1`; use `0` only for a closed development install |
+| `SKEIN_AUTH_PROVIDER` | empty | `http`, `headers`, or `module:<module>:<factory>`. Empty or `none` = no human login; both are rejected when `SKEIN_REQUIRE_AUTH=1` |
 | `SKEIN_AUTH_LOGIN_URL` | empty | Where the console sends an unauthenticated browser (usually the SSO login page) |
 | `SKEIN_AUTH_LOGOUT_URL` | empty | Where the console goes after logout; the provider's logout page |
 | `SKEIN_AUTH_SESSION_COOKIE` | empty | The browser cookie owned by the external auth system; required for `http` |
@@ -151,3 +154,9 @@ The node has its own file:
 `WORKER_FULL_BYPASS`. `PLATFORMS` is not a node key. The node's `NODE_TOKEN` must be one of
 the per-node tokens on the control plane; its node id is encoded in the token and cannot be
 changed by editing the node env.
+
+`PUSH_BRANCH=1` is a capability the control plane verifies at registration. If the
+control's `SKEIN_VERIFIER` is off or `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is not
+enabled, the control answers `push_requires_independent_verification` and the node exits
+instead of running. This makes a "push without independent verification" misconfiguration
+fail closed.

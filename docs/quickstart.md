@@ -65,7 +65,9 @@ NODE_ID=node-1
 REPO_TARGETS=app
 REPO_MAP={"app":"/home/agent/repos/app"}
 MAX_WORKERS=1
-PUSH_BRANCH=1
+# Keep push off until the control plane has independent verification and the review gate
+# enabled; the control rejects a pushing node otherwise.
+PUSH_BRANCH=0
 VERIFY_COMMAND=make test
 ENV
 

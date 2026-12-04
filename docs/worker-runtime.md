@@ -29,6 +29,7 @@ control plane: dispatch {worker_id, ticket}
   ├─ in the worktree: git checkout -b fix/… → edit → self-test → commit
   ├─ streams progress meanwhile
   ├─ at the end: collect branch / commits / diffstat; with PUSH_BRANCH=1 push the branch → result
+  │  (the control rejects a pushing node unless its own verification and review gate are live)
   │
   └─ cleanup: git worktree remove + delete the HOME (the branch stays in the shared clone for the PR)
 ```

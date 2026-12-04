@@ -26,6 +26,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+  "e2e: real node + git repository + committing agent; set SKEIN_E2E=1 and npm install",
+]
 
 [tool.ruff]
 line-length = 100

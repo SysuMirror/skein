@@ -74,6 +74,7 @@ class ChannelHub:
         retain_workers: bool = True,
         notifier: Notifier | None = None,
         verifier: Verifier | None = None,
+        require_control_verification: bool = False,
     ) -> None:
         self._conn = conn
         self._node_tokens = node_tokens
@@ -82,6 +83,7 @@ class ChannelHub:
         self._retain = retain_workers
         self._notifier = notifier
         self._verifier = verifier
+        self._require_control_verification = require_control_verification
         self._sockets: dict[str, WebSocket] = {}
         self._credentials: dict[str, str] = {}
         # (dispatch id, head sha) pairs currently being checked by the control plane.
@@ -142,6 +144,22 @@ class ChannelHub:
             return None
         if node_id != token_node:
             await ws.send_json({"t": "error", "reason": "token_node_mismatch"})
+            return None
+        if msg.get("push_branch") in (True, 1, "1", "true", "yes", "on") and (
+            self._verifier is None or not self._require_control_verification
+        ):
+            reason = "push_requires_independent_verification"
+            await ws.send_json({"t": "error", "reason": reason})
+            db.record_audit(
+                self._conn,
+                "node",
+                "node.rejected",
+                {"node_id": node_id, "reason": reason, "push_branch": True},
+            )
+            log.warning(
+                "rejected node %s: PUSH_BRANCH=1 requires independent verification",
+                node_id,
+            )
             return None
         existing = self._sockets.get(node_id)
         if existing is not None and existing is not ws:

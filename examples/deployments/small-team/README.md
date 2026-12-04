@@ -120,7 +120,9 @@ REPO_TARGETS=web,web-alerts,api,worker
 REPO_MAP='{"web":"/home/agent/repos/web","web-alerts":"/home/agent/repos/web","api":"/home/agent/repos/api"}'
 MAX_WORKERS=2
 CLAUDE_BIN=/home/agent/.local/node/bin/claude
-PUSH_BRANCH=1
+# Only after SKEIN_VERIFIER and SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION are live on the
+# control plane; otherwise the control refuses this node's registration.
+PUSH_BRANCH=0
 VERIFY_COMMAND=python -m pytest -q
 ```
 

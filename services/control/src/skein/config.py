@@ -104,7 +104,10 @@ class Config:
     connectors: list[dict] = field(default_factory=list)
 
     # Human authentication. Empty means no human login is configured; the console and
-    # internal API stay closed while machine credentials keep working.
+    # internal API stay closed while machine credentials keep working. A deployment that
+    # sets SKEIN_REQUIRE_AUTH=1 refuses to start without a configured provider; the
+    # explicit value "none" is accepted only when that requirement is off.
+    require_auth: bool = False
     auth_provider: str = ""
     auth_login_url: str = ""
     auth_logout_url: str = ""
@@ -198,11 +201,25 @@ class Config:
             raise ValueError(
                 "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION requires a configured verifier"
             )
+        raw_require_auth = source.get("SKEIN_REQUIRE_AUTH")
+        if raw_require_auth is not None and not raw_require_auth.strip():
+            raise ValueError("SKEIN_REQUIRE_AUTH must be 1 or 0")
+        require_auth = _strict_flag(source, "SKEIN_REQUIRE_AUTH", False)
         provider = (source.get("SKEIN_AUTH_PROVIDER", "") or "").strip()
+        if provider.lower() == "none":
+            if require_auth:
+                raise ValueError(
+                    "SKEIN_AUTH_PROVIDER=none is not allowed when SKEIN_REQUIRE_AUTH=1"
+                )
+            provider = ""
+        if require_auth and not provider:
+            raise ValueError(
+                "SKEIN_AUTH_PROVIDER is required when SKEIN_REQUIRE_AUTH=1"
+            )
         if provider and provider not in AUTH_BUILTINS and not provider.startswith("module:"):
             raise ValueError(
                 "SKEIN_AUTH_PROVIDER must be 'http', 'headers', 'module:<module>:<factory>'"
-                " or empty"
+                " or 'none'"
             )
         verify_format = (
             source.get("SKEIN_AUTH_VERIFY_FORMAT", base.auth_verify_format) or "json"
@@ -276,6 +293,7 @@ class Config:
             api_trace=_flag(source, "SKEIN_API_TRACE", False),
             api_docs=_flag(source, "SKEIN_API_DOCS", False),
             connectors=connectors,
+            require_auth=require_auth,
             auth_provider=provider,
             auth_login_url=source.get("SKEIN_AUTH_LOGIN_URL", base.auth_login_url),
             auth_logout_url=source.get("SKEIN_AUTH_LOGOUT_URL", base.auth_logout_url),

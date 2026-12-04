@@ -7,12 +7,16 @@ touching the core.
 
 | Extension point | Interface | Register in | Selected by |
 | --- | --- | --- | --- |
-| Login / identity | `Authenticator` | `skein/auth_providers/` or a `module:` plugin | `SKEIN_AUTH_PROVIDER=http`, `headers`, or `module:<module>:<factory>` |
+| Login / identity | `Authenticator` | `skein/auth_providers/` or a `module:` plugin | `SKEIN_AUTH_PROVIDER=http`, `headers`, `module:<module>:<factory>`, or `none` (explicit development opt-out) |
 | Code host (draft PRs) | `ForgeClient` | `forge.py` → `FORGES` | `SKEIN_FORGE` |
 | Model gateway (Router chat) | `ChatModel` | pass an instance to `create_app(model_client=…)` | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` |
 | Connector (any source) | HTTP `POST /api/v1/triggers` | — | its own credential |
 | Coding agent | a CLI process with the fixed stream-json contract | `services/node-agent` | `CLAUDE_BIN` |
-| Verification backend | `VerificationRequest` / `Verification`; roadmap | — | `SKEIN_VERIFY_BACKEND` (roadmap) |
+| Verification backend | `Verifier`; `LocalVerifier` is implemented | `skein/verifier.py` | `SKEIN_VERIFIER=local` |
+
+A `CLAUDE_BIN` path ending in `.js`, `.mjs` or `.cjs` is launched with the same Node runtime
+that runs the node agent, so a JavaScript adapter or a test agent does not need a native
+wrapper. Other values are spawned directly.
 
 ## Login method
 

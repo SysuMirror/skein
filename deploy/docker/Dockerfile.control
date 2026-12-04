@@ -27,6 +27,11 @@ WORKDIR /app
 # Optional PyPI index URL, same idea as NPM_REGISTRY:
 #   --build-arg PIP_INDEX_URL=https://pypi.example.com/simple
 ARG PIP_INDEX_URL=""
+# Independent verification runs git in a disposable worktree; the demo mounts the node's
+# repository volume so the check reads the candidate commit.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
 # COPY of a directory copies its contents: name each destination explicitly so the
 # package keeps its src/ layout.
 COPY services/control/pyproject.toml ./services/control/pyproject.toml

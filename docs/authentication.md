@@ -8,6 +8,11 @@ no login form in the console. An external authenticator resolves each request to
 The master token (`SKEIN_TOKEN`) is a **machine** credential for `/internal/*` and the CLI.
 It is not accepted as a human sign-in.
 
+Deployments install with `SKEIN_REQUIRE_AUTH=1`. In that mode an empty
+`SKEIN_AUTH_PROVIDER` (or the explicit value `none`) stops the control plane at startup
+instead of leaving the console half-open. A closed development install must opt out
+explicitly with `SKEIN_REQUIRE_AUTH=0`; `SKEIN_AUTH_PROVIDER=none` documents that choice.
+
 ## The request pipeline
 
 `AuthMiddleware` (`skein/auth_middleware.py`) runs before the routes:
@@ -34,7 +39,8 @@ Set exactly one `SKEIN_AUTH_PROVIDER`:
 | `http` | Posts the browser's session cookie value to an external verify endpoint. This is the UniSSO-style integration. |
 | `headers` | Trusts identity headers injected by an authenticating reverse proxy (oauth2-proxy, Authelia, Cloudflare Access, an internal gateway). |
 | `module:<module>:<factory>` | Imports your Python factory and uses the object it returns. |
-| empty | No human login. The console and `/internal/*` remain closed; machines still work. |
+| `none` | Explicitly no human login; allowed only when `SKEIN_REQUIRE_AUTH=0`. |
+| empty | No human login. The console and `/internal/*` remain closed; machines still work. Rejected when `SKEIN_REQUIRE_AUTH=1`. |
 
 ### `http`: call your existing auth API
 
