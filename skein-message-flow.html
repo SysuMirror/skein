@@ -1,0 +1,1219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skein 消息流 · 分发 / 消费 / 回复</title>
+<style>
+  :root {
+    --bg: #050b13;
+    --line: rgba(148, 163, 184, 0.18);
+    --line-strong: rgba(148, 163, 184, 0.34);
+    --text: #e6eef8;
+    --muted: #8ea2b8;
+    --faint: #5f748b;
+    --cyan: #5eead4;
+    --violet: #a78bfa;
+    --amber: #fbbf24;
+    --green: #34d399;
+    --red: #fb7185;
+    --blue: #60a5fa;
+    --font: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-width: 320px;
+    color: var(--text);
+    background:
+      radial-gradient(1000px 620px at 8% -5%, rgba(94, 234, 212, 0.10), transparent 58%),
+      radial-gradient(900px 620px at 98% 10%, rgba(167, 139, 250, 0.10), transparent 58%),
+      linear-gradient(180deg, #050b13 0%, #07111d 55%, #050a11 100%);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(94, 234, 212, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(94, 234, 212, 0.03) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 85% 75% at 50% 35%, black 20%, transparent 100%);
+  }
+
+  .app {
+    position: relative;
+    max-width: 1660px;
+    margin: 0 auto;
+    padding: 28px 30px 34px;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 26px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--cyan);
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+  }
+  .eyebrow .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cyan);
+    box-shadow: 0 0 14px var(--cyan);
+  }
+  h1 {
+    max-width: 900px;
+    margin: 10px 0 8px;
+    font-size: clamp(26px, 2.5vw, 40px);
+    line-height: 1.14;
+    letter-spacing: -0.03em;
+    font-weight: 700;
+  }
+  .subtitle {
+    max-width: 850px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.7;
+  }
+  .subtitle strong { color: var(--text); font-weight: 600; }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    justify-content: flex-end;
+    max-width: 560px;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    background: rgba(10, 24, 40, 0.72);
+    color: var(--muted);
+    padding: 8px 11px;
+    font-family: var(--font);
+    font-size: 11px;
+    cursor: pointer;
+    transition: border-color .2s ease, color .2s ease, background .2s ease;
+  }
+  .btn:hover { color: var(--text); border-color: rgba(94, 234, 212, 0.5); }
+  .btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+  .btn.active {
+    color: var(--cyan);
+    border-color: rgba(94, 234, 212, 0.72);
+    background: rgba(94, 234, 212, 0.08);
+  }
+  .btn.primary {
+    color: #041018;
+    border-color: var(--cyan);
+    background: var(--cyan);
+    font-weight: 700;
+  }
+  .btn.primary:hover { background: #8ff5e4; color: #041018; }
+
+  .scenario-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    padding: 12px 0 0;
+  }
+  .scenario-bar .btn { border-radius: 999px; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 370px;
+    gap: 20px;
+    align-items: start;
+    margin-top: 16px;
+  }
+
+  .diagram-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 0 2px 9px;
+  }
+  .diagram-head .label {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .diagram-head .mono {
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.16em;
+  }
+  .diagram-head strong {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .diagram-head .hint {
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+  }
+
+  .stage-shell {
+    position: relative;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: linear-gradient(180deg, rgba(8, 20, 34, 0.88), rgba(4, 10, 18, 0.95));
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.34);
+  }
+  .stage-shell::before,
+  .stage-shell::after {
+    content: "";
+    position: absolute;
+    z-index: 4;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+  }
+  .stage-shell::before {
+    left: 8px;
+    top: 8px;
+    border-left: 1px solid rgba(94, 234, 212, 0.45);
+    border-top: 1px solid rgba(94, 234, 212, 0.45);
+  }
+  .stage-shell::after {
+    right: 8px;
+    bottom: 8px;
+    border-right: 1px solid rgba(94, 234, 212, 0.35);
+    border-bottom: 1px solid rgba(94, 234, 212, 0.35);
+  }
+
+  .stage {
+    position: relative;
+    width: 100%;
+    min-width: 780px;
+    aspect-ratio: 1200 / 900;
+    overflow: hidden;
+  }
+  .stage-stamp {
+    position: absolute;
+    z-index: 8;
+    top: 12px;
+    left: 16px;
+    padding: 4px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 3px;
+    color: var(--faint);
+    background: rgba(5, 11, 19, 0.72);
+    font-family: var(--mono);
+    font-size: 8px;
+    letter-spacing: 0.18em;
+    pointer-events: none;
+  }
+
+  svg.edges {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .edge {
+    fill: none;
+    stroke: rgba(148, 163, 184, 0.32);
+    stroke-width: 1.2;
+    vector-effect: non-scaling-stroke;
+    opacity: 0.12;
+    transition: opacity .25s ease, stroke-width .25s ease, filter .25s ease;
+  }
+  .edge.dash { stroke-dasharray: 6 5; }
+  .edge.e-cyan { stroke: rgba(94, 234, 212, 0.72); marker-end: url(#arrow-cyan); }
+  .edge.e-violet { stroke: rgba(167, 139, 250, 0.72); marker-end: url(#arrow-violet); }
+  .edge.e-amber { stroke: rgba(251, 191, 36, 0.72); marker-end: url(#arrow-amber); }
+  .edge.e-green { stroke: rgba(52, 211, 153, 0.72); marker-end: url(#arrow-green); }
+  .edge.e-blue { stroke: rgba(96, 165, 250, 0.66); marker-end: url(#arrow-blue); }
+  .edge.e-red { stroke: rgba(251, 113, 133, 0.66); marker-end: url(#arrow-red); }
+  .edge.e-muted { marker-end: url(#arrow-muted); }
+  .edge.flow {
+    opacity: 1;
+    stroke-width: 2.5;
+    filter: drop-shadow(0 0 5px currentColor);
+  }
+
+  .packet circle { filter: drop-shadow(0 0 7px currentColor); }
+  .packet text {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    paint-order: stroke;
+    stroke: #07111f;
+    stroke-width: 3.5px;
+    stroke-linejoin: round;
+  }
+
+  .edge-label {
+    fill: var(--faint);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.05em;
+    paint-order: stroke;
+    stroke: #07111f;
+    stroke-width: 4px;
+    stroke-linejoin: round;
+    opacity: .65;
+  }
+
+  .node {
+    position: absolute;
+    z-index: 2;
+    overflow: hidden;
+    padding: 9px 11px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-left: 3px solid var(--accent, var(--muted));
+    border-radius: 4px;
+    background: linear-gradient(180deg, rgba(14, 30, 49, 0.94), rgba(8, 18, 31, 0.94));
+    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(8px);
+    opacity: .58;
+    transition: opacity .3s ease, border-color .3s ease, box-shadow .3s ease, transform .3s ease;
+  }
+  .node::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, var(--accent), transparent 46%);
+    opacity: .055;
+  }
+  .node .tag {
+    position: relative;
+    z-index: 1;
+    color: var(--accent, var(--muted));
+    font-family: var(--mono);
+    font-size: 8px;
+    letter-spacing: 0.12em;
+    line-height: 1;
+    text-transform: uppercase;
+  }
+  .node h3 {
+    position: relative;
+    z-index: 1;
+    margin: 5px 0 4px;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.18;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .node p {
+    position: relative;
+    z-index: 1;
+    margin: 0;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.42;
+  }
+  .node .meta {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-top: 6px;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8.5px;
+    line-height: 1.3;
+  }
+  .node .meta span { white-space: nowrap; }
+  .node .meta .accent { color: var(--accent); }
+  .node:not(.router) .meta { display: none; }
+
+  .node.channel { --accent: var(--green); --glow: rgba(52, 211, 153, 0.16); }
+  .node.router { --accent: var(--cyan); --glow: rgba(94, 234, 212, 0.18); }
+  .node.conversation { --accent: var(--violet); --glow: rgba(167, 139, 250, 0.17); }
+  .node.worker { --accent: var(--amber); --glow: rgba(251, 191, 36, 0.16); }
+  .node.bundle { --accent: var(--violet); --glow: rgba(167, 139, 250, 0.16); }
+  .node.disclosure { --accent: var(--red); --glow: rgba(251, 113, 133, 0.16); }
+  .node.state { --accent: var(--blue); --glow: rgba(96, 165, 250, 0.14); }
+
+  .node.active {
+    opacity: 1;
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 1px var(--accent),
+      0 0 28px var(--glow),
+      0 10px 34px rgba(0, 0, 0, 0.22);
+    transform: translateY(-1px);
+  }
+  .node.pulse {
+    box-shadow:
+      0 0 0 2px var(--accent),
+      0 0 42px var(--glow),
+      0 10px 34px rgba(0, 0, 0, 0.22);
+  }
+  .node.router h3 { font-size: 17px; }
+
+  .stack {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    gap: 4px;
+    margin-top: 8px;
+  }
+  .stack-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8.5px;
+    line-height: 1.2;
+    transition: color .25s ease, background .25s ease;
+  }
+  .stack-row::before {
+    content: "";
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: .5;
+  }
+  .stack-row.hot {
+    color: var(--cyan);
+    background: rgba(94, 234, 212, 0.07);
+  }
+
+  .flow-caption {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 38px;
+    margin-top: 9px;
+    padding: 8px 11px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: rgba(8, 19, 32, 0.72);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .flow-caption .kicker {
+    flex: 0 0 auto;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8px;
+    letter-spacing: 0.16em;
+  }
+  .flow-caption .pulse-dot {
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--flow-color, var(--cyan));
+    box-shadow: 0 0 12px var(--flow-color, var(--cyan));
+  }
+  .flow-caption .text { color: var(--text); }
+  .flow-caption .text b { color: var(--flow-color, var(--cyan)); font-family: var(--mono); font-size: 10px; font-weight: 500; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 15px;
+    padding: 10px 2px 0;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.05em;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 12px; height: 2px; background: currentColor; }
+  .legend .c-cyan { color: var(--cyan); }
+  .legend .c-violet { color: var(--violet); }
+  .legend .c-amber { color: var(--amber); }
+  .legend .c-green { color: var(--green); }
+  .legend .c-red { color: var(--red); }
+  .legend .c-blue { color: var(--blue); }
+
+  .trace-panel {
+    position: sticky;
+    top: 22px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: linear-gradient(180deg, rgba(10, 24, 40, 0.94), rgba(5, 13, 23, 0.96));
+    box-shadow: 0 20px 70px rgba(0, 0, 0, 0.24);
+    overflow: hidden;
+  }
+  .trace-head {
+    padding: 17px 17px 13px;
+    border-bottom: 1px solid var(--line);
+  }
+  .trace-head .eyebrow {
+    font-size: 8px;
+    letter-spacing: 0.18em;
+  }
+  .trace-head h2 {
+    margin: 8px 0 7px;
+    font-size: 20px;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .trace-head p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.65;
+  }
+  .trace-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    margin-top: 10px;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8px;
+    letter-spacing: 0.05em;
+  }
+  .trace-meta .chip {
+    padding: 3px 6px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+  }
+  .trace-list {
+    max-height: 480px;
+    margin: 0;
+    padding: 10px 10px 10px 14px;
+    list-style: none;
+    overflow-y: auto;
+  }
+  .trace-list:empty::before {
+    content: "点击上方场景，消息轨迹会出现在这里。";
+    display: block;
+    padding: 14px 6px;
+    color: var(--faint);
+    font-size: 11px;
+    line-height: 1.6;
+  }
+  .trace-item {
+    display: grid;
+    grid-template-columns: 22px 15px minmax(0, 1fr) auto;
+    gap: 6px;
+    align-items: baseline;
+    padding: 8px 4px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.09);
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.45;
+  }
+  .trace-item:last-child { border-bottom: 0; }
+  .trace-index {
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8px;
+  }
+  .trace-dir {
+    color: var(--accent, var(--cyan));
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .trace-text { min-width: 0; }
+  .trace-text b { color: var(--text); font-weight: 500; }
+  .trace-tag {
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 7.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .trace-item.tone-cyan { --accent: var(--cyan); }
+  .trace-item.tone-violet { --accent: var(--violet); }
+  .trace-item.tone-amber { --accent: var(--amber); }
+  .trace-item.tone-green { --accent: var(--green); }
+  .trace-item.tone-blue { --accent: var(--blue); }
+  .trace-item.tone-red { --accent: var(--red); }
+  .trace-item.current {
+    background: rgba(94, 234, 212, 0.045);
+  }
+  .trace-note {
+    padding: 12px 17px 15px;
+    border-top: 1px solid var(--line);
+    color: var(--faint);
+    font-size: 10px;
+    line-height: 1.62;
+  }
+  .trace-note strong { color: var(--muted); font-weight: 500; }
+
+  .footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 18px;
+    margin-top: 18px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.05em;
+  }
+
+  @media (max-width: 1180px) {
+    .layout { grid-template-columns: minmax(0, 1fr) 330px; }
+    .trace-head h2 { font-size: 18px; }
+  }
+  @media (max-width: 980px) {
+    .app { padding: 22px 18px 28px; }
+    .topbar { align-items: flex-start; flex-direction: column; }
+    .controls { justify-content: flex-start; }
+    .layout { grid-template-columns: 1fr; }
+    .trace-panel { position: static; }
+    .stage { min-width: 780px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div>
+      <div class="eyebrow"><span class="dot"></span> SKEIN / MESSAGE FLOW / 2026-12-05</div>
+      <h1>一条消息，如何被 Router 分流、消费、回复</h1>
+      <p class="subtitle">
+        重点不是节点长什么样，而是消息从哪个 Dialogue 进来、Router 怎么分发、Conversation / Worker 各自消费什么、结果又怎么回到原来的渠道。
+      </p>
+    </div>
+    <div class="controls" role="group" aria-label="消息流控制">
+      <button class="btn primary" type="button" id="replay">重播当前场景</button>
+    </div>
+  </header>
+
+  <div class="scenario-bar">
+    <span class="eyebrow" style="margin-right:6px">SCENARIO</span>
+    <button class="btn active" type="button" data-scenario="status">1 · 只问状态</button>
+    <button class="btn" type="button" data-scenario="new-task">2 · 发起新任务</button>
+    <button class="btn" type="button" data-scenario="followup">3 · 追问决策</button>
+    <button class="btn" type="button" data-scenario="github">4 · GitHub 评论</button>
+    <button class="btn" type="button" data-scenario="cross">5 · A+B 跨案</button>
+    <button class="btn" type="button" data-scenario="feedback">6 · 学院反馈</button>
+  </div>
+
+  <main class="layout">
+    <section aria-label="消息流架构图">
+      <div class="diagram-head">
+        <div class="label">
+          <span class="mono">MESSAGE MAP</span>
+          <strong id="view-label">状态问答</strong>
+        </div>
+        <div class="hint">入站 → 分发 → 执行 → 消费 → 回复</div>
+      </div>
+
+      <div class="stage-shell">
+        <div class="stage" id="stage">
+          <div class="stage-stamp" id="stage-stamp">FLOW / LIVE</div>
+
+          <svg class="edges" viewBox="0 0 1200 900" aria-hidden="true">
+            <defs>
+              <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#64748b"></path>
+              </marker>
+              <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#5eead4"></path>
+              </marker>
+              <marker id="arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#a78bfa"></path>
+              </marker>
+              <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#fbbf24"></path>
+              </marker>
+              <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#34d399"></path>
+              </marker>
+              <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#60a5fa"></path>
+              </marker>
+              <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" fill="#fb7185"></path>
+              </marker>
+            </defs>
+
+            <path id="p-console-router" class="edge e-cyan" d="M280 115 C305 115 305 240 330 240"></path>
+            <path id="p-github-router" class="edge e-green" d="M280 295 L330 295"></path>
+            <path id="p-feedback-router" class="edge e-blue" d="M280 475 C305 475 305 350 330 350"></path>
+            <path id="p-router-a" class="edge e-cyan" d="M610 200 C645 200 645 115 680 115"></path>
+            <path id="p-router-b" class="edge e-cyan" d="M610 295 L680 295"></path>
+            <path id="p-router-c" class="edge e-cyan" d="M610 390 C645 390 645 475 680 475"></path>
+            <path id="p-a-worker" class="edge e-amber" d="M950 115 L1000 115"></path>
+            <path id="p-b-worker" class="edge e-amber" d="M950 295 L1000 295"></path>
+            <path id="p-c-worker" class="edge e-amber" d="M950 475 L1000 475"></path>
+            <path id="p-worker-a" class="edge e-blue" d="M1080 170 C1080 200 950 200 950 170"></path>
+            <path id="p-worker-b" class="edge e-blue" d="M1080 350 C1080 380 950 380 950 350"></path>
+            <path id="p-worker-c" class="edge e-blue" d="M1080 530 C1080 560 950 560 950 530"></path>
+            <path id="p-a-bundle" class="edge e-violet" d="M950 170 C980 170 980 550 950 600"></path>
+            <path id="p-b-bundle" class="edge e-violet" d="M950 350 C980 350 980 550 950 600"></path>
+            <path id="p-c-bundle" class="edge e-violet" d="M950 530 C980 530 980 550 950 600"></path>
+            <path id="p-bundle-router" class="edge e-cyan" d="M680 620 C630 620 610 500 610 420"></path>
+            <path id="p-router-disclosure" class="edge e-cyan" d="M470 420 L470 600"></path>
+            <path id="p-disclosure-console" class="edge e-green" d="M330 650 C250 650 160 500 160 170"></path>
+            <path id="p-disclosure-github" class="edge e-green" d="M330 650 C270 650 160 450 160 350"></path>
+            <path id="p-disclosure-feedback" class="edge e-green" d="M330 650 C270 650 160 620 160 530"></path>
+            <path id="p-github-b-direct" class="edge e-green dash" d="M280 295 C380 120 560 120 680 250"></path>
+            <path id="p-b-observe" class="edge e-muted dash" d="M680 260 C640 260 620 260 610 260"></path>
+
+            <text class="edge-label" x="390" y="112">direct-through (inbound)</text>
+            <text class="edge-label" x="645" y="505">observe</text>
+            <text class="edge-label" x="635" y="690">reply</text>
+            <text class="edge-label" x="690" y="735">result / response</text>
+          </svg>
+
+          <div class="node channel" id="console" style="left:3.333%;top:6.667%;width:20%;height:12.222%">
+            <div class="tag">DIALOGUE · PRIVATE</div>
+            <h3>Console</h3>
+            <p>人和 Router 的连续对白</p>
+            <div class="meta"><span>raw words</span><span>focus</span></div>
+          </div>
+
+          <div class="node channel" id="github" style="left:3.333%;top:26.667%;width:20%;height:12.222%">
+            <div class="tag">DIALOGUE · PUBLIC</div>
+            <h3>GitHub · PR #42</h3>
+            <p>issue / PR / CI</p>
+            <div class="meta"><span>thread repo#42</span><span>public</span></div>
+          </div>
+
+          <div class="node channel" id="feedback" style="left:3.333%;top:46.667%;width:20%;height:12.222%">
+            <div class="tag">CHANNEL · PERIODIC</div>
+            <h3>学院反馈</h3>
+            <p>批量进入 Router</p>
+            <div class="meta"><span>batch</span><span>periodic</span></div>
+          </div>
+
+          <div class="node router" id="router" style="left:27.5%;top:18.889%;width:23.333%;height:27.778%">
+            <div class="tag">GLOBAL SEQUENCE POINT</div>
+            <h3>Router</h3>
+            <p>一个身份 · 有预算的工作集</p>
+            <div class="stack">
+              <div class="stack-row" data-layer="audience">audience &amp; permissions</div>
+              <div class="stack-row" data-layer="recent">recent dialogue</div>
+              <div class="stack-row" data-layer="directory">conversation directory</div>
+              <div class="stack-row" data-layer="memory">global memory blocks</div>
+              <div class="stack-row" data-layer="slices">authorized slices</div>
+            </div>
+            <div class="meta"><span>no shell</span><span>no repo</span></div>
+          </div>
+
+          <div class="node conversation" id="conv-a" style="left:56.667%;top:6.667%;width:22.5%;height:12.222%">
+            <div class="tag">CONVERSATION · CASE FILE</div>
+            <h3>A · 登录修复</h3>
+            <p>上下文 / Thread 订阅</p>
+            <div class="meta"><span>decisions</span><span>open loops</span><span>memory</span></div>
+          </div>
+
+          <div class="node conversation" id="conv-b" style="left:56.667%;top:26.667%;width:22.5%;height:12.222%">
+            <div class="tag">CONVERSATION · SUBSCRIBED</div>
+            <h3>B · GitHub PR #42</h3>
+            <p>直通 / 公开受众</p>
+            <div class="meta"><span>review</span><span>CI</span><span>thread</span></div>
+          </div>
+
+          <div class="node conversation" id="conv-c" style="left:56.667%;top:46.667%;width:22.5%;height:12.222%">
+            <div class="tag">CONVERSATION · CASE FILE</div>
+            <h3>C · 支付回调</h3>
+            <p>新任务 / 反馈批次</p>
+            <div class="meta"><span>new task</span><span>feedback</span></div>
+          </div>
+
+          <div class="node worker" id="worker-a" style="left:83.333%;top:6.667%;width:13.333%;height:12.222%">
+            <div class="tag">WORKER · SANDBOX</div>
+            <h3>A1</h3>
+            <p>Claude Code</p>
+            <div class="meta"><span>ephemeral</span></div>
+          </div>
+
+          <div class="node worker" id="worker-b" style="left:83.333%;top:26.667%;width:13.333%;height:12.222%">
+            <div class="tag">WORKER · SANDBOX</div>
+            <h3>B1</h3>
+            <p>Claude Code</p>
+            <div class="meta"><span>ephemeral</span></div>
+          </div>
+
+          <div class="node worker" id="worker-c" style="left:83.333%;top:46.667%;width:13.333%;height:12.222%">
+            <div class="tag">WORKER · SANDBOX</div>
+            <h3>C1</h3>
+            <p>Claude Code</p>
+            <div class="meta"><span>ephemeral</span></div>
+          </div>
+
+          <div class="node bundle" id="bundle" style="left:56.667%;top:66.667%;width:22.5%;height:11.111%">
+            <div class="tag">RESPONSE BUNDLE</div>
+            <h3>回复素材</h3>
+            <p>summary / evidence</p>
+            <div class="meta"><span>for Router</span><span>not Worker</span></div>
+          </div>
+
+          <div class="node disclosure" id="disclosure" style="left:27.5%;top:66.667%;width:23.333%;height:11.111%">
+            <div class="tag">DISCLOSURE GATE</div>
+            <h3>回复 / 披露</h3>
+            <p>受众 · 脱敏 · 渠道格式</p>
+            <div class="meta"><span>public vs private</span></div>
+          </div>
+
+          <div class="node state" id="state" style="left:3.333%;top:84.444%;width:93.333%;height:7.778%">
+            <div class="tag">STATE PLANE</div>
+            <h3>Dialogue log · Router directory · Conversation memory · artifacts</h3>
+          </div>
+        </div>
+      </div>
+
+      <div class="flow-caption">
+        <span class="kicker">FLOW</span>
+        <span class="pulse-dot"></span>
+        <span class="text" id="flow-text">点击上方场景，或按“重播”：看一条消息如何被分发、消费、回复。</span>
+      </div>
+
+      <div class="legend">
+        <span class="c-cyan"><i></i>route / response</span>
+        <span class="c-violet"><i></i>conversation / bundle</span>
+        <span class="c-amber"><i></i>worker / task</span>
+        <span class="c-green"><i></i>reply / channel</span>
+        <span class="c-blue"><i></i>result / memory</span>
+        <span class="c-red"><i></i>disclosure</span>
+      </div>
+    </section>
+
+    <aside class="trace-panel" aria-live="polite">
+      <div class="trace-head">
+        <div class="eyebrow">MESSAGE TRACE</div>
+        <h2 id="scenario-title">状态问答</h2>
+        <p id="scenario-description">Router 先用目录 / 摘要回答；不建新案，不派 Worker。</p>
+        <div class="trace-meta">
+          <span class="chip" id="trace-count">0 steps</span>
+          <span class="chip">consume / route / reply</span>
+        </div>
+      </div>
+      <ol class="trace-list" id="trace-list"></ol>
+      <div class="trace-note" id="trace-note">
+        <strong>读法：</strong>箭头是消息方向；“consume”标出这一层实际吸收了什么。回复永远回到来源 Dialogue，不直接由 Worker 对外说话。
+      </div>
+    </aside>
+  </main>
+
+  <div class="footer">
+    <span>SKEIN · MESSAGE FLOW MAP</span>
+    <span>DIALOGUE → ROUTER TURN → CONVERSATION → WORKER → RESPONSE → REPLY</span>
+  </div>
+</div>
+
+<script>
+  const NS = 'http://www.w3.org/2000/svg';
+  const C = {
+    cyan: '#5eead4',
+    violet: '#a78bfa',
+    amber: '#fbbf24',
+    green: '#34d399',
+    blue: '#60a5fa',
+    red: '#fb7185'
+  };
+
+  const stage = document.getElementById('stage');
+  const packetLayer = (() => {
+    const layer = document.createElementNS(NS, 'g');
+    layer.setAttribute('id', 'packet-layer');
+    stage.querySelector('svg.edges').appendChild(layer);
+    return layer;
+  })();
+
+  const traceList = document.getElementById('trace-list');
+  const traceCount = document.getElementById('trace-count');
+  const scenarioTitle = document.getElementById('scenario-title');
+  const scenarioDescription = document.getElementById('scenario-description');
+  const flowText = document.getElementById('flow-text');
+  const viewLabel = document.getElementById('view-label');
+  const stamp = document.getElementById('stage-stamp');
+  const traceNote = document.getElementById('trace-note');
+  const replay = document.getElementById('replay');
+  const scenarioButtons = [...document.querySelectorAll('[data-scenario]')];
+
+  let runId = 0;
+  let currentRun = 0;
+  let current = 'status';
+  let traceIndex = 0;
+
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const node = (id) => document.getElementById(id);
+  const path = (id) => document.getElementById(id);
+
+  function setCaption(html, color = C.cyan) {
+    flowText.innerHTML = html;
+    document.querySelector('.flow-caption').style.setProperty('--flow-color', color);
+  }
+
+  function setScenario(title, description, note) {
+    scenarioTitle.textContent = title;
+    scenarioDescription.textContent = description;
+    viewLabel.textContent = title;
+    stamp.textContent = 'FLOW / ' + title.toUpperCase();
+    traceNote.innerHTML = note;
+    scenarioButtons.forEach((button) => {
+      button.classList.toggle('active', button.dataset.scenario === current);
+    });
+  }
+
+  function activate(...ids) {
+    ids.forEach((id) => node(id)?.classList.add('active'));
+  }
+
+  function pulse(...ids) {
+    ids.forEach((id) => {
+      const element = node(id);
+      if (!element) return;
+      element.classList.add('pulse');
+      setTimeout(() => element.classList.remove('pulse'), 520);
+    });
+  }
+
+  function markLayer(layer) {
+    document.querySelectorAll('.stack-row').forEach((row) => {
+      row.classList.toggle('hot', row.dataset.layer === layer);
+    });
+  }
+
+  function clearLayers() {
+    document.querySelectorAll('.stack-row').forEach((row) => row.classList.remove('hot'));
+  }
+
+  function addTrace(dir, html, tag, tone = 'cyan') {
+    traceIndex += 1;
+    const item = document.createElement('li');
+    item.className = `trace-item tone-${tone} current`;
+    item.innerHTML = `
+      <span class="trace-index">${String(traceIndex).padStart(2, '0')}</span>
+      <span class="trace-dir">${dir}</span>
+      <span class="trace-text">${html}</span>
+      <span class="trace-tag">${tag}</span>
+    `;
+    traceList.querySelectorAll('.trace-item').forEach((row) => row.classList.remove('current'));
+    traceList.appendChild(item);
+    traceList.scrollTop = traceList.scrollHeight;
+    traceCount.textContent = `${traceIndex} step${traceIndex === 1 ? '' : 's'}`;
+  }
+
+  function resetVisuals() {
+    packetLayer.replaceChildren();
+    document.querySelectorAll('.edge.flow').forEach((edge) => edge.classList.remove('flow'));
+    document.querySelectorAll('.node.active').forEach((element) => element.classList.remove('active'));
+    document.querySelectorAll('.node.pulse').forEach((element) => element.classList.remove('pulse'));
+    clearLayers();
+    traceList.replaceChildren();
+    traceIndex = 0;
+    traceCount.textContent = '0 steps';
+    setCaption('准备播放：消息会从来源 Dialogue 进入，经过 Router / Conversation / Worker，再回到来源。', C.cyan);
+  }
+
+  function cancel() {
+    runId += 1;
+    currentRun = runId;
+    resetVisuals();
+  }
+
+  function colorFor(tone) {
+    return C[tone] || C.cyan;
+  }
+
+  function packet(pathId, options = {}) {
+    const edge = path(pathId);
+    if (!edge) return Promise.resolve();
+    const {
+      color = C.cyan,
+      label = '',
+      duration = 750,
+      delay = 0,
+      reverse = false
+    } = options;
+
+    const length = edge.getTotalLength();
+    edge.classList.add('flow');
+
+    const group = document.createElementNS(NS, 'g');
+    group.setAttribute('class', 'packet');
+    group.setAttribute('opacity', '0');
+
+    const halo = document.createElementNS(NS, 'circle');
+    halo.setAttribute('r', '10');
+    halo.setAttribute('fill', color);
+    halo.setAttribute('opacity', '0.16');
+
+    const dot = document.createElementNS(NS, 'circle');
+    dot.setAttribute('r', '4');
+    dot.setAttribute('fill', color);
+
+    const text = document.createElementNS(NS, 'text');
+    text.setAttribute('x', '8');
+    text.setAttribute('y', '3');
+    text.setAttribute('fill', color);
+    text.textContent = label;
+
+    group.append(halo, dot, text);
+    packetLayer.appendChild(group);
+
+    return new Promise((resolve) => {
+      const start = performance.now() + delay;
+      const tick = (now) => {
+        if (!group.isConnected) { resolve(); return; }
+        if (now < start) { requestAnimationFrame(tick); return; }
+        const t = Math.min(1, (now - start) / duration);
+        group.setAttribute('opacity', '1');
+        const point = edge.getPointAtLength((reverse ? 1 - t : t) * length);
+        group.setAttribute('transform', `translate(${point.x} ${point.y})`);
+        if (t < 1) {
+          requestAnimationFrame(tick);
+        } else {
+          group.remove();
+          resolve();
+        }
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+
+  async function emit(step) {
+    if (currentRun !== runId) return;
+    if (step.focus) activate(...step.focus);
+    if (step.layer) markLayer(step.layer);
+    setCaption(step.caption || step.trace || '', step.tone === 'green' ? C.green : colorFor(step.tone));
+    addTrace(step.dir || '→', step.trace, step.tag || 'route', step.tone || 'cyan');
+    if (step.path) {
+      await packet(step.path, {
+        color: colorFor(step.tone),
+        label: step.label || '',
+        duration: step.duration || 720,
+        reverse: step.reverse,
+        delay: step.delay || 0
+      });
+    }
+    if (step.pulse) pulse(...step.pulse);
+    if (step.wait) await wait(step.wait);
+  }
+
+  async function consume(id, html, caption, tag = 'consume') {
+    if (currentRun !== runId) return;
+    activate(id);
+    pulse(id);
+    setCaption(caption, C.cyan);
+    addTrace('•', html, tag, 'cyan');
+    await wait(420);
+  }
+
+  async function reply(dialogue, label, caption, kind = 'reply') {
+    if (currentRun !== runId) return;
+    await emit({
+      path: 'p-router-disclosure',
+      label: 'draft',
+      tone: 'cyan',
+      focus: ['router', 'disclosure'],
+      trace: 'Router → Disclosure：生成回复，检查受众 / 脱敏',
+      caption: 'Router 先组装回复，再过披露门；不把 Worker 原文直接贴出去。',
+      tag: 'disclose'
+    });
+    await emit({
+      path: `p-disclosure-${dialogue}`,
+      label,
+      tone: 'green',
+      focus: ['disclosure', dialogue],
+      trace: `Disclosure → ${dialogue === 'console' ? 'Console' : dialogue === 'github' ? 'GitHub' : 'Feedback'}：${kind}`,
+      caption,
+      tag: kind
+    });
+  }
+
+  const scenarios = {
+    async status(id) {
+      setScenario(
+        '状态问答',
+        'Router 先用目录 / 摘要回答；不建新案，不派 Worker。',
+        '<strong>消费链：</strong>Dialogue 原话 → Router 工作集（对白 + 目录 + A 摘要）→ Response Bundle → 回复。Worker 没有参与。'
+      );
+      await consume('console', 'Console Dialogue 记录原话（审计）', '消息先进入 Console Dialogue；这是原话，不是案件事实。');
+      if (id !== runId) return;
+      await emit({ path: 'p-console-router', label: 'msg', tone: 'cyan', focus: ['console', 'router'], layer: 'recent', trace: 'Console → Router：消息进入工作集', caption: 'Router 装工作集：最近对白 + 目录；不把整个案件塞进窗口。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-router-a', label: 'read', tone: 'cyan', focus: ['router', 'conv-a'], layer: 'directory', trace: 'Router → A：读取摘要 / 目录，不读全文', caption: 'Router 只向 A 要摘要；细节留在案件卷宗。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-a-bundle', label: 'summary', tone: 'violet', focus: ['conv-a', 'bundle'], trace: 'A → Response Bundle：summary', caption: 'A 把摘要交进 Response Bundle；不是 transcript 复制。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-bundle-router', label: 'response', tone: 'cyan', focus: ['bundle', 'router'], trace: 'Response Bundle → Router：Router 消费', caption: 'Router 消费 Response Bundle，得到可引用的回复素材。', tag: 'consume' });
+      if (id !== runId) return;
+      await reply('console', 'reply', '回复只回到来源 Console Dialogue。');
+    },
+
+    async 'new-task'(id) {
+      setScenario(
+        '发起新任务',
+        'Router 绑定 / 新建案件；Conversation 组 Bundle；Worker 执行；结果回到 Conversation；最后由 Router 回复。',
+        '<strong>消费链：</strong>Console → Router（回执）→ C（event）→ Worker（task + bundle）→ C（result + memory）→ Response Bundle → Router → Console。'
+      );
+      await consume('console', 'Console Dialogue 记录原话（审计）', '新任务从一条 Dialogue 开始；Router 不会为它新开一条对人的聊天。');
+      if (id !== runId) return;
+      await emit({ path: 'p-console-router', label: 'msg', tone: 'cyan', focus: ['console', 'router'], layer: 'recent', trace: 'Console → Router：消息进入工作集', caption: 'Router 判断这是新任务；先装工作集，再决定挂到哪一卷。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-router-c', label: 'route', tone: 'cyan', focus: ['router', 'conv-c'], layer: 'directory', trace: 'Router → C：绑定 / 新建案件', caption: 'Router 把任务挂到案件 C；不是新开一个 Router。' });
+      if (id !== runId) return;
+      await reply('console', 'ack', 'Router 先回执：已挂到案件 C；Worker 在后台跑，完成后会再回到同一条 Dialogue。', 'ack');
+      if (id !== runId) return;
+      await emit({ path: 'p-c-worker', label: 'task', tone: 'amber', focus: ['conv-c', 'worker-c'], trace: 'C → Worker C1：task + context bundle', caption: 'Conversation 组装 Context Bundle，Worker 消费 task + bundle；Claude Code 在沙箱里执行。', tag: 'consume' });
+      if (id !== runId) return;
+      await emit({ path: 'p-worker-c', label: 'result', tone: 'blue', focus: ['worker-c', 'conv-c'], trace: 'Worker C1 → C：result + memory candidates', caption: 'Worker 只交结果 / 产物 / memory candidates；Conversation 消费并决定写什么。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-c-bundle', label: 'response', tone: 'violet', focus: ['conv-c', 'bundle'], trace: 'C → Response Bundle：summary / evidence', caption: 'Conversation 把结果整理成 Response Bundle，供 Router 回复。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-bundle-router', label: 'response', tone: 'cyan', focus: ['bundle', 'router'], trace: 'Response Bundle → Router：Router 消费', caption: 'Router 消费结果摘要和证据，不直接看 Worker 原文。', tag: 'consume' });
+      if (id !== runId) return;
+      await reply('console', 'done', '最终结果回到 Console Dialogue；同一个对白，不需要切会话。', 'reply');
+    },
+
+    async followup(id) {
+      setScenario(
+        '已有案件追问',
+        'Router 通过 Response Bundle 取回决策和来源；不派 Worker，不把全文塞进窗口。',
+        '<strong>消费链：</strong>Console → Router → A（decision + source）→ Response Bundle → Router → Console。'
+      );
+      await consume('console', 'Console Dialogue 记录追问（审计）', '追问进入同一条 Console Dialogue；焦点仍是 A。');
+      if (id !== runId) return;
+      await emit({ path: 'p-console-router', label: 'msg', tone: 'cyan', focus: ['console', 'router'], layer: 'recent', trace: 'Console → Router：追问进入工作集', caption: 'Router 看到“为什么不是 session”，判断它绑到 A。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-router-a', label: 'read', tone: 'cyan', focus: ['router', 'conv-a'], layer: 'slices', trace: 'Router → A：读取决策 + 来源切片', caption: 'Router 向 A 要的是钉住的决策和来源，不是整段 transcript。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-a-bundle', label: 'source', tone: 'violet', focus: ['conv-a', 'bundle'], trace: 'A → Response Bundle：decision + source', caption: 'A 把决策、理由和来源消息放进 Response Bundle。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-bundle-router', label: 'response', tone: 'cyan', focus: ['bundle', 'router'], trace: 'Response Bundle → Router：Router 消费', caption: 'Router 用带来源的素材回答；没有 Worker。', tag: 'consume' });
+      if (id !== runId) return;
+      await reply('console', 'reply', '带来源的回复回到 Console Dialogue；不需要新开案件。');
+    },
+
+    async github(id) {
+      setScenario(
+        'GitHub 评论直通',
+        '入站评论已订阅：直通 Conversation，不再经过 Router 做路由；出站回复仍过 Router / 披露门。',
+        '<strong>关键边界：</strong>入站可直通，出站永远重过 Router。Worker 可以读 PR 评论，但不能自己在公开 PR 上回复。'
+      );
+      await consume('github', 'GitHub Dialogue 记录 PR 评论（公开受众）', '公开评论先进入 GitHub Dialogue；它的受众是公开的。');
+      if (id !== runId) return;
+      await emit({ path: 'p-github-b-direct', label: 'direct', tone: 'green', focus: ['github', 'conv-b'], trace: 'GitHub → B：Thread 直通（绕过 Router 路由）', caption: '这条 Thread 已订阅 B：入站事件直通 Conversation，不再让 Router 重新判断。', tag: 'direct' });
+      if (id !== runId) return;
+      await emit({ path: 'p-b-worker', label: 'task', tone: 'amber', focus: ['conv-b', 'worker-b'], trace: 'B → Worker B1：task + context bundle', caption: 'Conversation B 拉起 Worker B1；Worker 在沙箱里处理评论。', tag: 'consume' });
+      if (id !== runId) return;
+      await emit({ path: 'p-worker-b', label: 'result', tone: 'blue', focus: ['worker-b', 'conv-b'], trace: 'Worker B1 → B：result + memory candidates', caption: 'Worker 把结果交回 Conversation；它没有对外发言权。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-b-bundle', label: 'response', tone: 'violet', focus: ['conv-b', 'bundle'], trace: 'B → Response Bundle：公开回复素材', caption: 'B 组 Response Bundle；Router 仍观察全局，负责对外措辞。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-bundle-router', label: 'response', tone: 'cyan', focus: ['bundle', 'router'], trace: 'Response Bundle → Router：Router 消费 + 观察', caption: 'Router 消费 Response Bundle；它不需要重新路由，但仍把控披露。', tag: 'consume' });
+      activate('router');
+      if (id !== runId) return;
+      await reply('github', 'reply', '公开回复经过披露门，只带公开受众允许的内容；Worker 原文不出去。');
+    },
+
+    async cross(id) {
+      setScenario(
+        'A+B 跨案',
+        '一次性的跨案提问：Router 从 A/B 取授权切片，拼 Response Bundle 回答；不创建 C。',
+        '<strong>只有变成新工作才建 C。</strong>如果只是问“它们是不是一回事”，用一次性 Response Bundle，不制造新会话。'
+      );
+      await consume('console', 'Console Dialogue 记录跨案问题（审计）', '问题进入 Console Dialogue；Router 判断它涉及 A 和 B。');
+      if (id !== runId) return;
+      await emit({ path: 'p-console-router', label: 'msg', tone: 'cyan', focus: ['console', 'router'], layer: 'recent', trace: 'Console → Router：跨案问题进入工作集', caption: 'Router 识别 A/B 两张案件卡；先检查权限和渠道受众。' });
+      activate('router', 'conv-a', 'conv-b');
+      if (id !== runId) return;
+      addTrace('→', 'Router → A / B：并行读取授权切片', 'read', 'cyan');
+      setCaption('Router 并行向 A、B 要授权切片；两条都带来源、快照、脱敏标记。', C.cyan);
+      await Promise.all([
+        packet('p-router-a', { color: C.cyan, label: 'slice A', duration: 650 }),
+        packet('p-router-b', { color: C.cyan, label: 'slice B', duration: 650, delay: 120 })
+      ]);
+      pulse('conv-a', 'conv-b');
+      if (id !== runId) return;
+      addTrace('→', 'A / B → Response Bundle：并行拼装', 'produce', 'violet');
+      setCaption('A、B 的切片进入同一个 Response Bundle；C 没有被创建。', C.violet);
+      await Promise.all([
+        packet('p-a-bundle', { color: C.violet, label: 'A', duration: 650 }),
+        packet('p-b-bundle', { color: C.violet, label: 'B', duration: 650, delay: 100 })
+      ]);
+      pulse('bundle');
+      if (id !== runId) return;
+      await emit({ path: 'p-bundle-router', label: 'response', tone: 'cyan', focus: ['bundle', 'router'], trace: 'Response Bundle → Router：Router 消费', caption: 'Router 消费合并后的 Response Bundle；回答里带 A/B 来源。', tag: 'consume' });
+      if (id !== runId) return;
+      await reply('console', 'reply', '跨案回答回到 Console Dialogue；如果这是新工作，才会创建 C。');
+    },
+
+    async feedback(id) {
+      setScenario(
+        '学院反馈',
+        '反馈批量进入 Router；绑定到案件后由 Worker 汇总；不是另一套系统。',
+        '<strong>消费链：</strong>Feedback → Router → C（绑定批次）→ Worker（汇总）→ C（memory）→ Response Bundle → Router → Feedback digest。'
+      );
+      await consume('feedback', 'Feedback Channel 记录一批反馈', '学院反馈是 periodical channel；它先进入 Router，不直接写 Ticket。');
+      if (id !== runId) return;
+      await emit({ path: 'p-feedback-router', label: 'batch', tone: 'blue', focus: ['feedback', 'router'], layer: 'recent', trace: 'Feedback → Router：批量事件进入工作集', caption: 'Router 先看这批反馈能不能绑到已有案件；不能就新建。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-router-c', label: 'bind', tone: 'cyan', focus: ['router', 'conv-c'], layer: 'directory', trace: 'Router → C：绑定反馈批次到案件', caption: '这批反馈挂到案件 C；不另开一个反馈控制系统。' });
+      if (id !== runId) return;
+      await emit({ path: 'p-c-worker', label: 'summary', tone: 'amber', focus: ['conv-c', 'worker-c'], trace: 'C → Worker C1：汇总 task + bundle', caption: 'Worker 消费反馈批次和上下文，做归纳 / 定位。', tag: 'consume' });
+      if (id !== runId) return;
+      await emit({ path: 'p-worker-c', label: 'result', tone: 'blue', focus: ['worker-c', 'conv-c'], trace: 'Worker C1 → C：result + memory candidates', caption: '汇总结果回到 Conversation；只有决策/开放问题进入记忆。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-c-bundle', label: 'response', tone: 'violet', focus: ['conv-c', 'bundle'], trace: 'C → Response Bundle：digest / evidence', caption: 'C 生成给 Router 的回复素材；不是把反馈原文再群发。', tag: 'produce' });
+      if (id !== runId) return;
+      await emit({ path: 'p-bundle-router', label: 'response', tone: 'cyan', focus: ['bundle', 'router'], trace: 'Response Bundle → Router：Router 消费', caption: 'Router 消费 digest，按反馈渠道输出。', tag: 'consume' });
+      if (id !== runId) return;
+      await reply('feedback', 'digest', '反馈渠道收到 digest；原始反馈留在案件卷宗里。');
+    }
+  };
+
+  async function runScenario(key) {
+    cancel();
+    current = key;
+    const id = runId;
+    scenarioButtons.forEach((button) => {
+      const active = button.dataset.scenario === key;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    await scenarios[key](id);
+    if (id !== runId) return;
+    setCaption('本场景完成：消息已被分发、被各层消费，并回到来源 Dialogue。', C.cyan);
+    addTrace('✓', 'flow complete：reply returned to source Dialogue', 'done', 'green');
+  }
+
+  scenarioButtons.forEach((button) => {
+    button.addEventListener('click', () => runScenario(button.dataset.scenario));
+  });
+
+  replay.addEventListener('click', () => runScenario(current));
+
+  // Start with the simplest flow so the page is alive on open.
+  setTimeout(() => runScenario('status'), 450);
+</script>
+</body>
+</html>

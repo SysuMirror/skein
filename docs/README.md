@@ -16,6 +16,18 @@ may lag behind and say so.
 7. [implementation-plan.md](implementation-plan.md) — the engineering plan behind the
    roadmap
 
+## Proposed architecture
+
+- [super-agent/README.md](super-agent/README.md) — the proposed Router / Conversation /
+  Worker model: one Router, durable conversations, sandboxed workers, and Ticket as the
+  delivery unit. It is a proposal, not implemented; start here for the design discussion.
+- [super-agent/ADR-0001-layers.md](super-agent/ADR-0001-layers.md) — layer boundaries and
+  the execution-host / sandbox / agent-runtime distinction.
+- [super-agent/ADR-0002-memory-and-routing.md](super-agent/ADR-0002-memory-and-routing.md) —
+  Router memory vs conversation memory, cross-conversation context, and human corrections.
+- [super-agent/ADR-0003-schema.md](super-agent/ADR-0003-schema.md) — schema v5 tables and
+  the v4 → v5 migration.
+
 ## Concepts and connectors
 
 - [concepts.md](concepts.md) — Source, Connector, Trigger, Thread, Ticket, Worker,
