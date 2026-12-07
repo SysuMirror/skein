@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -75,6 +76,12 @@ class Control:
             except json.JSONDecodeError:
                 parsed = raw
             return error.code, parsed
+        except (urllib.error.URLError, OSError) as error:
+            # A driver's contract is JSON evidence and a clean exit, never a traceback:
+            # main() turns RuntimeError into that.
+            raise RuntimeError(
+                f"{method} {path}: control plane unreachable at {self.base}: {error}"
+            ) from error
 
 
 def git(repo: str, *args: str) -> str:
@@ -119,7 +126,11 @@ def cmd_preflight(control: Control, args: argparse.Namespace) -> dict:
     except (urllib.error.URLError, OSError) as error:
         check("ready", False, str(error))
 
-    status, detail = control.request("GET", "/internal/nodes")
+    try:
+        status, detail = control.request("GET", "/internal/nodes")
+    except RuntimeError as error:
+        # Preflight reports an unreachable control plane as a failed check, not a crash.
+        status, detail = 0, {"error": str(error)}
     nodes = (detail or {}).get("nodes", []) if status == 200 else []
     check("nodes", status == 200 and bool(nodes), [node.get("id") for node in nodes])
     if args.node:
@@ -157,7 +168,11 @@ def cmd_deliver(control: Control, args: argparse.Namespace) -> dict:
 
     deadline = time.monotonic() + args.dispatch_timeout
     dispatched: Any = None
-    query = f"?repo_target={args.repo_target}" if args.repo_target else ""
+    query = (
+        f"?repo_target={urllib.parse.quote(args.repo_target, safe='')}"
+        if args.repo_target
+        else ""
+    )
     while time.monotonic() < deadline:
         status, dispatched = control.request(
             "POST", f"/internal/tickets/{ticket_id}/dispatch", None, query
@@ -271,16 +286,19 @@ def cmd_followup(control: Control, args: argparse.Namespace) -> dict:
     )
     if status != 200:
         raise RuntimeError(f"follow-up ingest returned {status}: {created}")
-    trigger_id = created.get("trigger_id")
+    trigger_id = str(created.get("trigger_id") or "")
     time.sleep(2.0)
     status, after = control.request("GET", f"/internal/tickets/{args.ticket}")
     triggers = [
         {"id": row.get("id"), "state": row.get("state")}
         for row in (after or {}).get("triggers", [])
     ]
+    # Ingest answering 2xx only says it accepted the request. The durable trigger must
+    # actually belong to this ticket, or the follow-up was dropped somewhere.
+    landed = bool(trigger_id) and any(row.get("id") == trigger_id for row in triggers)
     return {
         "section": "followup",
-        "ok": status == 200,
+        "ok": status == 200 and landed,
         "ticket_id": args.ticket,
         "trigger_id": trigger_id,
         "external_id": external_id,

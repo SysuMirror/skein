@@ -128,6 +128,20 @@ def test_preflight_fails_when_the_repo_target_is_not_served(pilot):
     assert "repo-target" in failed
 
 
+def test_preflight_reports_an_unreachable_control_plane_as_json():
+    """Evidence is JSON on stdout even when nothing answers; no traceback, no crash."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    done = drive(f"http://127.0.0.1:{port}", "preflight")
+    assert done.returncode == 1
+    evidence = json.loads(done.stdout)
+    assert evidence["section"] == "preflight" and evidence["ok"] is False
+    failed = {check["name"] for check in evidence["checks"] if not check["ok"]}
+    assert {"ready", "nodes"} <= failed
+    assert "Traceback" not in done.stderr
+
+
 def test_verify_passes_the_gates_on_a_ticket_in_review(pilot):
     rig, base = pilot
     ticket_id = review_ticket(rig)
