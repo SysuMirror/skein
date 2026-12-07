@@ -14,7 +14,7 @@ import sqlite3
 import time
 from typing import Any
 
-from skein import db, store, triggers
+from skein import db, routing, store, triggers
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
 
@@ -22,6 +22,12 @@ log = logging.getLogger("skein.router")
 
 PAUSED_KEY = "router:paused"
 BLOCKED_KEY = "router:blocked"
+
+COMMAND_HELP = (
+    "Deterministic commands (no model call): /status, /pending, /ticket <code>,"
+    " /dispatch <code> [repo_target], /cancel <code>, /help. Anything else goes to"
+    " the model."
+)
 
 SYSTEM = """You are Skein's Router, the only agent a person talks to.
 You do not write code, run shell commands, open pull requests, or merge. The control plane
@@ -60,6 +66,9 @@ class Router:
         max_batch: int = 8,
         max_per_source_per_day: int = 50,
         max_active: int = 20,
+        min_confidence: float = 0.0,
+        rules_chat: str = "legacy",
+        decision_stale: float = 600.0,
     ) -> None:
         self._conn = conn
         self._hub = hub
@@ -69,14 +78,101 @@ class Router:
         self._max_batch = max(1, min(max_batch, 32))
         self._max_per_source_per_day = max(0, max_per_source_per_day)
         self._max_active = max(0, max_active)
+        self._min_confidence = max(0.0, min(float(min_confidence or 0), 1.0))
+        self._rules_chat = (rules_chat or "legacy").strip().lower()
+        self._decision_stale = max(1.0, float(decision_stale or 600.0))
         self._last_model_tick = 0.0
+
+    def _model_ready(self) -> bool:
+        return self._model_client is not None and bool(self._model)
 
     # ---------------- chat ----------------
 
-    async def chat(self, principal: Any, session_id: str, message: str) -> dict:
+    async def chat(
+        self,
+        principal: Any,
+        session_id: str,
+        message: str,
+        client_message_id: str = "",
+    ) -> dict:
         session_id = (session_id or "primary").strip()[:64] or "primary"
+        client_message_id = (client_message_id or "").strip()[:64]
         self._ensure_session(session_id)
+
+        # Idempotent replay: the same client_message_id returns the recorded outcome.
+        if client_message_id:
+            prior = routing.find_turn_by_client_message(
+                self._conn, session_id, client_message_id
+            )
+            if prior is not None:
+                return {
+                    "reply": self._turn_reply(session_id, prior),
+                    "actions": prior["tool_calls"],
+                    "tools": [
+                        str(item.get("tool"))
+                        for item in prior["tool_calls"]
+                        if isinstance(item, dict)
+                    ],
+                    "decisions": routing.decisions(
+                        self._conn, session_id=session_id, limit=50
+                    ),
+                    "replayed": True,
+                    "turn_state": str(prior["state"]),
+                }
+
+        # One turn at a time per session; the partial unique index enforces it too.
+        running = self._conn.execute(
+            "SELECT id FROM router_turns WHERE session_id = ? AND state = 'running'",
+            (session_id,),
+        ).fetchone()
+        if running is not None:
+            return {
+                "reply": "A turn is still running for this session; try again shortly.",
+                "actions": [],
+                "tools": [],
+                "decisions": [],
+                "replayed": False,
+                "busy": True,
+            }
+
+        # Deterministic commands resolve before any model call, in every mode.
+        # The slash is what makes a message a command: plain prose like
+        # "dispatch it" stays with the model.
+        command = (
+            routing.parse_command(message)
+            if message.lstrip().startswith("/")
+            else {"kind": None}
+        )
+        if command["kind"] is not None:
+            return await self._command_turn(
+                principal, session_id, message, command, client_message_id
+            )
+
         self._save(session_id, "user", message)
+        rules_model_chat = (
+            self._mode == "rules" and self._rules_chat == "legacy" and self._model_ready()
+        )
+        use_model = (self._mode == "model" and self._model_ready()) or rules_model_chat
+        if not use_model:
+            if self._mode == "rules" and self._rules_chat == "deterministic":
+                reply = COMMAND_HELP
+            else:
+                reply = self._offline_reply(self._state_context())
+            self._save(session_id, "assistant", reply)
+            return {
+                "reply": reply,
+                "actions": [],
+                "tools": [],
+                "decisions": [],
+                "replayed": False,
+            }
+
+        turn_id = db.new_id()
+        started = time.monotonic()
+        self._record_turn(
+            turn_id, session_id, "running", 0, [], [], self._model, 0, 0, 0,
+            client_message_id=client_message_id,
+        )
         history = self._history(session_id, limit=20)
         state = self._state_context()
         messages = [
@@ -86,13 +182,6 @@ class Router:
             },
             *history,
         ]
-        if self._mode == "off" or self._model_client is None or not self._model:
-            reply = self._offline_reply(state)
-            self._save(session_id, "assistant", reply)
-            return {"reply": reply, "actions": [], "tools": []}
-
-        turn_id = db.new_id()
-        started = time.monotonic()
         try:
             result = await self._model_client.complete(self._model, messages)
             parsed = parse_json_object(result.content) or {}
@@ -100,10 +189,16 @@ class Router:
             actions = parsed.get("actions")
             actions = actions if isinstance(actions, list) else []
             executed: list[dict] = []
+            decisions: list[dict] = []
             for action in actions[:4]:
                 if not isinstance(action, dict):
                     continue
-                executed.append(await self._execute(action, principal))
+                item, decision = await self._recorded_execute(
+                    action, principal, turn_id, session_id, message
+                )
+                executed.append(item)
+                if decision is not None:
+                    decisions.append(decision)
             prompt_tokens = result.prompt_tokens
             completion_tokens = result.completion_tokens
             if any(item.get("error") for item in executed):
@@ -140,27 +235,46 @@ class Router:
                 except ModelError:
                     log.warning("router inspect follow-up failed; keeping the first reply")
             self._save(session_id, "assistant", reply)
-            self._record_turn(
+            routing.resolve_pending(
+                self._conn,
+                replay_key=f"model_unavailable:{session_id}",
+                note="model call succeeded",
+            )
+            self._finish_turn(
                 turn_id,
                 session_id,
                 "done",
-                0,
-                [],
                 executed,
                 self._model,
                 prompt_tokens,
                 completion_tokens,
                 int((time.monotonic() - started) * 1000),
             )
-            return {"reply": reply, "actions": executed, "tools": [a.get("tool") for a in executed]}
+            return {
+                "reply": reply,
+                "actions": executed,
+                "tools": [a.get("tool") for a in executed],
+                "decisions": decisions,
+                "replayed": False,
+            }
         except ModelError as exc:
+            parked = routing.record_decision(
+                self._conn,
+                action="reply",
+                scope="chat",
+                session_id=session_id,
+                turn_id=turn_id,
+                state="pending_human",
+                replay_key=f"model_unavailable:{session_id}",
+                reason="model_unavailable",
+                mode=self._mode,
+                input_text=message,
+            )
             self._save(session_id, "assistant", "The model gateway failed. Try again.")
-            self._record_turn(
+            self._finish_turn(
                 turn_id,
                 session_id,
                 "failed",
-                0,
-                [],
                 [],
                 self._model,
                 0,
@@ -168,7 +282,210 @@ class Router:
                 int((time.monotonic() - started) * 1000),
                 str(exc),
             )
-            return {"reply": "The model gateway failed. Try again.", "actions": [], "tools": []}
+            return {
+                "reply": "The model gateway failed. Try again.",
+                "actions": [],
+                "tools": [],
+                "decisions": [] if parked["duplicate"] else [parked["decision"]],
+                "replayed": False,
+                "degraded": True,
+            }
+
+    async def _recorded_execute(
+        self,
+        action: dict,
+        principal: Any,
+        turn_id: str,
+        session_id: str,
+        input_text: str,
+        *,
+        batch: set[str] | None = None,
+        scope: str = "chat",
+    ) -> tuple[dict, dict | None]:
+        """Record, validate, execute — one ledger row per model-chosen action.
+
+        Unknown or stale references and low-confidence choices never execute: they
+        are recorded as ``rejected`` / ``pending_human`` decisions instead.
+        """
+        name = str(action.get("tool") or action.get("name") or "")
+        args = action.get("args") if isinstance(action.get("args"), dict) else {}
+        ref = str(args.get("ticket") or "").strip()
+        confidence = 0.0
+        try:
+            confidence = max(0.0, min(float(action.get("confidence") or 0), 1.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        ticket = store.ticket_ref(self._conn, ref) if ref else None
+        common: dict = {
+            "scope": scope,
+            "session_id": session_id if scope == "chat" else "",
+            "turn_id": turn_id,
+            "args": args,
+            "refs": [ref] if ref else [],
+            "mode": self._mode,
+            "confidence": confidence,
+            "input_text": json.dumps(action, ensure_ascii=False)[:2000],
+            "ticket_id": str(ticket["id"]) if ticket is not None else "",
+        }
+        if ref and ticket is None:
+            recorded = routing.record_decision(
+                self._conn,
+                action=name or "unknown",
+                state="rejected",
+                validation_error="unknown_ref",
+                reason="ticket reference not found",
+                **common,
+            )
+            return (
+                {"tool": name, "error": "unknown ticket reference", "args": args},
+                recorded["decision"],
+            )
+        if ticket is not None and batch is not None and str(ticket["id"]) not in batch:
+            recorded = routing.record_decision(
+                self._conn,
+                action=name or "unknown",
+                state="rejected",
+                validation_error="ticket_not_in_batch",
+                reason="the ticket is not part of this batch",
+                **common,
+            )
+            return (
+                {"tool": name, "error": "ticket not in batch", "args": args},
+                recorded["decision"],
+            )
+        if self._min_confidence and confidence < self._min_confidence:
+            recorded = routing.record_decision(
+                self._conn,
+                action=name or "unknown",
+                state="pending_human",
+                replay_key=f"low_confidence:{session_id}:{ref or name}",
+                reason="below_min_confidence",
+                **common,
+            )
+            return (
+                {"tool": name, "error": "parked for a person: low confidence", "args": args},
+                None if recorded["duplicate"] else recorded["decision"],
+            )
+        recorded = routing.record_decision(
+            self._conn, action=name or "unknown", state="running", **common
+        )
+        item = await self._execute(action, principal)
+        routing.finish_decision(
+            self._conn,
+            str(recorded["decision"]["id"]),
+            state="failed" if item.get("error") else "done",
+            validation_error=str(item.get("error") or ""),
+            result=item,
+        )
+        finished = routing.get_decision(self._conn, str(recorded["decision"]["id"]))
+        return item, finished if finished is not None else recorded["decision"]
+
+    async def _command_turn(
+        self,
+        principal: Any,
+        session_id: str,
+        message: str,
+        command: dict,
+        client_message_id: str,
+    ) -> dict:
+        """A deterministic command: no model call, one recorded turn, decisions for
+        dispatch/cancel."""
+        turn_id = db.new_id()
+        self._record_turn(
+            turn_id, session_id, "running", 0, [], [], "", 0, 0, 0,
+            client_message_id=client_message_id,
+        )
+        self._save(session_id, "user", message)
+        kind = str(command["kind"])
+        decisions: list[dict] = []
+        actions: list[dict] = []
+        if kind == "status":
+            reply = self._status_reply()
+        elif kind == "pending":
+            rows = routing.decisions(self._conn, state="pending_human", limit=20)
+            reply = self._pending_reply(rows)
+        elif kind == "ticket":
+            reply = self._ticket_reply(str(command.get("ref") or ""))
+        elif kind in ("dispatch", "cancel"):
+            ref = str(command.get("ref") or "")
+            action = {
+                "tool": kind,
+                "args": (
+                    {"ticket": ref, "repo_target": str(command.get("repo_target") or "")}
+                    if kind == "dispatch"
+                    else {"ticket": ref}
+                ),
+            }
+            item, decision = await self._recorded_execute(
+                action, principal, turn_id, session_id, message
+            )
+            actions.append(item)
+            if decision is not None:
+                decisions.append(decision)
+            reply = f"{kind} {ref}: " + (
+                str(item.get("error") or "ok")
+                if item.get("error")
+                else self._action_summary(item)
+            )
+        else:  # help
+            reply = COMMAND_HELP
+        self._save(session_id, "assistant", reply)
+        self._finish_turn(
+            turn_id, session_id, "done", actions, "deterministic", 0, 0, 0
+        )
+        return {
+            "reply": reply,
+            "actions": actions,
+            "tools": [a.get("tool") for a in actions],
+            "decisions": decisions,
+            "replayed": False,
+        }
+
+    def _action_summary(self, item: dict) -> str:
+        if item.get("ok") is True or "cancelled" in item:
+            return "ok"
+        return "accepted"
+
+    def _status_reply(self) -> str:
+        state = self._state_context()
+        tickets = ", ".join(f"{k}={v}" for k, v in sorted(state["tickets"].items())) or "none"
+        targets = ", ".join(state["repo_targets"]) or "none"
+        pending = routing.pending_count(self._conn)
+        return (
+            f"Tickets: {tickets}. Online repository targets: {targets}."
+            f" Pending decisions: {pending}. Router mode: {self.state()['effective_mode']}."
+        )
+
+    def _pending_reply(self, rows: list[dict]) -> str:
+        if not rows:
+            return "No decisions are waiting for a person."
+        lines = [
+            f"{row['action']} on {row.get('ticket_id') or row.get('session_id') or '-'}"
+            f" ({row['reason'] or row['validation_error'] or 'needs review'})"
+            for row in rows[:10]
+        ]
+        more = f" … and {len(rows) - 10} more" if len(rows) > 10 else ""
+        return "Waiting for a person:\n" + "\n".join(lines) + more
+
+    def _ticket_reply(self, ref: str) -> str:
+        ticket = store.ticket_ref(self._conn, ref)
+        if ticket is None:
+            return f"No ticket matches {ref}."
+        candidate = store.current_candidate(self._conn, str(ticket["id"]))
+        head = str(candidate["head_sha"] or "")[:10] if candidate is not None else ""
+        return (
+            f"{ticket['code']} — {ticket['title']}. Status: {ticket['status']}."
+            + (f" Candidate head: {head}." if head else "")
+        )
+
+    def _turn_reply(self, session_id: str, turn: dict) -> str:
+        row = self._conn.execute(
+            "SELECT content FROM router_messages"
+            " WHERE session_id = ? AND role = 'assistant' AND created_at >= ?"
+            " ORDER BY rowid LIMIT 1",
+            (session_id, float(turn["started_at"])),
+        ).fetchone()
+        return str(row["content"]) if row is not None else "(recorded turn has no reply)"
 
     async def _execute(self, action: dict, principal: Any) -> dict:
         name = str(action.get("tool") or action.get("name") or "")
@@ -249,11 +566,33 @@ class Router:
             blocked = json.loads(row["value"]) if row else {}
         except (TypeError, json.JSONDecodeError):
             blocked = {}
+        model_ready = self._mode == "model" and self._model_ready()
+        if self._mode == "off":
+            effective, degraded = "off", ""
+        elif self._mode == "rules" or model_ready:
+            effective, degraded = self._mode, ""
+        else:
+            # A model-mode router without a usable gateway falls back to rules.
+            effective, degraded = "rules", "model_unavailable"
+        last_error = self._conn.execute(
+            "SELECT error FROM router_turns WHERE state = 'failed' AND error != ''"
+            " ORDER BY started_at DESC, rowid DESC LIMIT 1"
+        ).fetchone()
+        recorded_triggers = self._conn.execute(
+            "SELECT COUNT(*) FROM triggers WHERE state = 'recorded'"
+        ).fetchone()[0]
         return {
             "mode": self._mode,
+            "effective_mode": effective,
+            "degraded_reason": degraded,
+            "rules_chat": self._rules_chat if self._mode == "rules" else "",
+            "last_model_error": str(last_error["error"])[:300] if last_error else "",
+            "pending_decisions": routing.pending_count(self._conn),
+            "recorded_triggers": int(recorded_triggers),
             "paused": self.paused(),
             "max_per_source_per_day": self._max_per_source_per_day,
             "max_active": self._max_active,
+            "max_batch": self._max_batch,
             "active_dispatches": self._active_dispatches(),
             "blocked": blocked,
         }
@@ -320,37 +659,72 @@ class Router:
         """
         if self.paused():
             return []
-        if self._mode == "model" and self._model_client is not None and self._model:
+        if self._mode == "model" and self._model_ready():
             return await self._model_tick()
         return await self._rules_tick()
 
     async def _rules_tick(self) -> list[dict]:
         targets = self._hub.available_repo_targets()
         if len(targets) != 1:
+            # Zero or several targets is a person's decision, not a guess. One
+            # deduplicated pending decision says so, and it clears when the
+            # target situation recovers.
+            reason = "no_repo_target" if not targets else "multiple_repo_targets"
+            routing.record_decision(
+                self._conn,
+                action="ask_human",
+                scope="tick",
+                state="pending_human",
+                replay_key=f"ask_human:{reason}",
+                reason=reason,
+                refs=list(targets),
+                mode="rules",
+            )
             return []
+        routing.resolve_pending(
+            self._conn, replay_key="ask_human:no_repo_target", note="repo target online"
+        )
+        routing.resolve_pending(
+            self._conn,
+            replay_key="ask_human:multiple_repo_targets",
+            note="repo target unique",
+        )
         active = self._active_dispatches()
         if self._max_active and active >= self._max_active:
             self._block("*", "active_cap")
             return []
-        self._ensure_session("primary")
-        rows = self._conn.execute(
-            "SELECT id, code, source FROM tickets"
+        # Sources over their daily budget are excluded before the batch limit, so
+        # they never consume a slot another ticket could have used.
+        blocked_sources: list[str] = []
+        for row in self._conn.execute(
+            "SELECT DISTINCT source FROM tickets"
             " WHERE status = 'staged' AND source != 'watchdog'"
-            " ORDER BY created_at LIMIT ?",
-            (self._max_batch,),
-        ).fetchall()
-        dispatched: list[dict] = []
-        for row in rows:
-            if self._max_active and active >= self._max_active:
-                self._block("*", "active_cap")
-                break
+        ).fetchall():
             source = str(row["source"])
             if (
                 self._max_per_source_per_day
                 and self._dispatched_today(source) >= self._max_per_source_per_day
             ):
                 self._block(source, "source_daily_cap")
-                continue
+                blocked_sources.append(source)
+        sql = (
+            "SELECT id, code, source FROM tickets"
+            " WHERE status = 'staged' AND source != 'watchdog'"
+        )
+        params: list[object] = []
+        if blocked_sources:
+            marks = ",".join("?" for _ in blocked_sources)
+            sql += f" AND source NOT IN ({marks})"
+            params.extend(blocked_sources)
+        sql += " ORDER BY created_at LIMIT ?"
+        params.append(self._max_batch)
+        self._ensure_session("primary")
+        rows = self._conn.execute(sql, tuple(params)).fetchall()
+        dispatched: list[dict] = []
+        for row in rows:
+            if self._max_active and active >= self._max_active:
+                self._block("*", "active_cap")
+                break
             result = await self._hub.dispatch_ticket(str(row["id"]), targets[0])
             if result.get("ok"):
                 active += 1
@@ -425,6 +799,7 @@ class Router:
         self._last_model_tick = time.monotonic()
         self._ensure_session("primary")
         turn_id = db.new_id()
+        self._record_turn(turn_id, "primary", "running", len(staged), [], [], self._model, 0, 0, 0)
         started = time.monotonic()
         try:
             result = await self._model_client.complete(self._model, messages)
@@ -440,11 +815,10 @@ class Router:
                 if isinstance(action, dict)
                 and str(action.get("tool") or action.get("name") or "") in allowed
             ]
+            batch_ids = {str(row["id"]) for row in staged} | {
+                str(row["code"]) for row in staged
+            }
             executed: list[dict] = []
-            codes: dict[str, str] = {}
-            for row in staged:
-                codes[str(row["id"])] = str(row["code"])
-                codes[str(row["code"])] = str(row["code"])
             dispatched: list[dict] = []
             for action in candidates:
                 name = str(action.get("tool") or action.get("name") or "")
@@ -464,17 +838,20 @@ class Router:
                     if self._max_active and self._active_dispatches() >= self._max_active:
                         self._block("*", "active_cap")
                         continue
-                item = await self._execute(action, None)
+                item, _decision = await self._recorded_execute(
+                    action, None, turn_id, "primary", "", batch=batch_ids, scope="tick"
+                )
                 executed.append(item)
                 if name == "dispatch" and not item.get("error"):
                     payload = {key: value for key, value in item.items() if key != "tool"}
-                    dispatched.append({"ticket": codes.get(ref) or ref, **payload})
-            self._record_turn(
+                    dispatched.append({"ticket": ref, **payload})
+            routing.resolve_pending(
+                self._conn, replay_key="model_unavailable:tick", note="model tick succeeded"
+            )
+            self._finish_turn(
                 turn_id,
                 "primary",
                 "done",
-                len(staged),
-                [],
                 executed,
                 self._model,
                 result.prompt_tokens,
@@ -483,12 +860,22 @@ class Router:
             )
             return dispatched
         except ModelError as exc:
-            self._record_turn(
+            routing.record_decision(
+                self._conn,
+                action="tick",
+                scope="tick",
+                state="pending_human",
+                replay_key="model_unavailable:tick",
+                reason="model_unavailable",
+                mode=self._mode,
+                input_text=json.dumps(
+                    [{"id": str(row["id"]), "code": str(row["code"])} for row in staged]
+                ),
+            )
+            self._finish_turn(
                 turn_id,
                 "primary",
                 "failed",
-                len(staged),
-                [],
                 [],
                 self._model,
                 0,
@@ -536,13 +923,15 @@ class Router:
         completion_tokens: int,
         latency_ms: int,
         error: str = "",
+        client_message_id: str = "",
     ) -> None:
         now = time.time()
         self._conn.execute(
             "INSERT INTO router_turns"
             " (id, session_id, state, batch_size, trigger_ids, tool_calls, model,"
-            "  prompt_tokens, completion_tokens, latency_ms, error, started_at, finished_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  prompt_tokens, completion_tokens, latency_ms, error, started_at,"
+            "  finished_at, client_message_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 turn_id,
                 session_id,
@@ -556,9 +945,51 @@ class Router:
                 latency_ms,
                 error,
                 now,
-                now,
+                now if state != "running" else None,
+                client_message_id,
             ),
         )
+
+    def _finish_turn(
+        self,
+        turn_id: str,
+        session_id: str,
+        state: str,
+        tool_calls: list[dict],
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+        error: str = "",
+    ) -> None:
+        now = time.time()
+        self._conn.execute(
+            "UPDATE router_turns SET state = ?, tool_calls = ?, model = ?,"
+            " prompt_tokens = ?, completion_tokens = ?, latency_ms = ?, error = ?,"
+            " finished_at = ? WHERE id = ? AND session_id = ?",
+            (
+                state,
+                json.dumps(tool_calls, ensure_ascii=False),
+                model,
+                prompt_tokens,
+                completion_tokens,
+                latency_ms,
+                error,
+                now,
+                turn_id,
+                session_id,
+            ),
+        )
+
+    def sweep_stale(self, stale_s: float | None = None) -> list[str]:
+        """Startup recovery: a turn left running by a crash must not block forever."""
+        swept = routing.sweep_stale_turns(
+            self._conn,
+            stale_s=self._decision_stale if stale_s is None else stale_s,
+        )
+        if swept:
+            log.warning("swept %d stale router turn(s) to failed", len(swept))
+        return swept
 
     def _state_context(self) -> dict:
         statuses = {

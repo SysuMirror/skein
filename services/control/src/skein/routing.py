@@ -1,0 +1,406 @@
+"""Data-access and parsing for Router decisions and chat commands.
+
+All writes use the caller's connection and do not commit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from typing import Any
+
+from skein import db
+
+DECISION_STATES: tuple[str, ...] = (
+    "recorded",
+    "running",
+    "done",
+    "failed",
+    "rejected",
+    "pending_human",
+)
+
+_TERMINAL_STATES = frozenset({"done", "failed", "rejected", "pending_human"})
+_VALIDATED_STATES = frozenset({"rejected", "done"})
+
+
+def input_digest(text: str) -> str:
+    """Return the first 16 hex chars of the SHA-256 of UTF-8 text."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def excerpt(text: str, limit: int = 500) -> str:
+    """Collapse whitespace, strip, and truncate to limit characters."""
+    collapsed = " ".join(text.split())
+    if limit <= 0:
+        return ""
+    return collapsed[:limit]
+
+
+def record_decision(
+    conn: sqlite3.Connection,
+    *,
+    action: str,
+    scope: str = "",
+    args: dict[str, Any] | None = None,
+    reason: str = "",
+    refs: list[str] | None = None,
+    state: str = "recorded",
+    replay_key: str = "",
+    turn_id: str = "",
+    session_id: str = "",
+    trigger_id: str = "",
+    thread_id: str = "",
+    ticket_id: str = "",
+    dispatch_id: str = "",
+    source: str = "",
+    actor: str = "",
+    audience: str = "",
+    mode: str = "",
+    confidence: float = 0.0,
+    input_text: str = "",
+    model: str = "",
+    validation_error: str = "",
+) -> dict[str, Any]:
+    """Insert one routing decision, or return the existing replay_key row."""
+    if state not in DECISION_STATES:
+        raise ValueError(f"invalid decision state: {state}")
+    if not action.strip():
+        raise ValueError("action must be non-empty")
+
+    decision_id = db.new_id()
+    now = time.time()
+    validated_at = now if state in _VALIDATED_STATES else None
+    finished_at = now if state in _TERMINAL_STATES else None
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO routing_decisions (
+            id, turn_id, scope, session_id, trigger_id, thread_id,
+            ticket_id, dispatch_id, source, actor, audience, mode,
+            action, args, reason, confidence, input_digest, input_excerpt,
+            refs, state, validation_error, result, model, replay_key,
+            created_at, validated_at, finished_at
+        ) VALUES (
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, '{}', ?, ?,
+            ?, ?, ?
+        )
+        """,
+        (
+            decision_id,
+            turn_id,
+            scope,
+            session_id,
+            trigger_id,
+            thread_id,
+            ticket_id,
+            dispatch_id,
+            source,
+            actor,
+            audience,
+            mode,
+            action,
+            json.dumps(args or {}, ensure_ascii=False),
+            reason,
+            confidence,
+            input_digest(input_text),
+            excerpt(input_text, 500),
+            json.dumps(refs or [], ensure_ascii=False),
+            state,
+            validation_error,
+            model,
+            replay_key,
+            now,
+            validated_at,
+            finished_at,
+        ),
+    )
+    if replay_key:
+        row = conn.execute(
+            "SELECT * FROM routing_decisions WHERE replay_key = ?",
+            (replay_key,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM routing_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("routing decision was not stored")
+    return {
+        "decision": _decision_from_row(row),
+        "duplicate": bool(replay_key) and row["id"] != decision_id,
+    }
+
+
+def finish_decision(
+    conn: sqlite3.Connection,
+    decision_id: str,
+    *,
+    state: str,
+    validation_error: str = "",
+    result: dict[str, Any] | None = None,
+) -> bool:
+    """Move a non-terminal decision to state. False if missing or terminal."""
+    if state not in DECISION_STATES:
+        raise ValueError(f"invalid decision state: {state}")
+    current = conn.execute(
+        "SELECT state FROM routing_decisions WHERE id = ?",
+        (decision_id,),
+    ).fetchone()
+    if current is None or current["state"] in _TERMINAL_STATES:
+        return False
+    now = time.time()
+    validated_at = now if state in _VALIDATED_STATES else None
+    finished_at = now if state in _TERMINAL_STATES else None
+    result_json = json.dumps(
+        {} if result is None else result,
+        ensure_ascii=False,
+    )
+    if validation_error:
+        conn.execute(
+            """
+            UPDATE routing_decisions
+               SET state = ?,
+                   validated_at = ?,
+                   finished_at = ?,
+                   validation_error = ?,
+                   result = ?
+             WHERE id = ?
+            """,
+            (
+                state,
+                validated_at,
+                finished_at,
+                validation_error,
+                result_json,
+                decision_id,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE routing_decisions
+               SET state = ?,
+                   validated_at = ?,
+                   finished_at = ?,
+                   result = ?
+             WHERE id = ?
+            """,
+            (state, validated_at, finished_at, result_json, decision_id),
+        )
+    return True
+
+
+def get_decision(
+    conn: sqlite3.Connection,
+    decision_id: str,
+) -> dict[str, Any] | None:
+    """Return one decision row, or None when the id is unknown."""
+    row = conn.execute(
+        "SELECT * FROM routing_decisions WHERE id = ?",
+        (decision_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _decision_from_row(row)
+
+
+def decisions(
+    conn: sqlite3.Connection,
+    *,
+    state: str = "",
+    session_id: str = "",
+    ticket_id: str = "",
+    trigger_id: str = "",
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Return newest decisions first. Empty filters are not applied."""
+    if limit < 1:
+        limit = 1
+    elif limit > 500:
+        limit = 500
+    clauses: list[str] = []
+    params: list[Any] = []
+    if state:
+        clauses.append("state = ?")
+        params.append(state)
+    if session_id:
+        clauses.append("session_id = ?")
+        params.append(session_id)
+    if ticket_id:
+        clauses.append("ticket_id = ?")
+        params.append(ticket_id)
+    if trigger_id:
+        clauses.append("trigger_id = ?")
+        params.append(trigger_id)
+    where = ""
+    if clauses:
+        where = " WHERE " + " AND ".join(clauses)
+    params.append(limit)
+    rows = conn.execute(
+        "SELECT * FROM routing_decisions"
+        + where
+        + " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        params,
+    ).fetchall()
+    return [_decision_from_row(row) for row in rows]
+
+
+def pending_count(conn: sqlite3.Connection) -> int:
+    """Count decisions waiting on a human."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE state = 'pending_human'",
+    ).fetchone()
+    return int(row[0])
+
+
+def resolve_pending(
+    conn: sqlite3.Connection,
+    *,
+    replay_key: str,
+    note: str = "",
+) -> bool:
+    """Mark pending_human rows with replay_key as done. True if any changed."""
+    now = time.time()
+    if note:
+        conn.execute(
+            """
+            UPDATE routing_decisions
+               SET state = 'done',
+                   finished_at = ?,
+                   result = ?
+             WHERE state = 'pending_human' AND replay_key = ?
+            """,
+            (
+                now,
+                json.dumps({"cleared": note}, ensure_ascii=False),
+                replay_key,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE routing_decisions
+               SET state = 'done',
+                   finished_at = ?
+             WHERE state = 'pending_human' AND replay_key = ?
+            """,
+            (now, replay_key),
+        )
+    changed = conn.execute("SELECT changes()").fetchone()
+    return int(changed[0]) > 0
+
+
+def sweep_stale_turns(
+    conn: sqlite3.Connection,
+    *,
+    stale_s: float,
+    now: float | None = None,
+) -> list[str]:
+    """Fail running turns that started at or before now - stale_s."""
+    if not stale_s > 0:
+        raise ValueError("stale_s must be > 0")
+    if now is None:
+        now = time.time()
+    cutoff = now - stale_s
+    rows = conn.execute(
+        """
+        SELECT id FROM router_turns
+         WHERE state = 'running' AND started_at <= ?
+         ORDER BY started_at ASC, rowid ASC
+        """,
+        (cutoff,),
+    ).fetchall()
+    ids = [str(row["id"]) for row in rows]
+    if not ids:
+        return []
+    conn.execute(
+        """
+        UPDATE router_turns
+           SET state = 'failed', error = 'stale', finished_at = ?
+         WHERE state = 'running' AND started_at <= ?
+        """,
+        (now, cutoff),
+    )
+    return ids
+
+
+def find_turn_by_client_message(
+    conn: sqlite3.Connection,
+    session_id: str,
+    client_message_id: str,
+) -> dict[str, Any] | None:
+    """Return the turn for a session and client message, or None."""
+    if not session_id or not client_message_id:
+        return None
+    row = conn.execute(
+        """
+        SELECT * FROM router_turns
+         WHERE session_id = ? AND client_message_id = ?
+        """,
+        (session_id, client_message_id),
+    ).fetchone()
+    if row is None:
+        return None
+    return _turn_from_row(row)
+
+
+def parse_command(message: str) -> dict[str, Any]:
+    """Parse one chat command. Unknown shapes return kind None."""
+    raw = message.strip()
+    body = raw.removeprefix("/")
+    tokens = body.split()
+    kind: dict[str, Any] = {"kind": None, "raw": raw}
+    if not tokens:
+        return kind
+    command = tokens[0].lower()
+    args = tokens[1:]
+    if command in {"status", "pending", "help"} and not args:
+        return {"kind": command, "raw": raw}
+    if command == "ticket" and len(args) == 1:
+        return {"kind": "ticket", "ref": args[0], "raw": raw}
+    if command == "dispatch" and len(args) in {1, 2}:
+        target = args[1] if len(args) == 2 else ""
+        return {
+            "kind": "dispatch",
+            "ref": args[0],
+            "repo_target": target,
+            "raw": raw,
+        }
+    if command == "cancel" and len(args) == 1:
+        return {"kind": "cancel", "ref": args[0], "raw": raw}
+    return kind
+
+
+def _loads_object(raw: str) -> dict[str, Any]:
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        return {}
+    return value
+
+
+def _loads_list(raw: str) -> list[Any]:
+    value = json.loads(raw)
+    if not isinstance(value, list):
+        return []
+    return value
+
+
+def _decision_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["args"] = _loads_object(data["args"])
+    data["refs"] = _loads_list(data["refs"])
+    data["result"] = _loads_object(data["result"])
+    return data
+
+
+def _turn_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["trigger_ids"] = _loads_list(data["trigger_ids"])
+    data["tool_calls"] = _loads_list(data["tool_calls"])
+    return data

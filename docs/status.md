@@ -61,9 +61,12 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Capability | Status | Notes |
 |---|---|---|
 | Persistent Router session | Implemented | `router_sessions` / `router_messages` / `router_turns` |
-| Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway: chat and a throttled proactive tick let the model choose actions, and inspect results are fed back once; offline reports state |
-| Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online |
-| Router pause + budgets | Implemented | `GET/POST /internal/router/state`; rules and model ticks enforce the per-source daily and global active caps; Agent page toggle |
+| Routing decision ledger | Implemented | Every model/rules choice is a `routing_decisions` row with replay dedup, refs and validation errors; unknown or out-of-batch references are rejected, low-confidence actions park as `pending_human`; drill-down via `GET /internal/routing/decisions` (`routing.py`, `router.py`; `tests/test_routing.py`, `test_routing_api.py`) |
+| Idempotent chat turns | Implemented | `client_message_id` replays the recorded outcome; one running turn per session (partial unique index); a turn left running by a crash is swept to failed at startup (`SKEIN_ROUTER_DECISION_STALE`) |
+| Deterministic commands | Implemented | `/status`, `/pending`, `/ticket`, `/dispatch`, `/cancel`, `/help` resolve before any model call in every mode; `SKEIN_ROUTER_RULES_CHAT=deterministic` keeps rules-mode chat off the model entirely (default `legacy`) |
+| Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway: chat and a throttled proactive tick let the model choose actions, and inspect results are fed back once; offline reports state; a missing gateway degrades to rules with `degraded_reason` in `/internal/router/state` |
+| Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online; zero or several targets parks one deduplicated `ask_human` decision that clears when the target recovers; sources over budget are excluded before the batch limit |
+| Router pause + budgets | Implemented | `GET/POST /internal/router/state`; rules and model ticks enforce the per-source daily and global active caps; rules and model chat responses carry `decisions` and `replayed` |
 | Trigger batching | Roadmap | The loop dispatches one ticket at a time today |
 | Orphaned dispatch recovery | Implemented | `repair.py`; a dispatched candidate keeps the ticket in `review`, a dispatch without one returns it to `staged`, and the worker is released |
 | Durable result / steer delivery | Implemented | Node outbox + control acks; replayed after reconnect (`services/node-agent/outbox.mjs`) |

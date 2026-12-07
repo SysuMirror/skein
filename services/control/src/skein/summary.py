@@ -30,6 +30,9 @@ def summary(conn: sqlite3.Connection) -> dict:
         },
         "router": {
             "turns": conn.execute("SELECT COUNT(*) FROM router_turns").fetchone()[0],
+            "pending_decisions": conn.execute(
+                "SELECT COUNT(*) FROM routing_decisions WHERE state = 'pending_human'"
+            ).fetchone()[0],
         },
         "outbox": {
             "by_state": _group(conn, "SELECT state, COUNT(*) FROM outbox GROUP BY state"),

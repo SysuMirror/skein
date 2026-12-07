@@ -499,3 +499,264 @@ def test_model_tick_full_source_does_not_hide_another_source(conn):
     assert hub.dispatched == [(available, "app")]
     assert dispatched and dispatched[0]["ticket"] == available_code
     assert router.state()["blocked"]["reason"] == "source_daily_cap"
+
+
+# --- WP-4: decision ledger, deterministic chat, idempotency ------------------
+
+
+def seed_dispatch(conn, ticket_id, *, when=None):
+    now = when or time.time()
+    conn.execute(
+        "INSERT INTO dispatches (id, ticket_id, node_id, worker_id, repo_target,"
+        " state, created_at, updated_at) VALUES (?, ?, 'n1', 'w', 'app', 'done', ?, ?)",
+        (db.new_id(), ticket_id, now, now),
+    )
+    conn.commit()
+
+
+def ticket_code(conn, ticket_id):
+    return str(
+        conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()[0]
+    )
+
+
+def test_deterministic_commands_resolve_before_any_model_call(conn):
+    model = ExplodingModel()
+    router = Router(conn, FakeHub(), model_client=model, model="m", mode="model")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/status"))
+    assert "Tickets" in result["reply"] and "Online repository targets" in result["reply"]
+    assert result["replayed"] is False and result["actions"] == []
+    assert model.calls == 0
+    turn = conn.execute(
+        "SELECT state, model FROM router_turns WHERE session_id = 'primary'"
+    ).fetchone()
+    assert turn["state"] == "done" and turn["model"] == "deterministic"
+
+
+def test_deterministic_rules_chat_never_calls_the_model(conn):
+    model = ExplodingModel()
+    router = Router(
+        conn,
+        FakeHub(),
+        model_client=model,
+        model="m",
+        mode="rules",
+        rules_chat="deterministic",
+    )
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "please fix everything"))
+    assert "/status" in result["reply"] and "/dispatch" in result["reply"]
+    assert model.calls == 0
+
+
+def test_legacy_rules_chat_still_calls_the_model(conn):
+    model = FakeModel({"reply": "from the model", "actions": []})
+    router = Router(conn, FakeHub(), model_client=model, model="m", mode="rules")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "what should we do?"))
+    assert result["reply"] == "from the model"
+    assert model.calls == 1
+
+
+def test_ticket_command_reports_and_unknown_ref_is_visible(conn):
+    router = Router(conn, FakeHub(), mode="rules", rules_chat="deterministic")
+    ticket_id = make_ticket(conn)
+    code = ticket_code(conn, ticket_id)
+    ok = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/ticket {code}"))
+    assert code in ok["reply"] and "staged" in ok["reply"]
+    missing = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/ticket SK-NOPE"))
+    assert "No ticket matches" in missing["reply"]
+
+
+def test_dispatch_and_cancel_commands_record_decisions(conn):
+    ticket_id = make_ticket(conn)
+    hub = FakeHub()
+    router = Router(conn, hub, mode="rules", rules_chat="deterministic")
+    code = ticket_code(conn, ticket_id)
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/dispatch {code}"))
+    assert result["actions"] and result["actions"][0].get("ok") is True
+    assert len(result["decisions"]) == 1
+    decision = result["decisions"][0]
+    assert decision["action"] == "dispatch" and decision["state"] == "done"
+    assert str(decision["ticket_id"]) == ticket_id
+    conn.commit()
+    cancelled = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/cancel {code}"))
+    assert cancelled["actions"][0].get("cancelled") is True
+    assert hub.cancelled == [ticket_id]
+
+
+def test_chat_replays_by_client_message_id(conn):
+    model = FakeModel({"reply": "one", "actions": []})
+    router = Router(conn, FakeHub(), model_client=model, model="m", mode="model")
+    first = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "hello", client_message_id="cm-1")
+    )
+    assert first["replayed"] is False and first["reply"] == "one"
+    second = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "hello again", client_message_id="cm-1")
+    )
+    assert second["replayed"] is True and second["reply"] == "one"
+    assert model.calls == 1
+    turns = conn.execute(
+        "SELECT COUNT(*) FROM router_turns WHERE session_id = 'primary'"
+    ).fetchone()[0]
+    assert turns == 1
+
+
+def test_one_running_turn_blocks_the_session(conn):
+    conn.execute(
+        "INSERT INTO router_sessions (id, summary, created_at, updated_at)"
+        " VALUES ('primary', '', 1.0, 1.0)"
+    )
+    conn.execute(
+        "INSERT INTO router_turns (id, session_id, state, started_at)"
+        " VALUES ('t-running', 'primary', 'running', ?)",
+        (time.time(),),
+    )
+    conn.commit()
+    model = ExplodingModel()
+    router = Router(conn, FakeHub(), model_client=model, model="m", mode="model")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/status"))
+    assert result.get("busy") is True and model.calls == 0
+
+
+def test_model_failure_parks_one_deduped_pending_decision(conn):
+    router = Router(conn, FakeHub(), model_client=BrokenModel(), model="m", mode="model")
+    first = asyncio.run(router.chat(Principal(sub="u1"), "primary", "do something"))
+    assert first.get("degraded") is True
+    assert first["decisions"] and first["decisions"][0]["state"] == "pending_human"
+    assert first["decisions"][0]["reason"] == "model_unavailable"
+    second = asyncio.run(router.chat(Principal(sub="u1"), "primary", "try again"))
+    assert second["decisions"] == []  # the parked decision is deduplicated
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE state = 'pending_human'"
+    ).fetchone()[0]
+    assert pending == 1
+
+
+def test_model_chosen_unknown_ref_is_rejected_not_executed(conn):
+    make_ticket(conn)
+    model = FakeModel(
+        {"reply": "ok", "actions": [{"tool": "dispatch", "args": {"ticket": "SK-NOPE"}}]}
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="m", mode="model")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "dispatch the thing"))
+    assert result["actions"][0]["error"] == "unknown ticket reference"
+    decision = result["decisions"][0]
+    assert decision["state"] == "rejected" and decision["validation_error"] == "unknown_ref"
+    assert hub.dispatched == []
+
+
+def test_low_confidence_parks_the_action(conn):
+    ticket_id = make_ticket(conn)
+    code = ticket_code(conn, ticket_id)
+    model = FakeModel(
+        {
+            "reply": "sure",
+            "actions": [
+                {"tool": "dispatch", "args": {"ticket": code}, "confidence": 0.2}
+            ],
+        }
+    )
+    hub = FakeHub()
+    router = Router(
+        conn, hub, model_client=model, model="m", mode="model", min_confidence=0.5
+    )
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "dispatch it"))
+    assert "parked" in result["actions"][0]["error"]
+    assert hub.dispatched == []
+    row = conn.execute(
+        "SELECT state, reason FROM routing_decisions WHERE action = 'dispatch'"
+    ).fetchone()
+    assert row["state"] == "pending_human" and row["reason"] == "below_min_confidence"
+
+
+def test_rules_tick_excludes_over_budget_sources_before_the_limit(conn):
+    # Two staged tickets from different sources; the older one's source already
+    # spent its daily budget, so it must not consume the single batch slot.
+    over = make_ticket(conn, "event-over")
+    fine_thread = store.ensure_thread(conn, "chat", "thread-fine")
+    fine = store.create_ticket(
+        conn,
+        title="Still fundable",
+        thread_id=fine_thread,
+        source="chat",
+        external_id="event-fine",
+    )
+    seed_dispatch(conn, over)  # the older ticket's source is over budget today
+    hub = FakeHub()
+    router = Router(conn, hub, mode="rules", max_batch=1, max_per_source_per_day=1)
+    dispatched = asyncio.run(router.tick())
+    assert [item["ticket"] for item in dispatched] == [ticket_code(conn, fine)]
+    assert hub.dispatched == [(fine, "app")]
+
+
+def test_rules_tick_asks_a_human_once_when_no_target_exists(conn):
+    class NoTargets(FakeHub):
+        def available_repo_targets(self):
+            return []
+
+    router = Router(conn, NoTargets(), mode="rules")
+    assert asyncio.run(router.tick()) == []
+    assert asyncio.run(router.tick()) == []  # deduplicated
+    rows = [
+        dict(row)
+        for row in conn.execute("SELECT action, state, reason FROM routing_decisions")
+    ]
+    assert rows == [
+        {"action": "ask_human", "state": "pending_human", "reason": "no_repo_target"}
+    ]
+
+    recovered = Router(conn, FakeHub(), mode="rules")
+    make_ticket(conn)
+    assert asyncio.run(recovered.tick())
+    cleared = conn.execute(
+        "SELECT state, result FROM routing_decisions WHERE action = 'ask_human'"
+    ).fetchone()
+    assert cleared["state"] == "done"
+    assert "repo target online" in cleared["result"]
+
+
+def test_model_tick_records_decisions_and_rejects_out_of_batch(conn):
+    staged = make_ticket(conn, "event-staged")
+    outside = make_ticket(conn, "event-outside")
+    store.transition_ticket(conn, outside, ("staged",), "review")
+    staged_code = ticket_code(conn, staged)
+    outside_code = ticket_code(conn, outside)
+    model = FakeModel(
+        {
+            "reply": "note",
+            "actions": [
+                {"tool": "dispatch", "args": {"ticket": staged_code}},
+                {"tool": "cancel", "args": {"ticket": outside_code}},
+            ],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="m", mode="model")
+    router._last_model_tick = 0.0
+    dispatched = asyncio.run(router._model_tick())
+    assert dispatched and hub.dispatched == [(staged, "app")]
+    rows = {
+        str(row["action"]): dict(row)
+        for row in conn.execute(
+            "SELECT action, state, validation_error FROM routing_decisions"
+        )
+    }
+    assert rows["dispatch"]["state"] == "done"
+    assert rows["cancel"]["state"] == "rejected"
+    assert rows["cancel"]["validation_error"] == "ticket_not_in_batch"
+    assert hub.cancelled == []
+
+
+def test_state_reports_degradation_and_pending_work(conn):
+    idle = Router(conn, FakeHub(), mode="model", model_client=None, model="m")
+    state = idle.state()
+    assert state["effective_mode"] == "rules"
+    assert state["degraded_reason"] == "model_unavailable"
+    assert state["pending_decisions"] == 0
+    assert state["recorded_triggers"] == 0
+
+    ready = Router(conn, FakeHub(), mode="model", model_client=FakeModel({}), model="m")
+    assert ready.state()["degraded_reason"] == ""
+    assert Router(conn, FakeHub(), mode="rules").state()["effective_mode"] == "rules"
+    assert Router(conn, FakeHub(), mode="off").state()["effective_mode"] == "off"

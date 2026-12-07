@@ -16,6 +16,7 @@ from skein.forge import RepoTarget, normalize_repos
 
 _TRUE = ("1", "true", "yes")
 ROUTER_MODES = ("off", "rules", "model")
+ROUTER_RULES_CHAT_MODES = ("legacy", "deterministic")
 VERIFIER_MODES = ("off", "local")
 AUTH_BUILTINS = ("http", "headers")
 
@@ -67,6 +68,14 @@ class Config:
     router_model: str = ""
     router_max_per_source_per_day: int = 50
     router_max_active: int = 20
+    # Staged tickets considered per tick (1-32).
+    router_max_batch: int = 8
+    # Model actions below this confidence are parked as pending_human; 0 disables.
+    router_min_confidence: float = 0.0
+    # A chat turn still running after this many seconds is swept to failed at startup.
+    router_decision_stale: float = 600.0
+    # rules-mode chat: legacy still calls the model; deterministic only uses commands.
+    router_rules_chat: str = "legacy"
     llm_base: str = ""
     llm_key: str = ""
 
@@ -176,6 +185,29 @@ class Config:
         mode = (source.get("SKEIN_ROUTER", base.router_mode) or "off").strip().lower()
         if mode not in ROUTER_MODES:
             raise ValueError(f"SKEIN_ROUTER must be one of {', '.join(ROUTER_MODES)}")
+        rules_chat = (
+            source.get("SKEIN_ROUTER_RULES_CHAT", base.router_rules_chat) or "legacy"
+        ).strip().lower()
+        if rules_chat not in ROUTER_RULES_CHAT_MODES:
+            raise ValueError(
+                "SKEIN_ROUTER_RULES_CHAT must be one of"
+                f" {', '.join(ROUTER_RULES_CHAT_MODES)}"
+            )
+        max_batch = int(
+            source.get("SKEIN_ROUTER_MAX_BATCH", base.router_max_batch) or 0
+        )
+        if not 1 <= max_batch <= 32:
+            raise ValueError("SKEIN_ROUTER_MAX_BATCH must be between 1 and 32")
+        min_confidence = float(
+            source.get("SKEIN_ROUTER_MIN_CONFIDENCE", base.router_min_confidence) or 0
+        )
+        if not 0.0 <= min_confidence <= 1.0:
+            raise ValueError("SKEIN_ROUTER_MIN_CONFIDENCE must be between 0 and 1")
+        decision_stale = float(
+            source.get("SKEIN_ROUTER_DECISION_STALE", base.router_decision_stale) or 0
+        )
+        if decision_stale <= 0:
+            raise ValueError("SKEIN_ROUTER_DECISION_STALE must be greater than zero")
         verifier_mode = (
             source.get("SKEIN_VERIFIER", base.verifier_mode) or "off"
         ).strip().lower()
@@ -302,6 +334,10 @@ class Config:
             router_max_active=max(
                 0, int(source.get("SKEIN_ROUTER_MAX_ACTIVE", base.router_max_active) or 0)
             ),
+            router_max_batch=max_batch,
+            router_min_confidence=min_confidence,
+            router_decision_stale=decision_stale,
+            router_rules_chat=rules_chat,
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),

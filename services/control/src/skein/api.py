@@ -33,6 +33,7 @@ from skein import (
     metrics,
     public_api,
     repair,
+    routing,
     store,
     triggers,
     watchdog,
@@ -106,6 +107,7 @@ class LLMCallIn(BaseModel):
 class RouterChatIn(BaseModel):
     session_id: str = ""
     message: str
+    client_message_id: str = ""
 
 
 class RouterStateIn(BaseModel):
@@ -170,6 +172,10 @@ def create_app(
     router_mode: str = "off",
     router_max_per_source_per_day: int = 50,
     router_max_active: int = 20,
+    router_max_batch: int = 8,
+    router_min_confidence: float = 0.0,
+    router_decision_stale: float = 600.0,
+    router_rules_chat: str = "legacy",
     console_dir: str | None = None,
     retain_workers: bool = True,
     review_require_verification: bool = True,
@@ -222,6 +228,10 @@ def create_app(
         mode=router_mode,
         max_per_source_per_day=router_max_per_source_per_day,
         max_active=router_max_active,
+        max_batch=router_max_batch,
+        min_confidence=router_min_confidence,
+        rules_chat=router_rules_chat,
+        decision_stale=router_decision_stale,
     )
 
     def require(*permissions: str, human: bool = False) -> Any:
@@ -392,6 +402,8 @@ def create_app(
         )
         if recovered:
             log.info("recovered or scheduled %s control verification(s)", recovered)
+        # A chat turn left running by a crash would block the session forever.
+        await asyncio.to_thread(router.sweep_stale)
         app.state.recovery_tasks = [
             asyncio.create_task(recovery_loop()),
             asyncio.create_task(pr_recovery_loop()),
@@ -642,8 +654,32 @@ def create_app(
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="message_required")
-        result = await router.chat(principal, body.session_id, message)
+        result = await router.chat(
+            principal,
+            body.session_id,
+            message,
+            client_message_id=body.client_message_id.strip()[:64],
+        )
         return {"session_id": body.session_id or "primary", **result}
+
+    @app.get("/internal/routing/decisions")
+    def routing_decisions(
+        state: str = "",
+        session_id: str = "",
+        ticket_id: str = "",
+        limit: int = 200,
+        principal: Principal = signed_in,
+    ) -> dict:
+        return {
+            "decisions": routing.decisions(
+                conn,
+                state=state.strip(),
+                session_id=session_id.strip()[:64],
+                ticket_id=ticket_id.strip(),
+                limit=limit,
+            ),
+            "pending": routing.pending_count(conn),
+        }
 
     @app.get("/internal/router/thread/{session_id}", dependencies=[require(READ)])
     def router_thread(session_id: str) -> dict:

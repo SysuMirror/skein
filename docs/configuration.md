@@ -110,6 +110,10 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | `SKEIN_ROUTER_MODEL` | empty | Model name for the Router |
 | `SKEIN_ROUTER_MAX_PER_SOURCE_PER_DAY` | `50` | Auto-dispatch budget per source over a rolling 24h; `0` = unlimited |
 | `SKEIN_ROUTER_MAX_ACTIVE` | `20` | Global cap on non-terminal dispatches; `0` = unlimited |
+| `SKEIN_ROUTER_MAX_BATCH` | `8` | Staged tickets considered per tick (`1`–`32`); sources over their daily budget are excluded before this limit |
+| `SKEIN_ROUTER_MIN_CONFIDENCE` | `0` | Model-chosen actions below this confidence (0–1) are parked as `pending_human` decisions instead of executed; `0` disables the gate |
+| `SKEIN_ROUTER_DECISION_STALE` | `600` | A chat turn still `running` after this many seconds is swept to `failed` at startup, releasing the one-turn-per-session lock |
+| `SKEIN_ROUTER_RULES_CHAT` | `legacy` | `legacy` keeps calling the model in `rules` mode for non-command messages; `deterministic` answers only with the `/status /pending /ticket /dispatch /cancel /help` commands (deterministic commands resolve before any model call in both settings) |
 | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | OpenAI-compatible gateway; without them, chat reports state and never calls a model |
 | `SKEIN_WORKER_RETAIN` | `1` | Retain a worker's worktree/HOME through review so a follow-up reaches the same worker; `0` releases on result |
 
