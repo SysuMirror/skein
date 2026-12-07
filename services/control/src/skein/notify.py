@@ -29,11 +29,34 @@ TIMESTAMP_TOLERANCE_S = 300
 PUBLIC_STATUS = {"working": "working", "done": "fixed", "rejected": "need_info"}
 OUTBOX_KIND = "ticket.status"
 OUTBOX_KIND_CANDIDATE = "ticket.candidate"
+REPLY_KIND = "thread.reply"
 FLUSH_LIMIT = 50
 MAX_ATTEMPTS = 10
 RETRY_BASE_S = 5
 RETRY_CAP_S = 300
 MAX_ERROR_CHARS = 300
+
+
+class ReplyChannel(Protocol):
+    """The native channel replies are posted through (GitHub comments today)."""
+
+    def has_marker(self, repo: str, number: int, marker: str) -> bool: ...
+
+    def post_comment(self, repo: str, number: int, body: str) -> None: ...
+
+
+class ForgeReplyChannel:
+    """Adapter: post replies as issue comments through a GitHub forge client."""
+
+    def __init__(self, github: Any) -> None:
+        self._github = github
+
+    def has_marker(self, repo: str, number: int, marker: str) -> bool:
+        comments = self._github.list_comments(repo, number)
+        return any(marker in str(item.get("body") or "") for item in comments)
+
+    def post_comment(self, repo: str, number: int, body: str) -> None:
+        self._github.create_comment(repo, number, body)
 
 
 @dataclass(frozen=True)
@@ -111,12 +134,16 @@ class Notifier:
         channel: Channel | None = None,
         poster: Callable[[str, dict, str], None] | None = None,
         public_url: str = "",
+        reply_channel: ReplyChannel | None = None,
+        github_reply: bool = False,
     ) -> None:
         self._conn = conn
         self._resolve = resolve
         self._channel = channel if channel is not None else WebhookChannel()
         self._poster = poster
         self._public_url = public_url.rstrip("/")
+        self._reply_channel = reply_channel
+        self._github_reply = github_reply
         self._flush_lock = threading.Lock()
 
     def ticket_status(self, ticket_id: str, status: str) -> str | None:
@@ -261,7 +288,7 @@ class Notifier:
         counts = {"sent": 0, "retried": 0, "done": 0, "skipped": 0}
         with self._flush_lock:
             rows = self._conn.execute(
-                "SELECT id, attempts, next_attempt_at, payload FROM outbox"
+                "SELECT id, kind, attempts, next_attempt_at, payload FROM outbox"
                 " WHERE state = 'pending' AND next_attempt_at <= ?"
                 " ORDER BY next_attempt_at LIMIT ?",
                 (current, limit),
@@ -273,6 +300,223 @@ class Notifier:
     def ticket_url(self, ticket_id: str) -> str:
         return f"{self._public_url}/console/#/tickets/{ticket_id}" if self._public_url else ""
 
+    def queue_ticket_reply(
+        self,
+        ticket_id: str,
+        event: str,
+        *,
+        status: str = "",
+        pr_url: str = "",
+        short_sha: str = "",
+        verification: str = "",
+        suffix: str = "",
+    ) -> str | None:
+        """Compose one public reply for the ticket's discussion and queue it.
+
+        The target is the thread's reply target: a connector-owned ticket goes back
+        through that connector's signed callback; a GitHub thread posts a native
+        comment, but only while ``github_reply`` is enabled (``SKEIN_GITHUB_REPLY``).
+        With no usable target nothing is queued. The outbox row's id is the stable
+        delivery id; the delivery marker is derived from it when the row is sent.
+        """
+        from skein import replies as reply_texts
+        from skein import store
+
+        row = self._conn.execute(
+            "SELECT t.code, t.connector_id, th.id AS thread_id, th.source"
+            " FROM tickets AS t JOIN threads AS th ON th.id = t.thread_id"
+            " WHERE t.id = ?",
+            (ticket_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        link = store.reply_target(self._conn, str(row["thread_id"]))
+        if link is None:
+            return None
+        connector_id = str(row["connector_id"] or "")
+        if not connector_id and (
+            str(link["source"]) != "github" or not self._github_reply
+        ):
+            return None
+        text = reply_texts.compose(
+            event,
+            code=str(row["code"]),
+            status=status,
+            pr_url=pr_url,
+            short_sha=short_sha,
+            verification=verification,
+        )
+        key = reply_texts.dedup_key(
+            str(row["source"]), str(row["thread_id"]), event, suffix
+        )
+        delivery_id = db.new_id()
+        payload = {
+            "event": event,
+            "text": text,
+            "audience": str(link["audience"] or "private"),
+            "delivery_id": delivery_id,
+            "dedup_key": key,
+            "target": {
+                "provider": "" if connector_id else "github",
+                "repo": str(link["repo"] or ""),
+                "number": int(link["number"] or 0),
+                "thread_id": str(row["thread_id"]),
+                "connector_id": connector_id,
+            },
+        }
+        now = time.time()
+        with db.write_connection(self._conn) as writer:
+            writer.execute(
+                "INSERT OR IGNORE INTO outbox"
+                " (id, kind, dedup_key, payload, state, attempts, next_attempt_at,"
+                "  last_error, created_at)"
+                " VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?)",
+                (
+                    delivery_id,
+                    REPLY_KIND,
+                    key,
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return delivery_id
+
+    def _deliver_reply(self, row: sqlite3.Row, payload: dict, current: float, counts: dict) -> None:
+        """Send one thread.reply row: native comment or connector callback."""
+        from skein import replies as reply_texts
+
+        row_id = str(row["id"])
+        attempts = int(row["attempts"])
+        target = dict(payload.get("target") or {})
+        marker = reply_texts.delivery_marker(row_id)
+        body = f"{payload.get('text') or ''}\n\n{marker}"
+        connector_id = str(target.get("connector_id") or "")
+        if connector_id:
+            callback = self._resolve(connector_id)
+            if callback is None or not callback.url:
+                # A connector that wanted replies but has no callback is a visible
+                # failure, never a silent done.
+                self._settle(
+                    row_id,
+                    state="failed",
+                    attempts=attempts,
+                    next_attempt_at=float(row["next_attempt_at"]),
+                    last_error="no_callback_target",
+                )
+                counts["skipped"] += 1
+                return
+            outgoing = {
+                "event": "thread.reply",
+                "connector_id": connector_id,
+                "reply": {
+                    "text": payload.get("text") or "",
+                    "audience": payload.get("audience") or "",
+                    "delivery_id": row_id,
+                    "dedup_key": payload.get("dedup_key") or "",
+                    "event": payload.get("event") or "",
+                    "target": target,
+                },
+            }
+            try:
+                if self._poster is not None:
+                    self._poster(callback.url, outgoing, callback.secret)
+                else:
+                    self._channel.send(callback.url, outgoing, callback.secret)
+            except Exception as exc:  # noqa: BLE001
+                self._retry_or_fail(row, row_id, attempts, current, exc, counts)
+            else:
+                self._settle(
+                    row_id,
+                    state="done",
+                    attempts=attempts,
+                    next_attempt_at=float(row["next_attempt_at"]),
+                    last_error="",
+                )
+                counts["sent"] += 1
+            return
+        channel = self._reply_channel
+        repo = str(target.get("repo") or "")
+        number = int(target.get("number") or 0)
+        if channel is None or not repo or number <= 0:
+            self._settle(
+                row_id,
+                state="failed",
+                attempts=attempts,
+                next_attempt_at=float(row["next_attempt_at"]),
+                last_error="reply_channel_unavailable",
+            )
+            counts["skipped"] += 1
+            return
+        try:
+            if channel.has_marker(repo, number, marker):
+                self._settle(
+                    row_id,
+                    state="done",
+                    attempts=attempts,
+                    next_attempt_at=float(row["next_attempt_at"]),
+                    last_error="already_delivered",
+                )
+                counts["done"] += 1
+                return
+            channel.post_comment(repo, number, body)
+        except Exception as exc:  # noqa: BLE001
+            # The send result is unknown: a marker found afterwards means delivered.
+            try:
+                if channel.has_marker(repo, number, marker):
+                    self._settle(
+                        row_id,
+                        state="done",
+                        attempts=attempts,
+                        next_attempt_at=float(row["next_attempt_at"]),
+                        last_error="",
+                    )
+                    counts["sent"] += 1
+                    return
+            except Exception:  # noqa: BLE001, S110
+                pass
+            self._retry_or_fail(row, row_id, attempts, current, exc, counts)
+        else:
+            self._settle(
+                row_id,
+                state="done",
+                attempts=attempts,
+                next_attempt_at=float(row["next_attempt_at"]),
+                last_error="",
+            )
+            counts["sent"] += 1
+
+    def _retry_or_fail(
+        self,
+        row: sqlite3.Row,
+        row_id: str,
+        attempts: int,
+        current: float,
+        exc: Exception,
+        counts: dict,
+    ) -> None:
+        error = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
+        attempts += 1
+        if attempts >= MAX_ATTEMPTS:
+            self._settle(
+                row_id,
+                state="failed",
+                attempts=attempts,
+                next_attempt_at=float(row["next_attempt_at"]),
+                last_error=error,
+            )
+            counts["skipped"] += 1
+            log.warning("reply row %s failed %s times: %s", row_id, attempts, error)
+        else:
+            self._settle(
+                row_id,
+                state="pending",
+                attempts=attempts,
+                next_attempt_at=current + min(RETRY_CAP_S, RETRY_BASE_S * 2**attempts),
+                last_error=error,
+            )
+            counts["retried"] += 1
+
     def _deliver(self, row: sqlite3.Row, current: float, counts: dict) -> None:
         row_id = str(row["id"])
         attempts = int(row["attempts"])
@@ -282,6 +526,19 @@ class Notifier:
         except ValueError:
             payload = None
             log.warning("outbox row %s carries an unreadable payload", row_id)
+        if not isinstance(payload, dict):
+            self._settle(
+                row_id,
+                state="failed",
+                attempts=attempts,
+                next_attempt_at=float(row["next_attempt_at"]),
+                last_error="unreadable_payload",
+            )
+            counts["skipped"] += 1
+            return
+        if str(row["kind"]) == REPLY_KIND:
+            self._deliver_reply(row, payload, current, counts)
+            return
         if isinstance(payload, dict):
             connector_id = str(payload.get("connector_id") or "")
             target = self._resolve(connector_id) if connector_id else None

@@ -139,6 +139,12 @@ def test_active_subscription_takes_the_direct_path(conn):
         " VALUES (?, 'w-1', ?, 'write', 'active', ?)",
         (thread_id, ticket_id, now),
     )
+    # Direct-through resolves through the Thread's write binding (WP-3).
+    conn.execute(
+        "INSERT INTO thread_bindings (thread_id, work_kind, work_id, mode, state, created_at)"
+        " VALUES (?, 'ticket', ?, 'write', 'active', ?)",
+        (thread_id, ticket_id, now),
+    )
     result = ingest(conn, external_id="event-2", text="A follow-up.")
     assert result.direct is True
     assert result.state == "delivering"

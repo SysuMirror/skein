@@ -20,7 +20,7 @@ from skein.config import Config
 from skein.connectors import ConnectorStore
 from skein.forge import PullRequestService, build_forges
 from skein.node_tokens import NodeTokenStore
-from skein.notify import Notifier
+from skein.notify import ForgeReplyChannel, Notifier
 from skein.verifier import LocalVerifier
 
 USAGE = """usage: python -m skein [COMMAND]
@@ -94,7 +94,18 @@ def build(cfg: Config | None = None) -> tuple:
         pr_service=pr_service,
         authenticator=authenticator,
         connectors=connectors,
-        notifier=Notifier(conn, connectors.callback_target, public_url=cfg.public_url),
+        notifier=Notifier(
+            conn,
+            connectors.callback_target,
+            public_url=cfg.public_url,
+            reply_channel=(
+                ForgeReplyChannel(github_client)
+                if (github_client := (pr_service.github_client() if pr_service else None))
+                is not None
+                else None
+            ),
+            github_reply=cfg.github_reply,
+        ),
         api_rate_limit=cfg.api_rate_limit,
         api_body_limit=cfg.api_body_limit,
         upload_body_limit=cfg.upload_body_limit,

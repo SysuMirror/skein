@@ -22,7 +22,9 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Trigger submission (`POST /api/v1/triggers`) | Implemented | `services/control/src/skein/triggers.py`, `public_api.py`; `tests/test_triggers.py`, `test_public_api.py` |
 | Deterministic admission before a model | Implemented | `services/control/src/skein/admission.py`; `tests/test_admission.py` |
 | Threads and follow-ups | Implemented | `triggers.py`; `tests/test_triggers.py` |
-| Direct-through to an active worker | Implemented | `triggers.py`, `channel.py`; `tests/test_triggers.py`, `test_channel.py` |
+| Direct-through to an active worker | Implemented | Binding-first: the Thread's active write binding names the ticket, and a live worker on that ticket receives the follow-up directly — PR-thread events included (`triggers.py`, `channel.py`; `tests/test_triggers.py`, `test_channel.py`) |
+| Thread ↔ work bindings | Implemented | One active write binding per Thread: ingest, worker activation and `open_pr` bind it; a manual bind never preempts (409); `GET/POST/DELETE /internal/bindings`, ticket detail (`store.py`, `api.py`, `ui_api.py`; `tests/test_bindings.py`) |
+| In-place thread replies | Implemented | `ticket.received` / `candidate.ready` / `pr.opened` / `review.approved` queued on the outbox and posted through the connector callback, or as marker-tagged GitHub comments with `SKEIN_GITHUB_REPLY=1`; failed rows re-arm via `POST /internal/outbox/{id}/retry` (`notify.py`, `replies.py`; `tests/test_replies_delivery.py`, `test_replies.py`) |
 | Tickets and guarded transitions | Implemented | `store.py`; `tests/test_db.py` |
 | Node channel, registration and frame binding | Implemented | `channel.py`; `tests/test_channel.py` |
 | Durable dispatch and restart reconciliation | Implemented | `channel.py`, `scheduler.py`; `tests/test_channel.py` |

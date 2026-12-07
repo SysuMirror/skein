@@ -19,6 +19,7 @@ from channel_helpers import (
 from skein import db, store, triggers, ui_api
 from skein.channel import ChannelHub
 from skein.node_tokens import NodeTokenStore
+from skein.notify import Notifier
 from skein.triggers import TriggerIn
 from skein.verifier import LocalVerifier, VerificationResult
 
@@ -1721,3 +1722,99 @@ def test_a_worker_scoped_frame_without_a_worker_id_is_rejected(rig):
     assert row is not None
     assert json.loads(row["detail"])["reason"] == "missing_worker_id"
     assert ws.closed is False
+
+
+def test_opening_a_pr_binds_its_thread_and_queues_the_reply(rig):
+    """The PR joins the discussion atomically: thread, link, binding and reply."""
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    notifier = Notifier(conn, lambda connector_id: None, github_reply=True)
+    hub._notifier = notifier
+    ticket_id, result = dispatched(conn, hub, ws)
+
+    # The origin thread gets a GitHub identity link so pr.opened has somewhere to go.
+    origin = conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    now = time.time()
+    conn.execute(
+        "INSERT INTO thread_links (id, thread_id, source, repo, kind, number, url,"
+        " audience, created_at, updated_at)"
+        " VALUES ('l-origin', ?, 'github', 'example-org/app', 'issue', 7,"
+        " 'https://example.com/issues/7', 'public', ?, ?)",
+        (origin, now, now),
+    )
+    conn.commit()
+
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+
+    # The PR's own thread exists and is bound to the ticket as its active writer.
+    pr_thread = conn.execute(
+        "SELECT id FROM threads WHERE source = 'github' AND thread_key = ?",
+        ("example-org/app#101",),
+    ).fetchone()
+    assert pr_thread is not None
+    binding = store.active_binding(conn, str(pr_thread["id"]))
+    assert str(binding["work_kind"]) == "ticket"
+    assert str(binding["work_id"]) == ticket_id
+
+    link = conn.execute(
+        "SELECT * FROM thread_links WHERE thread_id = ?", (str(pr_thread["id"]),)
+    ).fetchone()
+    assert link["kind"] == "pull_request"
+    assert link["repo"] == "example-org/app"
+    assert link["number"] == 101
+    assert link["url"] == "https://example.com/pull/1"
+
+    replies = [
+        json.loads(row["payload"])
+        for row in conn.execute(
+            "SELECT payload FROM outbox WHERE kind = 'thread.reply'"
+        )
+    ]
+    events = sorted(payload["event"] for payload in replies)
+    assert events == ["candidate.ready", "pr.opened"]
+    payload = next(item for item in replies if item["event"] == "pr.opened")
+    assert payload["target"]["number"] == 7  # replies go to the origin discussion
+    assert "https://example.com/pull/1" in payload["text"]
+
+
+def test_pr_binding_never_preempts_another_tickets_thread(rig):
+    """A PR thread already owned by other work records the conflict and keeps it."""
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FakePR()
+    hub._pr = pr
+    _, result = dispatched(conn, hub, ws)
+
+    # Another ticket already holds the write slot on the PR's thread.
+    other_thread = store.ensure_thread(conn, "github", "example-org/app#101")
+    origin_thread = store.ensure_thread(conn, "community", "other-thread")
+    other_ticket = store.create_ticket(
+        conn, title="Other", thread_id=origin_thread, source="community", external_id="e2"
+    )
+    store.bind_thread(conn, other_thread, "ticket", other_ticket)
+
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+
+    kept = store.active_binding(conn, other_thread)
+    assert str(kept["work_id"]) == other_ticket
+    conflict = conn.execute(
+        "SELECT detail FROM audit WHERE action = 'binding.conflict' ORDER BY id DESC"
+    ).fetchone()
+    assert conflict is not None
+    assert json.loads(conflict["detail"])["kept_work_id"] == other_ticket

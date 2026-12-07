@@ -99,19 +99,6 @@ def normalize(envelope: TriggerIn) -> TriggerIn:
     )
 
 
-def _active_subscription(
-    conn: sqlite3.Connection, thread_id: str
-) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT s.worker_id, s.ticket_id FROM subscriptions AS s"
-        " JOIN workers AS w ON w.id = s.worker_id"
-        " WHERE s.thread_id = ? AND s.state = 'active' AND s.mode = 'write'"
-        "   AND w.state IN ('idle', 'busy')"
-        " ORDER BY s.created_at DESC LIMIT 1",
-        (thread_id,),
-    ).fetchone()
-
-
 def _existing(conn: sqlite3.Connection, source: str, external_id: str) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM triggers WHERE source = ? AND external_id = ?",
@@ -209,13 +196,30 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
         ticket_id = ""
         worker_id = ""
         if decision.verdict is admission.Verdict.PROCESS:
-            subscription = _active_subscription(conn, thread_id)
-            if subscription is not None:
+            # Direct-through is ticket-level: the Thread's write binding names the owning
+            # ticket (a PR thread resolves to the same ticket), and only that ticket's
+            # live write subscription receives the event.
+            bound_ticket = ""
+            binding = store.active_binding(conn, thread_id)
+            if binding is not None and str(binding["work_kind"]) == "ticket":
+                bound_ticket = str(binding["work_id"])
+            writer = (
+                store.active_writer_for_ticket(conn, bound_ticket)
+                if bound_ticket
+                else None
+            )
+            if writer is not None:
                 state = "delivering"
-                worker_id = str(subscription["worker_id"])
-                ticket_id = str(subscription["ticket_id"])
+                worker_id = str(writer["worker_id"])
+                ticket_id = bound_ticket
             else:
-                active = store.active_ticket_for_thread(conn, thread_id)
+                active = (
+                    conn.execute(
+                        "SELECT id, status FROM tickets WHERE id = ?", (bound_ticket,)
+                    ).fetchone()
+                    if bound_ticket
+                    else store.active_ticket_for_thread(conn, thread_id)
+                )
                 if active is not None:
                     ticket_id = str(active["id"])
                     addition = f"\n\n[followup] {envelope.text.strip()[:2000]}"
@@ -244,6 +248,16 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                         summary=envelope.text.strip(),
                         requester=envelope.actor,
                         connector_id=envelope.connector_id,
+                    )
+                    # The newest ticket owns the Thread's write slot; an older active
+                    # binding is demoted to observe and audited, never silently kept.
+                    store._bind_thread_rows(
+                        conn,
+                        thread_id,
+                        "ticket",
+                        ticket_id,
+                        actor="skein",
+                        demote_conflicts=True,
                     )
                 state = state if state == "resume" else "routed"
 

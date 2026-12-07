@@ -129,4 +129,9 @@ class FakePR:
 
     def open_for(self, ticket, result):
         self.calls.append(result.get("head_sha"))
-        return SimpleNamespace(url=f"https://example.com/pull/{len(self.calls)}", base="main")
+        return SimpleNamespace(
+            url=f"https://example.com/pull/{len(self.calls)}",
+            base="main",
+            repo="example-org/app",
+            number=100 + len(self.calls),
+        )

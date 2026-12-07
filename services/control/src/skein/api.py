@@ -38,6 +38,8 @@ from skein import (
     watchdog,
 )
 from skein.access import (
+    BINDING_MANAGE,
+    CONNECTOR_MANAGE,
     OPS_INGEST,
     READ,
     ROUTER_CHAT,
@@ -108,6 +110,15 @@ class RouterChatIn(BaseModel):
 
 class RouterStateIn(BaseModel):
     paused: bool
+
+
+class BindingIn(BaseModel):
+    """Bind a Thread to a work record by hand (binding.manage)."""
+
+    thread_id: str = Field(min_length=1, max_length=64)
+    work_kind: str = Field(default="ticket", max_length=32)
+    work_id: str = Field(min_length=1, max_length=64)
+    demote: bool = False
 
 
 class InternalTriggerIn(BaseModel):
@@ -230,6 +241,8 @@ def create_app(
     review_permission = require(TICKET_REVIEW, human=True)
     operate = require(TICKET_OPERATE)
     ingest_permission = require(TRIGGER_INGEST)
+    binding_permission = require(BINDING_MANAGE)
+    connector_manage = require(CONNECTOR_MANAGE)
 
     async def authenticate_node(
         x_skein_node_token: str = Header(default="")
@@ -572,6 +585,8 @@ def create_app(
                             now,
                         ),
                     )
+            if result.created and result.ticket_id:
+                notifier.queue_ticket_reply(result.ticket_id, "ticket.received")
             delivery = await hub.deliver(result.trigger_id)
             if delivery.retryable:
                 return JSONResponse(
@@ -715,6 +730,8 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if result.created and result.ticket_id:
+            notifier.queue_ticket_reply(result.ticket_id, "ticket.received")
         delivery = await hub.deliver(result.trigger_id)
         if delivery.retryable:
             raise HTTPException(status_code=503, detail="steer_pending")
@@ -730,6 +747,79 @@ def create_app(
     @app.get("/internal/admission/policies", dependencies=[require(READ)])
     def get_admission_policies() -> dict:
         return admission.load_policies(conn)
+
+    @app.get("/internal/bindings", dependencies=[require(READ)])
+    def list_bindings(thread_id: str = "", limit: int = 200) -> dict:
+        sql = (
+            "SELECT thread_id, work_kind, work_id, mode, state, created_at, released_at"
+            " FROM thread_bindings"
+        )
+        params: list[object] = []
+        if thread_id:
+            sql += " WHERE thread_id = ?"
+            params.append(thread_id)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 500)))
+        return {"bindings": [dict(row) for row in conn.execute(sql, tuple(params))]}
+
+    @app.post("/internal/bindings")
+    def create_binding(body: BindingIn, principal: Principal = binding_permission) -> dict:
+        result = store.bind_thread(
+            conn,
+            body.thread_id,
+            body.work_kind,
+            body.work_id,
+            actor=principal.label,
+            demote_conflicts=body.demote,
+        )
+        if not result["ok"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "binding_conflict",
+                    "binding": result.get("binding"),
+                },
+            )
+        return {"ok": True, "thread_id": body.thread_id, "work_id": body.work_id}
+
+    @app.delete("/internal/bindings")
+    def delete_binding(
+        thread_id: str,
+        work_kind: str,
+        work_id: str,
+        principal: Principal = binding_permission,
+    ) -> dict:
+        if not store.release_thread(
+            conn, thread_id, work_kind, work_id, actor=principal.label
+        ):
+            raise HTTPException(status_code=404, detail="no_active_binding")
+        return {"ok": True, "released": True}
+
+    @app.post("/internal/outbox/{row_id}/retry")
+    def retry_outbox(row_id: str, _: Principal = connector_manage) -> dict:
+        exists = False
+        retried = False
+        with db.write_connection(conn) as writer, writer:
+            writer.execute("BEGIN IMMEDIATE")
+            cursor = writer.execute(
+                "UPDATE outbox SET state = 'pending', next_attempt_at = 0"
+                " WHERE id = ? AND state = 'failed'",
+                (row_id,),
+            )
+            retried = cursor.rowcount == 1
+            if not retried:
+                exists = (
+                    writer.execute(
+                        "SELECT 1 FROM outbox WHERE id = ?", (row_id,)
+                    ).fetchone()
+                    is not None
+                )
+            writer.execute("COMMIT")
+        if not retried:
+            if not exists:
+                raise HTTPException(status_code=404, detail="no_such_outbox_row")
+            raise HTTPException(status_code=409, detail="row_is_not_failed")
+        return {"id": row_id, "state": "pending"}
 
     @app.post("/internal/admission/policies")
     def set_admission_policies(
@@ -801,6 +891,13 @@ def create_app(
             raise HTTPException(status_code=409, detail=conflict)
         status = "done" if body.decision == "approve" else "rejected"
         notifier.ticket_status(ticket_id, status)
+        if body.decision == "approve":
+            evidence = store.review_evidence(conn, ticket_id)
+            notifier.queue_ticket_reply(
+                ticket_id,
+                "review.approved",
+                verification=str(evidence.get("state") or ""),
+            )
         for row in conn.execute(
             "SELECT id FROM workers WHERE ticket_id = ? AND state != 'released'",
             (ticket_id,),

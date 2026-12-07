@@ -112,6 +112,38 @@ attempts, then parked as `failed`. The webhook secret is never stored in the out
 drain reads it from the connector when it sends. A callback is still a hint: treat
 `GET /api/v1/tickets/{ref}` as the source of truth.
 
+## Thread replies
+
+The discussion itself also gets answers, not just the status field. For a ticket whose
+thread came from a connector trigger, the control plane queues a `thread.reply` event on
+the same outbox and posts it to the connector's callback URL (same HMAC envelope as
+`ticket.status`):
+
+```json
+{
+  "event": "thread.reply",
+  "connector_id": "community",
+  "reply": {
+    "text": "Ticket SK-3XAMPLE1 is in review. Head 4c9… Verification passed.",
+    "audience": "public",
+    "delivery_id": "…",
+    "dedup_key": "community:<thread>:candidate.ready",
+    "event": "candidate.ready",
+    "target": {"provider": "", "repo": "acme-corp/app", "number": 101,
+               "thread_id": "…", "connector_id": "community"}
+  }
+}
+```
+
+Post `reply.text` into the original discussion thread and keep `delivery_id`: a replay of
+the same `dedup_key` never queues twice, so one delivered reply is enough. The text is
+public-safe by construction — ticket code, status, PR URL, short head SHA and verification
+verdict only, never internal titles or logs. Replies fire on `ticket.received`,
+`candidate.ready`, `pr.opened` and `review.approved`. For native GitHub threads the same
+replies are posted as issue/PR comments carrying an HTML `<!-- skein-delivery:… -->` marker,
+gated by `SKEIN_GITHUB_REPLY` (off by default). A reply row parked as `failed` can be
+re-armed with `POST /internal/outbox/{id}/retry`.
+
 ## A generic webhook example
 
 ```bash

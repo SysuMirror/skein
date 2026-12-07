@@ -56,6 +56,7 @@ class PullRequest:
     url: str
     state: str = "open"
     base: str = ""
+    repo: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,14 @@ class ForgeClient(Protocol):
         self, repo: str, head: str, base: str, title: str, body: str, draft: bool = True
     ) -> PullRequest: ...
 
+    def list_comments(self, repo: str, number: int) -> list[dict]:
+        """Issue/PR conversation comments (GitHub issues API). Returns [] when none."""
+        ...
+
+    def create_comment(self, repo: str, number: int, body: str) -> dict:
+        """Post one comment; returns the created comment JSON (at least id)."""
+        ...
+
 
 class GitHubClient:
     name = "github"
@@ -161,14 +170,20 @@ class GitHubClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ForgeError(f"github request failed: {exc}") from exc
 
-    def _pull(self, data: dict) -> PullRequest | None:
+    def _pull(self, data: dict, repo: str = "") -> PullRequest | None:
         number = data.get("number")
         url = str(data.get("html_url") or "")
         if not isinstance(number, int) or not url:
             return None
         raw_base = data.get("base")
         base = str(raw_base.get("ref") or "") if isinstance(raw_base, dict) else str(raw_base or "")
-        return PullRequest(number=number, url=url, state=str(data.get("state") or "open"), base=base)
+        return PullRequest(
+            number=number,
+            url=url,
+            state=str(data.get("state") or "open"),
+            base=base,
+            repo=repo,
+        )
 
     def repo_info(self, repo: str) -> dict | None:
         status, data = self._http("GET", f"{self._api}/repos/{repo}", None)
@@ -189,7 +204,7 @@ class GitHubClient:
             return None
         for item in data:
             if isinstance(item, dict):
-                found = self._pull(item)
+                found = self._pull(item, repo)
                 if found is not None:
                     return found
         return None
@@ -216,7 +231,7 @@ class GitHubClient:
         }
         status, data = self._http("POST", f"{self._api}/repos/{repo}/pulls", payload)
         if status == 201:
-            created = self._pull(data)
+            created = self._pull(data, repo)
             if created is not None:
                 return created
             raise ForgeError("github returned an unexpected pull request payload")
@@ -225,6 +240,37 @@ class GitHubClient:
             if existing is not None:
                 return existing
         raise ForgeError(f"github {status}: {_error_detail(data)}"[:300])
+
+    def _check_issue(self, repo: str, number: int) -> None:
+        if "/" not in repo:
+            raise ForgeError(f"invalid repo: {repo}")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ForgeError(f"invalid issue number: {number}")
+
+    def list_comments(self, repo: str, number: int) -> list[dict]:
+        """Issue/PR conversation comments (GitHub issues API). Returns [] when none."""
+        self._check_issue(repo, number)
+        status, data = self._http(
+            "GET", f"{self._api}/repos/{repo}/issues/{number}/comments", None
+        )
+        if status != 200 or not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict)]
+
+    def create_comment(self, repo: str, number: int, body: str) -> dict:
+        """Post one comment; returns the created comment JSON (at least id)."""
+        self._check_issue(repo, number)
+        if not isinstance(body, str) or not body.strip():
+            raise ForgeError("empty comment body")
+        status, data = self._http(
+            "POST",
+            f"{self._api}/repos/{repo}/issues/{number}/comments",
+            {"body": body[:60000]},
+        )
+        if status == 201 and isinstance(data, dict):
+            return data
+        detail = _error_detail(data) if isinstance(data, dict) else ""
+        raise ForgeError(f"github {status}: {detail}"[:300])
 
 
 # 可选的代码托管。新增一家：实现 ForgeClient，在这里登记一个 builder。
@@ -285,6 +331,13 @@ class PullRequestService:
         target = self._repos.get(str(result.get("repo_target") or ""))
         if target is not None and target.slug:
             return self._forges[0], target.slug, target
+        return None
+
+    def github_client(self) -> GitHubClient | None:
+        """The forge that can read and post issue comments, when one is configured."""
+        for forge in self._forges:
+            if isinstance(forge, GitHubClient):
+                return forge
         return None
 
     def base_for(self, repo_target: str, repo: str) -> str:
@@ -383,6 +436,7 @@ class PullRequestService:
                         url=existing.url,
                         state=existing.state,
                         base=base,
+                        repo=existing.repo,
                     )
                 return existing
         pr = forge.create(
@@ -394,5 +448,7 @@ class PullRequestService:
             draft=self._draft,
         )
         if not pr.base:
-            pr = PullRequest(number=pr.number, url=pr.url, state=pr.state, base=base)
+            pr = PullRequest(
+                number=pr.number, url=pr.url, state=pr.state, base=base, repo=pr.repo
+            )
         return pr

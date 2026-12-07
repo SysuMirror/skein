@@ -101,6 +101,8 @@ class Config:
     github_bot_login: str = ""
     github_trusted_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR")
     github_webhook_rate_limit: int = 600
+    # Post replies back into the GitHub discussion (comments); off by default.
+    github_reply: bool = False
 
     # Public connector API
     public_url: str = ""
@@ -325,6 +327,7 @@ class Config:
             github_bot_login=source.get("SKEIN_GITHUB_BOT_LOGIN", base.github_bot_login),
             github_trusted_associations=trusted_associations,
             github_webhook_rate_limit=webhook_rate_limit,
+            github_reply=_flag(source, "SKEIN_GITHUB_REPLY", False),
             public_url=source.get("SKEIN_PUBLIC_URL", base.public_url),
             api_rate_limit=rate if rate > 0 else base.api_rate_limit,
             api_body_limit=body_limit if body_limit > 0 else base.api_body_limit,

@@ -57,6 +57,10 @@ _LINK_FIELDS = (
     "id, thread_id, source, repo, kind, number, url, audience, created_at, updated_at"
 )
 
+_BINDING_FIELDS = (
+    "thread_id, work_kind, work_id, mode, state, created_at, released_at"
+)
+
 _JSON_FIELDS = frozenset({"progress", "result", "payload", "repo_targets", "capabilities"})
 
 _STREAM_INTERVAL = 2.0
@@ -272,6 +276,14 @@ def _read_ticket_detail(
         (ticket["thread_id"],),
         _LINK_FIELDS,
     )
+    bindings = _rows(
+        conn,
+        f"SELECT {_BINDING_FIELDS} FROM thread_bindings"
+        " WHERE work_kind = 'ticket' AND work_id = ?"
+        " ORDER BY created_at DESC",
+        (ticket_id,),
+        _BINDING_FIELDS,
+    )
     # The receipt and the reviewed candidate are two views of the same evidence selection.
     evidence = store.review_evidence(conn, ticket_id)
     receipt = _receipt_from_evidence(evidence)
@@ -281,6 +293,7 @@ def _read_ticket_detail(
         "thread": thread,
         "triggers": triggers,
         "links": links,
+        "bindings": bindings,
         "dispatches": dispatches,
         "workers": workers,
         "verifications": verifications,

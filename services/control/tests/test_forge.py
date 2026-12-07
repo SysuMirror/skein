@@ -31,7 +31,7 @@ def test_create_draft_pr_payload() -> None:
     client = GitHubClient("tok", http=http)
     pr = client.create("o/r", "fix/x", "main", "title", "body")
 
-    assert pr == PullRequest(number=7, url="https://github.com/o/r/pull/7")
+    assert pr == PullRequest(number=7, url="https://github.com/o/r/pull/7", repo="o/r")
     method, url, payload = calls[0]
     assert method == "POST"
     assert url == "https://api.github.com/repos/o/r/pulls"
@@ -56,9 +56,97 @@ def test_existing_pr_returned_on_422() -> None:
     client = GitHubClient("tok", http=http)
     pr = client.create("o/r", "fix/x", "main", "t", "b")
 
-    assert pr == PullRequest(number=3, url="https://github.com/o/r/pull/3")
+    assert pr == PullRequest(number=3, url="https://github.com/o/r/pull/3", repo="o/r")
     assert calls[1][0] == "GET"
     assert "head=o%3Afix%2Fx" in calls[1][1]
+
+
+def test_find_open_and_create_set_pull_request_repo() -> None:
+    def http(method, url, payload):
+        if method == "GET":
+            return 200, [{
+                "number": 4,
+                "html_url": "https://github.com/o/r/pull/4",
+                "state": "open",
+                "base": {"ref": "develop"},
+            }]
+        return 201, {
+            "number": 8,
+            "html_url": "https://github.com/o/r/pull/8",
+            "state": "open",
+            "base": {"ref": "main"},
+        }
+
+    client = GitHubClient("tok", http=http)
+    found = client.find_open("o/r", "fix/x")
+    assert found == PullRequest(
+        number=4, url="https://github.com/o/r/pull/4", base="develop", repo="o/r"
+    )
+    created = client.create("o/r", "fix/y", "main", "t", "b")
+    assert created.repo == "o/r"
+    assert created.number == 8
+    assert created.base == "main"
+
+
+def test_list_comments_returns_dicts_and_empty_on_error() -> None:
+    seen = []
+
+    def http(method, url, payload):
+        seen.append((method, url, payload))
+        return 200, [{"id": 1, "body": "hi"}, "skip", {"id": 2, "body": "there"}]
+
+    client = GitHubClient("tok", http=http)
+    assert client.list_comments("o/r", 7) == [{"id": 1, "body": "hi"}, {"id": 2, "body": "there"}]
+    assert seen == [("GET", "https://api.github.com/repos/o/r/issues/7/comments", None)]
+
+    missing = GitHubClient("tok", http=lambda *_: (404, {"message": "Not Found"}))
+    assert missing.list_comments("o/r", 7) == []
+    broken = GitHubClient("tok", http=lambda *_: (500, {"message": "boom"}))
+    assert broken.list_comments("o/r", 7) == []
+
+
+def test_create_comment_posts_body_and_returns_payload() -> None:
+    calls = []
+
+    def http(method, url, payload):
+        calls.append((method, url, payload))
+        return 201, {"id": 42, "body": payload["body"]}
+
+    client = GitHubClient("tok", http=http)
+    comment = client.create_comment("o/r", 7, "looks good")
+    assert comment == {"id": 42, "body": "looks good"}
+    assert calls == [(
+        "POST",
+        "https://api.github.com/repos/o/r/issues/7/comments",
+        {"body": "looks good"},
+    )]
+
+
+def test_create_comment_422_surfaces_message() -> None:
+    client = GitHubClient("tok", http=lambda *_: (422, {"message": "Validation Failed"}))
+    with pytest.raises(ForgeError) as exc:
+        client.create_comment("o/r", 7, "hello")
+    assert "422" in str(exc.value)
+    assert "Validation Failed" in str(exc.value)
+
+
+def test_create_comment_rejects_invalid_input_before_http() -> None:
+    def http(method, url, payload):
+        raise AssertionError("http should not be called")
+
+    client = GitHubClient("tok", http=http)
+    with pytest.raises(ForgeError, match="invalid repo"):
+        client.create_comment("nope", 7, "hello")
+    with pytest.raises(ForgeError, match="invalid issue number"):
+        client.create_comment("o/r", 0, "hello")
+    with pytest.raises(ForgeError, match="invalid issue number"):
+        client.create_comment("o/r", -3, "hello")
+    with pytest.raises(ForgeError, match="invalid issue number"):
+        client.create_comment("o/r", "7", "hello")  # type: ignore[arg-type]
+    with pytest.raises(ForgeError, match="empty comment body"):
+        client.create_comment("o/r", 7, "")
+    with pytest.raises(ForgeError, match="empty comment body"):
+        client.create_comment("o/r", 7, "   ")
 
 
 def test_create_failure_raises() -> None:

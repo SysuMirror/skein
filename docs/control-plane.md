@@ -62,6 +62,8 @@ connectors and configuration.
 | GET/POST/DELETE | `/internal/node-tokens*` | `node.manage` | Per-node tokens |
 | GET/POST | `/internal/router/state` | `read` / `router.chat` (signed-in) | Pause or resume auto-dispatch |
 | GET/POST/PATCH/DELETE | `/internal/connectors*` | `connector.manage` | Connector credentials |
+| GET/POST/DELETE | `/internal/bindings` | `read` / `binding.manage` | List Thread ↔ work bindings; bind by hand (a different active write binding is a 409 unless `demote`); release |
+| POST | `/internal/outbox/{id}/retry` | `connector.manage` | Re-arm one failed outbox row (connector callbacks and thread replies) |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
 Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one

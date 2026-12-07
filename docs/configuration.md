@@ -100,6 +100,7 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | `SKEIN_GITHUB_BOT_LOGIN` | empty | The bot's own login: its comments are echo-filtered and `@login` counts as a mention |
 | `SKEIN_GITHUB_TRUSTED_ASSOCIATIONS` | `OWNER,MEMBER,COLLABORATOR` | `author_association` values allowed to trigger work; everyone else is recorded as evidence only |
 | `SKEIN_GITHUB_WEBHOOK_RATE_LIMIT` | `600` | Webhook requests per source IP per minute; `0` disables the limit |
+| `SKEIN_GITHUB_REPLY` | `0` | Queue replies into native GitHub discussion threads (issue/PR comments) with a delivery marker; connector-bound threads always reply through the connector regardless of this flag |
 
 ## Router
 

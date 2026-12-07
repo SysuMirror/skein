@@ -23,6 +23,7 @@ def node_result(head: str) -> dict:
 class FakeNotifier:
     def __init__(self):
         self.candidates = []
+        self.replies = []
 
     def ticket_status(self, ticket_id, status):
         return status
@@ -30,6 +31,10 @@ class FakeNotifier:
     def ticket_candidate(self, ticket_id, candidate_id, head_sha, previous_head_sha):
         self.candidates.append((ticket_id, candidate_id, head_sha, previous_head_sha))
         return candidate_id
+
+    def queue_ticket_reply(self, ticket_id, event, **fields):
+        self.replies.append((ticket_id, event, fields))
+        return "reply-id"
 
 
 def test_released_worker_resumes_from_the_current_candidate(rigs):

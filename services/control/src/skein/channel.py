@@ -613,6 +613,17 @@ class ChannelHub:
                 " ticket_id = excluded.ticket_id, state = 'active', released_at = NULL",
                 (ticket["thread_id"], worker["id"], ticket["id"], now),
             )
+            # A ticket that never passed ingest (console-filed, dispatched by hand) gets
+            # its Thread binding here: the worker starting work is the strongest claim,
+            # in the same transaction as the subscription it activates.
+            store._bind_thread_rows(
+                conn,
+                str(ticket["thread_id"]),
+                "ticket",
+                str(ticket["id"]),
+                actor="skein",
+                demote_conflicts=True,
+            )
         await self._send_dispatch(str(worker["id"]), str(dispatch["id"]), ws)
 
     async def _send_dispatch(
@@ -701,7 +712,10 @@ class ChannelHub:
         if moved:
             if dispatch is not None:
                 self._notify_candidate(
-                    store.current_candidate(self._conn, str(dispatch["ticket_id"]))
+                    store.current_candidate(self._conn, str(dispatch["ticket_id"])),
+                    verification=str(
+                        (result.get("verification") or {}).get("state") or ""
+                    ),
                 )
             await self._open_pr(dispatch, result)
         elif dispatch is not None and replayed:
@@ -913,9 +927,17 @@ class ChannelHub:
             "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
         ).fetchone()
 
-    def _notify_candidate(self, candidate: sqlite3.Row | None) -> None:
+    def _notify_candidate(
+        self, candidate: sqlite3.Row | None, verification: str = ""
+    ) -> None:
         if self._notifier is None or candidate is None:
             return
+        self._notifier.queue_ticket_reply(
+            str(candidate["ticket_id"]),
+            "candidate.ready",
+            short_sha=str(candidate["head_sha"] or "")[:10],
+            verification=verification,
+        )
         previous = str(candidate["previous_head_sha"] or "")
         if not previous:
             return
@@ -1021,24 +1043,76 @@ class ChannelHub:
                     now,
                 )
                 return
-            self._conn.execute(
-                "UPDATE dispatches SET pr_url = ?, pr_base = ?, pr_error = '',"
-                " pr_retry_count = 0, pr_next_attempt_at = 0, updated_at = ?"
-                " WHERE id = ? AND pr_url = ''",
-                (pr.url, pr.base, time.time(), dispatch_id),
-            )
-            db.record_audit(
-                self._conn,
-                "skein",
-                "pr",
-                {
-                    "ticket_id": current["ticket_id"],
-                    "dispatch_id": dispatch_id,
-                    "branch": str(result.get("branch") or ""),
-                    "base": pr.base,
-                    "url": pr.url,
-                },
-            )
+            with db.write_connection(self._conn) as writer, writer:
+                writer.execute("BEGIN IMMEDIATE")
+                saved = writer.execute(
+                    "UPDATE dispatches SET pr_url = ?, pr_base = ?, pr_error = '',"
+                    " pr_retry_count = 0, pr_next_attempt_at = 0, updated_at = ?"
+                    " WHERE id = ? AND pr_url = ''",
+                    (pr.url, pr.base, time.time(), dispatch_id),
+                )
+                # The PR becomes part of the discussion in the same transaction: its
+                # thread (owner/repo#N shared with the issue number space), a
+                # pull_request identity link, and a binding of that thread to this
+                # ticket. A thread already owned by other work is a recorded conflict,
+                # never preempted.
+                pr_repo = str(getattr(pr, "repo", "") or "")
+                pr_number = int(getattr(pr, "number", 0) or 0)
+                if saved.rowcount == 1 and pr_repo and "/" in pr_repo and pr_number > 0:
+                    pr_thread = store.ensure_thread(writer, "github", f"{pr_repo}#{pr_number}")
+                    writer.execute(
+                        "INSERT INTO thread_links"
+                        " (id, thread_id, source, repo, kind, number, url, audience,"
+                        "  created_at, updated_at)"
+                        " VALUES (?, ?, 'github', ?, 'pull_request', ?, ?, 'private', ?, ?)"
+                        " ON CONFLICT(source, repo, kind, number) DO UPDATE SET"
+                        " url = excluded.url, updated_at = excluded.updated_at",
+                        (
+                            f"gl-{pr_repo}-pull_request-{pr_number}",
+                            pr_thread,
+                            pr_repo,
+                            pr_number,
+                            pr.url,
+                            time.time(),
+                            time.time(),
+                        ),
+                    )
+                    binding = store._bind_thread_rows(
+                        writer,
+                        pr_thread,
+                        "ticket",
+                        str(current["ticket_id"]),
+                        actor="skein",
+                        demote_conflicts=False,
+                    )
+                    pr_conflict = not binding["ok"]
+                else:
+                    pr_conflict = False
+                db.record_audit(
+                    writer,
+                    "skein",
+                    "pr",
+                    {
+                        "ticket_id": current["ticket_id"],
+                        "dispatch_id": dispatch_id,
+                        "branch": str(result.get("branch") or ""),
+                        "base": pr.base,
+                        "url": pr.url,
+                        "repo": pr_repo,
+                        "binding_conflict": pr_conflict,
+                    },
+                )
+            if (
+                self._notifier is not None
+                and saved is not None
+                and saved.rowcount == 1
+            ):
+                self._notifier.queue_ticket_reply(
+                    str(current["ticket_id"]),
+                    "pr.opened",
+                    pr_url=pr.url,
+                    short_sha=str(result.get("head_sha") or "")[:10],
+                )
         except Exception as exc:  # noqa: BLE001
             self._record_pr_failure(current, dispatch_id, str(exc), now)
         finally:
@@ -1489,7 +1563,10 @@ class ChannelHub:
             )
             self._conn.execute("COMMIT")
             candidate = store.current_candidate(self._conn, str(dispatch["ticket_id"]))
-            self._notify_candidate(candidate)
+            self._notify_candidate(
+                candidate,
+                verification=str((result.get("verification") or {}).get("state") or ""),
+            )
             self._schedule_control_verification(
                 str(dispatch["id"]), str(dispatch["ticket_id"])
             )
@@ -1511,12 +1588,12 @@ class ChannelHub:
             " JOIN tickets AS t ON t.id = d.ticket_id"
             " JOIN workers AS w ON w.id = d.worker_id"
             " JOIN triggers AS tr ON tr.id = ?"
-            " JOIN subscriptions AS s ON s.thread_id = t.thread_id"
-            "  AND s.worker_id = w.id AND s.ticket_id = d.ticket_id"
+            " JOIN subscriptions AS s"
+            "  ON s.worker_id = w.id AND s.ticket_id = d.ticket_id"
             "  AND s.mode = 'write' AND s.state = 'active'"
             " WHERE d.worker_id = ?"
             "  AND tr.state = 'delivering' AND tr.worker_id = w.id"
-            "  AND tr.ticket_id = d.ticket_id AND tr.thread_id = t.thread_id"
+            "  AND tr.ticket_id = d.ticket_id"
             "  AND w.state IN ('idle', 'busy')"
             "  AND w.ticket_id = d.ticket_id AND w.thread_id = t.thread_id"
             "  AND ("

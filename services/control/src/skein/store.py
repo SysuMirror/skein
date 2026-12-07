@@ -330,8 +330,8 @@ def review_followup_pending(conn: sqlite3.Connection, ticket_id: str) -> bool:
     """
     row = conn.execute(
         "SELECT 1 FROM triggers AS t"
-        " JOIN subscriptions AS s ON s.thread_id = t.thread_id"
-        "   AND s.worker_id = t.worker_id"
+        " JOIN subscriptions AS s"
+        "   ON s.worker_id = t.worker_id"
         "   AND s.ticket_id = t.ticket_id"
         "   AND s.state = 'active' AND s.mode = 'write'"
         " WHERE t.ticket_id = ? AND t.state = 'delivering'"
@@ -339,6 +339,162 @@ def review_followup_pending(conn: sqlite3.Connection, ticket_id: str) -> bool:
         (ticket_id,),
     ).fetchone()
     return row is not None
+
+
+def active_binding(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
+    """The work record that currently owns this Thread's write slot."""
+    return conn.execute(
+        "SELECT thread_id, work_kind, work_id, mode, state, created_at, released_at"
+        " FROM thread_bindings"
+        " WHERE thread_id = ? AND state = 'active' AND mode = 'write'",
+        (thread_id,),
+    ).fetchone()
+
+
+def active_writer_for_ticket(
+    conn: sqlite3.Connection, ticket_id: str
+) -> sqlite3.Row | None:
+    """The live worker holding this ticket's write subscription (ticket-level, not thread)."""
+    return conn.execute(
+        "SELECT s.worker_id, s.ticket_id, s.thread_id, s.mode, s.state,"
+        " w.state AS worker_state"
+        " FROM subscriptions AS s JOIN workers AS w ON w.id = s.worker_id"
+        " WHERE s.ticket_id = ? AND s.state = 'active' AND s.mode = 'write'"
+        "   AND w.state IN ('idle', 'busy')"
+        " ORDER BY s.created_at DESC, s.worker_id LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+
+
+def _bind_thread_rows(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    work_kind: str,
+    work_id: str,
+    *,
+    actor: str,
+    demote_conflicts: bool,
+) -> dict:
+    """Bind inside a caller-owned transaction (ingest, _open_pr); see bind_thread."""
+    current = active_binding(conn, thread_id)
+    conflict = None
+    if current is not None and str(current["work_id"]) != work_id:
+        if not demote_conflicts:
+            detail = {
+                "thread_id": thread_id,
+                "work_kind": work_kind,
+                "work_id": work_id,
+                "kept_work_kind": str(current["work_kind"]),
+                "kept_work_id": str(current["work_id"]),
+                "action": "kept_existing",
+            }
+            db.record_audit(conn, actor, "binding.conflict", detail)
+            # ``audit`` lets a caller that rolls the transaction back (bind_thread)
+            # re-record the refusal outside it.
+            return {
+                "ok": False,
+                "reason": "conflict",
+                "binding": dict(current),
+                "audit": detail,
+            }
+        conflict = str(current["work_id"])
+        conn.execute(
+            "UPDATE thread_bindings SET mode = 'observe', released_at = NULL"
+            " WHERE thread_id = ? AND work_kind = ? AND work_id = ?",
+            (thread_id, str(current["work_kind"]), conflict),
+        )
+    conn.execute(
+        "INSERT INTO thread_bindings"
+        " (thread_id, work_kind, work_id, mode, state, created_at)"
+        " VALUES (?, ?, ?, 'write', 'active', ?)"
+        " ON CONFLICT(thread_id, work_kind, work_id) DO UPDATE SET"
+        " mode = 'write', state = 'active', released_at = NULL",
+        (thread_id, work_kind, work_id, time.time()),
+    )
+    detail: dict = {
+        "thread_id": thread_id,
+        "work_kind": work_kind,
+        "work_id": work_id,
+        "mode": "write",
+    }
+    if conflict is not None:
+        detail["demoted_work_id"] = conflict
+    db.record_audit(
+        conn,
+        actor,
+        "binding.conflict" if conflict is not None else "binding.create",
+        detail,
+    )
+    return {"ok": True, "reason": "", "binding": None, "conflict": conflict}
+
+
+def bind_thread(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    work_kind: str,
+    work_id: str,
+    *,
+    actor: str = "skein",
+    demote_conflicts: bool = False,
+) -> dict:
+    """Bind a Thread to a work record. One active write binding per Thread is the law.
+
+    With ``demote_conflicts`` the previous active write binding is demoted to ``observe``
+    (a newer ticket takes over the Thread, the migration's rule); otherwise an existing
+    different binding is a conflict that is never preempted — the caller reports it and a
+    person decides. Either way the outcome is audited.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        result = _bind_thread_rows(
+            conn, thread_id, work_kind, work_id,
+            actor=actor, demote_conflicts=demote_conflicts,
+        )
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    if not result["ok"]:
+        conn.execute("ROLLBACK")
+        if result.get("audit") is not None:
+            # The refusal is an outcome worth keeping even though nothing changed.
+            db.record_audit(conn, actor, "binding.conflict", dict(result["audit"]))
+        return result
+    conn.execute("COMMIT")
+    return result
+
+
+def release_thread(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    work_kind: str,
+    work_id: str,
+    *,
+    actor: str = "skein",
+) -> bool:
+    """Release one binding of a Thread. Returns False when there was nothing to release."""
+    now = time.time()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = conn.execute(
+            "UPDATE thread_bindings SET state = 'released', released_at = ?"
+            " WHERE thread_id = ? AND work_kind = ? AND work_id = ? AND state = 'active'",
+            (now, thread_id, work_kind, work_id),
+        )
+        released = cursor.rowcount > 0
+        if released:
+            db.record_audit(
+                conn,
+                actor,
+                "binding.release",
+                {"thread_id": thread_id, "work_kind": work_kind, "work_id": work_id},
+            )
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return released
 
 
 def apply_review(
