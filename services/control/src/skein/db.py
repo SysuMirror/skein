@@ -324,10 +324,14 @@ def connect(path: str | Path) -> sqlite3.Connection:
 
 
 def database_path(conn: sqlite3.Connection) -> str:
-    """The file backing the main database, or ``""`` for an in-memory database."""
+    """The file backing the main database, or ``""`` for an in-memory database.
+
+    PRAGMA rows are read positionally: ``migrate()`` and ``write_connection()`` also
+    run on plain ``sqlite3.connect`` handles without a row factory.
+    """
     for row in conn.execute("PRAGMA database_list"):
-        if str(row["name"]) == "main":
-            return str(row["file"] or "")
+        if str(row[1]) == "main":
+            return str(row[2] or "")
     return ""
 
 
@@ -414,7 +418,10 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     try:
         yield conn
     except BaseException:
-        conn.execute("ROLLBACK")
+        # SQLite rolls the transaction back itself on some failures (and a bare
+        # ROLLBACK would then mask the original error with "no transaction is active").
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
 
@@ -433,8 +440,12 @@ def _backup_before_upgrade(conn: sqlite3.Connection, from_version: int) -> str:
     dest = sqlite3.connect(target)
     try:
         conn.backup(dest)
-    finally:
+    except BaseException:
+        # A half-written .bak must not masquerade as a usable rollback point.
         dest.close()
+        Path(target).unlink(missing_ok=True)
+        raise
+    dest.close()
     return target
 
 
@@ -478,9 +489,10 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
     change is an idempotent step recorded in ``schema_migrations``. A database written by
     a newer release is rejected — restoring the pre-upgrade backup is the rollback path.
 
-    With ``backup`` set, a file-backed database is copied to
+    With ``backup`` set, an existing file-backed database is copied to
     ``<db>.pre-v<N>-<ts>.bak`` before the first change; the copy is a consistent SQLite
-    backup, not a filesystem race.
+    backup, not a filesystem race. Creating a fresh database makes no backup — there is
+    nothing to roll back to.
     """
     current = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if current > SCHEMA_VERSION:
@@ -494,7 +506,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup:
+    if backup and current in (3, 4):
         _backup_before_upgrade(conn, current)
     with _transaction(conn):
         for statement in _statements(SCHEMA):

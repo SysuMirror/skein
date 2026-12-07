@@ -210,6 +210,67 @@ def test_plain_sqlite_connection_migrates(tmp_path):
     conn.close()
 
 
+def test_plain_connection_can_take_the_upgrade_backup(tmp_path):
+    """The pre-upgrade backup must work on the same plain connections migrate() accepts."""
+    old = _make_v4_database(tmp_path / "plain-backup.db")
+    old.close()
+    conn = sqlite3.connect(tmp_path / "plain-backup.db")
+    assert db.migrate(conn, backup=True) == db.SCHEMA_VERSION
+    backups = sorted(tmp_path.glob("plain-backup.db.pre-v5-*.bak"))
+    assert len(backups) == 1
+    saved = sqlite3.connect(backups[0])
+    assert saved.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert saved.execute("SELECT COUNT(*) FROM dispatches").fetchone()[0] == 1
+    saved.close()
+    conn.close()
+
+
+def test_creating_a_fresh_database_makes_no_upgrade_backup(tmp_path):
+    # There is no prior state to roll back to; a pre-v5 copy of an empty file is noise.
+    conn = db.connect(tmp_path / "fresh-backup.db")
+    db.migrate(conn, backup=True)
+    assert not list(tmp_path.glob("fresh-backup.db.pre-v5-*.bak"))
+    conn.close()
+
+
+class _BackupFailingConnection:
+    """Enough of a connection for _backup_before_upgrade, with a failing backup()."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def execute(self, sql: str):
+        assert sql == "PRAGMA database_list"
+        return [(0, "main", str(self.path))]
+
+    def backup(self, _dest: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("disk full (injected)")
+
+
+def test_a_failed_upgrade_backup_leaves_no_partial_file(tmp_path):
+    target_db = tmp_path / "partial.db"
+    target_db.write_bytes(b"")
+    with pytest.raises(sqlite3.OperationalError, match="injected"):
+        db._backup_before_upgrade(_BackupFailingConnection(target_db), 4)
+    assert not list(tmp_path.glob("partial.db.pre-v5-*.bak"))
+
+
+def test_an_error_after_sqlite_rolled_back_keeps_its_message(tmp_path, monkeypatch):
+    """A step that aborts the transaction itself must not be masked by ROLLBACK."""
+    _make_v4_database(tmp_path / "aborted.db").close()
+    conn = db.connect(tmp_path / "aborted.db")
+
+    def abort(_conn: sqlite3.Connection) -> None:
+        _conn.execute("ROLLBACK")
+        raise RuntimeError("step aborted the transaction")
+
+    monkeypatch.setattr(db, "_apply_v5_dispatch_pr_retry", abort)
+    with pytest.raises(RuntimeError, match="step aborted the transaction"):
+        db.migrate(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    conn.close()
+
+
 def test_migration_records_step_detail(tmp_path):
     _make_v4_database(tmp_path / "detail.db").close()
     conn = db.connect(tmp_path / "detail.db")
