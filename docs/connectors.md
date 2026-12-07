@@ -254,3 +254,15 @@ A forum is **one** source, not the default. The core docs never assume a forum.
 - A connector that observes a public source should have a policy for noise: allowlists,
   mention requirements, and a budget. The deterministic admission rules are in
   [architecture.md](architecture.md); the semantic slow path is roadmap.
+
+## Forum connector（示例）
+
+An independent process polls a forum and posts `thread.reply` callbacks back onto the
+original discussion. It uses the public API and the signed callback only. It does not open
+the control-plane database and it is not part of the core.
+
+The example is [services/connectors/forum/README.md](../services/connectors/forum/README.md):
+how to register it on the Connectors page (`source` is `forum`; `github` stays reserved),
+the environment variables, and the poll plus callback flow. Register `callback_url` at the
+process, for example `http://127.0.0.1:7810/callback`. Placeholder hosts only:
+`forum.example.com` and `127.0.0.1`.

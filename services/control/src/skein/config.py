@@ -172,6 +172,8 @@ class Config:
     recovery_command: str = ""
     recovery_targets: dict = field(default_factory=dict)
     recovery_timeout: float = 300.0
+    # Service catalogue and incident routes (P2). Off leaves them unregistered.
+    incidents_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -478,4 +480,5 @@ class Config:
             recovery_command=recovery_command,
             recovery_targets={str(key): value for key, value in recovery_targets.items()},
             recovery_timeout=recovery_timeout,
+            incidents_enabled=_flag(source, "SKEIN_INCIDENTS", False),
         )

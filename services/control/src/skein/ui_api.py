@@ -19,13 +19,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
-from skein import db, inbox, store, watchdog
+from skein import db, inbox, incidents, store, watchdog
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
 _TICKET_FIELDS = (
     "id, code, thread_id, title, summary, source, external_id, requester, status,"
-    " public_status, current_candidate_id, created_at, updated_at"
+    " public_status, current_candidate_id, service_id, reproduction, acceptance,"
+    " created_at, updated_at"
 )
 _TRIGGER_FIELDS = (
     "id, source, external_id, connector_id, thread_id, actor, text, mentioned, state,"
@@ -62,7 +63,9 @@ _BINDING_FIELDS = (
     "thread_id, work_kind, work_id, mode, state, created_at, released_at"
 )
 
-_JSON_FIELDS = frozenset({"progress", "result", "payload", "repo_targets", "capabilities"})
+_JSON_FIELDS = frozenset(
+    {"progress", "result", "payload", "repo_targets", "capabilities", "acceptance"}
+)
 
 _STREAM_INTERVAL = 2.0
 _STREAM_PING = 15.0
@@ -343,6 +346,7 @@ def _read_ticket_detail(
             ),
             "subscription": dict(subscription) if subscription is not None else None,
         },
+        "forum_status": incidents.forum_status(conn, ticket_id),
     }
 
 

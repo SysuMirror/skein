@@ -142,6 +142,7 @@ def build(cfg: Config | None = None) -> tuple:
         recovery_adapter_kind=cfg.recovery_adapter,
         recovery_targets=cfg.recovery_targets,
         recovery_timeout=cfg.recovery_timeout,
+        incidents_enabled=cfg.incidents_enabled,
     )
     return app, cfg, conn
 
@@ -168,6 +169,7 @@ def serve() -> None:
         log.info("recovery is off")
     else:
         log.info("recovery mode %s (%s)", cfg.recovery, cfg.recovery_adapter)
+    log.info("incidents %s", "on" if cfg.incidents_enabled else "off")
     if cfg.router_mode == "off":
         log.info("router is off; tickets must be dispatched by a person")
     elif not (cfg.llm_base and cfg.llm_key):

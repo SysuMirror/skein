@@ -57,6 +57,7 @@ connectors and configuration.
 | POST | `/internal/triggers` | `trigger.ingest` | Trusted automation submits a trigger |
 | GET/POST | `/internal/admission/policies` | `read` / `trigger.ingest` | Read the source admission policies; replace them whole |
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
+| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction` and `acceptance`. 404 missing ticket, 422 empty body or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
 | GET | `/internal/inbox` | `read` | The「待我处理」read model: review / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`) |
@@ -71,6 +72,13 @@ connectors and configuration.
 | GET/POST/PATCH/DELETE | `/internal/connectors*` | `connector.manage` | Connector credentials |
 | GET/POST/DELETE | `/internal/bindings` | `read` / `binding.manage` | List Thread ↔ work bindings; bind by hand (a different active write binding is a 409 unless `demote`); release |
 | POST | `/internal/outbox/{id}/retry` | `connector.manage` | Re-arm one failed outbox row (connector callbacks and thread replies) |
+| GET | `/internal/services` | `read` | Service catalogue. 404 while `SKEIN_INCIDENTS` is off |
+| POST | `/internal/services` | `incident.manage` | Create or update a service by unique name. 422 when the name is missing |
+| PATCH | `/internal/services/{id}` | `incident.manage` | Update one service by id. 404 when it does not exist. 404 while `SKEIN_INCIDENTS` is off |
+| GET | `/internal/incidents` | `read` | List incidents. `?service=` and `?state=` filter. 404 while `SKEIN_INCIDENTS` is off |
+| POST | `/internal/incidents` | `incident.manage` | Open an incident by hand. 404 when the service does not exist |
+| PATCH | `/internal/incidents/{id}` | `incident.manage` | Set `state` and/or the root-cause `ticket_id`. 404 missing, 409 illegal transition |
+| POST | `/internal/incidents/{id}/events` | `incident.manage` | Record an event for the incident's service. Merge, ambiguity and idempotency follow the incident rules. 404 when the incident does not exist |
 | GET | `/internal/incidents/{id}/recovery` | `incident.manage` | Recovery actions for one incident, with attempt summaries. 404 when recovery is off or the incident does not exist |
 | POST | `/internal/incidents/{id}/recovery` | `recovery.operate` (signed-in) | Authorize one runbook action. Idempotent on `idempotency_key`. 404 unknown incident, 409 target busy, 422 otherwise |
 | POST | `/internal/recovery/{id}/reconcile` | `recovery.operate` (signed-in) | Settle an `unknown` action as failed, then re-authorize or escalate. 404 missing, 409 when the action is not `unknown` |

@@ -64,6 +64,7 @@ from skein.auth_middleware import AuthMiddleware
 from skein.channel import ChannelHub
 from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
+from skein.incidents_api import create_incidents_router
 from skein.llm import OpenAICompatModel
 from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
@@ -72,9 +73,10 @@ from skein.notify import Notifier
 from skein.ratelimit import RateLimiter
 from skein.recovery_api import create_recovery_router
 from skein.router import Router
+from skein.services import get_service
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
-from skein.ui_api import create_ui_router, ticket_rows
+from skein.ui_api import create_ui_router, ticket_detail, ticket_rows
 from skein.verifier import Verifier
 
 log = logging.getLogger("skein.api")
@@ -161,6 +163,14 @@ class ManualTicketIn(BaseModel):
     text: str = Field(default="", max_length=20_000)
 
 
+class TicketPatchIn(BaseModel):
+    """Fields a ticket can gain after it is filed. Omitted keys are left unchanged."""
+
+    service_id: str | None = None
+    reproduction: str | None = None
+    acceptance: list[str] | None = None
+
+
 def create_app(
     conn: sqlite3.Connection,
     blob_root: str,
@@ -208,6 +218,7 @@ def create_app(
     recovery_adapter_kind: str = "command",
     recovery_targets: dict | None = None,
     recovery_timeout: float = 300.0,
+    incidents_enabled: bool = False,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -503,6 +514,8 @@ def create_app(
                 targets=recovery_target_map,
             )
         )
+    if incidents_enabled:
+        app.include_router(create_incidents_router(conn, require))
     public_api.install(
         app,
         conn,
@@ -809,6 +822,52 @@ def create_app(
             "ticket_id": result.ticket_id,
             "direct": delivery.direct,
         }
+
+    @app.patch("/internal/tickets/{ticket_id}")
+    def patch_ticket(ticket_id: str, body: TicketPatchIn, _: Principal = operate) -> dict:
+        # This route stays registered when incidents are off. The catalogue lookup
+        # is a local read; it does not require the incidents router.
+        if (
+            body.service_id is None
+            and body.reproduction is None
+            and body.acceptance is None
+        ):
+            raise HTTPException(status_code=422, detail="nothing_to_update")
+        found = conn.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        if found is None:
+            raise HTTPException(status_code=404, detail="ticket_not_found")
+        assignments: list[str] = []
+        params: list[object] = []
+        if body.service_id is not None:
+            ref = body.service_id.strip()
+            if ref:
+                service = get_service(conn, ref)
+                if service is None:
+                    raise HTTPException(status_code=422, detail="service_not_found")
+                stored_service = str(service["id"])
+            else:
+                stored_service = ""
+            assignments.append("service_id = ?")
+            params.append(stored_service)
+        if body.reproduction is not None:
+            assignments.append("reproduction = ?")
+            params.append(body.reproduction)
+        if body.acceptance is not None:
+            assignments.append("acceptance = ?")
+            params.append(json.dumps(list(body.acceptance), ensure_ascii=False))
+        assignments.append("updated_at = ?")
+        params.append(time.time())
+        params.append(ticket_id)
+        conn.execute(
+            f"UPDATE tickets SET {', '.join(assignments)} WHERE id = ?",
+            params,
+        )
+        return ticket_detail(
+            conn,
+            ticket_id,
+            require_verification=review_require_verification,
+            require_control_verification=require_control,
+        )
 
     @app.post("/internal/triggers", dependencies=[require(TRIGGER_INGEST)])
     async def create_trigger(body: InternalTriggerIn) -> dict:

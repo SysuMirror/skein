@@ -84,6 +84,15 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Container/Kubernetes worker by default | Roadmap | No gVisor or Kubernetes Job backend yet |
 | Host egress allowlist | Roadmap | No proxy or nftables enforcement in the agent |
 
+## Incidents and services (P2)
+
+| Capability | Status | Notes |
+|---|---|---|
+| Service catalogue | Implemented | `GET/POST/PATCH /internal/services` upsert a unique name, owner, environment, deploy ref, repo target, health check and dependency list. `SKEIN_INCIDENTS=0` (default) leaves the routes unregistered (`services.py`; `tests/test_services.py`) |
+| Incident merge | Implemented | An active incident joins on `(service, environment, fingerprint)`. An empty fingerprint stays separate. The same external id on one incident is idempotent. An external id that already belongs to another active incident of the service opens a separate record and writes `ambiguous` on both. A recovered or closed incident leaves the fingerprint free to open again (`incidents.py`; `tests/test_incidents.py`) |
+| Incident states | Implemented | `open → recovering → recovered`; `open`, `recovering` or `escalated → escalated`; `open`, `recovering`, `escalated` and `recovered` can close. Any other move is rejected (`incidents.py`; `tests/test_incidents.py`) |
+| Ticket linkage and forum status | Implemented | `PATCH /internal/tickets/{id}` sets `service_id`, `reproduction` and `acceptance` whether or not incidents are enabled. An incident stores its root-cause ticket. Ticket detail reports `forum_status` as `proposed_fix`, `merged` or `release_confirmed` from a pushed or headed dispatch, a `pr.merged` event, or a `release` service event (`api.py`, `ui_api.py`, `incidents.py`; `tests/test_incidents.py`) |
+
 ## Recovery (P2)
 
 | Capability | Status | Notes |

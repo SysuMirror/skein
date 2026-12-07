@@ -186,6 +186,16 @@ receives an allowlist environment (`PATH`, `SYSTEMROOT`, `SYSTEMDRIVE`, `COMSPEC
 | `SKEIN_RECOVERY_TARGETS` | `{}` | JSON map of target name → address the executor is allowed to touch. A target outside this map is rejected |
 | `SKEIN_RECOVERY_TIMEOUT` | `300` | Seconds before a recovery command is killed and recorded as `timeout` (`1`–`3600`) |
 
+## Incidents and services
+
+The service catalogue and incident routes stay unregistered unless a deployment turns
+them on. `PATCH /internal/tickets/{id}` and the ticket fields `service_id`,
+`reproduction` and `acceptance` stay available either way.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_INCIDENTS` | `0` | `1` registers `/internal/services` and `/internal/incidents`. `0` leaves those routes unregistered (404) |
+
 ## Node agent
 
 The node has its own file:
