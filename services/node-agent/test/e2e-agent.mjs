@@ -99,6 +99,14 @@ try {
     writeFileSync('calculator.py', 'def add(a, b):\n    return a + b\n');
     retryGit(3, 'add', 'calculator.py');
   }
+  // A resumed round starts from the previous candidate head, where this mode's change
+  // already exists; without a per-round edit the commit would fail with "nothing to
+  // commit". The marker gives every round a real commit on top of the last one.
+  appendFileSync(
+    join(process.cwd(), 'e2e-rounds.txt'),
+    `round ${new Date().toISOString()} ${mode} ${branch}\n`,
+  );
+  retryGit(3, 'add', 'e2e-rounds.txt');
   git(...COMMIT_IDENTITY, 'commit', '-m', `e2e: ${mode} ${branch}`);
   diagnostic('committed');
   const head = retryGit(3, 'rev-parse', 'HEAD').trim();

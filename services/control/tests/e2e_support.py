@@ -90,10 +90,33 @@ class Repos:
         return path
 
     def slow_hook(self, seconds: float) -> None:
-        """A pre-receive hook that stalls every push to the origin."""
+        """A pre-receive hook that stalls every push and records its start/end times."""
+        self.hook_log = self.root / "hook-events.log"
+        log = str(self.hook_log).replace("\\", "/")
         hook = self.origin / "hooks" / "pre-receive"
-        hook.write_text(f"#!/bin/sh\nsleep {seconds}\nexit 0\n", encoding="utf-8")
+        hook.write_text(
+            "#!/bin/sh\n"
+            f'printf "start %s\\n" "$(date +%s)" >> "{log}"\n'
+            f"sleep {seconds}\n"
+            f'printf "end %s\\n" "$(date +%s)" >> "{log}"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
         hook.chmod(0o755)
+
+    def hook_events(self) -> list[tuple[str, float]]:
+        """(phase, epoch seconds) pairs recorded by slow_hook; empty without the hook."""
+        path = getattr(self, "hook_log", None)
+        if path is None or not path.exists():
+            return []
+        events: list[tuple[str, float]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            kind, _, stamp = line.partition(" ")
+            try:
+                events.append((kind, float(stamp)))
+            except ValueError:
+                continue
+        return events
 
     def break_origin(self) -> None:
         git(self.clone, "remote", "set-url", "origin", str(self.root / "origin-gone.git"))
@@ -171,7 +194,8 @@ class FakeForge:
                         "state": "open",
                         "head": str(body.get("head") or ""),
                         "base": {"ref": str(body.get("base") or "")},
-                        "draft": True,
+                        # Record what the control plane asked for; the e2e asserts it.
+                        "draft": bool(body.get("draft", False)),
                     }
                     forge.pulls.append(record)
                 self._json(201, record)
@@ -363,15 +387,17 @@ class PilotStack:
             time.sleep(0.1)
         raise AssertionError("node did not register:\n" + self.log_tail("node"))
 
-    def node_online(self) -> bool:
+    def node_row(self) -> dict:
         assert self.client is not None
         response = self.client.get("/internal/nodes", headers=self.machine())
-        if response.status_code != 200:
-            return False
+        assert response.status_code == 200, response.text
         for row in response.json()["nodes"]:
             if row["id"] == self.node_id:
-                return str(row.get("status")) == "online"
-        return False
+                return row
+        raise AssertionError(f"node {self.node_id} is not registered")
+
+    def node_online(self) -> bool:
+        return str(self.node_row().get("status")) == "online"
 
     def machine(self) -> dict[str, str]:
         return {"X-Skein-Token": self.master}
@@ -433,11 +459,15 @@ class PilotStack:
         )
 
     def _wait_control(self, ticket_id: str, detail: dict, timeout: float = 60.0) -> dict:
-        """Review needs the control plane's own check to settle first."""
+        """Review needs the control plane's own check of the *current* head to settle."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            latest = (detail.get("control_verifications") or [{}])[0]
-            if latest.get("state") not in (None, "pending"):
+            head = str((detail.get("receipt") or {}).get("head_sha") or "")
+            settled = any(
+                row.get("head_sha") == head and row.get("state") not in (None, "pending")
+                for row in (detail.get("control_verifications") or [])
+            )
+            if head and settled:
                 return detail
             time.sleep(0.5)
             detail = self.detail(ticket_id)
@@ -456,10 +486,65 @@ class PilotStack:
         assert response.status_code == 200, response.text
         return response.json()
 
-    def review(self, ticket_id: str, decision: str) -> httpx.Response:
+    def followup(self, ticket_id: str, title: str, timeout: float = 120.0) -> dict:
+        """A second trigger on the ticket's own thread; wait for its fresh candidate.
+
+        With retention off the released worker is resumed from the candidate head, so the
+        same ticket comes back to review with a *new* candidate and the old one is stale.
+        """
         assert self.client is not None
+        before = self.detail(ticket_id)
+        thread = before.get("thread") or {}
+        candidate = (before.get("review") or {}).get("candidate") or {}
+        previous = str(candidate.get("candidate_id") or "")
+        assert previous, f"ticket is not in review with a candidate: {before}"
+        created = self.client.post(
+            "/internal/triggers",
+            headers=self.machine(),
+            json={
+                "source": str(thread.get("source") or "pilot"),
+                "external_id": f"pilot-followup-{time.time_ns()}",
+                "thread_key": str(thread.get("thread_key") or ""),
+                "title": title,
+                "text": f"E2E_MODE=fix\n{title}",
+                "mentioned": True,
+            },
+        )
+        assert created.status_code == 200, created.text
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            latest = self.detail(ticket_id)
+            status = latest["ticket"]["status"]
+            candidate = (latest.get("review") or {}).get("candidate") or {}
+            if status == "review" and candidate.get("candidate_id") not in (None, "", previous):
+                return self._wait_control(ticket_id, latest)
+            if status in ("done", "rejected"):
+                raise AssertionError(f"ticket left review without a new candidate: {latest}")
+            time.sleep(0.3)
+        raise AssertionError(
+            "follow-up did not produce a new candidate:\n"
+            + self.log_tail("node")
+            + "\n"
+            + self.log_tail("control")
+        )
+
+    def review(
+        self, ticket_id: str, decision: str, candidate: dict | None = None
+    ) -> httpx.Response:
+        assert self.client is not None
+        body: dict = {"decision": decision}
+        if candidate is not None:
+            # Both fields are sent, empty included: the review asserts the exact
+            # candidate the reviewer saw.
+            body.update(
+                {
+                    "candidate_id": str(candidate.get("candidate_id") or ""),
+                    "dispatch_id": str(candidate.get("dispatch_id") or ""),
+                    "head_sha": str(candidate.get("head_sha") or ""),
+                }
+            )
         return self.client.post(
             f"/internal/tickets/{ticket_id}/review",
-            json={"decision": decision},
+            json=body,
             headers=self.review_headers(),
         )

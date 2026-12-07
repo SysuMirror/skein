@@ -37,7 +37,7 @@ jobs:
       - run: python -m pytest -q
 
   e2e:
-    name: e2e (real node + repo)
+    name: e2e (real node + repo + forge)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +55,9 @@ jobs:
         working-directory: services/control
       - run: npm install --no-audit --no-fund
         working-directory: services/node-agent
-      - run: SKEIN_E2E=1 python -m pytest -q -m e2e tests/test_e2e_real_node.py
+      # Both suites need the real node; the pilot one also pushes and opens PRs, and
+      # its slow-Git case uses the CI-sized 3s hook (the pilot host runs 60s).
+      - run: SKEIN_E2E=1 SKEIN_E2E_SLOW_GIT=3 python -m pytest -q -m e2e tests/test_e2e_real_node.py tests/test_e2e_pilot_delivery.py
         working-directory: services/control
 
   node-agent:
