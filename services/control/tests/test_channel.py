@@ -1560,6 +1560,57 @@ def test_an_unmapped_repo_target_is_a_visible_backed_off_failure(rig):
     assert "no forge mapping" in row["pr_error"]
 
 
+def test_a_worker_is_released_to_the_node_when_retention_is_off(tmp_path):
+    """Retention off must reach the node, not just the rows.
+
+    A worker left in the node's state keeps its worktree, and that worktree keeps the
+    ticket's fix branch checked out — a later resume on the same ticket (which reuses
+    the branch name) then fails to create it.
+    """
+    conn = db.connect(tmp_path / "retain-off.db")
+    db.migrate(conn)
+    tokens = NodeTokenStore(conn)
+    tokens.declare("n1", "node-token")
+    hub = ChannelHub(conn, tokens, {"app": "/srv/app"}, retain_workers=False)
+    ws = FakeWS()
+    register(hub, ws)
+    hub._pr = FakePR()
+    ticket_id, result = dispatched(conn, hub, ws)
+    try:
+        asyncio.run(
+            hub._on_result(
+                {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+                worker_row(conn, result["worker_id"]),
+            )
+        )
+        releases = [
+            frame
+            for frame in ws.sent
+            if frame.get("t") == "worker.release" and frame.get("worker_id") == result["worker_id"]
+        ]
+        assert len(releases) == 1, ws.sent
+        row = worker_row(conn, result["worker_id"])
+        assert row["state"] == "released"
+        # The result was still committed and the ticket is in review for a person.
+        assert conn.execute(
+            "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+        ).fetchone()["status"] == "review"
+        # A replayed result must not fail while releasing an already released worker.
+        asyncio.run(
+            hub._on_result(
+                {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+                worker_row(conn, result["worker_id"]),
+            )
+        )
+        assert [
+            frame
+            for frame in ws.sent
+            if frame.get("t") == "worker.release" and frame.get("worker_id") == result["worker_id"]
+        ]
+    finally:
+        conn.close()
+
+
 def test_a_worker_scoped_frame_without_a_worker_id_is_rejected(rig):
     conn, hub = rig
     ws = FakeWS()

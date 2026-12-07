@@ -683,6 +683,12 @@ class ChannelHub:
         ack_id = claimed_id or (str(dispatch["id"]) if dispatch is not None else "")
         if ack_id:
             await self._ack_worker(str(worker["id"]), "result.ack", dispatch_id=ack_id)
+        if not self._retain and dispatch is not None:
+            # Retention off: the worker is done once its receipt is durable, so the node
+            # must drop the worktree too. Without this the ticket's branch stays checked
+            # out in a stale worktree and a later resume of the same ticket cannot
+            # create that branch again.
+            await self.release_worker(str(worker["id"]), "result")
         # Schedule after the receipt is durable and acknowledged: a crash before this line
         # leaves no pending row, and startup recovery can schedule the missing check.
         if dispatch is not None:
