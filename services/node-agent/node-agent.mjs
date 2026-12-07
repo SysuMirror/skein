@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TranscriptSync } from './transcript-sync.mjs';
 import { runGit } from './git-run.mjs';
+import { collectGitEvidence } from './result-evidence.mjs';
 import { PendingFrames } from './outbox.mjs';
 import { writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
@@ -391,9 +392,12 @@ function startVerification(worktree, home, workerId) {
   return pending;
 }
 
-async function pushBranch(worktree, branch, workerId) {
+async function pushBranch(worktree, branch, headSha, workerId) {
+  if (!headSha) return { pushed: false, push_error: 'no head to push' };
   try {
-    await gitAsync(worktree, ['push', '-u', 'origin', branch], {
+    // Push the exact revision the receipt will name, never a moving branch tip:
+    // the remote branch must end at the head the node reports and verifies.
+    await gitAsync(worktree, ['push', 'origin', `${headSha}:refs/heads/${branch}`], {
       workerId,
       timeout: 5 * 60_000,
     });
@@ -404,19 +408,15 @@ async function pushBranch(worktree, branch, workerId) {
 }
 
 async function collectResult(worker, ticket, base, branch, workerId) {
-  let commits = '';
-  let diffstat = '';
-  let headSha = '';
-  try {
-    commits = git(worker.worktree, 'log', '--oneline', `${base}..HEAD`);
-    diffstat = git(worker.worktree, 'diff', '--stat', `${base}..HEAD`);
-    headSha = git(worker.worktree, 'rev-parse', 'HEAD');
-  } catch {
-    /* empty result */
-  }
+  const { commits, diffstat, headSha } = await collectGitEvidence({
+    worktree: worker.worktree,
+    base,
+    run: (worktree_, args, opts) =>
+      gitAsync(worktree_, args, { workerId, timeout: opts.timeout }),
+  });
   const push =
     PUSH_BRANCH && commits
-      ? await pushBranch(worker.worktree, branch, workerId)
+      ? await pushBranch(worker.worktree, branch, headSha, workerId)
       : { pushed: false, push_error: '' };
   const verification = await startVerification(worker.worktree, worker.home, workerId);
   if (verification?.aborted || turnAbandoned(workerId, worker, ticket?.id)) {
