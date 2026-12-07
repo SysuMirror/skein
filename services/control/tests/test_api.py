@@ -24,7 +24,7 @@ def test_health_and_session_probe(rig):
 
 
 def test_session_carries_the_pr_review_feature_flag(tmp_path):
-    rig = make_app(tmp_path, pr_review=True)
+    rig = make_app(tmp_path, pr_review_mode="read")
     session = rig.client.get("/api/session").json()
     assert session["features"] == {"pr_review": True}
 

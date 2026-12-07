@@ -383,6 +383,72 @@ class Notifier:
             )
         return delivery_id
 
+    def queue_external_pr_comment(
+        self,
+        external_pr_id: str,
+        event: str,
+        *,
+        verdict: str = "",
+        allow_comment: bool = False,
+    ) -> str | None:
+        """Queue one public comment on an external pull request.
+
+        Returns None when the row is missing, when ``SKEIN_GITHUB_REPLY`` is off, or
+        when ``allow_comment`` is false: the verdict stays visible and nothing is sent.
+        The outbox row is ``thread.reply``, so the existing drain, marker and retry apply.
+        ``dedup_key`` is one comment per PR per event.
+        """
+        from skein import replies as reply_texts
+
+        row = self._conn.execute(
+            "SELECT repo_slug, number FROM external_prs WHERE id = ?",
+            (external_pr_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if not self._github_reply or not allow_comment:
+            return None
+        number = int(row["number"])
+        repo_slug = str(row["repo_slug"])
+        text = reply_texts.compose(
+            event,
+            code=f"PR #{number}({repo_slug})",
+            verification=verdict,
+        )
+        key = f"external-pr:{external_pr_id}:{event}"
+        delivery_id = db.new_id()
+        payload = {
+            "event": event,
+            "text": text,
+            "audience": "public",
+            "delivery_id": delivery_id,
+            "dedup_key": key,
+            "target": {
+                "provider": "github",
+                "repo": repo_slug,
+                "number": number,
+                "thread_id": f"pr:{repo_slug}:{number}",
+                "connector_id": "",
+            },
+        }
+        now = time.time()
+        with db.write_connection(self._conn) as writer:
+            writer.execute(
+                "INSERT OR IGNORE INTO outbox"
+                " (id, kind, dedup_key, payload, state, attempts, next_attempt_at,"
+                "  last_error, created_at)"
+                " VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?)",
+                (
+                    delivery_id,
+                    REPLY_KIND,
+                    key,
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return delivery_id
+
     def _deliver_reply(self, row: sqlite3.Row, payload: dict, current: float, counts: dict) -> None:
         """Send one thread.reply row: native comment or connector callback."""
         from skein import replies as reply_texts

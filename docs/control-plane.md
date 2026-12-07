@@ -83,6 +83,9 @@ connectors and configuration.
 | POST | `/internal/incidents/{id}/recovery` | `recovery.operate` (signed-in) | Authorize one runbook action. Idempotent on `idempotency_key`. 404 unknown incident, 409 target busy, 422 otherwise |
 | POST | `/internal/recovery/{id}/reconcile` | `recovery.operate` (signed-in) | Settle an `unknown` action as failed, then re-authorize or escalate. 404 missing, 409 when the action is not `unknown` |
 | POST | `/internal/recovery/{id}/escalate` | `recovery.operate` (signed-in) | Escalate the action and its incident. Body `{reason}` |
+| GET | `/internal/external-prs` | `read` | List external pull requests. `?repo=` and `?state=` filter. Each item includes the latest review and a stale mark. 404 while `SKEIN_PR_REVIEW` is `off` |
+| GET | `/internal/external-prs/{id}` | `read` | Diff summary (file count and changed lines) and CI checks. A forge read failure returns empty fields and `read_error` instead of 5xx. 404 while off, or when the id is unknown |
+| POST | `/internal/external-prs/{id}/reviews` | `pr.review, human` | Body `{verdict: approve\|reject, note?}`. Records a verdict for the current head (`actor` is the signed-in principal). Optional `head_sha` must match that head. 409 `stale_head` when the head is stale; 409 `review_exists` when that head already has a verdict. 404 while off, or when the id is unknown |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
 Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one

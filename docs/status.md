@@ -101,6 +101,14 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Recovery executor | Implemented | `SKEIN_RECOVERY=off` (default) registers no routes and starts no loop. `observe` records eligibility and never runs. `execute` runs the configured adapter for test-environment drills. One unsettled action per target; an idempotency key replays the existing action (`recovery.py`; `tests/test_recovery.py`) |
 | Observation, reconcile, escalate | Implemented | A successful execute action is `recovered` only after the observation window stays green; a failure resets the window; a window that elapses still failing escalates. Restart moves `executing` to `unknown`, which must be reconciled before another attempt. `recovery.operate` is signed-in only |
 
+## External PR review (P2)
+
+| Capability | Status | Notes |
+|---|---|---|
+| External PR register | Implemented | A signed `pull_request` webhook upserts `external_prs` while `SKEIN_PR_REVIEW=read`, and only for a mapped repository. A new head marks that PR's `pr_reviews` stale. `off` (default) registers no routes (`pr_review.py`) |
+| Diff and CI read | Implemented | `GET /internal/external-prs/{id}` summarizes files and checks through the forge HTTP API. Nothing is cloned, checked out or executed. A read failure returns empty fields and `read_error` |
+| Human verdict and one public comment | Implemented | `POST /internal/external-prs/{id}/reviews` requires `pr.review` (signed-in). A stale head is 409 `stale_head`; the same head again is 409 `review_exists`. `SKEIN_PR_REVIEW_COMMENT=1` together with `SKEIN_GITHUB_REPLY=1` queues one public `thread.reply`. The note stays inside Skein |
+
 ## Verification and delivery
 
 | Capability | Status | Notes |
@@ -122,7 +130,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Operator inbox（「待我处理」） | Implemented | `GET /internal/inbox` builds four groups — review / decision / blocked / disclosure — with complete counts and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); the SSE snapshot embeds the same read model, and cards carry stable timestamps only so the digest does not churn (`inbox.py`; `tests/test_inbox.py`) |
 | Ticket dossier | Implemented | `/internal/tickets/{id}` carries thread links, bindings, the authorization decision timeline and same-thread tickets/triggers next to the existing receipt, so one page shows the Thread's whole story |
 | Console follow-up | Implemented | `POST /internal/tickets/{id}/followup` (`ticket.operate`) turns an operator note into a console-source trigger on the ticket's thread and steers the worker; idempotent per `client_id`, closed tickets answer `409 ticket_closed`, an unreachable worker answers `503 steer_pending` with the trigger still recorded |
-| Router state surfaced in console | Implemented | AgentView banners `effective_mode`/`degraded_reason`/`last_model_error` with a pending-decision link to the inbox; EventsView renders trigger payloads (severity/labels/links); the external-PR review page (`/external-prs`, nav gated by `SKEIN_PR_REVIEW`) is built against the WP-10 API contract and degrades gracefully until that API ships |
+| Router state surfaced in console | Implemented | AgentView banners `effective_mode`/`degraded_reason`/`last_model_error` with a pending-decision link to the inbox; EventsView renders trigger payloads (severity/labels/links); the external-PR review page (`/external-prs`) is shown when `features.pr_review` is on (`SKEIN_PR_REVIEW=read`) and posts verdicts to `/internal/external-prs/{id}/reviews` |
 | External login by default | Implemented | No built-in login; configure `SKEIN_AUTH_PROVIDER`; `SKEIN_REQUIRE_AUTH=1` (the installer default) refuses to start without one; mock SSO in the demo |
 | Wheel that includes the console | Roadmap | The console is served from `services/console/dist` today |
 | Tagged release with checksums | Roadmap | No release tag exists yet |

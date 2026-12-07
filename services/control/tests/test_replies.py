@@ -57,6 +57,12 @@ _STATUS_EVENTS = frozenset({"ticket.received", "release.confirmed"})
             {"verification": _VERDICT},
             "SK-1234 was approved. Verification: pass.",
         ),
+        ("review.rejected", {}, "SK-1234 was rejected in review."),
+        (
+            "review.rejected",
+            {"verification": _VERDICT},
+            "SK-1234 was rejected in review. Verification: pass.",
+        ),
         ("release.confirmed", {}, "SK-1234 was released."),
         (
             "release.confirmed",
@@ -87,6 +93,7 @@ def test_events_are_the_public_set() -> None:
         "candidate.ready",
         "pr.opened",
         "review.approved",
+        "review.rejected",
         "release.confirmed",
     )
 
@@ -109,6 +116,10 @@ def test_compose_keeps_only_fields_that_belong_to_the_event() -> None:
         == "Draft pull request for SK-1234: https://example.invalid/acme/widgets/pull/9"
     )
     assert compose("review.approved", **common) == "SK-1234 was approved. Verification: pass."
+    assert (
+        compose("review.rejected", **common)
+        == "SK-1234 was rejected in review. Verification: pass."
+    )
     assert (
         compose("release.confirmed", **common)
         == "SK-1234 was released. Status: QUEUED. Verification: pass."

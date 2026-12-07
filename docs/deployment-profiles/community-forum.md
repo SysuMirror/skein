@@ -1,91 +1,70 @@
 # Deployment profile: community forum
 
-> An example, not a core assumption. A community forum is one source among many. The core
-> sees only a source label, an external id, a thread key and text.
+This profile starts from [github-only.md](github-only.md) and adds one forum connector
+plus the incident catalogue. It still does not use Kubernetes or the recovery executor.
 
-## The situation
+Hosts are placeholders: `https://github.example.com`, `https://forum.example.com`, and
+the control plane on `127.0.0.1`.
 
-A small team runs a community forum. Posts and comments contain bug reports and feature
-requests. The team wants an accepted item to become a ticket, a worker to fix it on the
-team's own node, and a human to approve a draft pull request.
+## 1. GitHub-only base
 
-## Mapping
+Follow [github-only.md](github-only.md) through the installer and the GitHub webhook.
+Keep `SKEIN_RECOVERY=off`. Do not add a cluster address.
 
-| Profile concept | Generic concept | Example value |
-|---|---|---|
-| A forum post or comment | Source | `community` |
-| A forum webhook/poller | Connector | `community-forum` |
-| The post's id | Trigger `external_id` | `post:42` |
-| The post's id (the conversation) | Trigger `thread_key` | `post:42` |
-| The post's author | Trigger `actor` / ticket `requester` | `community:278` |
-| The forum's repository | Repo target | `acme/app` (forge slug), `/srv/repos/app` (node clone) |
-| The integration branch | Repo target `base` | `develop` |
-| The repository's test command | Verification | `python -m pytest -q` |
-| A human maintainer | Human review | `admin` role |
+## 2. Turn incidents on
 
-## The envelope
+Add these to the environment and re-run `deploy/scripts/install-control.sh`:
 
-The connector normalizes a post into the public API:
-
-```json
-{
-  "title": "Sign-in button is off screen on phones",
-  "description": "Reported in the community thread. Screenshot and browser details are in the linked post.",
-  "source": "community",
-  "external_id": "post:42",
-  "requester": "community:278",
-  "severity": "normal",
-  "category": "bug",
-  "links": ["https://community.example.com/p/42"]
-}
+```text
+SKEIN_INCIDENTS=1
+SKEIN_RECOVERY=off
 ```
 
-The same envelope is valid for a chat message, an issue or an alert; only the source and the
-external id change.
+`SKEIN_INCIDENTS=1` registers the service catalogue and incident routes. Recovery stays
+off, so `/internal/incidents/{id}/recovery` stays 404. Key meanings are in
+[configuration.md](../configuration.md).
 
-## Policy
+## 3. Forum connector
 
-- **Trust:** the connector's key is scoped to this source. The forum's webhook signature is
-  verified before a trigger is created.
-- **Noise:** only posts in a support category or comments on an existing ticket are
-  submitted. A mention may be required for comments; the current deterministic admission
-  rules can express "mentioned" and "allowlisted".
-- **Budget:** the connector rate-limits its own outbound submissions; the control plane also
-  rate-limits per credential. The semantic slow path and per-source budgets are roadmap.
-- **Requester:** the forum's user id is recorded for display; Skein does not authenticate
-  forum users. The connector vouches for them.
+The connector is a separate process. Its contract, environment and console registration
+are in [the forum connector README](../../services/connectors/forum/README.md).
 
-## Follow-ups
+Use these placeholder values:
 
-Today:
+```text
+SKEIN_BASE=http://127.0.0.1:7800
+FORUM_API_BASE=https://forum.example.com/api
+FORUM_CALLBACK_PORT=7810
+```
 
-- A new comment can be submitted as a new ticket with its own `external_id`; it will not be
-  appended to the original ticket through the public API.
-- A trusted internal automation can use `/internal/intake` with `thread_id`, `parent_id` and
-  `message_id` to append a follow-up to the active ticket. That endpoint requires the master
-  token and is not for an external connector.
+In the Skein console Connectors page (once an external authenticator is configured):
 
-Roadmap:
+1. Create a connector with `source` = `forum`.
+2. Set `callback_url` to `http://127.0.0.1:7810/callback`.
+3. Copy the one-time key into `FORUM_CONNECTOR_KEY`.
 
-- `thread_key` on the public API, and subscription direct-through so a follow-up reaches the
-  same worker.
-- Until then, the connector should put the post link in `links` and the post id in the
-  description; do not pretend the follow-up path is implemented.
+`source=github` stays reserved for the signed webhook from the github-only base. The
+forum connector must not submit `source=github`.
 
-## What is not in the core
+## 4. What this profile still does not include
 
-The following must not appear in core code, core docs or core defaults:
-`forum_post`, `forum_comment`, `forum_ccomment`, `market`, or a specific forum product name.
-They live in this profile and in the connector, not in the control plane.
+- No recovery command, targets or executor (`SKEIN_RECOVERY` remains `off`).
+- No Kubernetes, pod or node-pool settings.
+- No real forum or GitHub host. `forum.example.com` and `github.example.com` are
+  placeholders.
 
-## Deploying the example
+## 5. Smoke
 
-1. Issue a connector key for `community-forum`.
-2. Deploy the forum connector with its key and the forum's webhook secret.
-3. Register the repository target `acme/app` on a node; clone it with a deploy key that can
-   push `fix/*`.
-4. Configure the verification command for the repository.
-5. Submit a test post; confirm a ticket, a draft PR, a receipt, and a human review.
+Repeat the three checks from the github-only profile (`/health/live`, `/api/session`,
+one trigger). Then confirm the catalogue is mounted and recovery is not:
 
-If a step requires a capability that is still roadmap, the profile says so instead of
-pretending it works.
+```bash
+curl -fsS http://127.0.0.1:7800/health/live
+curl -fsS -H "X-Skein-Token: <master token>" http://127.0.0.1:7800/internal/services
+curl -sS -o /dev/null -w "%{http_code}" \
+  -H "X-Skein-Token: <master token>" \
+  http://127.0.0.1:7800/internal/incidents/missing/recovery
+```
+
+`/internal/services` is 200 (an empty list until a service is created). The recovery
+URL is 404 while `SKEIN_RECOVERY=off`.

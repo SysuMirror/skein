@@ -2,8 +2,9 @@
 
 令牌只留在控制面，不进节点、不进 worker。只在 result 明确 pushed 时调用。
 
-换一家代码托管（GitLab、Gitea、自建……）= 实现 :class:`ForgeClient` 的四个方法，
+换一家代码托管（GitLab、Gitea、自建……）= 实现 :class:`ForgeClient` 上的方法，
 在 ``FORGES`` 里登记，再用 ``SKEIN_FORGE`` 选上。详见 docs/extending.md。
+读外部 PR 的 diff 与 CI 只走托管方的 HTTP API，绝不 clone、checkout 或执行 PR 里的代码。
 """
 
 from __future__ import annotations
@@ -119,6 +120,14 @@ class ForgeClient(Protocol):
 
     def create_comment(self, repo: str, number: int, body: str) -> dict:
         """Post one comment; returns the created comment JSON (at least id)."""
+        ...
+
+    def pull_files(self, repo: str, number: int) -> list[dict]:
+        """Read-only file summaries (filename and patch) for one pull request."""
+        ...
+
+    def pull_checks(self, repo: str, number: int) -> list[dict]:
+        """Read-only check and status rows (name, state, conclusion) for one pull request."""
         ...
 
 
@@ -271,6 +280,90 @@ class GitHubClient:
             return data
         detail = _error_detail(data) if isinstance(data, dict) else ""
         raise ForgeError(f"github {status}: {detail}"[:300])
+
+    def pull_files(self, repo: str, number: int) -> list[dict]:
+        """Read-only file summaries for one pull request. Never clones or checks out."""
+        self._check_issue(repo, number)
+        status, data = self._http(
+            "GET",
+            f"{self._api}/repos/{repo}/pulls/{number}/files?per_page=100",
+            None,
+        )
+        if status != 200 or not isinstance(data, list):
+            detail = _error_detail(data) if isinstance(data, dict) else ""
+            raise ForgeError(f"github {status}: {detail}"[:300])
+        files: list[dict] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            files.append(
+                {
+                    "filename": str(item.get("filename") or ""),
+                    "status": str(item.get("status") or ""),
+                    "additions": _count(item.get("additions")),
+                    "deletions": _count(item.get("deletions")),
+                    "patch": str(item.get("patch") or "")[:4000],
+                }
+            )
+        return files
+
+    def pull_checks(self, repo: str, number: int) -> list[dict]:
+        """Check runs and commit statuses on the pull request head. Read-only."""
+        self._check_issue(repo, number)
+        status, data = self._http("GET", f"{self._api}/repos/{repo}/pulls/{number}", None)
+        if status != 200 or not isinstance(data, dict):
+            detail = _error_detail(data) if isinstance(data, dict) else ""
+            raise ForgeError(f"github {status}: {detail}"[:300])
+        head = data.get("head")
+        sha = str(head.get("sha") or "") if isinstance(head, dict) else ""
+        if not sha:
+            raise ForgeError("pull request has no head sha")
+        quoted = urllib.parse.quote(sha, safe="")
+        runs_status, runs = self._http(
+            "GET",
+            f"{self._api}/repos/{repo}/commits/{quoted}/check-runs?per_page=100",
+            None,
+        )
+        if runs_status != 200 or not isinstance(runs, dict):
+            detail = _error_detail(runs) if isinstance(runs, dict) else ""
+            raise ForgeError(f"github {runs_status}: {detail}"[:300])
+        state_status, combined = self._http(
+            "GET", f"{self._api}/repos/{repo}/commits/{quoted}/status", None
+        )
+        if state_status != 200 or not isinstance(combined, dict):
+            detail = _error_detail(combined) if isinstance(combined, dict) else ""
+            raise ForgeError(f"github {state_status}: {detail}"[:300])
+        checks: list[dict] = []
+        for run in runs.get("check_runs") or []:
+            if not isinstance(run, dict):
+                continue
+            checks.append(
+                {
+                    "name": str(run.get("name") or ""),
+                    "state": str(run.get("status") or ""),
+                    "conclusion": str(run.get("conclusion") or ""),
+                    "url": str(run.get("html_url") or ""),
+                }
+            )
+        for item in combined.get("statuses") or []:
+            if not isinstance(item, dict):
+                continue
+            item_state = str(item.get("state") or "")
+            checks.append(
+                {
+                    "name": str(item.get("context") or ""),
+                    "state": item_state,
+                    "conclusion": item_state,
+                    "url": str(item.get("target_url") or ""),
+                }
+            )
+        return checks
+
+
+def _count(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
 
 
 # 可选的代码托管。新增一家：实现 ForgeClient，在这里登记一个 builder。

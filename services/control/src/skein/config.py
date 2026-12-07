@@ -20,6 +20,7 @@ ROUTER_RULES_CHAT_MODES = ("legacy", "deterministic")
 VERIFIER_MODES = ("off", "local")
 AUTH_BUILTINS = ("http", "headers")
 RECOVERY_MODES = ("off", "observe", "execute")
+PR_REVIEW_MODES = ("off", "read")
 
 
 def _flag(source: dict[str, str], key: str, default: bool) -> bool:
@@ -49,6 +50,14 @@ def _json(source: dict[str, str], key: str) -> dict:
 
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in (value or "").split(",") if item.strip())
+
+
+def _forge_configured(forge: str, github_token: str) -> bool:
+    """True when SKEIN_FORGE names a forge this process can authenticate."""
+    name = (forge or "").strip().lower()
+    if name == "github":
+        return bool((github_token or "").strip())
+    return False
 
 
 @dataclass(frozen=True)
@@ -160,8 +169,10 @@ class Config:
     console_dir: str = ""
     # Console inbox: how many cards each group returns (counts stay full).
     console_inbox_limit: int = 50
-    # The external-PR review page/API (P2); off by default.
-    pr_review: bool = False
+    # External PR review (P2). off leaves the routes unregistered (404).
+    pr_review_mode: str = "off"
+    # 1 queues one public comment after a verdict, and only with SKEIN_GITHUB_REPLY.
+    pr_review_comment: bool = False
     watchdog: bool = False
     watchdog_interval: int = 300
     watchdog_tickets: bool = False
@@ -362,6 +373,21 @@ class Config:
         )
         if not 1 <= recovery_timeout <= 3600:
             raise ValueError("SKEIN_RECOVERY_TIMEOUT must be between 1 and 3600")
+        pr_review_mode = (
+            source.get("SKEIN_PR_REVIEW", base.pr_review_mode) or "off"
+        ).strip().lower()
+        if pr_review_mode not in PR_REVIEW_MODES:
+            raise ValueError(
+                f"SKEIN_PR_REVIEW must be one of {', '.join(PR_REVIEW_MODES)}"
+            )
+        pr_review_comment = _flag(source, "SKEIN_PR_REVIEW_COMMENT", False)
+        forge_name = (source.get("SKEIN_FORGE", base.forge) or "").strip()
+        github_token = source.get("SKEIN_GITHUB_TOKEN", base.github_token) or ""
+        if pr_review_mode == "read" and not _forge_configured(forge_name, github_token):
+            raise ValueError(
+                "SKEIN_PR_REVIEW=read requires a configured forge"
+                " (SKEIN_FORGE and a token)"
+            )
         body_limit = int(source.get("SKEIN_API_BODY_LIMIT", base.api_body_limit) or 0)
         upload_limit = int(
             source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
@@ -392,7 +418,8 @@ class Config:
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
             resume_context_items=resume_context_items,
             console_inbox_limit=inbox_limit,
-            pr_review=_flag(source, "SKEIN_PR_REVIEW", False),
+            pr_review_mode=pr_review_mode,
+            pr_review_comment=pr_review_comment,
             review_require_verification=_flag(
                 source, "SKEIN_REVIEW_REQUIRE_VERIFICATION", True
             ),
@@ -405,8 +432,8 @@ class Config:
             verifier_timeout_s=verifier_timeout,
             verifier_fetch=_flag(source, "SKEIN_VERIFIER_FETCH", False),
             review_require_control_verification=require_control,
-            forge=source.get("SKEIN_FORGE", base.forge),
-            github_token=source.get("SKEIN_GITHUB_TOKEN", base.github_token),
+            forge=forge_name,
+            github_token=github_token,
             github_repos=github_repos,
             github_base=source.get("SKEIN_GITHUB_BASE", base.github_base),
             github_api=source.get("SKEIN_GITHUB_API", base.github_api),

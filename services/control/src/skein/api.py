@@ -70,6 +70,7 @@ from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
+from skein.pr_review import create_pr_review_router, record_webhook_pull_request
 from skein.ratelimit import RateLimiter
 from skein.recovery_api import create_recovery_router
 from skein.router import Router
@@ -202,7 +203,9 @@ def create_app(
     retain_workers: bool = True,
     resume_context_items: int = 5,
     console_inbox_limit: int = 50,
-    pr_review: bool = False,
+    pr_review_mode: str = "off",
+    pr_review_comment: bool = False,
+    forge_reader: Any | None = None,
     review_require_verification: bool = True,
     review_require_delivery: bool = False,
     verifier: Verifier | None = None,
@@ -296,6 +299,8 @@ def create_app(
 
     node_only = Depends(authenticate_node)
 
+    pr_review_enabled = pr_review_mode == "read"
+
     def session_payload(principal: Principal) -> dict:
         return {
             "provider": getattr(authenticator, "name", ""),
@@ -303,7 +308,7 @@ def create_app(
             "logout_url": getattr(authenticator, "logout_url", ""),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
-            "features": {"pr_review": pr_review},
+            "features": {"pr_review": pr_review_enabled},
         }
 
     @app.get("/health/live")
@@ -326,7 +331,7 @@ def create_app(
             "login_url": getattr(authenticator, "login_url", ""),
             "logout_url": getattr(authenticator, "logout_url", ""),
             # Deployment-level feature flags hold for signed-out visitors too.
-            "features": {"pr_review": pr_review},
+            "features": {"pr_review": pr_review_enabled},
         }
         principal = getattr(request.state, "principal", None)
         if principal is None:
@@ -516,6 +521,17 @@ def create_app(
         )
     if incidents_enabled:
         app.include_router(create_incidents_router(conn, require))
+    if pr_review_enabled:
+        app.include_router(
+            create_pr_review_router(
+                conn,
+                notifier,
+                forge_reader,
+                require,
+                mode=pr_review_mode,
+                allow_comment=pr_review_comment,
+            )
+        )
     public_api.install(
         app,
         conn,
@@ -587,6 +603,8 @@ def create_app(
                     status_code=202, content={"delivered": True, "ignored": "malformed_payload"}
                 )
             event_name = request.headers.get("x-github-event", "")
+            if pr_review_enabled and event_name == "pull_request":
+                record_webhook_pull_request(conn, payload, allowed_repos)
             normalized = github_webhook.normalize(
                 event_name,
                 str(payload.get("action") or ""),

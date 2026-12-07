@@ -8,34 +8,38 @@ import ErrorBar from "../components/ErrorBar.vue";
 interface ExternalPrCheck {
   name: string;
   state: string;
+  conclusion?: string;
   url: string;
 }
 
 interface ExternalPrReview {
-  decision: string;
-  at: number;
+  verdict: string;
+  created_at: number;
+  stale?: boolean;
+  head_sha?: string;
+  note?: string;
+  actor?: string;
 }
 
 interface ExternalPr {
   id: string;
-  repo: string;
+  repo_slug: string;
   number: number;
-  url: string;
   head_sha: string;
   state: string;
   title: string;
-  author: string;
-  diff_url: string;
-  checks: ExternalPrCheck[];
   stale: boolean;
-  my_review: ExternalPrReview | null;
+  review: ExternalPrReview | null;
+  checks?: ExternalPrCheck[];
+  diff?: { file_count: number; changed_lines: number };
+  read_error?: string;
 }
 
 interface ExternalPrList {
   prs: ExternalPr[];
 }
 
-type ReviewDecision = "approve" | "reject" | "comment";
+type ReviewDecision = "approve" | "reject";
 type CheckTag = "default" | "info" | "success" | "warning" | "error";
 
 interface CheckView {
@@ -66,9 +70,9 @@ function fetchExternalPrs(): Promise<ExternalPrList> {
 
 function reviewExternalPr(
   id: string,
-  body: { decision: ReviewDecision; comment?: string },
+  body: { verdict: ReviewDecision; head_sha?: string; note?: string },
 ): Promise<{ ok: true }> {
-  return request<{ ok: true }>(`/internal/external-prs/${encodeURIComponent(id)}/review`, {
+  return request<{ ok: true }>(`/internal/external-prs/${encodeURIComponent(id)}/reviews`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -106,16 +110,19 @@ function decisionLabel(decision: string): string {
 }
 
 function recordedReview(pr: ExternalPr): ExternalPrReview | null {
-  const review = pr.my_review;
-  if (!review || typeof review.decision !== "string" || !review.decision.trim()) return null;
-  const at = typeof review.at === "number" && Number.isFinite(review.at) ? review.at : 0;
-  return { decision: review.decision, at };
+  const review = pr.review;
+  if (!review || review.stale) return null;
+  if (review.head_sha && review.head_sha !== pr.head_sha) return null;
+  if (typeof review.verdict !== "string" || !review.verdict.trim()) return null;
+  const created_at =
+    typeof review.created_at === "number" && Number.isFinite(review.created_at) ? review.created_at : 0;
+  return { verdict: review.verdict, created_at };
 }
 
 function reviewText(pr: ExternalPr): string {
   const review = recordedReview(pr);
   if (!review) return "";
-  return `已记录：${decisionLabel(review.decision)} · ${formatUnix(review.at)}`;
+  return `已记录：${decisionLabel(review.verdict)} · ${formatUnix(review.created_at)}`;
 }
 
 function checkTagType(state: string): CheckTag {
@@ -154,9 +161,9 @@ function checkViews(checks: ExternalPr["checks"] | undefined): CheckView[] {
 function listErrorText(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 404) {
-      return "外部 PR 接口不可用。确认控制面已设置 SKEIN_PR_REVIEW=1 后再试。";
+      return "外部 PR 接口不可用。确认控制面已设置 SKEIN_PR_REVIEW=read 后再试。";
     }
-    if (err.status === 403) return "需要 pr.review 权限";
+    if (err.status === 403) return "没有读取权限";
     if (err.status >= 500) return "控制面读取外部 PR 失败，请稍后重试。";
     return err.message || `请求失败（HTTP ${err.status}）`;
   }
@@ -169,7 +176,26 @@ async function load() {
   try {
     const body = await fetchExternalPrs();
     if (!alive) return;
-    prs.value = body && Array.isArray(body.prs) ? body.prs : [];
+    const rows = body && Array.isArray(body.prs) ? body.prs : [];
+    const detailed = await Promise.all(
+      rows.map(async (pr) => {
+        try {
+          const detail = await request<ExternalPr>(
+            `/internal/external-prs/${encodeURIComponent(pr.id)}`,
+          );
+          return { ...pr, ...detail };
+        } catch {
+          return pr;
+        }
+      }),
+    );
+    if (!alive) return;
+    prs.value = detailed;
+    const nextErrors: Record<string, string> = {};
+    for (const pr of detailed) {
+      if (pr.read_error) nextErrors[pr.id] = "diff 与 CI 暂时读不到";
+    }
+    cardError.value = nextErrors;
   } catch (err) {
     if (!alive) return;
     prs.value = [];
@@ -181,26 +207,36 @@ async function load() {
 
 async function submitReview(id: string, decision: "approve" | "reject") {
   const current = prs.value.find((item) => item.id === id);
-  if (!current || current.stale || recordedReview(current)) return;
+  if (!current || recordedReview(current)) return;
   busy.value = { ...busy.value, [id]: decision };
   const nextErrors = { ...cardError.value };
   delete nextErrors[id];
   cardError.value = nextErrors;
   try {
-    await reviewExternalPr(id, { decision });
+    await reviewExternalPr(id, { verdict: decision, head_sha: current.head_sha });
     if (!alive) return;
-    const at = Math.floor(Date.now() / 1000);
+    const created_at = Math.floor(Date.now() / 1000);
     prs.value = prs.value.map((item) =>
-      item.id === id ? { ...item, my_review: { decision, at } } : item,
+      item.id === id
+        ? {
+            ...item,
+            stale: false,
+            review: { verdict: decision, created_at, stale: false, head_sha: item.head_sha },
+          }
+        : item,
     );
   } catch (err) {
     if (!alive) return;
     const message =
       err instanceof ApiError && err.status === 403
         ? "需要 pr.review 权限"
-        : err instanceof Error && err.message
-          ? err.message
-          : "审阅失败";
+        : err instanceof ApiError && err.status === 409 && err.message === "stale_head"
+          ? "head 已变化，请刷新后再审阅"
+          : err instanceof ApiError && err.status === 409
+            ? "这个 head 已经记录过审阅"
+            : err instanceof Error && err.message
+              ? err.message
+              : "审阅失败";
     cardError.value = { ...cardError.value, [id]: message };
   } finally {
     if (alive) busy.value = { ...busy.value, [id]: "" };
@@ -208,8 +244,8 @@ async function submitReview(id: string, decision: "approve" | "reject") {
 }
 
 function confirmReview(pr: ExternalPr, decision: "approve" | "reject") {
-  if (pr.stale || recordedReview(pr) || busy.value[pr.id]) return;
-  const label = `${pr.repo}#${pr.number}`;
+  if (recordedReview(pr) || busy.value[pr.id]) return;
+  const label = `${pr.repo_slug}#${pr.number}`;
   dialog.warning({
     title: decision === "approve" ? `通过 ${label}？` : `拒绝 ${label}？`,
     content: decision === "approve" ? "确认后会把这次审阅记录为通过。" : "确认后会把这次审阅记录为拒绝。",
@@ -235,7 +271,7 @@ onUnmounted(() => {
     <header class="external-prs__head">
       <div>
         <h2>外部 PR 审阅</h2>
-        <p class="muted">审阅外部仓库的拉取请求。此功能需要控制面设置 <code>SKEIN_PR_REVIEW=1</code>。</p>
+        <p class="muted">审阅外部仓库的拉取请求。此功能需要控制面设置 <code>SKEIN_PR_REVIEW=read</code>。</p>
       </div>
       <button type="button" class="ghost" :disabled="loading" @click="load">
         {{ loading ? "刷新中" : "刷新" }}
@@ -252,22 +288,12 @@ onUnmounted(() => {
     <div v-else class="cards">
       <article v-for="pr in prs" :key="pr.id" class="card">
         <div class="card__top">
-          <a
-            v-if="httpUrl(pr.url)"
-            class="card__repo"
-            :href="httpUrl(pr.url)"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {{ pr.repo }}#{{ pr.number }}
-          </a>
-          <span v-else class="card__repo">{{ pr.repo }}#{{ pr.number }}</span>
+          <span class="card__repo">{{ pr.repo_slug }}#{{ pr.number }}</span>
           <span class="muted">{{ pr.state || "—" }}</span>
           <n-tag v-if="pr.stale" type="warning" size="small">head 已更新，请重新核对</n-tag>
         </div>
         <h3 class="card__title">{{ pr.title || "无标题" }}</h3>
         <p class="card__meta">
-          <span>作者 {{ pr.author || "—" }}</span>
           <span class="mono" :title="pr.head_sha">head {{ shortSha(pr.head_sha) }}</span>
         </p>
         <div class="card__checks" aria-label="CI 检查">
@@ -296,7 +322,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="primary"
-            :disabled="pr.stale || Boolean(busy[pr.id])"
+            :disabled="Boolean(busy[pr.id])"
             @click="confirmReview(pr, 'approve')"
           >
             {{ busy[pr.id] === "approve" ? "提交中" : "通过" }}
@@ -304,7 +330,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="danger"
-            :disabled="pr.stale || Boolean(busy[pr.id])"
+            :disabled="Boolean(busy[pr.id])"
             @click="confirmReview(pr, 'reject')"
           >
             {{ busy[pr.id] === "reject" ? "提交中" : "拒绝" }}

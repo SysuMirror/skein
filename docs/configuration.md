@@ -25,7 +25,8 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies an existing database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade (a fresh data directory makes no backup). The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_CONSOLE_INBOX_LIMIT` | `50` | Cards per group in the「待我处理」inbox (`1`–`200`); the per-group counts stay complete |
-| `SKEIN_PR_REVIEW` | `0` | Turns on the external-PR review page/API (P2); the underlying reader ships with a later package |
+| `SKEIN_PR_REVIEW` | `off` | `off` (default) leaves the external-PR routes unregistered (404). `read` lists external pull requests and records human verdicts. `read` requires a configured forge (`SKEIN_FORGE` plus a token) or the process refuses to start |
+| `SKEIN_PR_REVIEW_COMMENT` | `0` | `1` queues one public GitHub comment after a verdict, and only when `SKEIN_GITHUB_REPLY=1`. Off keeps the verdict visible in Skein and posts nothing |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 
 ## Authentication

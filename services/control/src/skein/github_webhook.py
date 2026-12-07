@@ -10,6 +10,7 @@ from dataclasses import dataclass
 __all__ = [
     "Ignored",
     "WebhookEvent",
+    "external_pr_snapshot",
     "normalize",
     "resolve_thread_key",
     "verify_signature",
@@ -325,6 +326,39 @@ def _from_review(payload: dict, repo: str, audience: str) -> _Extracted | None:
         association=association,
         force_record_only=False,
     )
+
+
+def external_pr_snapshot(payload: dict) -> dict | None:
+    """Fields for an ``external_prs`` row, or None when the payload is not a pull request.
+
+    Pure: no database and no forge calls. ``repo_slug`` is ``repository.full_name``.
+    The caller decides whether that slug is mapped and whether review mode is on.
+    """
+    if not isinstance(payload, dict):
+        return None
+    repository = payload.get("repository")
+    pull = payload.get("pull_request")
+    if not isinstance(repository, dict) or not isinstance(pull, dict):
+        return None
+    full_name = repository.get("full_name")
+    number = pull.get("number")
+    if not isinstance(full_name, str) or "/" not in full_name.strip():
+        return None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return None
+    head = pull.get("head")
+    sha = ""
+    if isinstance(head, dict) and isinstance(head.get("sha"), str):
+        sha = head["sha"].strip()
+    title = pull.get("title") if isinstance(pull.get("title"), str) else ""
+    state = pull.get("state") if isinstance(pull.get("state"), str) else ""
+    return {
+        "repo_slug": full_name.strip(),
+        "number": number,
+        "head_sha": sha[:64],
+        "state": (state.strip() or "open")[:32],
+        "title": title.strip()[:_TITLE_LIMIT],
+    }
 
 
 def _from_pull_request(payload: dict, action: str, repo: str, audience: str) -> _Extracted | None:
