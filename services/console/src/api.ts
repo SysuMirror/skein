@@ -121,6 +121,9 @@ export interface Receipt {
   recovered?: boolean;
   pr_url: string;
   pr_base: string;
+  pr_error?: string;
+  pr_retry_count?: number;
+  pr_next_attempt_at?: number;
 }
 
 export interface ThreadRecord {

@@ -167,6 +167,19 @@ const reviewCopy = computed(() => {
 });
 const prUrl = computed(() => delivery.value?.pr_url ?? "");
 const prBase = computed(() => delivery.value?.pr_base ?? "");
+const prError = computed(() => delivery.value?.pr_error ?? "");
+const prRetryNote = computed(() => {
+  const deliveryValue = delivery.value;
+  if (!deliveryValue || !deliveryValue.pushed || prUrl.value) return "";
+  const count = deliveryValue.pr_retry_count ?? 0;
+  if (count > 0) {
+    const next = deliveryValue.pr_next_attempt_at ?? 0;
+    return next > 0
+      ? `草稿 PR 创建失败已重试 ${count} 次，下次自动重试 ${formatStamp(next)}。`
+      : `草稿 PR 创建失败已重试 ${count} 次，等待下一次自动重试。`;
+  }
+  return "";
+});
 const candidateLabel = computed(() => {
   const value = candidate.value;
   if (!value) return "";
@@ -603,10 +616,15 @@ function back() {
               </details>
             </div>
             <p v-if="delivery.push_error" class="bad">{{ delivery.push_error }}</p>
+            <template v-if="prError">
+              <p class="bad">草稿 PR 创建失败：{{ prError }}</p>
+              <p v-if="prRetryNote" class="muted">{{ prRetryNote }}</p>
+            </template>
             <p v-if="prUrl" class="pr-line">
               <a :href="prUrl" target="_blank" rel="noreferrer">打开 PR ↗</a>
             </p>
             <p v-else-if="!delivery.pushed" class="muted">分支未推送，所以没有 PR。</p>
+            <p v-else-if="!prError" class="muted">分支已推送，PR 正在创建。</p>
           </div>
         </template>
       </section>
