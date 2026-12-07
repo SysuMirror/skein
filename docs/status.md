@@ -109,6 +109,12 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Diff and CI read | Implemented | `GET /internal/external-prs/{id}` summarizes files and checks through the forge HTTP API. Nothing is cloned, checked out or executed. A read failure returns empty fields and `read_error` |
 | Human verdict and one public comment | Implemented | `POST /internal/external-prs/{id}/reviews` requires `pr.review` (signed-in). A stale head is 409 `stale_head`; the same head again is 409 `review_exists`. `SKEIN_PR_REVIEW_COMMENT=1` together with `SKEIN_GITHUB_REPLY=1` queues one public `thread.reply`. The note stays inside Skein |
 
+## Pilot metrics (P2)
+
+| Capability | Status | Notes |
+|---|---|---|
+| Pilot read-only metrics（试点只读指标） | Implemented | `GET /internal/metrics/pilot` (`read`) aggregates sample sizes, feedback-to-progress, channel switches, ambiguous merges, recovery escalations, reopened incidents and impact-to-probe. A small sample is marked explicitly（小样本显式标注） and a ratio is only an observation. `SKEIN_PILOT_METRICS=0` (default) leaves the route unregistered (`metrics.py`; `tests/test_metrics.py`; [pilot-metrics.md](pilot-metrics.md)) |
+
 ## Verification and delivery
 
 | Capability | Status | Notes |

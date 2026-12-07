@@ -222,6 +222,7 @@ def create_app(
     recovery_targets: dict | None = None,
     recovery_timeout: float = 300.0,
     incidents_enabled: bool = False,
+    pilot_metrics_enabled: bool = False,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -532,6 +533,8 @@ def create_app(
                 allow_comment=pr_review_comment,
             )
         )
+    if pilot_metrics_enabled:
+        app.include_router(metrics.create_pilot_metrics_router(conn, require))
     public_api.install(
         app,
         conn,

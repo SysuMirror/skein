@@ -185,6 +185,8 @@ class Config:
     recovery_timeout: float = 300.0
     # Service catalogue and incident routes (P2). Off leaves them unregistered.
     incidents_enabled: bool = False
+    # Read-only pilot aggregates. Off leaves GET /internal/metrics/pilot unregistered.
+    pilot_metrics_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -508,4 +510,5 @@ class Config:
             recovery_targets={str(key): value for key, value in recovery_targets.items()},
             recovery_timeout=recovery_timeout,
             incidents_enabled=_flag(source, "SKEIN_INCIDENTS", False),
+            pilot_metrics_enabled=_flag(source, "SKEIN_PILOT_METRICS", False),
         )

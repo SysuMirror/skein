@@ -197,6 +197,16 @@ them on. `PATCH /internal/tickets/{id}` and the ticket fields `service_id`,
 | --- | --- | --- |
 | `SKEIN_INCIDENTS` | `0` | `1` registers `/internal/services` and `/internal/incidents`. `0` leaves those routes unregistered (404) |
 
+## Pilot metrics
+
+The pilot aggregate stays unregistered unless a deployment turns it on. It only reads.
+Definitions, the small-sample mark and the worked example are in
+[pilot-metrics.md](pilot-metrics.md).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_PILOT_METRICS` | `0` | `1` registers `GET /internal/metrics/pilot` (`read`). `0` leaves that route unregistered (404). A sample below 20 is marked and is not a conclusion |
+
 ## Node agent
 
 The node has its own file:

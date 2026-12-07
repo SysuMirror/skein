@@ -87,3 +87,31 @@ These two sections are driven by breaking the environment, not by the driver:
 Archive each section's JSON plus: the two review approvals (who, when), the push/PR
 failure observations, heartbeat timestamps during slow Git, and the restore output. A
 pilot passes when every section passes twice consecutively (A→B, then A→B again).
+
+## 8. P2 closed loops (offline suite evidence)
+
+The P2 loops are proven by the offline suite on this tree, not by the live driver:
+
+- **Forum → fix → original thread**: `tests/test_forum_connector.py` (trigger submit,
+  signed callback, marker/delivery dedup before posting back) composed with
+  `tests/test_replies_delivery.py` (one sanitized reply per event through the outbox).
+- **Recovery observe / execute**: `tests/test_recovery.py` (observe never executes;
+  execute writes exactly once; restart → unknown; reconcile before retry; observation
+  window; execute→rollback drill) and `tests/test_recovery_api.py` (off = 404,
+  `recovery.operate` is signed-in only).
+- **External PR head / 409**: `tests/test_external_pr_review.py` (new head stales old
+  verdicts; approving an old head is `409 stale_head`; public comment at most once).
+- **Joint degradation**: model gateway down plus recovery active —
+  `tests/test_router.py::test_state_reports_degradation_and_pending_work` (explicit
+  commands still answer, decisions park) alongside the recovery reconcile tests above;
+  both behaviours hold in the same process because they share no state.
+- **Production defaults are closed**: `SKEIN_RECOVERY=off`, `SKEIN_INCIDENTS=0`,
+  `SKEIN_PR_REVIEW=off`, `SKEIN_PILOT_METRICS=0` — asserted in the config tests.
+
+## 9. Pilot metrics
+
+`GET /internal/metrics/pilot` (behind `SKEIN_PILOT_METRICS=1`) returns the read-only
+snapshot for the weekly pilot review: sample sizes, feedback→progress ratio, channel
+switches, ambiguous merges, recovery escalations, reopened incidents and
+impact→probe duration. Ratios under 20 samples carry `small_sample: true` — they are
+observations, not conclusions. Definitions live in [pilot-metrics.md](pilot-metrics.md).
