@@ -33,7 +33,8 @@ _TRIGGER_FIELDS = (
 )
 _DISPATCH_FIELDS = (
     "id, ticket_id, node_id, worker_id, repo_target, state, attempt, detail, progress,"
-    " result, session_id, head_sha, pushed, push_error, pr_url, pr_base, created_at, updated_at"
+    " result, session_id, head_sha, pushed, push_error, pr_url, pr_base, pr_error,"
+    " pr_retry_count, pr_next_attempt_at, created_at, updated_at"
 )
 _WORKER_FIELDS = (
     "id, node_id, repo_target, ticket_id, thread_id, agent_session_id, branch, head_sha,"
@@ -186,6 +187,12 @@ def _receipt_from_evidence(evidence: dict) -> dict | None:
         # The PR can still point at an earlier push on this retained worker's branch.
         "pr_url": dispatch["pr_url"] if dispatch["pushed"] else "",
         "pr_base": dispatch["pr_base"] if dispatch["pushed"] else "",
+        # Durable draft-PR retry state: what failed, how often, when it retries next.
+        "pr_error": dispatch["pr_error"] if dispatch["pushed"] else "",
+        "pr_retry_count": int(dispatch["pr_retry_count"] or 0) if dispatch["pushed"] else 0,
+        "pr_next_attempt_at": (
+            float(dispatch["pr_next_attempt_at"] or 0) if dispatch["pushed"] else 0
+        ),
     }
 
 

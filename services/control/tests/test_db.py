@@ -60,10 +60,10 @@ def test_v3_database_gains_control_verifications(tmp_path):
     conn.close()
 
 
-def test_older_database_is_rejected_not_migrated(tmp_path):
-    conn = sqlite3.connect(tmp_path / "old.db")
-    conn.execute("PRAGMA user_version = 13")
-    with pytest.raises(RuntimeError, match="older release"):
+def test_newer_database_is_rejected_not_downgraded(tmp_path):
+    conn = sqlite3.connect(tmp_path / "newer.db")
+    conn.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
+    with pytest.raises(RuntimeError, match="newer release"):
         db.migrate(conn)
     conn.close()
 

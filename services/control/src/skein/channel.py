@@ -92,8 +92,6 @@ class ChannelHub:
         self._steer_sends: dict[str, tuple[WebSocket, asyncio.Future[bool]]] = {}
         # PR creation is external and retried after restarts; never call it twice at once.
         self._pr_inflight: set[str] = set()
-        # dispatch id -> (attempts, next attempt monotonic wall time)
-        self._pr_retry: dict[str, tuple[int, float]] = {}
 
     # ---------------- connection ----------------
 
@@ -908,16 +906,19 @@ class ChannelHub:
         Required after a crash between ``_commit_result`` and ``_open_pr``, and after a
         crash between the forge accepting the PR and the dispatch row storing its URL.
         ``PullRequestService.open_for`` looks up an existing open PR first, so every retry
-        converges on the same PR. Failures back off per dispatch for this process.
+        converges on the same PR. Retry attempts and backoff live on the dispatch row
+        (``pr_retry_count`` / ``pr_next_attempt_at`` / ``pr_error``), so they survive a
+        restart and are visible to operators.
         """
         if self._pr is None:
             return 0
+        now = time.time()
         rows = self._conn.execute(
             "SELECT d.* FROM dispatches AS d JOIN tickets AS t ON t.id = d.ticket_id"
             " WHERE d.state = 'done' AND d.pushed = 1 AND d.pr_url = ''"
-            " AND t.status = 'review'"
-            " ORDER BY d.updated_at LIMIT ?",
-            (limit,),
+            " AND t.status = 'review' AND d.pr_next_attempt_at <= ?"
+            " ORDER BY d.pr_next_attempt_at LIMIT ?",
+            (now, limit),
         ).fetchall()
         attempted = 0
         for row in rows:
@@ -944,8 +945,7 @@ class ChannelHub:
         if str(current["pr_url"] or ""):
             return
         now = time.time()
-        previous = self._pr_retry.get(dispatch_id)
-        if previous is not None and previous[1] > now:
+        if float(current["pr_next_attempt_at"] or 0) > now:
             return
         ticket = self._conn.execute(
             "SELECT code, title, summary FROM tickets WHERE id = ?",
@@ -967,11 +967,11 @@ class ChannelHub:
             if pr is None:
                 return
             self._conn.execute(
-                "UPDATE dispatches SET pr_url = ?, pr_base = ?, updated_at = ?"
+                "UPDATE dispatches SET pr_url = ?, pr_base = ?, pr_error = '',"
+                " pr_retry_count = 0, pr_next_attempt_at = 0, updated_at = ?"
                 " WHERE id = ? AND pr_url = ''",
                 (pr.url, pr.base, time.time(), dispatch_id),
             )
-            self._pr_retry.pop(dispatch_id, None)
             db.record_audit(
                 self._conn,
                 "skein",
@@ -985,9 +985,13 @@ class ChannelHub:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            attempts = (previous[0] if previous is not None else 0) + 1
+            attempts = int(current["pr_retry_count"] or 0) + 1
             delay = min(300.0, 15.0 * (2 ** min(attempts, 4)))
-            self._pr_retry[dispatch_id] = (attempts, time.time() + delay)
+            self._conn.execute(
+                "UPDATE dispatches SET pr_error = ?, pr_retry_count = ?,"
+                " pr_next_attempt_at = ?, updated_at = ? WHERE id = ?",
+                (str(exc)[:300], attempts, now + delay, time.time(), dispatch_id),
+            )
             db.record_audit(
                 self._conn,
                 "skein",
@@ -995,6 +999,7 @@ class ChannelHub:
                 {
                     "ticket_id": current["ticket_id"],
                     "dispatch_id": dispatch_id,
+                    "attempts": attempts,
                     "error": str(exc)[:300],
                 },
             )

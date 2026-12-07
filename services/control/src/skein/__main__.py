@@ -52,7 +52,7 @@ def build(cfg: Config | None = None) -> tuple:
         Path(cfg.blob_root).parent.mkdir(parents=True, exist_ok=True)
         Path(cfg.blob_root).mkdir(parents=True, exist_ok=True)
         conn = db.connect(cfg.db_path)
-        db.migrate(conn)
+        db.migrate(conn, backup=cfg.migration_backup)
         authenticator = build_authenticator(cfg)
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc

@@ -1,8 +1,9 @@
 """Domain store: triggers, threads, tickets, workers, dispatches, router, outbox.
 
 One process writes this SQLite database (WAL). Transcripts and evidence bytes live in the
-content-addressed blob store, not here. The schema is a clean baseline: this release does
-not migrate older databases; start with a fresh data directory.
+content-addressed blob store, not here. Older databases are upgraded in place by additive,
+idempotent migration steps recorded in ``schema_migrations``; each release has exactly one
+owner for ``SCHEMA_VERSION`` (see docs/schema-migrations.md when it lands).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -104,6 +105,9 @@ CREATE TABLE IF NOT EXISTS dispatches (
     push_error  TEXT NOT NULL DEFAULT '',
     pr_url      TEXT NOT NULL DEFAULT '',
     pr_base     TEXT NOT NULL DEFAULT '',
+    pr_error    TEXT NOT NULL DEFAULT '',
+    pr_retry_count INTEGER NOT NULL DEFAULT 0,
+    pr_next_attempt_at REAL NOT NULL DEFAULT 0,
     resume_head_sha TEXT NOT NULL DEFAULT '',
     resume_branch   TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL,
@@ -355,20 +359,149 @@ def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         yield reader
 
 
-def migrate(conn: sqlite3.Connection) -> int:
-    """Create the current schema.
+SCHEMA_MIGRATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    name       TEXT PRIMARY KEY,
+    applied_at REAL NOT NULL,
+    detail     TEXT NOT NULL DEFAULT ''
+)
+"""
 
-    Version 3 is upgraded in place: the only change is the additive
-    ``control_verifications`` table, and every statement is ``IF NOT EXISTS``. Older
-    baselines are rejected rather than guessed at.
+# Each release appends its additive steps here. A step is idempotent by name and by the
+# state it touches: it checks schema_migrations first, then the objects themselves, so a
+# database created by the current baseline (which already has the objects) is a no-op.
+_V5_DISPATCH_PR_COLUMNS = (
+    (
+        "pr_error",
+        "ALTER TABLE dispatches ADD COLUMN pr_error TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "pr_retry_count",
+        "ALTER TABLE dispatches ADD COLUMN pr_retry_count INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "pr_next_attempt_at",
+        "ALTER TABLE dispatches ADD COLUMN pr_next_attempt_at REAL NOT NULL DEFAULT 0",
+    ),
+)
+
+
+def _statements(ddl: str) -> list[str]:
+    """Split a DDL script into whole statements.
+
+    ``executescript`` commits any open transaction before running, so migrations execute
+    statement by statement inside one explicit transaction instead.
     """
-    current = conn.execute("PRAGMA user_version").fetchone()[0]
-    if current not in (0, 3, SCHEMA_VERSION):
+    out: list[str] = []
+    buffer: list[str] = []
+    for line in ddl.splitlines():
+        if not line.strip() and not buffer:
+            continue
+        buffer.append(line)
+        candidate = "\n".join(buffer)
+        if sqlite3.complete_statement(candidate):
+            out.append(candidate)
+            buffer = []
+    tail = "\n".join(buffer).strip()
+    if tail:
+        raise ValueError(f"incomplete SQL statement in schema DDL: {tail!r}")
+    return out
+
+
+@contextmanager
+def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def _backup_before_upgrade(conn: sqlite3.Connection, from_version: int) -> str:
+    """Copy a file-backed database to ``<db>.pre-v<N>-<ts>.bak`` before changing it."""
+    path = database_path(conn)
+    if not path:
+        raise RuntimeError("migration backup requires a file-backed database")
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target = f"{path}.pre-v{SCHEMA_VERSION}-{stamp}.bak"
+    suffix = 0
+    while Path(target).exists():
+        suffix += 1
+        target = f"{path}.pre-v{SCHEMA_VERSION}-{stamp}-{suffix}.bak"
+    dest = sqlite3.connect(target)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    return target
+
+
+def _step_applied(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM schema_migrations WHERE name = ?", (name,)).fetchone()
+        is not None
+    )
+
+
+def _record_step(conn: sqlite3.Connection, name: str, detail: str = "") -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_migrations (name, applied_at, detail) VALUES (?, ?, ?)",
+        (name, now(), detail),
+    )
+
+
+def _apply_v5_dispatch_pr_retry(conn: sqlite3.Connection) -> None:
+    """v5: durable draft-PR retry state, so a failed forge call survives a restart."""
+    if _step_applied(conn, "v5.dispatch_pr_retry"):
+        return
+    # PRAGMA table_info is read positionally: migrate() also runs on plain
+    # sqlite3 connections without a row factory.
+    existing = {str(row[1]) for row in conn.execute("PRAGMA table_info(dispatches)")}
+    for column, ddl in _V5_DISPATCH_PR_COLUMNS:
+        if column not in existing:
+            conn.execute(ddl)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dispatches_pr_pending"
+        " ON dispatches (pr_next_attempt_at)"
+        " WHERE state = 'done' AND pushed = 1 AND pr_url = ''"
+    )
+    _record_step(conn, "v5.dispatch_pr_retry", "dispatches PR retry state + pending index")
+
+
+def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
+    """Create or upgrade the database to the current schema version.
+
+    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3 and 4
+    are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each logical
+    change is an idempotent step recorded in ``schema_migrations``. A database written by
+    a newer release is rejected — restoring the pre-upgrade backup is the rollback path.
+
+    With ``backup`` set, a file-backed database is copied to
+    ``<db>.pre-v<N>-<ts>.bak`` before the first change; the copy is a consistent SQLite
+    backup, not a filesystem race.
+    """
+    current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if current > SCHEMA_VERSION:
+        raise RuntimeError(
+            "database schema is from a newer release; restore a backup made before the"
+            " upgrade or run the newer control plane"
+        )
+    if current not in (0, 3, 4, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
-    conn.executescript(SCHEMA)
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    if current == SCHEMA_VERSION:
+        return SCHEMA_VERSION
+    if backup:
+        _backup_before_upgrade(conn, current)
+    with _transaction(conn):
+        for statement in _statements(SCHEMA):
+            conn.execute(statement)
+        conn.execute(SCHEMA_MIGRATIONS_TABLE)
+        _apply_v5_dispatch_pr_retry(conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 
 

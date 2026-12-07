@@ -6,8 +6,9 @@ copy-paste version; this page is the reference. Two rules apply:
 
 - **Nothing secret belongs in the repository.** Credentials live in one file the operator can
   read (mode 600), e.g. `/etc/skein/env`.
-- **This release does not migrate old keys.** A key that is not listed here is ignored; an
-  older database is rejected rather than silently upgraded.
+- **This release does not migrate old keys.** A key that is not listed here is ignored; a
+  database written by a newer release is rejected, and a database from a supported older
+  schema is upgraded in place by additive, idempotent steps.
 
 Booleans accept `1/0`, `true/false`, `yes/no`.
 
@@ -21,6 +22,7 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_BLOB_ROOT` | `data/blobs` | Content-addressed transcript and evidence files |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
 | `SKEIN_CONTROL_URL` | empty | The control plane's own address (the Watchdog uses it) |
+| `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies the database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade. The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 

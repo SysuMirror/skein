@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 from channel_helpers import (
@@ -15,7 +16,7 @@ from channel_helpers import (
     worker_row,
 )
 
-from skein import db, store, triggers
+from skein import db, store, triggers, ui_api
 from skein.channel import ChannelHub
 from skein.node_tokens import NodeTokenStore
 from skein.triggers import TriggerIn
@@ -1392,6 +1393,113 @@ def test_a_replayed_result_finishes_the_pr_step(rig):
     assert dispatch_row(conn, result["dispatch_id"])["pr_url"] == "https://example.com/pull/1"
     assert pr.calls == ["abc1234"]
     assert any(item.get("t") == "result.ack" for item in ws.sent)
+
+
+class FlakyPR:
+    """A forge that fails the first N calls, so durable retry state can be observed."""
+
+    def __init__(self, failures: int = 1):
+        self.failures = failures
+        self.calls = 0
+
+    def open_for(self, ticket, result):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise RuntimeError("forge unavailable")
+        return SimpleNamespace(
+            url=f"https://example.com/pull/{self.calls}", base="main"
+        )
+
+
+def test_a_failed_pr_call_is_recorded_and_backed_off_durably(rig):
+    """PR retry state lives on the dispatch row: queryable, and survives a restart."""
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FlakyPR(failures=1)
+    hub._pr = pr
+    ticket_id, result = dispatched(conn, hub, ws)
+
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert (row["state"], row["pushed"], row["pr_url"]) == ("done", 1, "")
+    assert "forge unavailable" in row["pr_error"]
+    assert row["pr_retry_count"] == 1
+    assert row["pr_next_attempt_at"] > time.time()
+    assert pr.calls == 1
+
+    # The failure is visible to an operator through the review receipt.
+    detail = ui_api.ticket_detail(conn, ticket_id)
+    assert "forge unavailable" in detail["receipt"]["pr_error"]
+    errors = [
+        json.loads(item["detail"])
+        for item in conn.execute(
+            "SELECT detail FROM audit WHERE action = 'pr_error' ORDER BY id"
+        )
+    ]
+    assert errors[-1]["attempts"] == 1
+
+    # Backoff is durable: this process does not retry early…
+    assert asyncio.run(hub.recover_pending_prs()) == 0
+    # …and neither does a restarted hub reading the same rows.
+    restarted = ChannelHub(
+        conn,
+        NodeTokenStore(conn),
+        {"app": "/srv/app"},
+        retain_workers=True,
+        pr_service=pr,
+    )
+    assert asyncio.run(restarted.recover_pending_prs()) == 0
+    assert pr.calls == 1
+
+    # Once the backoff window has passed, the retry converges and clears the state.
+    conn.execute(
+        "UPDATE dispatches SET pr_next_attempt_at = 0 WHERE id = ?",
+        (result["dispatch_id"],),
+    )
+    assert asyncio.run(restarted.recover_pending_prs()) == 1
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert row["pr_url"] == "https://example.com/pull/2"
+    assert row["pr_error"] == ""
+    assert row["pr_retry_count"] == 0
+    assert row["pr_next_attempt_at"] == 0
+    assert pr.calls == 2
+
+
+def test_repeated_pr_failures_back_off_progressively(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = FlakyPR(failures=3)
+    hub._pr = pr
+    _, result = dispatched(conn, hub, ws)
+
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    delays = []
+    for _ in range(2):
+        delays.append(dispatch_row(conn, result["dispatch_id"])["pr_next_attempt_at"])
+        conn.execute(
+            "UPDATE dispatches SET pr_next_attempt_at = 0 WHERE id = ?",
+            (result["dispatch_id"],),
+        )
+        assert asyncio.run(hub.recover_pending_prs()) == 1
+
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert row["pr_retry_count"] == 3
+    assert pr.calls == 3
+    # Each failure pushes the next attempt further out.
+    assert delays[1] > delays[0]
 
 
 def test_a_worker_scoped_frame_without_a_worker_id_is_rejected(rig):
