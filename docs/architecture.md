@@ -189,12 +189,22 @@ Conventions:
 
 | Source | Content | Where |
 | --- | --- | --- |
-| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, router, outbox, audit | SQLite (one file) |
+| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
 | Code | fix branches | the code-hosting platform; Skein reads state and opens PRs, never merges |
 
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
+
+The v6 schema adds four ledgers beside these tables: `thread_links` (canonical issue/PR
+references for a Thread), `thread_bindings` (which work record owns a Thread, and whether it
+may write), `authorization_decisions` (versioned human approval history, backfilled from
+review audits) and `routing_decisions` (replayable Router decisions). The migration
+backfills what existing rows can support; new rows are written by the features that own
+each ledger as they land. Three invariants are database constraints rather than
+conventions — **one active write binding per Thread**, **one active write subscription per
+Thread and per Ticket**, and **one ready candidate per Ticket** — enforced by partial
+unique indexes. See [schema-migrations.md](schema-migrations.md).
 
 ## Admission before models
 
@@ -246,6 +256,13 @@ administrator Q&A page; that page was removed.
    schedules its own check of the same head. Review names the current `candidate_id`; a stale
    confirmation is a conflict, not an approval.
 8. Review (or cancel) sends `worker.release` and releases the Thread subscription.
+
+The write slot moves in the transaction that activates a worker: `worker.created` releases
+every other active writer of the same Thread and ticket before the new subscription becomes
+active. A resume releases the ticket's current writer when it creates the replacement
+worker and asks the displaced worker's node to drop its worktree; a failed dispatch
+releases the failed worker's subscription. A Thread never has two live writers, and a stale
+subscription cannot deliver a follow-up to a worker that has moved on.
 
 The node receipt is the `verifications` row plus the dispatch result for the current
 candidate: command, exit code, log tail, head SHA, branch, commits and diffstat. The control

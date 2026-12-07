@@ -162,6 +162,9 @@ A connector sends the same `thread_key` for every event in one conversation:
 - Otherwise, a new ticket is created.
 
 The `external_id` must still be new for each event; reusing it is a replay, not a follow-up.
+A Thread has at most one active write worker: when a new worker starts on the same Thread
+or ticket, the previous writer's subscription is released in the same transaction, so a
+follow-up is delivered to one worker only.
 
 ## Example connectors
 

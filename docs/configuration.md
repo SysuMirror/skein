@@ -55,7 +55,10 @@ identity system through the mapping below.
 | `SKEIN_AUTH_ADMIN_GROUPS` | empty | Comma-separated groups that map to `admin` |
 | `SKEIN_AUTH_REQUIRE_INTERNAL` | `0` | Require the identity response's `internal` flag |
 | `SKEIN_AUTH_HEADER_USER` | `X-Forwarded-User` | `headers`: identity header; its presence enables the provider |
-| `SKEIN_AUTH_HEADER_EMAIL` / `_NAME` / `_GROUPS` / `_ROLE` | `X-Forwarded-Email` / `…-Name` / `…-Groups` / `…-Role` | Additional trusted headers |
+| `SKEIN_AUTH_HEADER_EMAIL` | `X-Forwarded-Email` | `headers`: trusted email header |
+| `SKEIN_AUTH_HEADER_NAME` | `X-Forwarded-Name` | `headers`: trusted display-name header |
+| `SKEIN_AUTH_HEADER_GROUPS` | `X-Forwarded-Groups` | `headers`: trusted groups header (comma-separated) |
+| `SKEIN_AUTH_HEADER_ROLE` | `X-Forwarded-Role` | `headers`: trusted role header |
 | `SKEIN_AUTH_PROXY_SECRET` | empty | `headers`: require this value in `X-Skein-Auth-Secret` |
 | `SKEIN_AUTH_SETTINGS` | `{}` | JSON object passed to a `module:` plugin as `config.auth_settings` |
 
@@ -121,6 +124,14 @@ check on the control host: the candidate `head_sha` is resolved in the clone nam
 `SKEIN_VERIFIER_REPOS` for that repo target, a detached git worktree is created, and
 `SKEIN_VERIFIER_COMMAND` runs with a scrubbed environment and a timeout. The result is
 stored separately in `control_verifications`, never overwriting the node's row.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_VERIFIER` | `off` | `off` or `local`; `local` re-runs the check on the control host |
+| `SKEIN_VERIFIER_REPOS` | `{}` | JSON map of repo target → clone path the control host can read; required for `local` |
+| `SKEIN_VERIFIER_COMMAND` | empty | Command run in a detached worktree of the candidate head; required for `local` |
+| `SKEIN_VERIFIER_TIMEOUT` | `300` | Seconds before a control-side check is killed and recorded as an error |
+| `SKEIN_VERIFIER_FETCH` | `0` | `1` fetches the clone's remotes before resolving the candidate head |
 
 `local` is an honesty and reproducibility check, not a security boundary. It runs
 candidate code as the control process's user; the scrubbed environment removes control

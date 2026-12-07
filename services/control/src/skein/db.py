@@ -3,7 +3,7 @@
 One process writes this SQLite database (WAL). Transcripts and evidence bytes live in the
 content-addressed blob store, not here. Older databases are upgraded in place by additive,
 idempotent migration steps recorded in ``schema_migrations``; each release has exactly one
-owner for ``SCHEMA_VERSION`` (see docs/schema-migrations.md when it lands).
+owner for ``SCHEMA_VERSION`` (see docs/schema-migrations.md).
 """
 
 from __future__ import annotations
@@ -16,7 +16,103 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+
+# v6 tables are part of the fresh baseline and are also created by the v6 step with the
+# same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
+V6_NEW_TABLES = """
+CREATE TABLE IF NOT EXISTS thread_links (
+    id          TEXT PRIMARY KEY,
+    thread_id   TEXT NOT NULL REFERENCES threads(id),
+    source      TEXT NOT NULL,
+    repo        TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL CHECK (kind IN ('issue', 'pull_request')),
+    number      INTEGER NOT NULL CHECK (number > 0),
+    url         TEXT NOT NULL DEFAULT '',
+    audience    TEXT NOT NULL DEFAULT '',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    UNIQUE (source, repo, kind, number)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_links_thread ON thread_links (thread_id);
+
+CREATE TABLE IF NOT EXISTS thread_bindings (
+    thread_id   TEXT NOT NULL REFERENCES threads(id),
+    work_kind   TEXT NOT NULL DEFAULT 'ticket',
+    work_id     TEXT NOT NULL,
+    mode        TEXT NOT NULL DEFAULT 'write' CHECK (mode IN ('observe', 'write')),
+    state       TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'released')),
+    created_at  REAL NOT NULL,
+    released_at REAL,
+    PRIMARY KEY (thread_id, work_kind, work_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_bindings_work
+    ON thread_bindings (work_kind, work_id, state);
+
+CREATE TABLE IF NOT EXISTS authorization_decisions (
+    id                TEXT PRIMARY KEY,
+    work_kind         TEXT NOT NULL,
+    work_id           TEXT NOT NULL,
+    kind              TEXT NOT NULL,
+    decision          TEXT NOT NULL,
+    actor             TEXT NOT NULL DEFAULT '',
+    actor_kind        TEXT NOT NULL DEFAULT 'human',
+    source            TEXT NOT NULL DEFAULT '',
+    source_trigger_id TEXT,
+    candidate_id      TEXT NOT NULL DEFAULT '',
+    dispatch_id       TEXT NOT NULL DEFAULT '',
+    head_sha          TEXT NOT NULL DEFAULT '',
+    scope             TEXT NOT NULL DEFAULT '',
+    reason            TEXT NOT NULL DEFAULT '',
+    evidence          TEXT NOT NULL DEFAULT '{}',
+    policy_version    TEXT NOT NULL DEFAULT '',
+    version           INTEGER NOT NULL,
+    created_at        REAL NOT NULL,
+    UNIQUE (work_kind, work_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_authorization_decisions_work
+    ON authorization_decisions (work_kind, work_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_authorization_decisions_actor
+    ON authorization_decisions (actor, created_at);
+
+CREATE TABLE IF NOT EXISTS routing_decisions (
+    id               TEXT PRIMARY KEY,
+    turn_id          TEXT,
+    scope            TEXT NOT NULL DEFAULT '',
+    session_id       TEXT NOT NULL DEFAULT '',
+    trigger_id       TEXT,
+    thread_id        TEXT,
+    ticket_id        TEXT,
+    dispatch_id      TEXT,
+    source           TEXT NOT NULL DEFAULT '',
+    actor            TEXT NOT NULL DEFAULT '',
+    audience         TEXT NOT NULL DEFAULT '',
+    mode             TEXT NOT NULL DEFAULT '',
+    action           TEXT NOT NULL DEFAULT '',
+    args             TEXT NOT NULL DEFAULT '{}',
+    reason           TEXT NOT NULL DEFAULT '',
+    confidence       REAL NOT NULL DEFAULT 0,
+    input_digest     TEXT NOT NULL DEFAULT '',
+    input_excerpt    TEXT NOT NULL DEFAULT '',
+    refs             TEXT NOT NULL DEFAULT '[]',
+    state            TEXT NOT NULL,
+    validation_error TEXT NOT NULL DEFAULT '',
+    result           TEXT NOT NULL DEFAULT '{}',
+    model            TEXT NOT NULL DEFAULT '',
+    replay_key       TEXT NOT NULL DEFAULT '',
+    created_at       REAL NOT NULL,
+    validated_at     REAL,
+    finished_at      REAL
+);
+CREATE INDEX IF NOT EXISTS idx_routing_decisions_session
+    ON routing_decisions (session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_routing_decisions_ticket
+    ON routing_decisions (ticket_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_routing_decisions_trigger
+    ON routing_decisions (trigger_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_routing_decisions_state
+    ON routing_decisions (state, created_at);
+"""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -43,6 +139,14 @@ CREATE TABLE IF NOT EXISTS triggers (
     ticket_id   TEXT,
     worker_id   TEXT,
     batch_id    TEXT,
+    event_type  TEXT NOT NULL DEFAULT '',
+    audience    TEXT NOT NULL DEFAULT '',
+    channel_message_id TEXT NOT NULL DEFAULT '',
+    source_url  TEXT NOT NULL DEFAULT '',
+    verified_by TEXT NOT NULL DEFAULT '',
+    work_kind   TEXT NOT NULL DEFAULT '',
+    work_id     TEXT NOT NULL DEFAULT '',
+    resume_attempts INTEGER NOT NULL DEFAULT 0,
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
     UNIQUE (source, external_id)
@@ -63,6 +167,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     status      TEXT NOT NULL DEFAULT 'staged',
     public_status TEXT NOT NULL DEFAULT 'received',
     current_candidate_id TEXT,
+    origin_trigger_id TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
     UNIQUE (source, external_id)
@@ -110,6 +215,9 @@ CREATE TABLE IF NOT EXISTS dispatches (
     pr_next_attempt_at REAL NOT NULL DEFAULT 0,
     resume_head_sha TEXT NOT NULL DEFAULT '',
     resume_branch   TEXT NOT NULL DEFAULT '',
+    resume_decision_id TEXT NOT NULL DEFAULT '',
+    resume_trigger_id  TEXT NOT NULL DEFAULT '',
+    resume_context     TEXT NOT NULL DEFAULT '{}',
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
@@ -214,7 +322,8 @@ CREATE TABLE IF NOT EXISTS router_turns (
     latency_ms        INTEGER NOT NULL DEFAULT 0,
     error             TEXT NOT NULL DEFAULT '',
     started_at        REAL NOT NULL,
-    finished_at       REAL
+    finished_at       REAL,
+    client_message_id TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_router_one_running
     ON router_turns (session_id) WHERE state = 'running';
@@ -238,6 +347,9 @@ CREATE TABLE IF NOT EXISTS audit (
     actor       TEXT NOT NULL,
     action      TEXT NOT NULL,
     detail      TEXT NOT NULL DEFAULT '{}',
+    ticket_id   TEXT NOT NULL DEFAULT '',
+    work_kind   TEXT NOT NULL DEFAULT '',
+    work_id     TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit (created_at);
@@ -312,7 +424,7 @@ CREATE TABLE IF NOT EXISTS connectors (
     revoked_by      TEXT NOT NULL DEFAULT '',
     rotated_at      REAL
 );
-"""
+""" + V6_NEW_TABLES
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
@@ -481,10 +593,358 @@ def _apply_v5_dispatch_pr_retry(conn: sqlite3.Connection) -> None:
     _record_step(conn, "v5.dispatch_pr_retry", "dispatches PR retry state + pending index")
 
 
+# v6 additive columns: constants only, so existing rows are never rewritten.
+_V6_COLUMNS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "triggers",
+        (
+            ("event_type", "ALTER TABLE triggers ADD COLUMN event_type TEXT NOT NULL DEFAULT ''"),
+            ("audience", "ALTER TABLE triggers ADD COLUMN audience TEXT NOT NULL DEFAULT ''"),
+            (
+                "channel_message_id",
+                "ALTER TABLE triggers ADD COLUMN channel_message_id TEXT NOT NULL DEFAULT ''",
+            ),
+            ("source_url", "ALTER TABLE triggers ADD COLUMN source_url TEXT NOT NULL DEFAULT ''"),
+            ("verified_by", "ALTER TABLE triggers ADD COLUMN verified_by TEXT NOT NULL DEFAULT ''"),
+            ("work_kind", "ALTER TABLE triggers ADD COLUMN work_kind TEXT NOT NULL DEFAULT ''"),
+            ("work_id", "ALTER TABLE triggers ADD COLUMN work_id TEXT NOT NULL DEFAULT ''"),
+            (
+                "resume_attempts",
+                "ALTER TABLE triggers ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0",
+            ),
+        ),
+    ),
+    (
+        "tickets",
+        (
+            (
+                "origin_trigger_id",
+                "ALTER TABLE tickets ADD COLUMN origin_trigger_id TEXT NOT NULL DEFAULT ''",
+            ),
+        ),
+    ),
+    (
+        "dispatches",
+        (
+            (
+                "resume_decision_id",
+                "ALTER TABLE dispatches ADD COLUMN resume_decision_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "resume_trigger_id",
+                "ALTER TABLE dispatches ADD COLUMN resume_trigger_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "resume_context",
+                "ALTER TABLE dispatches ADD COLUMN resume_context TEXT NOT NULL DEFAULT '{}'",
+            ),
+        ),
+    ),
+    (
+        "audit",
+        (
+            ("ticket_id", "ALTER TABLE audit ADD COLUMN ticket_id TEXT NOT NULL DEFAULT ''"),
+            ("work_kind", "ALTER TABLE audit ADD COLUMN work_kind TEXT NOT NULL DEFAULT ''"),
+            ("work_id", "ALTER TABLE audit ADD COLUMN work_id TEXT NOT NULL DEFAULT ''"),
+        ),
+    ),
+    (
+        "router_turns",
+        (
+            (
+                "client_message_id",
+                "ALTER TABLE router_turns ADD COLUMN client_message_id TEXT NOT NULL DEFAULT ''",
+            ),
+        ),
+    ),
+)
+
+# Unique/partial indexes that encode the v6 invariants. They are created only after the
+# cleanup/backfill below: legacy rows can hold duplicates the indexes must reject.
+V6_INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_one_ready
+    ON candidates (ticket_id) WHERE state = 'ready';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_one_writer_ticket
+    ON subscriptions (ticket_id) WHERE state = 'active' AND mode = 'write';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_one_writer_thread
+    ON subscriptions (thread_id) WHERE state = 'active' AND mode = 'write';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_bindings_one_active_write
+    ON thread_bindings (thread_id) WHERE state = 'active' AND mode = 'write';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_routing_decisions_replay
+    ON routing_decisions (replay_key) WHERE replay_key <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_router_turns_client_message
+    ON router_turns (session_id, client_message_id) WHERE client_message_id <> '';
+"""
+
+# Ticket states that keep a Thread binding: anything still in flight or awaiting a person.
+_ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
+
+
+def _apply_v6_bindings_and_ledgers(conn: sqlite3.Connection) -> None:
+    """v6: bindings, decision ledgers, additive columns, invariants and backfill."""
+    if _step_applied(conn, "v6.bindings_and_ledgers"):
+        return
+    for statement in _statements(V6_NEW_TABLES):
+        conn.execute(statement)
+    for table, columns in _V6_COLUMNS:
+        # PRAGMA rows are positional: migrate() also runs on plain connections.
+        existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        for column, ddl in columns:
+            if column not in existing:
+                conn.execute(ddl)
+    diagnostics = _v6_cleanup_and_backfill(conn)
+    for statement in _statements(V6_INDEXES):
+        conn.execute(statement)
+    _record_step(conn, "v6.bindings_and_ledgers", diagnostics)
+
+
+def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
+    """Make legacy rows satisfy the v6 invariants, then fill the new columns.
+
+    Everything here works on positional rows: the step also runs through plain
+    ``sqlite3.connect`` handles. The returned summary lands in schema_migrations.detail.
+    """
+    now = time.time()
+    superseded, groups = _v6_supersede_ready_candidates(conn, now)
+    subscriptions = _v6_release_duplicate_subscriptions(conn, now)
+    bindings, binding_conflicts = _v6_backfill_thread_bindings(conn, now)
+    triggers = _v6_backfill_trigger_work(conn)
+    origins = _v6_backfill_ticket_origin(conn)
+    audits, unparsed = _v6_backfill_audit(conn)
+    decisions = _v6_backfill_authorization_decisions(conn)
+    return (
+        f"ready-candidates superseded={superseded} tickets={groups};"
+        f" duplicate-subscriptions released={subscriptions};"
+        f" ticket-bindings={bindings} conflicts={binding_conflicts};"
+        f" trigger-work={triggers};"
+        f" ticket-origins={origins}; audit-rows={audits} unparsed={unparsed};"
+        f" authorization-decisions={decisions}"
+    )
+
+
+def _v6_supersede_ready_candidates(
+    conn: sqlite3.Connection, now: float
+) -> tuple[int, int]:
+    groups = conn.execute(
+        "SELECT ticket_id, COUNT(*) FROM candidates WHERE state = 'ready'"
+        " GROUP BY ticket_id HAVING COUNT(*) > 1"
+    ).fetchall()
+    superseded = 0
+    for (ticket_id, _count) in groups:
+        rows = conn.execute(
+            "SELECT id, head_sha FROM candidates WHERE ticket_id = ? AND state = 'ready'"
+            " ORDER BY created_at DESC, rowid DESC",
+            (ticket_id,),
+        ).fetchall()
+        keeper = str(rows[0][0])
+        conn.execute(
+            "UPDATE tickets SET current_candidate_id = ?, updated_at = ? WHERE id = ?",
+            (keeper, now, ticket_id),
+        )
+        for candidate_id, head_sha in rows[1:]:
+            conn.execute(
+                "UPDATE candidates SET state = 'superseded', updated_at = ? WHERE id = ?",
+                (now, candidate_id),
+            )
+            record_audit(
+                conn,
+                "skein",
+                "migration.candidate_superseded",
+                {
+                    "ticket_id": ticket_id,
+                    "candidate_id": candidate_id,
+                    "kept_candidate_id": keeper,
+                    "head_sha": str(head_sha or ""),
+                },
+            )
+            superseded += 1
+    return superseded, len(groups)
+
+
+def _v6_release_duplicate_subscriptions(conn: sqlite3.Connection, now: float) -> int:
+    """Keep at most one active write subscription per Thread and per Ticket.
+
+    The survivor is the newest row whose worker is still idle/busy; a group without such
+    a worker releases every row (none can be the live writer). Releasing is recorded so an
+    operator can see what the migration took away.
+    """
+    released = 0
+    for key in ("thread_id", "ticket_id"):
+        groups = conn.execute(
+            f"SELECT {key} FROM subscriptions WHERE state = 'active' AND mode = 'write'"
+            f" GROUP BY {key} HAVING COUNT(*) > 1"
+        ).fetchall()
+        for (value,) in groups:
+            rows = conn.execute(
+                "SELECT s.rowid, s.worker_id, s.thread_id, s.ticket_id, w.state"
+                " FROM subscriptions AS s LEFT JOIN workers AS w ON w.id = s.worker_id"
+                f" WHERE s.state = 'active' AND s.mode = 'write' AND s.{key} = ?"
+                " ORDER BY CASE WHEN w.state IN ('idle', 'busy') THEN 0 ELSE 1 END,"
+                " s.created_at DESC, s.worker_id",
+                (value,),
+            ).fetchall()
+            survivor = rows[0][0] if rows and str(rows[0][4] or "") in ("idle", "busy") else None
+            for rowid, worker_id, thread_id, ticket_id, _worker_state in rows:
+                if survivor is not None and rowid == survivor:
+                    continue
+                conn.execute(
+                    "UPDATE subscriptions SET state = 'released', released_at = ? WHERE rowid = ?",
+                    (now, rowid),
+                )
+                record_audit(
+                    conn,
+                    "skein",
+                    "migration.subscription_released",
+                    {
+                        "thread_id": thread_id,
+                        "ticket_id": ticket_id,
+                        "worker_id": worker_id,
+                        "reason": "duplicate_active_writer",
+                    },
+                )
+                released += 1
+    return released
+
+
+def _v6_backfill_thread_bindings(conn: sqlite3.Connection, now: float) -> tuple[int, int]:
+    placeholders = ", ".join("?" for _ in _ACTIVE_TICKET_STATES)
+    rows = conn.execute(
+        "SELECT id, thread_id, created_at FROM tickets"
+        f" WHERE status IN ({placeholders})"
+        " ORDER BY thread_id, created_at DESC, rowid DESC",
+        _ACTIVE_TICKET_STATES,
+    ).fetchall()
+    writers: dict[str, str] = {}
+    inserted = 0
+    conflicts = 0
+    for ticket_id, thread_id, created_at in rows:
+        # One active writer per Thread: the newest ticket writes, older ones observe. The
+        # demotion is audited so an operator can see which ticket lost the Thread.
+        keeper = writers.get(str(thread_id))
+        mode = "observe" if keeper is not None else "write"
+        if keeper is None:
+            writers[str(thread_id)] = str(ticket_id)
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO thread_bindings"
+            " (thread_id, work_kind, work_id, mode, state, created_at)"
+            " VALUES (?, 'ticket', ?, ?, 'active', ?)",
+            (thread_id, ticket_id, mode, created_at or now),
+        )
+        inserted += max(cursor.rowcount, 0)
+        if keeper is not None and cursor.rowcount > 0:
+            conflicts += 1
+            record_audit(
+                conn,
+                "skein",
+                "migration.binding_conflict",
+                {
+                    "thread_id": thread_id,
+                    "work_kind": "ticket",
+                    "work_id": ticket_id,
+                    "kept_work_id": keeper,
+                    "mode": "observe",
+                    "reason": "duplicate_active_writer",
+                },
+            )
+    return inserted, conflicts
+
+
+def _v6_backfill_trigger_work(conn: sqlite3.Connection) -> int:
+    cursor = conn.execute(
+        "UPDATE triggers SET work_kind = 'ticket', work_id = ticket_id"
+        " WHERE ticket_id IS NOT NULL AND ticket_id <> ''"
+        " AND (work_kind = '' OR work_id = '')"
+    )
+    return max(cursor.rowcount, 0)
+
+
+def _v6_backfill_ticket_origin(conn: sqlite3.Connection) -> int:
+    cursor = conn.execute(
+        "UPDATE tickets SET origin_trigger_id = ("
+        "  SELECT t.id FROM triggers AS t WHERE t.ticket_id = tickets.id"
+        "  ORDER BY t.created_at, t.rowid LIMIT 1)"
+        " WHERE origin_trigger_id = '' AND EXISTS ("
+        "  SELECT 1 FROM triggers AS t WHERE t.ticket_id = tickets.id)"
+    )
+    return max(cursor.rowcount, 0)
+
+
+def _v6_backfill_audit(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Carry ticket_id from audit ``detail`` JSON into the indexed columns, in chunks."""
+    last = 0
+    updated = 0
+    unparsed = 0
+    while True:
+        rows = conn.execute(
+            "SELECT id, detail FROM audit WHERE id > ? AND ticket_id = ''"
+            " ORDER BY id LIMIT 500",
+            (last,),
+        ).fetchall()
+        if not rows:
+            break
+        for audit_id, detail in rows:
+            last = audit_id
+            try:
+                parsed = json.loads(str(detail or "{}"))
+            except (TypeError, ValueError):
+                unparsed += 1
+                continue
+            ticket = str(parsed.get("ticket_id") or "") if isinstance(parsed, dict) else ""
+            if not ticket:
+                continue
+            conn.execute(
+                "UPDATE audit SET ticket_id = ?, work_kind = 'ticket', work_id = ? WHERE id = ?",
+                (ticket, ticket, audit_id),
+            )
+            updated += 1
+    return updated, unparsed
+
+
+def _v6_backfill_authorization_decisions(conn: sqlite3.Connection) -> int:
+    rows = conn.execute(
+        "SELECT id, actor, detail, created_at FROM audit WHERE action = 'review'"
+        " ORDER BY created_at, id"
+    ).fetchall()
+    versions: dict[str, int] = {}
+    inserted = 0
+    for audit_id, actor, detail, created_at in rows:
+        try:
+            parsed = json.loads(str(detail or "{}"))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        ticket = str(parsed.get("ticket_id") or "")
+        decision = str(parsed.get("decision") or "")
+        if not ticket or decision not in ("approve", "reject"):
+            continue
+        version = versions.get(ticket, 0) + 1
+        versions[ticket] = version
+        conn.execute(
+            "INSERT OR IGNORE INTO authorization_decisions"
+            " (id, work_kind, work_id, kind, decision, actor, actor_kind, source,"
+            "  candidate_id, dispatch_id, head_sha, version, created_at)"
+            " VALUES (?, 'ticket', ?, 'review', ?, ?, 'human', '', ?, ?, ?, ?, ?)",
+            (
+                f"dec-{audit_id}",
+                ticket,
+                decision,
+                str(actor or ""),
+                str(parsed.get("candidate_id") or ""),
+                str(parsed.get("dispatch_id") or ""),
+                str(parsed.get("head_sha") or ""),
+                version,
+                created_at,
+            ),
+        )
+        inserted += 1
+    return inserted
+
+
 def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
     """Create or upgrade the database to the current schema version.
 
-    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3 and 4
+    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3, 4 and 5
     are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each logical
     change is an idempotent step recorded in ``schema_migrations``. A database written by
     a newer release is rejected — restoring the pre-upgrade backup is the rollback path.
@@ -500,19 +960,20 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
             "database schema is from a newer release; restore a backup made before the"
             " upgrade or run the newer control plane"
         )
-    if current not in (0, 3, 4, SCHEMA_VERSION):
+    if current not in (0, 3, 4, 5, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup and current in (3, 4):
+    if backup and current in (3, 4, 5):
         _backup_before_upgrade(conn, current)
     with _transaction(conn):
         for statement in _statements(SCHEMA):
             conn.execute(statement)
         conn.execute(SCHEMA_MIGRATIONS_TABLE)
         _apply_v5_dispatch_pr_retry(conn)
+        _apply_v6_bindings_and_ledgers(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

@@ -472,6 +472,24 @@ class ChannelHub:
             ):
                 self._conn.execute("ROLLBACK")
                 return {"ok": False, "reason": "not_reviewable"}
+            # A resume replaces the ticket's writer: release the previous active write
+            # subscription in this transaction, before the replacement worker exists,
+            # so activating it cannot violate the v6 single-writer index.
+            previous_workers = [
+                str(row[0])
+                for row in self._conn.execute(
+                    "SELECT DISTINCT worker_id FROM subscriptions"
+                    " WHERE ticket_id = ? AND state = 'active' AND mode = 'write'",
+                    (ticket["id"],),
+                ).fetchall()
+                if str(row[0] or "")
+            ]
+            for previous in previous_workers:
+                self._conn.execute(
+                    "UPDATE subscriptions SET state = 'released', released_at = ?"
+                    " WHERE worker_id = ? AND state = 'active'",
+                    (now, previous),
+                )
             self._conn.execute(
                 "INSERT INTO workers"
                 " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
@@ -515,6 +533,12 @@ class ChannelHub:
             self._conn.execute("ROLLBACK")
             raise
 
+        # Tell each displaced worker's node to drop its worktree. The rows are already
+        # released; without the frame a retained worker would keep its branch checked out
+        # and the replacement (same fix/<code>) could not create it.
+        for previous in previous_workers:
+            await self.release_worker(previous, "resume")
+
         try:
             await ws.send_json(
                 {
@@ -556,27 +580,39 @@ class ChannelHub:
             return
         session_id = str(msg.get("session_id") or "")
         now = time.time()
-        self._conn.execute(
-            "UPDATE workers SET agent_session_id = ?, state = 'busy', last_seen = ?,"
-            " updated_at = ? WHERE id = ?",
-            (session_id, now, now, worker["id"]),
-        )
-        self._conn.execute(
-            "UPDATE dispatches SET state = 'created', session_id = ?, updated_at = ? WHERE id = ?",
-            (session_id, now, dispatch["id"]),
-        )
-        ticket = self._conn.execute(
-            "SELECT * FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
-        ).fetchone()
-        if ticket is None:
-            return
-        self._conn.execute(
-            "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-            " VALUES (?, ?, ?, 'write', 'active', ?)"
-            " ON CONFLICT(thread_id, worker_id) DO UPDATE SET"
-            " ticket_id = excluded.ticket_id, state = 'active', released_at = NULL",
-            (ticket["thread_id"], worker["id"], ticket["id"], now),
-        )
+        with db.write_connection(self._conn) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE workers SET agent_session_id = ?, state = 'busy', last_seen = ?,"
+                " updated_at = ? WHERE id = ?",
+                (session_id, now, now, worker["id"]),
+            )
+            conn.execute(
+                "UPDATE dispatches SET state = 'created', session_id = ?, updated_at = ?"
+                " WHERE id = ?",
+                (session_id, now, dispatch["id"]),
+            )
+            ticket = conn.execute(
+                "SELECT * FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
+            ).fetchone()
+            if ticket is None:
+                return
+            # One active writer per Thread and per Ticket (v6 partial unique indexes):
+            # release any other worker's active write subscription before this worker's
+            # row becomes active, in the same transaction.
+            conn.execute(
+                "UPDATE subscriptions SET state = 'released', released_at = ?"
+                " WHERE state = 'active' AND mode = 'write' AND worker_id <> ?"
+                " AND (thread_id = ? OR ticket_id = ?)",
+                (now, worker["id"], ticket["thread_id"], ticket["id"]),
+            )
+            conn.execute(
+                "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
+                " VALUES (?, ?, ?, 'write', 'active', ?)"
+                " ON CONFLICT(thread_id, worker_id) DO UPDATE SET"
+                " ticket_id = excluded.ticket_id, state = 'active', released_at = NULL",
+                (ticket["thread_id"], worker["id"], ticket["id"], now),
+            )
         await self._send_dispatch(str(worker["id"]), str(dispatch["id"]), ws)
 
     async def _send_dispatch(
@@ -1872,19 +1908,28 @@ class ChannelHub:
         dispatch = self._dispatch(dispatch_id)
         if dispatch is None:
             return False
-        if not scheduler.update_dispatch(
-            self._conn, dispatch_id, state="failed", detail=reason[:500], keep_final=True
-        ):
-            return False
-        ticket_id = str(dispatch["ticket_id"])
-        candidate = store.current_candidate(self._conn, ticket_id)
-        if str(dispatch["resume_head_sha"] or "") or candidate is not None:
-            store.transition_ticket(
-                self._conn, ticket_id, ("assigned", "running", "revising"), "review"
-            )
-        else:
-            store.transition_ticket(
-                self._conn, ticket_id, ("assigned", "running"), "staged"
+        with db.write_connection(self._conn) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not scheduler.update_dispatch(
+                conn, dispatch_id, state="failed", detail=reason[:500], keep_final=True
+            ):
+                return False
+            ticket_id = str(dispatch["ticket_id"])
+            candidate = store.current_candidate(conn, ticket_id)
+            if str(dispatch["resume_head_sha"] or "") or candidate is not None:
+                store.transition_ticket(
+                    conn, ticket_id, ("assigned", "running", "revising"), "review"
+                )
+            else:
+                store.transition_ticket(
+                    conn, ticket_id, ("assigned", "running"), "staged"
+                )
+            # The failed worker must not keep the ticket's write subscription: a
+            # replacement worker's activation would violate the v6 single-writer index.
+            conn.execute(
+                "UPDATE subscriptions SET state = 'released', released_at = ?"
+                " WHERE worker_id = ? AND state = 'active'",
+                (time.time(), dispatch["worker_id"]),
             )
         return True
 

@@ -1611,6 +1611,103 @@ def test_a_worker_is_released_to_the_node_when_retention_is_off(tmp_path):
         conn.close()
 
 
+def test_resume_releases_the_previous_writer_before_activating_the_next(rig):
+    """v6 indexes allow one active writer per Thread/Ticket: a resume must swap it."""
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    hub._pr = FakePR()
+    ticket_id, first = completed(conn, hub, ws)
+    holder = conn.execute(
+        "SELECT worker_id FROM subscriptions WHERE ticket_id = ? AND state = 'active'",
+        (ticket_id,),
+    ).fetchone()
+    assert holder["worker_id"] == first["worker_id"]
+
+    resumed = asyncio.run(hub.resume_ticket(ticket_id))
+    assert resumed["ok"], resumed
+    previous = conn.execute(
+        "SELECT state FROM subscriptions WHERE ticket_id = ? AND worker_id = ?",
+        (ticket_id, first["worker_id"]),
+    ).fetchone()
+    assert previous["state"] == "released"
+    assert worker_row(conn, first["worker_id"])["state"] == "released"
+    # The old node must be told to drop the retained worktree before the replacement
+    # starts: same branch name, so a leftover checkout would block it.
+    frames = [
+        (index, message)
+        for index, message in enumerate(ws.sent)
+        if message.get("worker_id") == first["worker_id"]
+        and message.get("t") == "worker.release"
+    ]
+    assert frames and frames[-1][1]["reason"] == "resume"
+    create_at = next(
+        index
+        for index, message in enumerate(ws.sent)
+        if message.get("t") == "worker.create"
+        and message.get("worker_id") == resumed["worker_id"]
+    )
+    assert frames[-1][0] < create_at
+
+    # The replacement's activation would raise sqlite3.IntegrityError without the swap.
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": resumed["worker_id"],
+                "dispatch_id": resumed["dispatch_id"],
+                "session_id": "session-2",
+            },
+            "n1",
+            worker_row(conn, resumed["worker_id"]),
+            ws,
+        )
+    )
+    active = conn.execute(
+        "SELECT worker_id FROM subscriptions WHERE ticket_id = ? AND state = 'active'",
+        (ticket_id,),
+    ).fetchall()
+    assert [row["worker_id"] for row in active] == [resumed["worker_id"]]
+
+
+def test_a_nacked_worker_releases_its_subscription_for_the_replacement(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    hub._pr = FakePR()
+    ticket_id, first = dispatched(conn, hub, ws)
+    assert conn.execute(
+        "SELECT state FROM subscriptions WHERE worker_id = ?", (first["worker_id"],)
+    ).fetchone()["state"] == "active"
+
+    hub._on_nack({"t": "nack", "reason": "capacity"}, worker_row(conn, first["worker_id"]))
+    assert conn.execute(
+        "SELECT state FROM subscriptions WHERE worker_id = ?", (first["worker_id"],)
+    ).fetchone()["state"] == "released"
+    assert worker_row(conn, first["worker_id"])["state"] == "idle"
+
+    replacement = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert replacement["ok"], replacement
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": replacement["worker_id"],
+                "dispatch_id": replacement["dispatch_id"],
+                "session_id": "session-2",
+            },
+            "n1",
+            worker_row(conn, replacement["worker_id"]),
+            ws,
+        )
+    )
+    active = conn.execute(
+        "SELECT worker_id FROM subscriptions WHERE ticket_id = ? AND state = 'active'",
+        (ticket_id,),
+    ).fetchall()
+    assert [row["worker_id"] for row in active] == [replacement["worker_id"]]
+
+
 def test_a_worker_scoped_frame_without_a_worker_id_is_rejected(rig):
     conn, hub = rig
     ws = FakeWS()

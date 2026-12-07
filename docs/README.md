@@ -62,6 +62,7 @@ may lag behind and say so.
 ## Internals
 
 - [control-plane.md](control-plane.md) — modules, routes, data tables
+- [schema-migrations.md](schema-migrations.md) — schema versions, upgrade rules, frozen fixtures
 - [console.md](console.md) — pages, live snapshots, sign-in flow, what each role sees
 - [worker-runtime.md](worker-runtime.md) — where a worker runs and how it is isolated
 - [sandbox.md](sandbox.md) — the optional `systemd-run` sandbox around a worker

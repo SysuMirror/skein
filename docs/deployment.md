@@ -84,7 +84,7 @@ curl -s http://127.0.0.1:7800/health/ready
 ```
 
 The database schema is upgraded in place. On startup a database from a supported older
-schema (v3 or v4) is brought to the current version inside one transaction; a database
+schema (v3, v4 or v5) is brought to the current version inside one transaction; a database
 from an unknown older or newer release is rejected with a message saying so. Set
 `SKEIN_MIGRATION_BACKUP=1` to keep a consistent copy at `<db>.pre-v<N>-<ts>.bak` before
 the first change (the pilot profile sets it; the default keeps the previous behaviour and

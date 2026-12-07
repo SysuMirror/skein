@@ -8,7 +8,7 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), the new schema, audit rows. Older databases are rejected, not migrated. |
+| `db.py` | SQLite (WAL), versioned schema and in-place upgrades, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, ticket transitions with a state guard |
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through |
 | `router.py` | The human-facing Router: chat and the rules-first dispatcher |
@@ -72,13 +72,19 @@ a follow-up is in flight or verification is missing or failed.
 
 `triggers`, `threads`, `tickets`, `workers`, `dispatches`, `subscriptions`, `verifications`,
 `router_sessions`, `router_messages`, `router_turns`, `outbox`, `audit`, `kv`, `nodes`,
-`node_tokens`, `llm_calls`, `transcript_turns`, `connectors`.
+`node_tokens`, `llm_calls`, `transcript_turns`, `connectors`, plus the v6 ledgers
+`thread_links`, `thread_bindings`, `authorization_decisions` and `routing_decisions`.
+`candidates` and `control_verifications` hold the review anchors.
 
-The schema is versioned. A database from a supported older release (v3 or v4) is upgraded
-in place inside one transaction on startup — v3 added `control_verifications` and v5 added
-the dispatch draft-PR retry columns — and `SKEIN_MIGRATION_BACKUP=1` keeps a consistent
-`<db>.pre-v<N>-<ts>.bak` first. Unknown older versions and databases from a newer release
-are rejected at startup with a message saying so.
+The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v6). A database from v3, v4 or
+v5 is upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
+`control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
+columns, and v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
+indexes, and the cleanup/backfill that makes legacy rows satisfy them. With
+`SKEIN_MIGRATION_BACKUP=1` a consistent `<db>.pre-v<N>-<ts>.bak` is written first. Unknown
+older versions (v1–v2) and databases from a newer release are rejected at startup with a
+message saying so. The rules for adding a version are in
+[schema-migrations.md](schema-migrations.md).
 
 ## Known limitations
 

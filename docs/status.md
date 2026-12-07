@@ -34,6 +34,8 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Human-only review | Implemented (`ticket.review`) | `access.py`, `api.py`; `tests/test_access.py`, `test_api.py` |
 | Candidate-bound review | Implemented | Every delivered head becomes a candidate; approval names it; old candidates are superseded, never accepted by a stale confirmation (`store.py`, `api.py`; `tests/test_candidate_continuity.py`) |
 | Follow-up resume | Implemented | A Thread follow-up after the worker is gone starts a new worker from the current candidate's head (`triggers.py`, `channel.py`, `node-agent.mjs`; `tests/test_candidate_continuity.py`, `services/node-agent/test/interrupted.test.mjs`) |
+| Single active writer per Thread and Ticket | Implemented | Partial unique indexes in the v6 schema; activation, resume and a failed dispatch release the previous writer in the same transaction (`db.py`, `channel.py`; `tests/test_migrations.py`, `tests/test_channel.py`) |
+| Versioned schema with in-place upgrades | Implemented | A v3–v5 database upgrades to v6 inside one transaction with duplicate cleanup, backfill, diagnostics and optional backup; unknown older and newer databases are refused (`db.py`; `tests/test_migrations.py`; [schema-migrations.md](schema-migrations.md)) |
 | Router chat (offline state report) | Implemented | `router.py`; `tests/test_router.py` |
 | Rules-first proactive dispatch | Implemented (`SKEIN_ROUTER=rules`) | `router.py`; `tests/test_router.py` |
 | Watchdog facts over HTTP | Implemented | `watchdog.py`, `watchdog_agent.py`; `tests/test_watchdog.py` |
