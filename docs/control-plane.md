@@ -74,9 +74,11 @@ a follow-up is in flight or verification is missing or failed.
 `router_sessions`, `router_messages`, `router_turns`, `outbox`, `audit`, `kv`, `nodes`,
 `node_tokens`, `llm_calls`, `transcript_turns`, `connectors`.
 
-The database is a clean baseline. Version 3 upgrades in place to add the
-`control_verifications` table; older schema versions are rejected at startup and must be
-replaced.
+The schema is versioned. A database from a supported older release (v3 or v4) is upgraded
+in place inside one transaction on startup — v3 added `control_verifications` and v5 added
+the dispatch draft-PR retry columns — and `SKEIN_MIGRATION_BACKUP=1` keeps a consistent
+`<db>.pre-v<N>-<ts>.bak` first. Unknown older versions and databases from a newer release
+are rejected at startup with a message saying so.
 
 ## Known limitations
 

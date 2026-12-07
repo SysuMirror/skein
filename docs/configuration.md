@@ -22,7 +22,7 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_BLOB_ROOT` | `data/blobs` | Content-addressed transcript and evidence files |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
 | `SKEIN_CONTROL_URL` | empty | The control plane's own address (the Watchdog uses it) |
-| `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies the database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade. The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
+| `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies an existing database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade (a fresh data directory makes no backup). The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 

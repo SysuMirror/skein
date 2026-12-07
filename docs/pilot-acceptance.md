@@ -77,8 +77,10 @@ These two sections are driven by breaking the environment, not by the driver:
 - **Backup drill**: run `deploy/scripts/backup-skein.sh`, then, with the control plane
   stopped, `python -I deploy/scripts/restore-skein.py --backup-dir <dir> --db <db>`.
   The restore verifies checksums, integrity and sampled blobs before touching anything,
-  moves the current database aside, and the restored database must carry the tickets from
-  the session. Repeat with the control plane running: the restore must refuse.
+  moves the current database (and its `-wal`/`-shm`) aside, and the restored database
+  must carry the tickets from the session. Repeat with the control plane running: the
+  restore must refuse — the database probe notices the held-open WAL even when the
+  command passes no `--control-url`.
 
 ## Evidence
 

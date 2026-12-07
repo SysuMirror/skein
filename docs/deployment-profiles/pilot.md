@@ -34,7 +34,8 @@ SKEIN_TOKEN=<openssl rand -hex 32>
 SKEIN_NODE_TOKENS={"n-pilot":"<skein node issue --node-id n-pilot>"}
 SKEIN_CONTROL_URL=http://127.0.0.1:7800
 SKEIN_REQUIRE_AUTH=1
-SKEIN_AUTH_PROVIDER=headers        # behind the team's authenticating proxy
+# behind the team's authenticating proxy
+SKEIN_AUTH_PROVIDER=headers
 SKEIN_VERIFIER=local
 SKEIN_VERIFIER_REPOS={"app":"/srv/skein/verify/app"}
 SKEIN_VERIFIER_COMMAND=npm test
@@ -43,8 +44,12 @@ SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION=1
 SKEIN_FORGE=github
 SKEIN_GITHUB_TOKEN=<pat>
 SKEIN_GITHUB_REPOS={"app":{"slug":"acme/app","base":"main"}}
-SKEIN_MIGRATION_BACKUP=1           # pilot safety net: copy the db before an upgrade
+# pilot safety net: copy the db before an upgrade
+SKEIN_MIGRATION_BACKUP=1
 ```
+
+Comments in this file must sit on their own line: systemd's `EnvironmentFile` parser only
+recognises `#` at the start of a line, so an inline comment becomes part of the value.
 
 Node (`NODE_STATE_DIR=/srv/skein-node`):
 
@@ -55,7 +60,8 @@ NODE_ID=n-pilot
 REPO_TARGETS=app
 REPO_MAP={"app":"/srv/skein-node/repos/app"}
 CLAUDE_BIN=claude
-PUSH_BRANCH=1                       # requires the verifier above
+# requires the verifier above
+PUSH_BRANCH=1
 VERIFY_COMMAND=npm test
 MAX_WORKERS=1
 ```

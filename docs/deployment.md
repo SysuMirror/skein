@@ -83,10 +83,16 @@ sudo systemctl restart skein-control
 curl -s http://127.0.0.1:7800/health/ready
 ```
 
-The database schema is a clean baseline, not a migration chain. A database from an older
-schema version is rejected at startup; back it up, start from a fresh `SKEIN_DB`, and keep
-the blob directory. Roll back the code with git; to roll back the database, stop the service
-and replace `SKEIN_DB` with a backup (and remove the `-wal` / `-shm` files next to it).
+The database schema is upgraded in place. On startup a database from a supported older
+schema (v3 or v4) is brought to the current version inside one transaction; a database
+from an unknown older or newer release is rejected with a message saying so. Set
+`SKEIN_MIGRATION_BACKUP=1` to keep a consistent copy at `<db>.pre-v<N>-<ts>.bak` before
+the first change (the pilot profile sets it; the default keeps the previous behaviour and
+relies on your own backups — a fresh data directory makes no backup because there is
+nothing to roll back to). Roll back the code with git; to roll back the database, stop the
+service and either replace `SKEIN_DB` with the pre-upgrade `.bak` and remove the
+`-wal`/`-shm` files next to it, or restore a backup set with
+[restore-skein.py](../deploy/scripts/restore-skein.py).
 
 Console sign-in is owned by the external identity system, so upgrading Skein does not expire
 anyone's SSO session.
@@ -105,10 +111,19 @@ SKEIN_DB=/var/lib/skein/skein.db SKEIN_BLOB_ROOT=/var/lib/skein/blobs \
 ```
 
 Each run writes `skein-<stamp>.db`, `skein-<stamp>.blobs.tar.gz` (when the blob directory
-exists) and `skein-<stamp>.sha256`. Restore: stop `skein-control`, replace `skein.db`
-(remove `-wal`/`-shm`), extract the blob archive so the `blobs/` directory lands at
-`SKEIN_BLOB_ROOT`, then start. The database rows reference transcripts in the blob store, so
-restoring only the database is incomplete.
+exists) and `skein-<stamp>.sha256`. Restore: stop `skein-control` and run
+
+```bash
+python -I deploy/scripts/restore-skein.py --backup-dir /var/lib/skein/backups
+```
+
+The script verifies that the manifest covers the selected backup and its checksums, the
+SQLite integrity, and a sample of blobs referenced by transcript turns; it refuses while
+the control plane answers at `--control-url` or while any other process holds the database
+open (the WAL probe catches a running service even without `--control-url`). It then moves
+the current database and its `-wal`/`-shm` aside as `*.pre-restore-<ts>.bak`, restores the
+database and the blob archive, and checks the result. The database rows reference
+transcripts in the blob store, so restoring only the database is incomplete.
 
 ## Self-checks
 

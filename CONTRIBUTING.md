@@ -78,9 +78,11 @@ make build-console
   gateway, webhooks) is tested against a fake. **Tests must pass without network access**,
   and CI has none beyond the checkout.
 - Node agent: `node --test`, no cluster required.
-- Schema changes: bump `SCHEMA_VERSION` in `skein/db.py`. This pre-release keeps a clean
-  baseline: an older database is rejected at startup, not migrated. Add a test that the
-  previous schema version is rejected.
+- Schema changes: bump `SCHEMA_VERSION` in `skein/db.py` and add an idempotent step to
+  `migrate()` (each step checks `schema_migrations`, then the objects themselves). A
+  database from a supported older version is upgraded in place; unknown older versions and
+  newer databases are rejected at startup. Add a test that upgrades a frozen fixture of the
+  previous schema and one for each rejection path.
 
 ## Documentation
 
