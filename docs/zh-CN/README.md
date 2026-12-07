@@ -18,6 +18,9 @@
 
 - [handoff-20261202.zh-CN.md](handoff-20261202.zh-CN.md) — 首轮 0.1.x 交付：A → B、在途重放、验证与验收、下一步。
 - [handoff-20261202-iteration2.zh-CN.md](handoff-20261202-iteration2.zh-CN.md) — 第二轮至第八轮：控制台合并、两类崩溃恢复、安全硬化、准入策略、持久化 outbox、Router 决策、真实中断演练、MVP 放行条件。
+- [super-agent-mvp-change-plan-20261207.zh-CN.md](super-agent-mvp-change-plan-20261207.zh-CN.md) — Super-agent MVP 变更计划（WP-0…WP-11、数据模型、接口/配置/权限），当前迭代的执行依据。
+- [handoff-20261207.zh-CN.md](handoff-20261207.zh-CN.md) — 第三轮（Super-agent P0 评审修复与 WP-1）：v5/v6 迁移、单写者订阅、e2e 与试点交付、下一步 WP-2。
+- [plan-workflow-20261207/](plan-workflow-20261207/README.md) — 上述计划的规划、核对与评审过程归档（描述写作时的基线，仅供追溯）。
 - [../reviews/2026-12-02-super-agent-review.zh-CN.md](../reviews/2026-12-02-super-agent-review.zh-CN.md) — 对照《Super-agent 设计探索》的深度评审与评分。
 - [../reviews/2026-12-02-frontend-backlog.zh-CN.md](../reviews/2026-12-02-frontend-backlog.zh-CN.md)
 - [../reviews/2026-12-02-frontend-changes.zh-CN.md](../reviews/2026-12-02-frontend-changes.zh-CN.md)
