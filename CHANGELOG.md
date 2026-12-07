@@ -8,6 +8,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Signed GitHub ingress (`POST /api/v1/github/webhook`): HMAC-verified events become
+  durable triggers with author trust, echo filtering and lazy thread binding; the public
+  API refuses the reserved `source=github`, and only the machine token may submit it for
+  compensation.
+- Thread bindings and ticket-level direct-through: a bound thread's live writer receives
+  follow-ups as direct steers, replies land in place through the connector outbox, and a
+  conflicting write binding is a 409 unless demoted.
+- Router contract and decision ledger: every dispatch choice is a recorded decision with
+  replay dedup; deterministic `/status /pending /ticket /dispatch /cancel /help` commands,
+  idempotent chat turns (`client_message_id`), stale-turn sweep at startup, and model
+  failure degrades to rules with a visible reason.
+- Authorization decisions and cross-node resume: review outcomes are versioned
+  authorization rows; a follow-up can resume on any node from a durable candidate head,
+  with resume context, attempt caps and `resume_unavailable` escalation.
+- Console「待我处理」inbox (`GET /internal/inbox`): review / decision / blocked /
+  disclosure card groups with complete counts, embedded in the SSE snapshot.
+- Ticket dossier and console follow-up: `/internal/tickets/{id}` carries links, bindings,
+  the decision timeline and same-thread context; `POST /internal/tickets/{id}/followup`
+  turns an operator note into a steering trigger, idempotent per `client_id`.
+- Router state surfaced in the console: degradation banner with pending-decision link,
+  trigger payload table, and the external-PR review page gated by `SKEIN_PR_REVIEW`
+  (its API ships with a later package).
 - One authentication middleware with external identity only: `http` (session verify API,
   UniSSO-style), `headers` (trusted reverse proxy), and `module:` plugins.
 - Mock external SSO for the local preview and the docker compose demo.
@@ -22,7 +44,9 @@ All notable changes to this project are documented here. The format follows
 
 - The master token is now a machine credential only; it is no longer a console login.
 - Roles come from the external identity response (direct role, admin flags, or groups).
-- Database schema version 2; databases from 0.1.0 are rejected.
+- Database schema version 7 (thread links, bindings, authorization and routing ledgers,
+  resume state in v6; `outbox.updated_at` in v7); databases from 0.1.0 are rejected,
+  v3–v6 upgrade in place.
 
 ### Removed
 
