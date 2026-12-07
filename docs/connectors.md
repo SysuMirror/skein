@@ -172,10 +172,42 @@ follow-up is delivered to one worker only.
 |---|---|---|
 | Community forum | A webhook or poller that normalizes a post/comment into the envelope | Example only; see [deployment-profiles/](deployment-profiles/) |
 | Chat | A bot that receives a message and submits it; the message thread becomes the thread key | Roadmap |
-| GitHub issues / PR comments | A GitHub App or webhook; the repo + issue number is the thread key | Roadmap |
+| GitHub issues / PR comments | The signed webhook below; repo + issue number is the thread key | Implemented (`SKEIN_GITHUB_WEBHOOK_SECRET`) |
 | CI | A webhook on a failed job; the job id is the external id | Roadmap |
 | Monitoring | A webhook on an alert; the alert fingerprint is the external id | Roadmap |
 | Generic signed webhook | The smallest reference connector; useful for tests and demos | Roadmap |
+
+## Signed GitHub ingress
+
+GitHub gets its own front door instead of a connector key, so a leaked connector key
+cannot forge GitHub events:
+
+- `POST /api/v1/github/webhook` verifies `X-Hub-Signature-256` (HMAC of the raw body with
+  `SKEIN_GITHUB_WEBHOOK_SECRET`) **before** parsing anything; a bad signature is 401 and
+  nothing is stored. An empty secret keeps the route unregistered (404).
+- Only repositories in `SKEIN_GITHUB_REPOS` are accepted; other repositories are
+  acknowledged and ignored, so GitHub does not retry them.
+- Deduplication still uses `(source='github', external_id)`, where `external_id` is built
+  from object ids and timestamps inside the **signed** body — never the unsigned
+  `X-GitHub-Delivery` header. Editing a comment or issue produces a new event.
+- Issue and PR numbers share one space, so the thread key is always `owner/repo#N`;
+  which kind it is lives in `thread_links`. A PR that says `Fixes #12` lazily lands on
+  issue #12's thread when it exists.
+- `audience` is `public` only when the repository is definitely public; everything else
+  (private, unknown) stays `private`.
+- Only `author_association` values in `SKEIN_GITHUB_TRUSTED_ASSOCIATIONS` may trigger
+  work. Everyone else is stored as evidence (`recorded` / `evidence_only`) and can never
+  open a ticket or steer a worker. Bots, the bot's own login and bodies carrying the
+  `<!-- skein-delivery:` reply marker are dropped.
+- A connector key cannot submit `source='github'` to `/api/v1/triggers` (422); the
+  internal API with the machine token can, for testing and compensation.
+
+The supported events are `issues.opened/reopened/edited`,
+`issue_comment.created/edited` (comments on PRs included),
+`pull_request_review_comment.created/edited`, `pull_request_review.submitted`, and
+`pull_request.synchronize/closed` (recorded as lifecycle evidence). CI events are not
+ingested yet. Replies back to GitHub are a separate switch (`SKEIN_GITHUB_REPLY`, not yet
+implemented).
 
 A forum is **one** source, not the default. The core docs never assume a forum.
 

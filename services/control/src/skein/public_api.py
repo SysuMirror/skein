@@ -72,6 +72,10 @@ class TriggerCreateIn(BaseModel):
     category: str = Field(default="", max_length=32)
     labels: list[str] = Field(default_factory=list, max_length=20)
     links: list[str] = Field(default_factory=list, max_length=10)
+    event_type: str = Field(default="", max_length=64)
+    audience: Literal["", "public", "private"] = ""
+    source_url: str = Field(default="", max_length=512)
+    channel_message_id: str = Field(default="", max_length=128)
 
     @field_validator("source")
     @classmethod
@@ -80,6 +84,11 @@ class TriggerCreateIn(BaseModel):
         if _SLUG.fullmatch(slug) is None:
             raise ValueError(
                 "lowercase letters, digits and _ . : - only; must start with a letter or digit"
+            )
+        if slug == "github":
+            raise ValueError(
+                "source 'github' is reserved for the signed webhook; use the internal API"
+                " for testing or compensation"
             )
         return slug
 
@@ -204,6 +213,10 @@ def install(
                     text=text,
                     mentioned=body.mentioned,
                     payload=payload,
+                    event_type=body.event_type,
+                    audience=body.audience,
+                    source_url=body.source_url,
+                    channel_message_id=body.channel_message_id,
                 ),
             )
         except triggers.TriggerConflict as exc:

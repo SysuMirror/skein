@@ -2,6 +2,7 @@
 
 结果是三档：忽略、只记账、处理。处理分两种来源——明确点名，
 或允许名单内的人回复了 Agent 自己的上一条。后者是推断，不扩大范围。
+record_only = 只记账证据（未授权来源），不得触发工作。
 
 策略按来源存在 kv（admission:policies）。没有这一行，或字段缺失、
 类型不对时，用 DEFAULT_POLICY 补齐。decide 仍是纯函数。
@@ -35,6 +36,7 @@ class Event:
     in_allowlist: bool = False
     replies_to_agent: bool = False
     parent_id: str | None = None
+    record_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ class PoliciesDict(TypedDict):
 def decide(event: Event, policy: SourcePolicy = DEFAULT_POLICY) -> Decision:
     if not policy.accept:
         return Decision(Verdict.IGNORE, "source_disabled")
+    if event.record_only:
+        return Decision(Verdict.RECORD, "evidence_only")
 
     text_len = len(event.text.strip())
 

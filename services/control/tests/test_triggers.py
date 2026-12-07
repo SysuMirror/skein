@@ -145,3 +145,85 @@ def test_active_subscription_takes_the_direct_path(conn):
     assert result.worker_id == "w-1"
     assert result.ticket_id == ticket_id
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
+
+
+def test_ingress_fields_round_trip(conn):
+    result = ingest(
+        conn,
+        event_type="issue_comment.created",
+        audience="public",
+        source_url="https://example.com/org/repo/issues/1",
+        channel_message_id="ic-1",
+        verified_by="hmac",
+    )
+    row = conn.execute(
+        "SELECT event_type, audience, source_url, channel_message_id, verified_by"
+        " FROM triggers WHERE id = ?",
+        (result.trigger_id,),
+    ).fetchone()
+    assert row["event_type"] == "issue_comment.created"
+    assert row["audience"] == "public"
+    assert row["source_url"] == "https://example.com/org/repo/issues/1"
+    assert row["channel_message_id"] == "ic-1"
+    assert row["verified_by"] == "hmac"
+
+
+def test_work_columns_are_backfilled_only_for_a_ticket(conn):
+    created = ingest(conn)
+    row = conn.execute(
+        "SELECT work_kind, work_id FROM triggers WHERE id = ?",
+        (created.trigger_id,),
+    ).fetchone()
+    assert row["work_kind"] == "ticket"
+    assert row["work_id"] == created.ticket_id
+
+    kv_set(
+        conn,
+        admission.POLICIES_KEY,
+        json.dumps({"default": {}, "sources": {"community": {"allowlist": False}}}),
+    )
+    ignored = ingest(conn, external_id="event-2", mentioned=False, text="A stranger.")
+    assert ignored.state == "ignored"
+    assert ignored.ticket_id == ""
+    ignored_row = conn.execute(
+        "SELECT work_kind, work_id FROM triggers WHERE id = ?",
+        (ignored.trigger_id,),
+    ).fetchone()
+    assert ignored_row["work_kind"] == ""
+    assert ignored_row["work_id"] == ""
+
+
+def test_normalize_rejects_bad_ingress_fields():
+    base = {"source": "community", "external_id": "event-1"}
+    with pytest.raises(ValueError, match="event_type"):
+        triggers.normalize(triggers.TriggerIn(**base, event_type="Comment!"))
+    with pytest.raises(ValueError, match="audience must be public or private"):
+        triggers.normalize(triggers.TriggerIn(**base, audience="friends"))
+    with pytest.raises(ValueError, match="source_url must be an http"):
+        triggers.normalize(triggers.TriggerIn(**base, source_url="ftp://example.com/x"))
+
+
+def test_different_audience_conflicts_but_the_same_envelope_does_not(conn):
+    first = ingest(conn, audience="public")
+    with pytest.raises(triggers.TriggerConflict):
+        ingest(conn, audience="private")
+    again = ingest(conn, audience="public")
+    assert again.created is False
+    assert again.trigger_id == first.trigger_id
+
+
+def test_legacy_fields_replay_is_unchanged(conn):
+    first = ingest(conn)
+    second = ingest(conn)
+    assert second.created is False
+    assert second.trigger_id == first.trigger_id
+    row = conn.execute(
+        "SELECT event_type, audience, source_url, channel_message_id, verified_by"
+        " FROM triggers WHERE id = ?",
+        (first.trigger_id,),
+    ).fetchone()
+    assert row["event_type"] == ""
+    assert row["audience"] == ""
+    assert row["source_url"] == ""
+    assert row["channel_message_id"] == ""
+    assert row["verified_by"] == ""

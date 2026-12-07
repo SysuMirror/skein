@@ -29,7 +29,8 @@ _TICKET_FIELDS = (
 )
 _TRIGGER_FIELDS = (
     "id, source, external_id, connector_id, thread_id, actor, text, mentioned, state,"
-    " reason, ticket_id, worker_id, created_at, updated_at"
+    " reason, ticket_id, worker_id, event_type, audience, source_url, channel_message_id,"
+    " verified_by, work_kind, work_id, created_at, updated_at"
 )
 _DISPATCH_FIELDS = (
     "id, ticket_id, node_id, worker_id, repo_target, state, attempt, detail, progress,"
@@ -52,6 +53,9 @@ _NODE_FIELDS = (
     "id, name, host, repo_targets, capabilities, status, max_workers, last_seen"
 )
 _THREAD_FIELDS = "id, source, thread_key, created_at, updated_at"
+_LINK_FIELDS = (
+    "id, thread_id, source, repo, kind, number, url, audience, created_at, updated_at"
+)
 
 _JSON_FIELDS = frozenset({"progress", "result", "payload", "repo_targets", "capabilities"})
 
@@ -261,6 +265,13 @@ def _read_ticket_detail(
         (ticket_id,),
         _TRIGGER_FIELDS,
     )
+    links = _rows(
+        conn,
+        f"SELECT {_LINK_FIELDS} FROM thread_links WHERE thread_id = ?"
+        " ORDER BY created_at, id",
+        (ticket["thread_id"],),
+        _LINK_FIELDS,
+    )
     # The receipt and the reviewed candidate are two views of the same evidence selection.
     evidence = store.review_evidence(conn, ticket_id)
     receipt = _receipt_from_evidence(evidence)
@@ -269,6 +280,7 @@ def _read_ticket_detail(
         "ticket": ticket,
         "thread": thread,
         "triggers": triggers,
+        "links": links,
         "dispatches": dispatches,
         "workers": workers,
         "verifications": verifications,
@@ -466,7 +478,14 @@ def create_ui_router(
             (thread_id,),
             _TRIGGER_FIELDS,
         )
-        return {"thread": thread, "tickets": tickets, "triggers": triggers}
+        links = _rows(
+            conn,
+            f"SELECT {_LINK_FIELDS} FROM thread_links WHERE thread_id = ?"
+            " ORDER BY created_at, id",
+            (thread_id,),
+            _LINK_FIELDS,
+        )
+        return {"thread": thread, "tickets": tickets, "triggers": triggers, "links": links}
 
     @router.get("/internal/workers")
     def list_workers(state: str = "", ticket_id: str = "", limit: int = 200) -> dict:

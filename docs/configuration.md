@@ -96,6 +96,10 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | `SKEIN_GITHUB_BASE` | empty | Global PR base branch; resolution: repo `base` → this → `develop` if present, else the default branch |
 | `SKEIN_GITHUB_API` | `https://api.github.com` | API base (GitHub Enterprise: `https://github.example.com/api/v3`) |
 | `SKEIN_GITHUB_PR_DRAFT` | `1` | Open as draft |
+| `SKEIN_GITHUB_WEBHOOK_SECRET` | empty | HMAC secret for the signed ingress `POST /api/v1/github/webhook` (`X-Hub-Signature-256`); empty keeps the route unregistered, non-empty needs ≥16 characters. Only repositories in `SKEIN_GITHUB_REPOS` are accepted |
+| `SKEIN_GITHUB_BOT_LOGIN` | empty | The bot's own login: its comments are echo-filtered and `@login` counts as a mention |
+| `SKEIN_GITHUB_TRUSTED_ASSOCIATIONS` | `OWNER,MEMBER,COLLABORATOR` | `author_association` values allowed to trigger work; everyone else is recorded as evidence only |
+| `SKEIN_GITHUB_WEBHOOK_RATE_LIMIT` | `600` | Webhook requests per source IP per minute; `0` disables the limit |
 
 ## Router
 

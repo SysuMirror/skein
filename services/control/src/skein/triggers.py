@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from skein import admission, db, store
 
 _SOURCE = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
+_EVENT_TYPE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 class TriggerConflict(RuntimeError):
@@ -33,6 +34,16 @@ class TriggerIn:
     text: str = ""
     mentioned: bool = False
     payload: dict = field(default_factory=dict)
+    event_type: str = ""  # "issue_comment.created" style; lowercase slug
+    audience: str = ""  # "" | "public" | "private"
+    source_url: str = ""  # http(s) URL of the external object
+    channel_message_id: str = ""  # stable id of the message inside the channel
+    verified_by: str = ""  # how authenticity was verified, e.g. "hmac"
+    work_kind: str = ""  # "ticket"; callers leave empty, ingest fills it
+    work_id: str = ""  # ticket id; callers leave empty, ingest fills it
+    # Internal adapters only (the signed webhook sets it for untrusted authors): the
+    # event is stored as evidence and can never reach the PROCESS verdict.
+    record_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +67,17 @@ def normalize(envelope: TriggerIn) -> TriggerIn:
     thread_key = envelope.thread_key.strip() or external_id
     if len(thread_key) > 256:
         raise ValueError("thread_key is at most 256 characters")
+    event_type = envelope.event_type.strip().lower()
+    if event_type and _EVENT_TYPE.fullmatch(event_type) is None:
+        raise ValueError("event_type must be a lowercase slug of 1-64 characters")
+    audience = envelope.audience.strip().lower()
+    if audience not in ("", "public", "private"):
+        raise ValueError("audience must be public or private")
+    source_url = envelope.source_url.strip()
+    if source_url and (
+        not source_url.startswith(("http://", "https://")) or len(source_url) > 512
+    ):
+        raise ValueError("source_url must be an http(s) URL of at most 512 characters")
     return TriggerIn(
         source=source,
         external_id=external_id,
@@ -66,6 +88,14 @@ def normalize(envelope: TriggerIn) -> TriggerIn:
         text=envelope.text[:20_000],
         mentioned=bool(envelope.mentioned),
         payload=envelope.payload if isinstance(envelope.payload, dict) else {},
+        event_type=event_type,
+        audience=audience,
+        source_url=source_url,
+        channel_message_id=envelope.channel_message_id.strip()[:128],
+        verified_by=envelope.verified_by.strip()[:64],
+        work_kind=envelope.work_kind.strip()[:32],
+        work_id=envelope.work_id.strip()[:64],
+        record_only=bool(envelope.record_only),
     )
 
 
@@ -101,12 +131,35 @@ def _result(row: sqlite3.Row, created: bool) -> IngestResult:
     )
 
 
+def _work_columns(envelope: TriggerIn, ticket_id: str) -> tuple[str, str]:
+    """Work columns stored for this envelope once the ticket id is known.
+
+    Callers leave both empty and ingest fills ``ticket`` / ticket id. A replay of
+    that same envelope must match the fill, or the resubmit looks like new content.
+    """
+    if ticket_id and not envelope.work_kind and not envelope.work_id:
+        return "ticket", ticket_id
+    return envelope.work_kind, envelope.work_id
+
+
 def _check_replay(row: sqlite3.Row, envelope: TriggerIn) -> None:
     try:
         payload = json.loads(row["payload"] or "{}")
     except json.JSONDecodeError:
         payload = {}
-    if str(row["text"]) != envelope.text or payload != envelope.payload:
+    work_kind, work_id = _work_columns(envelope, str(row["ticket_id"] or ""))
+    changed = (
+        str(row["text"]) != envelope.text
+        or payload != envelope.payload
+        or str(row["event_type"]) != envelope.event_type
+        or str(row["audience"]) != envelope.audience
+        or str(row["source_url"]) != envelope.source_url
+        or str(row["channel_message_id"]) != envelope.channel_message_id
+        or str(row["verified_by"]) != envelope.verified_by
+        or str(row["work_kind"]) != work_kind
+        or str(row["work_id"]) != work_id
+    )
+    if changed:
         raise TriggerConflict(
             f"trigger {envelope.source}/{envelope.external_id} already exists with other content"
         )
@@ -136,6 +189,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
         in_allowlist=policy.allowlist,
         replies_to_agent=bool(envelope.payload.get("replies_to_agent")),
         parent_id=envelope.thread_key,
+        record_only=envelope.record_only,
     )
     decision = admission.decide(event, policy)
 
@@ -193,11 +247,15 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                     )
                 state = state if state == "resume" else "routed"
 
+        work_kind, work_id = _work_columns(envelope, ticket_id)
         conn.execute(
             "INSERT INTO triggers"
             " (id, source, external_id, connector_id, thread_id, actor, text, mentioned,"
-            "  payload, state, reason, ticket_id, worker_id, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  payload, state, reason, ticket_id, worker_id, created_at, updated_at,"
+            "  event_type, audience, channel_message_id, source_url, verified_by,"
+            "  work_kind, work_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            "  ?, ?, ?, ?, ?, ?, ?)",
             (
                 trigger_id,
                 envelope.source,
@@ -214,6 +272,13 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                 worker_id or None,
                 now,
                 now,
+                envelope.event_type,
+                envelope.audience,
+                envelope.channel_message_id,
+                envelope.source_url,
+                envelope.verified_by,
+                work_kind,
+                work_id,
             ),
         )
         db.record_audit(

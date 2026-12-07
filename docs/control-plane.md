@@ -25,6 +25,7 @@ connectors and configuration.
 | `api.py` | HTTP surface and app wiring |
 | `ui_api.py` | Console read API, snapshots and SSE |
 | `forge.py` | Draft PRs through a pluggable code-hosting client |
+| `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters (see [connectors.md](connectors.md)) |
 | `watchdog.py` / `watchdog_agent.py` | Facts and the optional external control loop (HTTP only) |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
 | `llm_trace.py` | Model-call records |
@@ -44,7 +45,8 @@ connectors and configuration.
 | GET | `/metrics` | — | Prometheus counts (no content) |
 | GET | `/api/session` | — | Configured provider, login/logout URLs; with a session, the user and permissions |
 | POST | `/api/session/logout` | — | Revoke the upstream session and return the logout URL |
-| POST | `/api/v1/triggers` | connector key | Submit an idempotent trigger |
+| POST | `/api/v1/triggers` | connector key | Submit an idempotent trigger (`source='github'` is rejected; use the signed webhook) |
+| POST | `/api/v1/github/webhook` | HMAC signature | Signed GitHub ingress; 404 while `SKEIN_GITHUB_WEBHOOK_SECRET` is empty |
 | GET | `/api/v1/tickets`, `/api/v1/tickets/{ref}`, `/api/v1/me` | connector key | Read the connector's own tickets |
 | POST | `/api/v1/llm/calls` | connector key | Model-call traces (only with `SKEIN_API_TRACE=1`) |
 | GET | `/internal/summary`, `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers`, `/internal/threads/{id}`, `/internal/workers*`, `/internal/verifications`, `/internal/topology`, `/internal/nodes`, `/internal/signals`, `/internal/llm/*`, `/internal/logs` | `read` | Console queries |

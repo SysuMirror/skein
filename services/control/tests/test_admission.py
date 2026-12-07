@@ -228,3 +228,31 @@ def test_parse_rejects_mistyped_and_unknown_policy_fields():
         {"default": {}, "sources": {"community": {"allowlist": False}}}
     )
     assert parsed["sources"]["community"]["allowlist"] is False
+
+
+def test_record_only_is_evidence_even_when_mentioned_and_allowlisted():
+    recorded = decide(
+        Event(
+            source="forum_comment",
+            origin_id="ro-1",
+            text="帮我看下这个",
+            mentioned=True,
+            in_allowlist=True,
+            record_only=True,
+        )
+    )
+    assert recorded.verdict is Verdict.RECORD
+    assert recorded.reason == "evidence_only"
+
+    processed = decide(
+        Event(
+            source="forum_comment",
+            origin_id="ro-2",
+            text="帮我看下这个",
+            mentioned=True,
+            in_allowlist=True,
+            record_only=False,
+        )
+    )
+    assert processed.verdict is Verdict.PROCESS
+    assert processed.reason == "explicit_mention"

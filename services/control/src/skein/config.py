@@ -96,6 +96,11 @@ class Config:
     github_base: str = ""
     github_api: str = "https://api.github.com"
     github_pr_draft: bool = True
+    # Signed GitHub ingress. An empty webhook secret keeps the webhook route unregistered.
+    github_webhook_secret: str = ""
+    github_bot_login: str = ""
+    github_trusted_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR")
+    github_webhook_rate_limit: int = 600
 
     # Public connector API
     public_url: str = ""
@@ -204,6 +209,34 @@ class Config:
             raise ValueError(
                 "SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION requires a configured verifier"
             )
+        webhook_secret = (
+            source.get("SKEIN_GITHUB_WEBHOOK_SECRET", base.github_webhook_secret) or ""
+        )
+        if webhook_secret and len(webhook_secret) < 16:
+            raise ValueError("SKEIN_GITHUB_WEBHOOK_SECRET must be at least 16 characters")
+        trusted_associations = (
+            tuple(
+                item.strip().upper()
+                for item in (
+                    source.get(
+                        "SKEIN_GITHUB_TRUSTED_ASSOCIATIONS",
+                        ",".join(base.github_trusted_associations),
+                    )
+                    or ""
+                ).split(",")
+                if item.strip()
+            )
+            or base.github_trusted_associations
+        )
+        webhook_rate_limit = max(
+            0,
+            int(
+                source.get(
+                    "SKEIN_GITHUB_WEBHOOK_RATE_LIMIT", base.github_webhook_rate_limit
+                )
+                or 0
+            ),
+        )
         raw_require_auth = source.get("SKEIN_REQUIRE_AUTH")
         if raw_require_auth is not None and not raw_require_auth.strip():
             raise ValueError("SKEIN_REQUIRE_AUTH must be 1 or 0")
@@ -288,6 +321,10 @@ class Config:
             github_base=source.get("SKEIN_GITHUB_BASE", base.github_base),
             github_api=source.get("SKEIN_GITHUB_API", base.github_api),
             github_pr_draft=_flag(source, "SKEIN_GITHUB_PR_DRAFT", True),
+            github_webhook_secret=webhook_secret,
+            github_bot_login=source.get("SKEIN_GITHUB_BOT_LOGIN", base.github_bot_login),
+            github_trusted_associations=trusted_associations,
+            github_webhook_rate_limit=webhook_rate_limit,
             public_url=source.get("SKEIN_PUBLIC_URL", base.public_url),
             api_rate_limit=rate if rate > 0 else base.api_rate_limit,
             api_body_limit=body_limit if body_limit > 0 else base.api_body_limit,

@@ -14,6 +14,7 @@ import binascii
 import json
 import logging
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from skein import (
     __version__,
     admission,
     db,
+    github_webhook,
     llm_trace,
     logbuf,
     metrics,
@@ -59,6 +61,7 @@ from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
+from skein.ratelimit import RateLimiter
 from skein.router import Router
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
@@ -115,6 +118,15 @@ class InternalTriggerIn(BaseModel):
     text: str = ""
     mentioned: bool = False
     actor: str = ""
+    # Ingress metadata (WP-2). The internal API also carries the fields the public
+    # connector API must not set, for testing and compensation.
+    event_type: str = ""
+    audience: str = ""
+    source_url: str = ""
+    channel_message_id: str = ""
+    verified_by: str = ""
+    work_kind: str = ""
+    work_id: str = ""
 
 
 class ManualTicketIn(BaseModel):
@@ -154,6 +166,11 @@ def create_app(
     verifier: Verifier | None = None,
     review_require_control_verification: bool | None = None,
     control_verification_stale_s: float = 1800.0,
+    github_webhook_secret: str = "",
+    github_bot_login: str = "",
+    github_trusted_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR"),
+    github_webhook_rate_limit: int = 600,
+    github_repos: dict[str, Any] | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -401,6 +418,181 @@ def create_app(
         public_url=public_url,
     )
 
+    # Signed GitHub ingress (WP-2). No secret configured: the route does not exist.
+    if github_webhook_secret:
+        allowed_repos = {
+            slug
+            for slug in (
+                str(getattr(target, "slug", target) or "").strip().lower()
+                for target in (github_repos or {}).values()
+            )
+            if slug
+        }
+        webhook_limiter = (
+            RateLimiter(github_webhook_rate_limit, 60)
+            if github_webhook_rate_limit > 0
+            else None
+        )
+
+        def _client_ip(request: Request) -> str:
+            forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+            if forwarded:
+                return forwarded
+            return request.client.host if request.client else "unknown"
+
+        def _webhook_ignored(event_name: str, payload: dict, reason: str) -> JSONResponse:
+            db.record_audit(
+                conn,
+                "github",
+                "github.webhook",
+                {
+                    "event": event_name,
+                    "action": str(payload.get("action") or ""),
+                    "reason": reason,
+                },
+            )
+            return JSONResponse(status_code=202, content={"delivered": True, "ignored": reason})
+
+        @app.post("/api/v1/github/webhook")
+        async def receive_github_webhook(request: Request) -> JSONResponse:
+            if webhook_limiter is not None:
+                allowed, retry_after = webhook_limiter.hit(_client_ip(request))
+                if not allowed:
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "webhook rate limit exceeded"},
+                        headers={"Retry-After": str(int(retry_after) + 1)},
+                    )
+            body = await request.body()
+            if not github_webhook.verify_signature(
+                github_webhook_secret,
+                body,
+                request.headers.get("x-hub-signature-256", ""),
+            ):
+                return JSONResponse(status_code=401, content={"detail": "invalid signature"})
+            try:
+                payload = json.loads(body)
+            except ValueError:
+                payload = None
+            if not isinstance(payload, dict):
+                return JSONResponse(
+                    status_code=202, content={"delivered": True, "ignored": "malformed_payload"}
+                )
+            event_name = request.headers.get("x-github-event", "")
+            normalized = github_webhook.normalize(
+                event_name,
+                str(payload.get("action") or ""),
+                payload,
+                bot_login=github_bot_login,
+                trusted_associations=github_trusted_associations,
+            )
+            if isinstance(normalized, github_webhook.Ignored):
+                return _webhook_ignored(event_name, payload, normalized.reason)
+            if normalized.repo.lower() not in allowed_repos:
+                return _webhook_ignored(event_name, payload, "repo_not_mapped")
+
+            thread_key = normalized.thread_key
+            if normalized.kind == "pull_request":
+                pull = payload.get("pull_request")
+                pull_body = str(pull.get("body") or "") if isinstance(pull, dict) else ""
+                known_keys = {
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT thread_key FROM threads WHERE source = 'github'"
+                    )
+                }
+                thread_key = github_webhook.resolve_thread_key(
+                    normalized.repo, normalized.number, pull_body, known_keys
+                )
+            try:
+                result = triggers.ingest(
+                    conn,
+                    triggers.TriggerIn(
+                        source="github",
+                        external_id=normalized.external_id,
+                        thread_key=thread_key,
+                        title=normalized.title,
+                        actor=normalized.actor,
+                        text=normalized.text,
+                        mentioned=normalized.mentioned,
+                        payload={
+                            "event": event_name,
+                            "action": str(payload.get("action") or ""),
+                            "repo": normalized.repo,
+                            "number": normalized.number,
+                            "kind": normalized.kind,
+                            "html_url": normalized.url,
+                        },
+                        event_type=normalized.event_type,
+                        audience=normalized.audience,
+                        source_url=normalized.source_url,
+                        channel_message_id=normalized.channel_message_id,
+                        verified_by="hmac",
+                        record_only=normalized.record_only,
+                    ),
+                )
+            except triggers.TriggerConflict:
+                # GitHub redelivers and rewrites nothing; the stored row is the truth.
+                row = conn.execute(
+                    "SELECT id FROM triggers WHERE source = 'github' AND external_id = ?",
+                    (normalized.external_id,),
+                ).fetchone()
+                if row is None:
+                    raise HTTPException(status_code=409, detail="trigger_conflict") from None
+                result = triggers.IngestResult(
+                    trigger_id=str(row["id"]),
+                    created=False,
+                    state="recorded",
+                    reason="trigger_conflict",
+                )
+            if result.created:
+                row = conn.execute(
+                    "SELECT thread_id FROM triggers WHERE id = ?", (result.trigger_id,)
+                ).fetchone()
+                now = time.time()
+                with db.write_connection(conn) as writer, writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    writer.execute(
+                        "INSERT INTO thread_links"
+                        " (id, thread_id, source, repo, kind, number, url, audience,"
+                        "  created_at, updated_at)"
+                        " VALUES (?, ?, 'github', ?, ?, ?, ?, ?, ?, ?)"
+                        " ON CONFLICT(source, repo, kind, number) DO UPDATE SET"
+                        " url = excluded.url, audience = excluded.audience,"
+                        " updated_at = excluded.updated_at",
+                        (
+                            f"gl-{normalized.repo}-{normalized.kind}-{normalized.number}",
+                            str(row["thread_id"]),
+                            normalized.repo,
+                            normalized.kind,
+                            normalized.number,
+                            normalized.url,
+                            normalized.audience,
+                            now,
+                            now,
+                        ),
+                    )
+            delivery = await hub.deliver(result.trigger_id)
+            if delivery.retryable:
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "steer_pending; GitHub will retry"},
+                )
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "delivered": True,
+                    "ignored": None,
+                    "created": result.created,
+                    "trigger": {
+                        "id": result.trigger_id,
+                        "state": delivery.state,
+                        "reason": delivery.reason,
+                    },
+                    "direct": delivery.direct,
+                },
+            )
+
     @app.get("/internal/summary", dependencies=[require(READ)])
     def internal_summary() -> dict:
         return build_summary(conn)
@@ -510,6 +702,13 @@ def create_app(
                     actor=body.actor,
                     text=body.text,
                     mentioned=body.mentioned,
+                    event_type=body.event_type,
+                    audience=body.audience,
+                    source_url=body.source_url,
+                    channel_message_id=body.channel_message_id,
+                    verified_by=body.verified_by,
+                    work_kind=body.work_kind,
+                    work_id=body.work_id,
                 ),
             )
         except triggers.TriggerConflict as exc:

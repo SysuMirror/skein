@@ -43,6 +43,20 @@ def ensure_thread(conn: sqlite3.Connection, source: str, thread_key: str) -> str
     return str(row["id"]) if row else ""
 
 
+def reply_target(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
+    """The external object a reply should land on for this Thread.
+
+    Status updates go to the pull request when the Thread has one, otherwise to the
+    source issue; the newest link of each kind wins.
+    """
+    return conn.execute(
+        "SELECT * FROM thread_links WHERE thread_id = ?"
+        " ORDER BY CASE kind WHEN 'pull_request' THEN 0 ELSE 1 END,"
+        " updated_at DESC, rowid DESC LIMIT 1",
+        (thread_id,),
+    ).fetchone()
+
+
 def create_ticket(
     conn: sqlite3.Connection,
     *,

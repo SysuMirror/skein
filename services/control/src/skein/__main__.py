@@ -114,6 +114,11 @@ def build(cfg: Config | None = None) -> tuple:
         verifier=build_verifier(cfg),
         review_require_control_verification=cfg.review_require_control_verification,
         control_verification_stale_s=max(120.0, cfg.verifier_timeout_s * 2 + 60),
+        github_webhook_secret=cfg.github_webhook_secret,
+        github_bot_login=cfg.github_bot_login,
+        github_trusted_associations=cfg.github_trusted_associations,
+        github_webhook_rate_limit=cfg.github_webhook_rate_limit,
+        github_repos=cfg.github_repos,
     )
     return app, cfg, conn
 
