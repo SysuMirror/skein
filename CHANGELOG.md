@@ -30,6 +30,23 @@ All notable changes to this project are documented here. The format follows
 - Router state surfaced in the console: degradation banner with pending-decision link,
   trigger payload table, and the external-PR review page gated by `SKEIN_PR_REVIEW`
   (its API ships with a later package).
+- Service catalogue and incident records (`SKEIN_INCIDENTS`): fingerprint correlation
+  with ambiguous-conflict handling, terminal incidents can recur, root-cause ticket
+  linkage, and the forum tri-state on every ticket.
+- Forum connector example (`services/connectors/forum/`): a standalone stdlib process
+  that turns forum posts into triggers and posts signed, deduplicated replies back.
+- Restricted recovery executor (`SKEIN_RECOVERY=off|observe|execute`): versioned
+  runbooks with mandatory rollback actions, idempotent actions with one unsettled per
+  target, restart sweep to unknown with reconcile-before-retry, observation windows,
+  escalation, and an allowlisted child environment for the command adapter.
+- External PR review (`SKEIN_PR_REVIEW=off|read`): webhook-fed PR list, diff and CI
+  summaries read through the forge API only, per-head verdicts with stale-head 409s,
+  and at most one sanitized public comment per head through the thread.reply outbox.
+- Two deployment profiles documented: `github-only` and `community-forum`.
+- Read-only pilot metrics (`GET /internal/metrics/pilot`, `SKEIN_PILOT_METRICS`) with
+  small samples flagged as observations rather than conclusions.
+- Schema version 8: all P2 tables (services, incidents, runbooks, recovery,
+  external PRs, artifacts) plus ticket service fields; v3-v7 upgrade in place.
 - One authentication middleware with external identity only: `http` (session verify API,
   UniSSO-style), `headers` (trusted reverse proxy), and `module:` plugins.
 - Mock external SSO for the local preview and the docker compose demo.
