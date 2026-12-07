@@ -5,6 +5,7 @@ import { defineStore } from "pinia";
 import {
   ApiError,
   request,
+  type Inbox,
   type Signal,
   type Summary,
   type Ticket,
@@ -19,6 +20,7 @@ export interface Snapshot {
   tickets: Ticket[];
   topology: Topology;
   triggers: TriggerRecord[];
+  inbox?: Inbox;
 }
 
 export type LiveState = "idle" | "connecting" | "open" | "closed";

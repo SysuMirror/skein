@@ -38,6 +38,7 @@ export interface TriggerRecord {
   reason: string;
   ticket_id: string | null;
   worker_id: string | null;
+  payload?: Record<string, unknown> | null;
   created_at: number;
   updated_at: number;
 }
@@ -163,16 +164,145 @@ export interface ReviewPolicy {
   subscription: ReviewSubscription | null;
 }
 
+export interface ThreadContextTicket {
+  id: string;
+  code: string;
+  title: string;
+  status: string;
+  created_at: number;
+  updated_at: number;
+}
+
+/** The dossier: the thread's own story beyond this ticket's slice. */
+export interface ThreadContext {
+  tickets: ThreadContextTicket[];
+  triggers: TriggerRecord[];
+}
+
 export interface TicketDetailResponse {
   ticket: Ticket;
   thread: ThreadRecord | null;
   triggers: TriggerRecord[];
+  links: ThreadLink[];
+  bindings: TicketBinding[];
+  decisions: AuthorizationDecision[];
+  thread_context: ThreadContext;
   dispatches: Dispatch[];
   workers: WorkerRecord[];
   verifications: VerificationRecord[];
   control_verifications: ControlVerificationRecord[];
   receipt: Receipt | null;
   review: ReviewPolicy;
+}
+
+export interface ThreadLink {
+  id: string;
+  thread_id: string;
+  source: string;
+  repo: string;
+  kind: string;
+  number: number;
+  url: string;
+  audience: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TicketBinding {
+  thread_id: string;
+  work_kind: string;
+  work_id: string;
+  mode: string;
+  state: string;
+  created_at: number;
+  released_at: number | null;
+}
+
+export interface AuthorizationDecision {
+  id: string;
+  work_kind: string;
+  work_id: string;
+  kind: string;
+  decision: string;
+  actor: string;
+  actor_kind: string;
+  head_sha: string;
+  reason: string;
+  version: number;
+  created_at: number;
+}
+
+export interface InboxCardReview {
+  ticket_id: string;
+  code: string;
+  title: string;
+  head_sha: string;
+  verification_state: string;
+  control_verification_state: string;
+  pr_url: string;
+  updated_at: number;
+}
+
+export interface InboxCardDecision {
+  id: string;
+  action: string;
+  scope: string;
+  reason: string;
+  ticket_id: string;
+  session_id: string;
+  created_at: number;
+}
+
+export interface InboxCardBlocked {
+  kind: "router_blocked" | "resume_unavailable";
+  reason: string;
+  source?: string;
+  trigger_id?: string;
+  ticket_id?: string;
+  at: number;
+}
+
+export interface InboxCardDisclosure {
+  id: string;
+  kind: string;
+  dedup_key: string;
+  last_error: string;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface InboxGroup<T> {
+  count: number;
+  cards: T[];
+}
+
+export interface Inbox {
+  review: InboxGroup<InboxCardReview>;
+  decision: InboxGroup<InboxCardDecision>;
+  blocked: InboxGroup<InboxCardBlocked>;
+  disclosure: InboxGroup<InboxCardDisclosure>;
+}
+
+export function fetchInbox(): Promise<Inbox> {
+  return request<Inbox>("/internal/inbox");
+}
+
+export function followupTicket(
+  ticketId: string,
+  payload: { text: string; client_id: string },
+): Promise<{
+  created: boolean;
+  trigger_id: string;
+  state: string;
+  reason: string;
+  ticket_id: string;
+  direct: boolean;
+}> {
+  return request(`/internal/tickets/${encodeURIComponent(ticketId)}/followup`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export interface Signal {
@@ -411,12 +541,17 @@ export interface SessionUser {
   role?: string | null;
 }
 
+export interface SessionFeatures {
+  pr_review: boolean;
+}
+
 export interface SessionInfo {
   provider: string;
   login_url: string;
   logout_url: string;
   user?: SessionUser;
   permissions?: string[];
+  features?: Partial<SessionFeatures>;
 }
 
 export async function probeSession(): Promise<SessionInfo> {
@@ -569,6 +704,13 @@ export interface RouterBlocked {
 
 export interface RouterState {
   mode: string;
+  effective_mode?: string;
+  degraded_reason?: string;
+  rules_chat?: string;
+  last_model_error?: string;
+  pending_decisions?: number;
+  recorded_triggers?: number;
+  max_batch?: number;
   paused: boolean;
   max_per_source_per_day: number;
   max_active: number;

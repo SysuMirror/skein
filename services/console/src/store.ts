@@ -23,6 +23,7 @@ export const useConsoleStore = defineStore("console", {
     authLogoutUrl: "",
     user: null as SessionUser | null,
     permissions: [] as string[],
+    features: { pr_review: false },
     authDown: false,
   }),
   getters: {
@@ -49,6 +50,7 @@ export const useConsoleStore = defineStore("console", {
       this.unauthorized = true;
       this.user = null;
       this.permissions = [];
+      this.features = { pr_review: false };
       this.error = null;
     },
     async refresh() {
@@ -73,6 +75,9 @@ export const useConsoleStore = defineStore("console", {
       this.authLogoutUrl = session.logout_url ?? "";
       this.user = session.user ?? null;
       this.permissions = session.permissions ?? [];
+      this.features = {
+        pr_review: session.features?.pr_review === true,
+      };
       this.connected = this.user != null;
       this.unauthorized = this.user == null;
       this.authDown = false;

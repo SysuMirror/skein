@@ -196,13 +196,14 @@ class Notifier:
                     writer.execute(
                         "INSERT INTO outbox"
                         " (id, kind, dedup_key, payload, state, attempts, next_attempt_at,"
-                        "  last_error, created_at)"
-                        " VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?)",
+                        "  last_error, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?, ?)",
                         (
                             db.new_id(),
                             OUTBOX_KIND,
                             f"{ticket_id}:{public}",
                             json.dumps(payload, ensure_ascii=False),
+                            now,
                             now,
                             now,
                         ),
@@ -607,8 +608,8 @@ class Notifier:
             try:
                 writer.execute(
                     "UPDATE outbox SET state = ?, attempts = ?, next_attempt_at = ?,"
-                    " last_error = ? WHERE id = ?",
-                    (state, attempts, next_attempt_at, last_error, row_id),
+                    " last_error = ?, updated_at = ? WHERE id = ?",
+                    (state, attempts, next_attempt_at, last_error, db.now(), row_id),
                 )
                 writer.execute("COMMIT")
             except Exception:

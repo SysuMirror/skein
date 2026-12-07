@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
-from skein import db, store, watchdog
+from skein import db, inbox, store, watchdog
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
@@ -68,6 +68,7 @@ _STREAM_INTERVAL = 2.0
 _STREAM_PING = 15.0
 _STREAM_TICKETS = 100
 _STREAM_TRIGGERS = 20
+_STREAM_INBOX = 50
 
 
 def _parse_json(value: object) -> object:
@@ -286,6 +287,21 @@ def _read_ticket_detail(
         _BINDING_FIELDS,
     )
     decisions = store.decisions_for_work(conn, "ticket", ticket_id)
+    # The dossier: the Thread's own story, not only this ticket's slice.
+    thread_tickets = _rows(
+        conn,
+        "SELECT id, code, title, status, created_at, updated_at FROM tickets"
+        " WHERE thread_id = ? AND id != ? ORDER BY created_at DESC LIMIT 20",
+        (ticket["thread_id"], ticket_id),
+        "id, code, title, status, created_at, updated_at",
+    )
+    thread_triggers = _rows(
+        conn,
+        f"SELECT {_TRIGGER_FIELDS} FROM triggers WHERE thread_id = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 50",
+        (ticket["thread_id"],),
+        _TRIGGER_FIELDS,
+    )
     # The receipt and the reviewed candidate are two views of the same evidence selection.
     evidence = store.review_evidence(conn, ticket_id)
     receipt = _receipt_from_evidence(evidence)
@@ -297,6 +313,10 @@ def _read_ticket_detail(
         "links": links,
         "bindings": bindings,
         "decisions": decisions,
+        "thread_context": {
+            "tickets": thread_tickets,
+            "triggers": thread_triggers,
+        },
         "dispatches": dispatches,
         "workers": workers,
         "verifications": verifications,
@@ -386,6 +406,7 @@ def snapshot(conn: sqlite3.Connection) -> dict:
         "tickets": ticket_rows(conn, limit=_STREAM_TICKETS),
         "topology": _topology_view(conn),
         "triggers": trigger_rows(conn, limit=_STREAM_TRIGGERS),
+        "inbox": inbox.build(conn, limit=_STREAM_INBOX),
     }
 
 

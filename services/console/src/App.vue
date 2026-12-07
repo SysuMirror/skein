@@ -150,6 +150,7 @@ const navItems = computed(() =>
     { label: "今日", key: "/inbox", show: true },
     { label: "Agent", key: "/agent", show: store.can("router.chat") },
     { label: "工单", key: "/tickets", show: true },
+    { label: "外部 PR", key: "/external-prs", show: store.features.pr_review },
     { label: "运行", key: "/fleet", show: true },
   ].filter((item) => item.show),
 );

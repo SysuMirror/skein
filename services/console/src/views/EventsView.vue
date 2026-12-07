@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { NDrawer, NDrawerContent } from "naive-ui";
+import { NDrawer, NDrawerContent, NTooltip } from "naive-ui";
 import {
   fetchThread,
   fetchTriggers,
@@ -86,6 +86,171 @@ function preview(text: string): string {
   const chars = Array.from(value);
   return chars.length <= 120 ? value : `${chars.slice(0, 119).join("")}…`;
 }
+
+const PAYLOAD_VALUE_MAX = 80;
+
+interface PayloadLink {
+  href: string;
+  label: string;
+  display: string;
+  truncated: boolean;
+}
+
+interface PayloadRow {
+  key: string;
+  highlight: "" | "severity" | "labels" | "links";
+  display: string;
+  full: string;
+  truncated: boolean;
+  links: PayloadLink[];
+}
+
+function clipText(value: string, limit = PAYLOAD_VALUE_MAX): { display: string; truncated: boolean } {
+  const chars = Array.from(value);
+  if (chars.length <= limit) return { display: value, truncated: false };
+  return { display: `${chars.slice(0, limit - 1).join("")}…`, truncated: true };
+}
+
+function httpUrl(value: string): string {
+  const text = value.trim();
+  if (!text) return "";
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+function stringifyPayloadValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value == null) return "null";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function pushLink(out: PayloadLink[], href: string, label = ""): void {
+  const safe = httpUrl(href);
+  if (!safe) return;
+  const text = label.trim() || safe;
+  const clipped = clipText(text);
+  out.push({ href: safe, label: text, display: clipped.display, truncated: clipped.truncated });
+}
+
+function linkEntries(value: unknown): PayloadLink[] {
+  const out: PayloadLink[] = [];
+  if (typeof value === "string") {
+    pushLink(out, value);
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === "string") {
+        pushLink(out, item);
+      } else if (item && typeof item === "object") {
+        const record = item as Record<string, unknown>;
+        const href =
+          typeof record.url === "string"
+            ? record.url
+            : typeof record.href === "string"
+              ? record.href
+              : "";
+        const label =
+          typeof record.label === "string"
+            ? record.label
+            : typeof record.title === "string"
+              ? record.title
+              : typeof record.kind === "string"
+                ? record.kind
+                : "";
+        pushLink(out, href, label);
+      }
+    }
+    return out;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof item === "string") {
+        pushLink(out, item, key);
+      } else if (item && typeof item === "object" && !Array.isArray(item)) {
+        const record = item as Record<string, unknown>;
+        const href =
+          typeof record.url === "string"
+            ? record.url
+            : typeof record.href === "string"
+              ? record.href
+              : "";
+        pushLink(out, href, key);
+      }
+    }
+  }
+  return out;
+}
+
+function payloadRows(payload: TriggerRecord["payload"]): PayloadRow[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const rows: PayloadRow[] = [];
+  for (const [key, value] of Object.entries(payload)) {
+    const highlight = key === "severity" || key === "labels" || key === "links" ? key : "";
+    if (key === "links") {
+      const links = linkEntries(value);
+      if (links.length) {
+        rows.push({
+          key,
+          highlight: "links",
+          display: "",
+          full: links.map((item) => item.href).join("\n"),
+          truncated: false,
+          links,
+        });
+        continue;
+      }
+    }
+    const full = stringifyPayloadValue(value);
+    const clipped = clipText(full);
+    rows.push({
+      key,
+      highlight,
+      display: clipped.display,
+      full,
+      truncated: clipped.truncated,
+      links: [],
+    });
+  }
+  return rows;
+}
+
+function linkTooltip(link: PayloadLink): string {
+  return link.label === link.href ? link.href : `${link.label}\n${link.href}`;
+}
+
+function severityClass(value: string): string {
+  const tone = value.trim().toLowerCase();
+  if (tone === "critical" || tone === "fatal") return "sev-critical";
+  if (tone === "high") return "sev-high";
+  if (tone === "low") return "sev-low";
+  return "sev-normal";
+}
+
+function rowsFor(item: TriggerRecord): PayloadRow[] {
+  const own = payloadRows(item.payload);
+  if (own.length) return own;
+  if (active.value?.id === item.id) return payloadRows(active.value.payload);
+  return [];
+}
+
+const activePayloadRows = computed(() => {
+  if (!active.value || threadLoading.value) return [];
+  const rows = payloadRows(active.value.payload);
+  if (!rows.length) return [];
+  if (detail.value?.triggers.some((item) => item.id === active.value?.id)) return [];
+  return rows;
+});
 
 async function load(fromUser = false) {
   const token = ++seq;
@@ -312,9 +477,129 @@ onUnmounted(() => {
             </div>
             <p class="muted">{{ formatUnix(item.created_at) }} · {{ item.reason || "—" }}</p>
             <pre class="text-block">{{ item.text || "无" }}</pre>
+            <div v-if="rowsFor(item).length" class="payload">
+              <h4>载荷</h4>
+              <table class="payload__table">
+                <tbody>
+                  <tr
+                    v-for="row in rowsFor(item)"
+                    :key="row.key"
+                    :class="row.highlight ? `is-${row.highlight}` : undefined"
+                  >
+                    <th scope="row">{{ row.key }}</th>
+                    <td>
+                      <ul v-if="row.links.length" class="payload__links">
+                        <li v-for="(link, linkIndex) in row.links" :key="linkIndex">
+                          <n-tooltip v-if="link.truncated" placement="top">
+                            <template #trigger>
+                              <a
+                                class="payload__link"
+                                :href="link.href"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                {{ link.display }}
+                              </a>
+                            </template>
+                            <pre class="payload__full">{{ linkTooltip(link) }}</pre>
+                          </n-tooltip>
+                          <a
+                            v-else
+                            class="payload__link"
+                            :href="link.href"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            :title="link.href"
+                          >
+                            {{ link.display }}
+                          </a>
+                        </li>
+                      </ul>
+                      <n-tooltip v-else-if="row.truncated" placement="top">
+                        <template #trigger>
+                          <span
+                            class="payload__clip"
+                            :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
+                          >
+                            {{ row.display }}
+                          </span>
+                        </template>
+                        <pre class="payload__full">{{ row.full }}</pre>
+                      </n-tooltip>
+                      <span
+                        v-else
+                        :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
+                      >
+                        {{ row.display }}
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </article>
         </template>
-        <p v-else-if="active" class="muted">没有可显示的 Thread。</p>
+        <p v-else-if="active && !activePayloadRows.length" class="muted">没有可显示的 Thread。</p>
+        <div v-if="activePayloadRows.length" class="payload">
+          <h4>载荷</h4>
+          <table class="payload__table">
+            <tbody>
+              <tr
+                v-for="row in activePayloadRows"
+                :key="row.key"
+                :class="row.highlight ? `is-${row.highlight}` : undefined"
+              >
+                <th scope="row">{{ row.key }}</th>
+                <td>
+                  <ul v-if="row.links.length" class="payload__links">
+                    <li v-for="(link, linkIndex) in row.links" :key="linkIndex">
+                      <n-tooltip v-if="link.truncated" placement="top">
+                        <template #trigger>
+                          <a
+                            class="payload__link"
+                            :href="link.href"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {{ link.display }}
+                          </a>
+                        </template>
+                        <pre class="payload__full">{{ linkTooltip(link) }}</pre>
+                      </n-tooltip>
+                      <a
+                        v-else
+                        class="payload__link"
+                        :href="link.href"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        :title="link.href"
+                      >
+                        {{ link.display }}
+                      </a>
+                    </li>
+                  </ul>
+                  <n-tooltip v-else-if="row.truncated" placement="top">
+                    <template #trigger>
+                      <span
+                        class="payload__clip"
+                        :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
+                      >
+                        {{ row.display }}
+                      </span>
+                    </template>
+                    <pre class="payload__full">{{ row.full }}</pre>
+                  </n-tooltip>
+                  <span
+                    v-else
+                    :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
+                  >
+                    {{ row.display }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </n-drawer-content>
     </n-drawer>
   </section>
@@ -527,5 +812,101 @@ table.dense th {
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.payload {
+  margin-top: 10px;
+}
+
+.payload h4 {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.payload__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.payload__table th,
+.payload__table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.payload__table th {
+  width: 88px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.payload__table tr.is-severity th,
+.payload__table tr.is-labels th,
+.payload__table tr.is-links th {
+  color: var(--cyan);
+}
+
+.payload__table tr.is-severity,
+.payload__table tr.is-labels,
+.payload__table tr.is-links {
+  background: rgba(79, 216, 235, 0.06);
+}
+
+.payload__clip {
+  cursor: help;
+  border-bottom: 1px dotted var(--muted);
+}
+
+.payload__full {
+  margin: 0;
+  max-width: 420px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+  font-size: 12px;
+}
+
+.payload__links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.payload__link {
+  color: var(--cyan);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.payload__link:hover,
+.payload__link:focus-visible {
+  text-decoration: underline;
+}
+
+.sev-critical {
+  color: var(--bad);
+}
+
+.sev-high {
+  color: var(--warn);
+}
+
+.sev-normal {
+  color: var(--text);
+}
+
+.sev-low {
+  color: var(--muted);
 }
 </style>

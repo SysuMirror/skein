@@ -28,6 +28,7 @@ from skein import (
     admission,
     db,
     github_webhook,
+    inbox,
     llm_trace,
     logbuf,
     metrics,
@@ -89,6 +90,11 @@ class ReviewIn(BaseModel):
     dispatch_id: str | None = None
     head_sha: str | None = None
     decision_id: str = ""
+
+
+class FollowupIn(BaseModel):
+    text: str
+    client_id: str
 
 
 class LLMCallIn(BaseModel):
@@ -180,6 +186,8 @@ def create_app(
     console_dir: str | None = None,
     retain_workers: bool = True,
     resume_context_items: int = 5,
+    console_inbox_limit: int = 50,
+    pr_review: bool = False,
     review_require_verification: bool = True,
     review_require_delivery: bool = False,
     verifier: Verifier | None = None,
@@ -274,6 +282,7 @@ def create_app(
             "logout_url": getattr(authenticator, "logout_url", ""),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
+            "features": {"pr_review": pr_review},
         }
 
     @app.get("/health/live")
@@ -295,6 +304,8 @@ def create_app(
             "provider": getattr(authenticator, "name", ""),
             "login_url": getattr(authenticator, "login_url", ""),
             "logout_url": getattr(authenticator, "logout_url", ""),
+            # Deployment-level feature flags hold for signed-out visitors too.
+            "features": {"pr_review": pr_review},
         }
         principal = getattr(request.state, "principal", None)
         if principal is None:
@@ -841,9 +852,9 @@ def create_app(
         with db.write_connection(conn) as writer, writer:
             writer.execute("BEGIN IMMEDIATE")
             cursor = writer.execute(
-                "UPDATE outbox SET state = 'pending', next_attempt_at = 0"
-                " WHERE id = ? AND state = 'failed'",
-                (row_id,),
+                "UPDATE outbox SET state = 'pending', next_attempt_at = 0,"
+                " updated_at = ? WHERE id = ? AND state = 'failed'",
+                (time.time(), row_id),
             )
             retried = cursor.rowcount == 1
             if not retried:
@@ -900,6 +911,66 @@ def create_app(
         return {
             "ticket_id": str(ticket["id"]),
             "decisions": store.decisions_for_work(conn, "ticket", str(ticket["id"])),
+        }
+
+    @app.get("/internal/inbox", dependencies=[require(READ)])
+    def console_inbox() -> dict:
+        return inbox.build(conn, limit=console_inbox_limit)
+
+    @app.post("/internal/tickets/{ticket_id}/followup")
+    async def ticket_followup(
+        ticket_id: str, body: FollowupIn, principal: Principal = operate
+    ) -> dict:
+        ticket = store.ticket_ref(conn, ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="ticket not found")
+        if str(ticket["status"]) in ("done", "rejected"):
+            raise HTTPException(status_code=409, detail="ticket_closed")
+        text = body.text.strip()
+        client_id = body.client_id.strip()[:64]
+        if not text or not client_id:
+            raise HTTPException(status_code=422, detail="text_and_client_id_required")
+        thread = conn.execute(
+            "SELECT thread_key, source FROM threads WHERE id = ?", (str(ticket["thread_id"]),)
+        ).fetchone()
+        if thread is None:
+            raise HTTPException(status_code=409, detail="thread_missing")
+        try:
+            result = triggers.ingest(
+                conn,
+                triggers.TriggerIn(
+                    source="console",
+                    external_id=f"{ticket['id']}:{client_id}",
+                    thread_key=str(thread["thread_key"]),
+                    # Join the ticket's own thread (threads key on source + thread_key),
+                    # so the follow-up rides the existing binding and worker.
+                    thread_source=str(thread["source"]),
+                    title=f"Follow-up on {ticket['code']}",
+                    actor=principal.label,
+                    text=text,
+                    mentioned=True,
+                    payload={"via": "console", "ticket_id": str(ticket["id"])},
+                    # Pin the trigger to this ticket even without a thread binding.
+                    work_kind="ticket",
+                    work_id=str(ticket["id"]),
+                ),
+            )
+        except triggers.TriggerConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if result.created and result.ticket_id:
+            notifier.queue_ticket_reply(result.ticket_id, "ticket.received")
+        delivery = await hub.deliver(result.trigger_id)
+        if delivery.retryable:
+            raise HTTPException(status_code=503, detail="steer_pending")
+        return {
+            "created": result.created,
+            "trigger_id": result.trigger_id,
+            "state": delivery.state,
+            "reason": delivery.reason,
+            "ticket_id": result.ticket_id,
+            "direct": delivery.direct,
         }
 
     @app.websocket("/api/agent/channel")

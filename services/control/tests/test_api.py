@@ -19,6 +19,14 @@ def test_health_and_session_probe(rig):
     session = rig.client.get("/api/session").json()
     assert session["provider"] == "headers"
     assert "user" not in session
+    # Feature flags travel with the session; the external-PR page is off by default.
+    assert session["features"] == {"pr_review": False}
+
+
+def test_session_carries_the_pr_review_feature_flag(tmp_path):
+    rig = make_app(tmp_path, pr_review=True)
+    session = rig.client.get("/api/session").json()
+    assert session["features"] == {"pr_review": True}
 
 
 def test_header_identity_is_resolved(rig):
@@ -719,3 +727,96 @@ def test_turn_upload_and_conflict(rig):
     payload["turn_index"] = 1
     payload["data"] = "not base64!"
     assert client.post("/internal/worker/turn", json=payload, headers=node_headers).status_code == 400
+
+
+# --- WP-6: the console follow-up route -----------------------------------------
+
+
+def _review_ticket_id(rig):
+    """The ticket the subscribed worker is holding, now in review."""
+    return str(
+        rig.conn.execute(
+            "SELECT ticket_id FROM subscriptions WHERE state = 'active'"
+        ).fetchone()[0]
+    )
+
+
+def test_console_followup_is_idempotent_per_client_id(rig):
+    subscribed_worker(rig.client, rig.conn)
+    ticket_id = _review_ticket_id(rig)
+    body = {"text": "Please also cover the empty case.", "client_id": "c1"}
+
+    first = rig.client.post(f"/internal/tickets/{ticket_id}/followup", json=body, headers=machine())
+    assert first.status_code == 200, first.text
+    created = first.json()
+    assert created["created"] is True
+    assert created["ticket_id"] == ticket_id
+
+    again = rig.client.post(f"/internal/tickets/{ticket_id}/followup", json=body, headers=machine())
+    assert again.status_code == 200, again.text
+    assert again.json()["created"] is False
+    rows = rig.conn.execute(
+        "SELECT COUNT(*) FROM triggers WHERE source = 'console' AND external_id = ?",
+        (f"{ticket_id}:c1",),
+    ).fetchone()[0]
+    assert rows == 1
+
+    other = rig.client.post(
+        f"/internal/tickets/{ticket_id}/followup",
+        json={"text": "One more thing.", "client_id": "c2"},
+        headers=machine(),
+    )
+    assert other.status_code == 200
+    assert other.json()["created"] is True
+
+
+def test_console_followup_on_a_closed_ticket_is_refused(rig):
+    subscribed_worker(rig.client, rig.conn)
+    ticket_id = _review_ticket_id(rig)
+    rig.conn.execute(
+        "UPDATE tickets SET status = 'done' WHERE id = ?", (ticket_id,)
+    )
+    rig.conn.commit()
+    refused = rig.client.post(
+        f"/internal/tickets/{ticket_id}/followup",
+        json={"text": "hello?", "client_id": "c9"},
+        headers=machine(),
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "ticket_closed"
+
+
+def test_console_followup_needs_operate_and_valid_body(rig):
+    subscribed_worker(rig.client, rig.conn)
+    ticket_id = _review_ticket_id(rig)
+    url = f"/internal/tickets/{ticket_id}/followup"
+    assert (
+        rig.client.post(url, json={"text": "x", "client_id": "c1"},
+                        headers=signed_in("u2", "member")).status_code
+        == 403
+    )
+    for bad in ({"text": "", "client_id": "c1"}, {"text": "x", "client_id": ""}):
+        assert rig.client.post(url, json=bad, headers=machine()).status_code == 422
+    missing = rig.client.post(
+        "/internal/tickets/nope/followup",
+        json={"text": "x", "client_id": "c1"},
+        headers=machine(),
+    )
+    assert missing.status_code == 404
+
+
+def test_console_followup_when_transport_is_unavailable_is_503(rig):
+    subscribed_worker(rig.client, rig.conn)
+    ticket_id = _review_ticket_id(rig)
+    rig.client.app.state.hub._sockets.pop("n1")
+    blocked = rig.client.post(
+        f"/internal/tickets/{ticket_id}/followup",
+        json={"text": "Please continue.", "client_id": "c1"},
+        headers=machine(),
+    )
+    assert blocked.status_code == 503
+    row = rig.conn.execute(
+        "SELECT state FROM triggers WHERE source = 'console' AND external_id = ?",
+        (f"{ticket_id}:c1",),
+    ).fetchone()
+    assert row is not None

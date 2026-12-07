@@ -24,6 +24,8 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_CONTROL_URL` | empty | The control plane's own address (the Watchdog uses it) |
 | `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies an existing database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade (a fresh data directory makes no backup). The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
+| `SKEIN_CONSOLE_INBOX_LIMIT` | `50` | Cards per group in the「待我处理」inbox (`1`–`200`); the per-group counts stay complete |
+| `SKEIN_PR_REVIEW` | `0` | Turns on the external-PR review page/API (P2); the underlying reader ships with a later package |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 
 ## Authentication

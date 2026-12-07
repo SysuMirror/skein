@@ -157,6 +157,10 @@ class Config:
     # Deployment
     log_format: str = "text"
     console_dir: str = ""
+    # Console inbox: how many cards each group returns (counts stay full).
+    console_inbox_limit: int = 50
+    # The external-PR review page/API (P2); off by default.
+    pr_review: bool = False
     watchdog: bool = False
     watchdog_interval: int = 300
     watchdog_tickets: bool = False
@@ -320,6 +324,11 @@ class Config:
         )
         if not 1 <= resume_context_items <= 20:
             raise ValueError("SKEIN_RESUME_CONTEXT_ITEMS must be between 1 and 20")
+        inbox_limit = int(
+            source.get("SKEIN_CONSOLE_INBOX_LIMIT", base.console_inbox_limit) or 0
+        )
+        if not 1 <= inbox_limit <= 200:
+            raise ValueError("SKEIN_CONSOLE_INBOX_LIMIT must be between 1 and 200")
         body_limit = int(source.get("SKEIN_API_BODY_LIMIT", base.api_body_limit) or 0)
         upload_limit = int(
             source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
@@ -349,6 +358,8 @@ class Config:
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
             resume_context_items=resume_context_items,
+            console_inbox_limit=inbox_limit,
+            pr_review=_flag(source, "SKEIN_PR_REVIEW", False),
             review_require_verification=_flag(
                 source, "SKEIN_REVIEW_REQUIRE_VERIFICATION", True
             ),

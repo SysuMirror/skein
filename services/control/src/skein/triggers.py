@@ -41,6 +41,10 @@ class TriggerIn:
     verified_by: str = ""  # how authenticity was verified, e.g. "hmac"
     work_kind: str = ""  # "ticket"; callers leave empty, ingest fills it
     work_id: str = ""  # ticket id; callers leave empty, ingest fills it
+    # Trusted callers only (the console follow-up route): resolve the thread under this
+    # source instead of the trigger source, so the trigger joins the ticket's existing
+    # thread instead of minting a fresh one under "console".
+    thread_source: str = ""
     # Internal adapters only (the signed webhook sets it for untrusted authors): the
     # event is stored as evidence and can never reach the PROCESS verdict.
     record_only: bool = False
@@ -95,6 +99,7 @@ def normalize(envelope: TriggerIn) -> TriggerIn:
         verified_by=envelope.verified_by.strip()[:64],
         work_kind=envelope.work_kind.strip()[:32],
         work_id=envelope.work_id.strip()[:64],
+        thread_source=envelope.thread_source.strip()[:32],
         record_only=bool(envelope.record_only),
     )
 
@@ -190,7 +195,9 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
             conn.execute("COMMIT")
             return _result(existing, created=False)
 
-        thread_id = store.ensure_thread(conn, envelope.source, envelope.thread_key)
+        thread_id = store.ensure_thread(
+            conn, envelope.thread_source or envelope.source, envelope.thread_key
+        )
         state = "ignored" if decision.verdict is admission.Verdict.IGNORE else "recorded"
         reason = decision.reason
         ticket_id = ""

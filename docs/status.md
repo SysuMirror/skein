@@ -102,6 +102,10 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 |---|---|---|
 | Docker compose demo with a mock agent | Implemented | `docker-compose.yml`; `deploy/docker/*` |
 | Console on the new API | Implemented | Today, Tickets, Events, Workers, Nodes, Fleet, Connectors, Signals and the Router chat all use triggers, dispatches, receipts and verifications |
+| Operator inbox（「待我处理」） | Implemented | `GET /internal/inbox` builds four groups — review / decision / blocked / disclosure — with complete counts and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); the SSE snapshot embeds the same read model, and cards carry stable timestamps only so the digest does not churn (`inbox.py`; `tests/test_inbox.py`) |
+| Ticket dossier | Implemented | `/internal/tickets/{id}` carries thread links, bindings, the authorization decision timeline and same-thread tickets/triggers next to the existing receipt, so one page shows the Thread's whole story |
+| Console follow-up | Implemented | `POST /internal/tickets/{id}/followup` (`ticket.operate`) turns an operator note into a console-source trigger on the ticket's thread and steers the worker; idempotent per `client_id`, closed tickets answer `409 ticket_closed`, an unreachable worker answers `503 steer_pending` with the trigger still recorded |
+| Router state surfaced in console | Implemented | AgentView banners `effective_mode`/`degraded_reason`/`last_model_error` with a pending-decision link to the inbox; EventsView renders trigger payloads (severity/labels/links); the external-PR review page (`/external-prs`, nav gated by `SKEIN_PR_REVIEW`) is built against the WP-10 API contract and degrades gracefully until that API ships |
 | External login by default | Implemented | No built-in login; configure `SKEIN_AUTH_PROVIDER`; `SKEIN_REQUIRE_AUTH=1` (the installer default) refuses to start without one; mock SSO in the demo |
 | Wheel that includes the console | Roadmap | The console is served from `services/console/dist` today |
 | Tagged release with checksums | Roadmap | No release tag exists yet |

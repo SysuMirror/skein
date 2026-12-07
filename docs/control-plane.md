@@ -56,6 +56,8 @@ connectors and configuration.
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
+| GET | `/internal/inbox` | `read` | The「待我处理」read model: review / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`) |
+| POST | `/internal/tickets/{id}/followup` | `ticket.operate` | Turn an operator note into a console-source trigger on the ticket's thread and steer the worker; idempotent per `client_id` |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
 | POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router; chat takes an optional `client_message_id` for idempotent replay |

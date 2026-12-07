@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -338,6 +338,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     next_attempt_at REAL NOT NULL,
     last_error      TEXT NOT NULL DEFAULT '',
     created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL DEFAULT 0,
     UNIQUE (kind, dedup_key)
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox (state, next_attempt_at);
@@ -698,6 +699,22 @@ def _apply_v6_bindings_and_ledgers(conn: sqlite3.Connection) -> None:
     _record_step(conn, "v6.bindings_and_ledgers", diagnostics)
 
 
+def _apply_v7_outbox_updated(conn: sqlite3.Connection) -> None:
+    """v7: outbox.updated_at, so the disclosure inbox orders by last change."""
+    if _step_applied(conn, "v7.outbox_updated"):
+        return
+    # PRAGMA rows are positional: the step also runs through plain sqlite3 handles.
+    existing = {str(row[1]) for row in conn.execute("PRAGMA table_info(outbox)")}
+    if "updated_at" not in existing:
+        conn.execute("ALTER TABLE outbox ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
+    backfilled = conn.execute(
+        "UPDATE outbox SET updated_at = created_at WHERE updated_at = 0"
+    ).rowcount
+    _record_step(
+        conn, "v7.outbox_updated", f"outbox updated_at ({backfilled} rows backfilled)"
+    )
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -944,10 +961,11 @@ def _v6_backfill_authorization_decisions(conn: sqlite3.Connection) -> int:
 def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
     """Create or upgrade the database to the current schema version.
 
-    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3, 4 and 5
-    are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each logical
-    change is an idempotent step recorded in ``schema_migrations``. A database written by
-    a newer release is rejected — restoring the pre-upgrade backup is the rollback path.
+    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3, 4, 5
+    and 6 are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each
+    logical change is an idempotent step recorded in ``schema_migrations``. A database
+    written by a newer release is rejected — restoring the pre-upgrade backup is the
+    rollback path.
 
     With ``backup`` set, an existing file-backed database is copied to
     ``<db>.pre-v<N>-<ts>.bak`` before the first change; the copy is a consistent SQLite
@@ -960,13 +978,13 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
             "database schema is from a newer release; restore a backup made before the"
             " upgrade or run the newer control plane"
         )
-    if current not in (0, 3, 4, 5, SCHEMA_VERSION):
+    if current not in (0, 3, 4, 5, 6, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup and current in (3, 4, 5):
+    if backup and current in (3, 4, 5, 6):
         _backup_before_upgrade(conn, current)
     with _transaction(conn):
         for statement in _statements(SCHEMA):
@@ -974,6 +992,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         conn.execute(SCHEMA_MIGRATIONS_TABLE)
         _apply_v5_dispatch_pr_retry(conn)
         _apply_v6_bindings_and_ledgers(conn)
+        _apply_v7_outbox_updated(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { NSkeleton, useMessage } from "naive-ui";
+import { NCard, NSkeleton, useMessage } from "naive-ui";
 import {
+  fetchInbox,
   fetchSignals,
   fetchSummary,
   fetchTickets,
@@ -10,6 +11,7 @@ import {
   fetchTriggers,
   request,
   type Dispatch,
+  type Inbox,
   type NodeRecord,
   type Signal,
   type Summary,
@@ -19,6 +21,7 @@ import {
 } from "../api";
 import CountUp from "../components/CountUp.vue";
 import ErrorBar from "../components/ErrorBar.vue";
+import InboxCard from "../components/InboxCard.vue";
 import FlowRibbon, { type FlowStage } from "../components/FlowRibbon.vue";
 import FormationMap from "../components/FormationMap.vue";
 import RepoTargetPicker from "../components/RepoTargetPicker.vue";
@@ -72,6 +75,13 @@ const FAILURE_REASON: Record<string, string> = {
   verification_failed: "检查没通过",
 };
 
+const INBOX_GROUPS = [
+  { key: "review", label: "评审", empty: "没有等待评审的交付。" },
+  { key: "decision", label: "决定", empty: "没有等你拍板的选择。" },
+  { key: "blocked", label: "阻塞", empty: "没有卡住的调度。" },
+  { key: "disclosure", label: "披露", empty: "没有失败的对外回复。" },
+] as const;
+
 const router = useRouter();
 const message = useMessage();
 const live = useLiveStore();
@@ -89,9 +99,14 @@ const now = ref(Date.now() / 1000);
 const dispatching = ref<string | null>(null);
 const dispatchErrors = ref<Record<string, string>>({});
 const picker = ref<{ id: string; code: string; targets: string[] } | null>(null);
+const fetchedInbox = ref<Inbox | null>(null);
+const pinnedInbox = ref<Inbox | null>(null);
+const inboxError = ref<string | null>(null);
 
 let alive = true;
 let loadSeq = 0;
+let inboxSeq = 0;
+let pinnedAt = 0;
 let timer: number | undefined;
 let clock: number | undefined;
 
@@ -206,6 +221,39 @@ const showOnboarding = computed(
 );
 const liveLabel = computed(() =>
   live.state === "open" ? "实时" : live.state === "connecting" ? "连接中" : "轮询",
+);
+
+// The open stream's inbox wins. A fetch stays visible only until a newer snapshot,
+// and it is what we show while the stream is down.
+const inbox = computed(() => {
+  const liveInbox = live.snapshot?.inbox ?? null;
+  if (live.state !== "open") return fetchedInbox.value ?? liveInbox;
+  if (pinnedInbox.value && live.updatedAt <= pinnedAt) return pinnedInbox.value;
+  return liveInbox ?? fetchedInbox.value;
+});
+
+const inboxGroups = computed(() => {
+  const data = inbox.value;
+  if (!data) return [];
+  return INBOX_GROUPS.map((meta) => {
+    const group = data[meta.key];
+    const raw = Array.isArray(group?.cards) ? group.cards : [];
+    const cards: Record<string, unknown>[] = [];
+    for (const item of raw) {
+      if (item && typeof item === "object") cards.push(asRecord(item));
+    }
+    return {
+      key: meta.key,
+      label: meta.label,
+      empty: meta.empty,
+      count: typeof group?.count === "number" ? group.count : cards.length,
+      cards,
+    };
+  });
+});
+
+const bannerMessage = computed(() =>
+  [error.value, inboxError.value].filter((item): item is string => !!item).join("；"),
 );
 
 const situation = computed(() => {
@@ -496,6 +544,39 @@ function errorText(err: unknown): string {
   return "请求失败";
 }
 
+function asRecord(card: object): Record<string, unknown> {
+  const record: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(card)) record[key] = value;
+  return record;
+}
+
+function inboxCardKey(group: string, card: Record<string, unknown>, index: number): string {
+  const id = typeof card.id === "string" ? card.id : "";
+  const ticket = typeof card.ticket_id === "string" ? card.ticket_id : "";
+  const kind = typeof card.kind === "string" ? card.kind : "";
+  const at = typeof card.at === "number" ? String(card.at) : "";
+  return `${group}:${id || `${ticket}:${kind}:${at}`}:${index}`;
+}
+
+async function loadInbox(): Promise<string | null> {
+  const token = ++inboxSeq;
+  const startedAt = live.updatedAt;
+  try {
+    const next = await fetchInbox();
+    if (!alive || token !== inboxSeq) return null;
+    fetchedInbox.value = next;
+    pinnedInbox.value = next;
+    pinnedAt = startedAt;
+    inboxError.value = null;
+    return null;
+  } catch (err) {
+    if (!alive || token !== inboxSeq) return null;
+    const message = errorText(err);
+    if (!live.snapshot?.inbox) inboxError.value = message;
+    return message;
+  }
+}
+
 function openTicket(id?: string) {
   if (!id) return;
   void router.push(`/tickets/${encodeURIComponent(id)}`);
@@ -526,6 +607,7 @@ async function load(fromUser = false) {
   const token = ++loadSeq;
   if (fromUser) refreshing.value = true;
   if (!summary.value && !topology.value) loading.value = true;
+  const inboxTask = loadInbox();
   const results = await Promise.allSettled([
     fetchSummary(),
     fetchTopology(),
@@ -533,6 +615,7 @@ async function load(fromUser = false) {
     fetchTickets({ limit: 100 }),
     fetchTriggers({ limit: 20 }),
   ]);
+  await inboxTask;
   if (!alive || token !== loadSeq) return;
   const [sum, topo, signalList, ticketList, triggerList] = results;
   if (sum.status === "fulfilled") summary.value = sum.value;
@@ -560,6 +643,7 @@ function applySnapshot(snapshot: Snapshot) {
   loading.value = false;
   refreshing.value = false;
   error.value = null;
+  if (snapshot.inbox) inboxError.value = null;
 }
 
 async function sendDispatch(ticket: Ticket, target: string) {
@@ -631,9 +715,21 @@ watch(
   },
 );
 
+watch(
+  () => live.state,
+  (state, prev) => {
+    if (state !== "open" || prev === "open") return;
+    void loadInbox();
+  },
+);
+
 onMounted(() => {
-  if (live.snapshot) applySnapshot(live.snapshot);
-  else void load();
+  if (live.snapshot) {
+    applySnapshot(live.snapshot);
+    if (!live.snapshot.inbox) void loadInbox();
+  } else {
+    void load();
+  }
   timer = window.setInterval(() => {
     if (live.state !== "open") void load();
   }, 15000);
@@ -666,7 +762,42 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <error-bar v-if="error" :message="error" @retry="load(true)" />
+    <error-bar v-if="bannerMessage" :message="bannerMessage" @retry="load(true)" />
+
+    <section class="inbox-board" aria-labelledby="inbox-title">
+      <header class="inbox-board__head">
+        <h3 id="inbox-title">待我处理</h3>
+        <p class="muted">需要人处理的评审、决定、阻塞和披露。</p>
+      </header>
+      <div v-if="!inbox" class="inbox-board__pending" :aria-busy="!inboxError">
+        <n-skeleton v-if="!inboxError" text :repeat="4" :animated="false" />
+        <p v-else class="inbox-board__empty">待办还没有读到。</p>
+      </div>
+      <div v-else class="inbox-board__groups">
+        <n-card
+          v-for="group in inboxGroups"
+          :key="group.key"
+          size="small"
+          :class="['inbox-group', `inbox-group--${group.key}`]"
+          :content-style="{ padding: '0' }"
+        >
+          <template #header>
+            <span class="inbox-group__label">
+              {{ group.label }} · <span class="mono">{{ group.count }}</span>
+            </span>
+          </template>
+          <div v-if="group.cards.length">
+            <inbox-card
+              v-for="(card, index) in group.cards"
+              :key="inboxCardKey(group.key, card, index)"
+              :group="group.key"
+              :card="card"
+            />
+          </div>
+          <p v-else class="inbox-board__empty">{{ group.empty }}</p>
+        </n-card>
+      </div>
+    </section>
 
     <div v-if="loading && !summary && !topology" class="home__loading" aria-busy="true">
       <n-skeleton text :repeat="8" :animated="false" />
@@ -1161,10 +1292,85 @@ onUnmounted(() => {
   color: var(--cyan);
 }
 
+.inbox-board {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inbox-board__head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.inbox-board__head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.inbox-board__groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.inbox-board__pending,
 .home__loading {
   padding: 16px;
   border: 1px solid var(--line);
   background: rgba(8, 12, 26, 0.72);
+}
+
+.inbox-board__empty {
+  margin: 0;
+  padding: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.inbox-group {
+  min-width: 0;
+  border-top: 2px solid var(--line);
+}
+
+.inbox-group--review {
+  border-top-color: var(--amber);
+}
+
+.inbox-group--decision {
+  border-top-color: var(--cyan);
+}
+
+.inbox-group--blocked {
+  border-top-color: var(--bad);
+}
+
+.inbox-group--disclosure {
+  border-top-color: var(--warn);
+}
+
+.inbox-group :deep(.n-card-header) {
+  padding: 12px 14px 10px;
+}
+
+.inbox-group :deep(.n-card-header__main) {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.inbox-group__label {
+  color: var(--text);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.inbox-group :deep(.inbox-card + .inbox-card) {
+  border-top: 1px solid var(--line);
 }
 
 .home__grid {
@@ -2050,6 +2256,10 @@ onUnmounted(() => {
 }
 
 @media (max-width: 780px) {
+  .inbox-board__groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .hero {
     grid-template-columns: minmax(0, 1fr);
   }

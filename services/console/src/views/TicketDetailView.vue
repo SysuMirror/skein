@@ -22,6 +22,7 @@ import {
   workerStatusLabel,
 } from "../labels";
 import ErrorBar from "../components/ErrorBar.vue";
+import FollowupComposer from "../components/FollowupComposer.vue";
 import RepoTargetPicker from "../components/RepoTargetPicker.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { useLiveStore } from "../live";
@@ -187,6 +188,34 @@ const candidateLabel = computed(() => {
   return `${value.dispatch_id.slice(0, 8)} · ${head}`;
 });
 const triggerTimeline = computed(() => detail.value?.triggers ?? []);
+
+const DECISION_LABELS: Record<string, string> = {
+  approve: "验收通过",
+  reject: "驳回",
+};
+
+const BINDING_MODE_LABELS: Record<string, string> = {
+  write: "写模式（可派工）",
+  read: "只读",
+};
+
+function decisionLabel(value: string): string {
+  return DECISION_LABELS[value] ?? value;
+}
+
+function bindingModeLabel(value: string): string {
+  return BINDING_MODE_LABELS[value] ?? value;
+}
+
+const threadLinks = computed(() => detail.value?.links ?? []);
+const decisions = computed(() => detail.value?.decisions ?? []);
+const threadContext = computed(() => detail.value?.thread_context ?? null);
+const threadTickets = computed(() => threadContext.value?.tickets ?? []);
+const canFollowup = computed(
+  () =>
+    canOperate.value &&
+    (mode.value === "review" || mode.value === "revising" || mode.value === "cancel"),
+);
 
 function formatStamp(ts: number | null | undefined): string {
   if (ts == null || !Number.isFinite(ts)) return "无";
@@ -561,6 +590,49 @@ function back() {
         </div>
       </section>
 
+      <section v-if="canFollowup" class="block">
+        <div class="block__head">
+          <h3>补充要求</h3>
+        </div>
+        <followup-composer
+          :ticket-id="ticket.id"
+          :ticket-code="ticket.code"
+          :disabled="acting != null"
+          @sent="() => load()"
+        />
+      </section>
+
+      <section v-if="threadLinks.length" class="block">
+        <div class="block__head">
+          <h3>外部关联</h3>
+          <span class="muted">{{ threadLinks.length }} 条</span>
+        </div>
+        <table class="dense">
+          <thead>
+            <tr><th>来源</th><th>仓库</th><th>类型</th><th>编号</th><th>链接</th><th>时间</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="link in threadLinks" :key="link.id">
+              <td>{{ sourceLabel(link.source) }}</td>
+              <td class="mono">{{ link.repo }}</td>
+              <td class="mono">{{ link.kind }}</td>
+              <td class="mono">#{{ link.number }}</td>
+              <td>
+                <a
+                  v-if="link.url"
+                  :href="link.url"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="link"
+                >打开 ↗</a>
+                <span v-else class="muted">—</span>
+              </td>
+              <td class="mono">{{ formatStamp(link.created_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
       <section class="block">
         <div class="block__head">
           <h3>交付证据</h3>
@@ -647,6 +719,60 @@ function back() {
         </ol>
       </section>
 
+      <section v-if="decisions.length" class="block">
+        <div class="block__head">
+          <h3>验收与授权记录</h3>
+          <span class="muted">{{ decisions.length }} 条</span>
+        </div>
+        <table class="dense">
+          <thead>
+            <tr><th>时间</th><th>决定</th><th>谁</th><th>Head</th><th>版本</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in decisions" :key="item.id">
+              <td class="mono">{{ formatStamp(item.created_at) }}</td>
+              <td>{{ decisionLabel(item.decision) }}<span v-if="item.kind" class="muted"> · {{ item.kind }}</span></td>
+              <td>{{ item.actor }}</td>
+              <td class="mono">{{ item.head_sha ? item.head_sha.slice(0, 12) : "—" }}</td>
+              <td class="mono">v{{ item.version }}</td>
+              <td>{{ item.reason || "—" }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-if="threadTickets.length" class="block">
+        <div class="block__head">
+          <h3>同一线索的其它工单</h3>
+          <span class="muted">最近 {{ threadContext?.triggers.length ?? 0 }} 条线索消息</span>
+        </div>
+        <table class="dense">
+          <thead>
+            <tr><th>工单</th><th>标题</th><th>状态</th><th>更新</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="sibling in threadTickets" :key="sibling.id">
+              <td class="mono">
+                <router-link
+                  :to="`/tickets/${encodeURIComponent(sibling.id)}`"
+                  class="link"
+                >
+                  {{ sibling.code }}
+                </router-link>
+              </td>
+              <td>{{ sibling.title }}</td>
+              <td>
+                <status-tag
+                  :status="sibling.status"
+                  :label="ticketStatusLabel(sibling.status)"
+                />
+              </td>
+              <td class="mono">{{ formatStamp(sibling.updated_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
       <details class="technical">
         <summary>执行、派工与原始记录</summary>
         <div class="technical__body">
@@ -704,6 +830,26 @@ function back() {
                 <td>{{ dispatchStatusLabel(dispatch.state) }}</td>
                 <td>{{ dispatch.detail || "—" }}</td>
                 <td class="mono">{{ formatStamp(dispatch.updated_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4>线索绑定</h4>
+          <p v-if="!detail.bindings?.length" class="muted">还没有绑定记录。</p>
+          <table v-else class="dense">
+            <thead>
+              <tr><th>模式</th><th>状态</th><th>对象</th><th>建立</th><th>释放</th></tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="binding in detail.bindings"
+                :key="`${binding.work_kind}:${binding.work_id}:${binding.created_at}`"
+              >
+                <td>{{ bindingModeLabel(binding.mode) }}</td>
+                <td>{{ binding.state }}</td>
+                <td class="mono">{{ binding.work_kind }}/{{ binding.work_id.slice(0, 8) }}</td>
+                <td class="mono">{{ formatStamp(binding.created_at) }}</td>
+                <td class="mono">{{ binding.released_at ? formatStamp(binding.released_at) : "—" }}</td>
               </tr>
             </tbody>
           </table>

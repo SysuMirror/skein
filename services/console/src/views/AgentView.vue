@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { NAlert } from "naive-ui";
 import {
   fetchRouterState,
   fetchRouterThread,
@@ -49,6 +50,15 @@ const lastFailedText = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
 const routerState = ref<RouterState | null>(null);
 const pauseBusy = ref(false);
+const modelDegraded = computed(
+  () => routerState.value?.degraded_reason === "model_unavailable",
+);
+const lastModelError = computed(() => (routerState.value?.last_model_error ?? "").trim());
+const pendingDecisions = computed(() => {
+  const value = routerState.value?.pending_decisions;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return value;
+});
 
 async function loadState() {
   try {
@@ -218,6 +228,20 @@ onMounted(() => {
     </header>
   </section>
   <section v-else class="agent">
+    <div v-if="modelDegraded || pendingDecisions > 0" class="agent__banners">
+      <n-alert v-if="modelDegraded" type="warning" :bordered="false">
+        模型网关不可用，Router 已降级为规则模式
+        <details v-if="lastModelError" class="agent__model-error">
+          <summary>最近一次模型错误</summary>
+          <pre>{{ lastModelError }}</pre>
+        </details>
+      </n-alert>
+      <n-alert v-if="pendingDecisions > 0" type="info" :bordered="false">
+        <router-link to="/inbox" class="agent__pending-link">
+          有 {{ pendingDecisions }} 条决策等待人工处理
+        </router-link>
+      </n-alert>
+    </div>
     <header class="agent__head">
       <div>
         <h2>雁阵 Router</h2>
@@ -333,6 +357,40 @@ onMounted(() => {
   gap: 14px;
   height: calc(100vh - 190px);
   min-height: 420px;
+}
+
+.agent__banners {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent__model-error {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.agent__model-error summary {
+  cursor: pointer;
+}
+
+.agent__model-error pre {
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+}
+
+.agent__pending-link {
+  color: inherit;
+  font-weight: 600;
+}
+
+.agent__pending-link:hover,
+.agent__pending-link:focus-visible {
+  text-decoration: underline;
 }
 
 .agent__head {

@@ -240,3 +240,40 @@ def test_receipt_ignores_a_verification_for_another_head(rig):
     assert detail["receipt"]["dispatch_id"] == "d-2"
     assert detail["receipt"]["head_sha"] == "new-sha"
     assert detail["receipt"]["state"] == "missing"
+
+
+def test_ticket_detail_carries_the_thread_dossier(rig):
+    ticket_id = _ticket_id(rig)
+    thread_id = rig.conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    other = store.create_ticket(
+        rig.conn,
+        title="The login button crashes Safari",
+        thread_id=thread_id,
+        source="community",
+        external_id="event-2",
+        summary="The button crashes Safari on tap.",
+        requester="user:2",
+    )
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, connector_id, thread_id, actor, text, state, created_at, updated_at)"
+        " VALUES ('trg-2', 'community', 'event-2', 'con-1', ?, 'user:2', 'Safari crashes.',"
+        "         'recorded', ?, ?)",
+        (thread_id, now, now),
+    )
+
+    # Ask for the seeded ticket explicitly; a plain "LIMIT 1" now matches either row.
+    detail = rig.client.get(f"/internal/tickets/{ticket_id}", headers=machine()).json()
+    context = detail["thread_context"]
+    # Same-thread tickets are listed newest-first, this ticket excluded.
+    assert [t["id"] for t in context["tickets"]] == [other]
+    assert context["tickets"][0]["code"].startswith("SK-")
+    # Thread-level triggers include the new one plus the seeded one, newest-first.
+    assert [t["id"] for t in context["triggers"]][:2] == ["trg-2", "trg-1"]
+    # The remaining dossier groups stay present even when empty.
+    assert detail["links"] == []
+    assert detail["bindings"] == []
+    assert detail["decisions"] == []
