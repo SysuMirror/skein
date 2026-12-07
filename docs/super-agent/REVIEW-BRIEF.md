@@ -717,7 +717,7 @@ active → idle → cooling → archived → sealed
 
 ### 6.1 Grok 独立报告
 
-完整报告：[.claude/grok-context-review.md](../../.claude/grok-context-review.md)
+完整报告：`.claude/grok-context-review.md`（未入库的本地评审记录）
 
 核心判断：
 
