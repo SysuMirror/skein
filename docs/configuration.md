@@ -116,6 +116,7 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | `SKEIN_ROUTER_RULES_CHAT` | `legacy` | `legacy` keeps calling the model in `rules` mode for non-command messages; `deterministic` answers only with the `/status /pending /ticket /dispatch /cancel /help` commands (deterministic commands resolve before any model call in both settings) |
 | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | OpenAI-compatible gateway; without them, chat reports state and never calls a model |
 | `SKEIN_WORKER_RETAIN` | `1` | Retain a worker's worktree/HOME through review so a follow-up reaches the same worker; `0` releases on result |
+| `SKEIN_RESUME_CONTEXT_ITEMS` | `5` | How many past authorization decisions travel with a resume (ledger ids plus display-only context lines; `1`–`20`) |
 
 ## Review
 

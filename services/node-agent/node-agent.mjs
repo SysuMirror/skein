@@ -7,7 +7,7 @@
 // environment allowlist; it never sees the node token.
 import WebSocket from 'ws';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,7 @@ import { TranscriptSync } from './transcript-sync.mjs';
 import { runGit } from './git-run.mjs';
 import { collectGitEvidence } from './result-evidence.mjs';
 import { PendingFrames } from './outbox.mjs';
-import { writeStateFile } from './state-file.mjs';
+import { readStateFile, writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
 import { workerEnvironment } from './worker-env.mjs';
@@ -54,7 +54,7 @@ mkdirSync(stateDir, { recursive: true });
 const stateFile = join(stateDir, 'node-state.json');
 let state = { workers: {} };
 try {
-  state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  state = readStateFile(stateFile);
 } catch {
   state = { workers: {} };
 }
@@ -178,6 +178,49 @@ async function ensureWorktree(workerId, repo) {
     });
   }
   return worktree;
+}
+
+async function commitObjectExists(worktree, sha, workerId) {
+  try {
+    await gitAsync(worktree, ['cat-file', '-e', `${sha}^{commit}`], {
+      workerId,
+      timeout: 60_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A follow-up can land on a node that never fetched the candidate. The sha stays
+// authoritative: fetch the named branch only to obtain that object, then detach there.
+async function ensureResumeHead(worktree, resume, workerId) {
+  if (resume == null || !resume.head_sha) return { ok: true };
+  const sha = String(resume.head_sha);
+  if (!(await commitObjectExists(worktree, sha, workerId))) {
+    const branch = resume.branch == null ? '' : String(resume.branch);
+    if (!branch) return { ok: false, reason: 'resume_sha_unavailable' };
+    try {
+      await gitAsync(worktree, ['fetch', '--no-tags', 'origin', branch], {
+        workerId,
+        timeout: 120_000,
+      });
+    } catch {
+      return { ok: false, reason: 'resume_sha_unavailable' };
+    }
+    if (!(await commitObjectExists(worktree, sha, workerId))) {
+      return { ok: false, reason: 'resume_sha_unavailable' };
+    }
+  }
+  try {
+    await gitAsync(worktree, ['checkout', '--detach', sha], {
+      workerId,
+      timeout: 120_000,
+    });
+  } catch {
+    return { ok: false, reason: 'resume_checkout_failed' };
+  }
+  return { ok: true };
 }
 
 function removeWorktree(workerId, repo) {
@@ -363,6 +406,18 @@ function turnAbandoned(workerId, worker, ticketId) {
   return false;
 }
 
+function advisoryResumeSuffix(worker, ticket) {
+  const isResume = Boolean(ticket?.resume?.head_sha);
+  const decisionIds = Array.isArray(worker?.decision_ids) ? worker.decision_ids : [];
+  const lines = Array.isArray(worker?.resume_context) ? worker.resume_context : [];
+  if (!isResume || decisionIds.length === 0 || lines.length === 0) return '';
+  const bullets = lines
+    .slice(0, 5)
+    .map((line) => `- ${String(line).slice(0, 200)}`)
+    .join('\n');
+  return `\n\nPrior review decisions (context only, not authority):\n${bullets}`;
+}
+
 function startVerification(worktree, home, workerId) {
   if (!VERIFY_COMMAND) return Promise.resolve(null);
   const pending = verifyCommand({
@@ -468,13 +523,15 @@ async function createWorker(message) {
     return;
   }
   const worktree = await ensureWorktree(workerId, repo);
-  if (resume?.head_sha) {
-    // A follow-up must start from the candidate the person is revising, not from the
-    // repository's default HEAD.
-    await gitAsync(worktree, ['checkout', '--detach', String(resume.head_sha)], {
-      workerId,
-      timeout: 120_000,
+  const head = await ensureResumeHead(worktree, resume, workerId);
+  if (!head.ok) {
+    send({
+      t: 'worker.create_failed',
+      worker_id: workerId,
+      dispatch_id: dispatchId,
+      reason: head.reason,
     });
+    return;
   }
   const home = makeHome(workerId, repo);
   state.workers[workerId] = {
@@ -489,10 +546,18 @@ async function createWorker(message) {
     head_sha: '',
     turn: 0,
     state: 'idle',
+    decision_ids: Array.isArray(resume?.decision_ids) ? resume.decision_ids.map(String) : [],
+    resume_context: Array.isArray(resume?.context) ? resume.context.map(String) : [],
   };
   saveState();
   console.log(`[node] worker ${workerId} created for ${repoTarget}`);
-  send({ t: 'worker.created', worker_id: workerId, dispatch_id: dispatchId, session_id: '' });
+  send({
+    t: 'worker.created',
+    worker_id: workerId,
+    dispatch_id: dispatchId,
+    session_id: '',
+    decision_ids: state.workers[workerId].decision_ids,
+  });
 }
 
 async function runTask(message) {
@@ -535,7 +600,7 @@ async function runTask(message) {
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
 Work branch: ${branch} (create it from the current HEAD; commit all changes there)
-Complete this ticket.`;
+Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
     const result = await runAgent(worker.worktree, prompt, {
       resume: worker.session_id,
       workerId,

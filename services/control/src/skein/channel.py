@@ -75,6 +75,7 @@ class ChannelHub:
         notifier: Notifier | None = None,
         verifier: Verifier | None = None,
         require_control_verification: bool = False,
+        resume_context_items: int = 5,
     ) -> None:
         self._conn = conn
         self._node_tokens = node_tokens
@@ -84,6 +85,7 @@ class ChannelHub:
         self._notifier = notifier
         self._verifier = verifier
         self._require_control_verification = require_control_verification
+        self._resume_context_items = max(1, min(int(resume_context_items or 5), 20))
         self._sockets: dict[str, WebSocket] = {}
         self._credentials: dict[str, str] = {}
         # (dispatch id, head sha) pairs currently being checked by the control plane.
@@ -419,14 +421,20 @@ class ChannelHub:
         }
 
     async def resume_ticket(
-        self, ticket_id: str, repo_target: str | None = None
+        self,
+        ticket_id: str,
+        repo_target: str | None = None,
+        *,
+        trigger_id: str = "",
     ) -> dict:
         """Start a new worker from the ticket's current candidate.
 
         This is the durable "change your mind" path: the previous worker is gone, but the
         ticket still owns a ready candidate. The new worker checks out that exact head
         before it runs, so a follow-up never silently starts from the repository's default
-        HEAD.
+        HEAD. A pushed candidate with a branch is available to any node (the new node
+        fetches it); an unpushed one exists only on the node that built it, and anywhere
+        else the resume is refused with ``candidate_unavailable``.
         """
         ticket = store.ticket_ref(self._conn, ticket_id)
         if ticket is None:
@@ -451,8 +459,25 @@ class ChannelHub:
                 "reason": "repo_target_required",
                 "repo_targets": self.available_repo_targets(),
             }
-        node_id = scheduler.pick_node(self._conn, target)
+        candidate_dispatch = self._conn.execute(
+            "SELECT node_id, pushed FROM dispatches WHERE id = ?",
+            (str(candidate["dispatch_id"]),),
+        ).fetchone()
+        pushed = bool(candidate_dispatch and int(candidate_dispatch["pushed"] or 0))
+        has_branch = bool(str(candidate["branch"] or "").strip())
+        original_node = str(candidate_dispatch["node_id"]) if candidate_dispatch else ""
+        # Candidate availability: a head that reached the origin is fetchable by any
+        # node; one that never left its worker's machine cannot cross nodes.
+        only_node = "" if (pushed and has_branch) else original_node
+        node_id = scheduler.pick_node(self._conn, target, only_node=only_node)
         if node_id is None:
+            if only_node:
+                return {
+                    "ok": False,
+                    "reason": "candidate_unavailable",
+                    "node_id": only_node,
+                    "pushed": pushed,
+                }
             return {"ok": False, "reason": "no_node", "repo_target": target}
         ws = self._sockets.get(node_id)
         if ws is None:
@@ -464,6 +489,22 @@ class ChannelHub:
         resume = {
             "head_sha": str(candidate["head_sha"]),
             "branch": str(candidate["branch"] or ""),
+        }
+        # The latest authorization decisions travel with the resume: ids for the
+        # ledger join, human-readable context lines for display and prompt hints.
+        decisions = store.decisions_for_work(
+            self._conn, "ticket", str(ticket["id"]), limit=self._resume_context_items
+        )
+        resume["decision_ids"] = [str(row["id"]) for row in decisions]
+        resume["context"] = [
+            f"{row['decision']} at head {str(row['head_sha'])[:10] or '-'}"
+            f" by {row['actor'] or row['actor_kind']}"
+            for row in decisions
+        ][: self._resume_context_items]
+        latest_decision_id = str(decisions[0]["id"]) if decisions else ""
+        resume_context = {
+            "lines": resume["context"],
+            "decision_ids": resume["decision_ids"],
         }
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -500,8 +541,9 @@ class ChannelHub:
             self._conn.execute(
                 "INSERT INTO dispatches"
                 " (id, ticket_id, node_id, worker_id, repo_target, state, resume_head_sha,"
-                "  resume_branch, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+                "  resume_branch, resume_decision_id, resume_trigger_id, resume_context,"
+                "  created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
                 (
                     dispatch_id,
                     ticket["id"],
@@ -510,6 +552,9 @@ class ChannelHub:
                     target,
                     resume["head_sha"],
                     resume["branch"],
+                    latest_decision_id,
+                    trigger_id,
+                    json.dumps(resume_context, ensure_ascii=False),
                     now,
                     now,
                 ),
@@ -526,6 +571,7 @@ class ChannelHub:
                     "repo_target": target,
                     "candidate_id": candidate["id"],
                     "resume_head_sha": resume["head_sha"],
+                    "resume_decision_id": latest_decision_id,
                 },
             )
             self._conn.execute("COMMIT")
@@ -1440,12 +1486,101 @@ class ChannelHub:
             (time.time(), worker["id"]),
         )
 
+    RESUME_ATTEMPT_CAP = 5
+    RESUME_FAILURE_REASONS = frozenset(
+        {"resume_sha_unavailable", "resume_checkout_failed"}
+    )
+
     def _on_worker_create_failed(self, msg: dict, worker: sqlite3.Row | None) -> None:
         worker_id = str(msg.get("worker_id") or "")
         dispatch = self._latest_dispatch(worker_id)
         if dispatch is None:
             return
-        self._fail_dispatch(str(dispatch["id"]), str(msg.get("reason") or "worker create failed"))
+        reason = str(msg.get("reason") or "worker create failed")
+        is_resume = bool(str(dispatch["resume_head_sha"] or "")) and (
+            reason in self.RESUME_FAILURE_REASONS
+        )
+        if is_resume:
+            # The candidate head could not be materialized on that node. The trigger
+            # goes back to resume (a later delivery may land on a node that has the
+            # objects); after the cap the ticket returns to review for a person.
+            self._retry_failed_resume(dispatch, worker_id, reason)
+            return
+        self._fail_dispatch(str(dispatch["id"]), reason)
+
+    def _retry_failed_resume(
+        self, dispatch: sqlite3.Row, worker_id: str, reason: str
+    ) -> None:
+        dispatch_id = str(dispatch["id"])
+        ticket_id = str(dispatch["ticket_id"])
+        trigger_id = str(dispatch["resume_trigger_id"] or "")
+        now = time.time()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            attempts = int(
+                self._conn.execute(
+                    "SELECT resume_attempts FROM triggers WHERE id = ?", (trigger_id,)
+                ).fetchone()[0]
+                if trigger_id
+                else 0
+            )
+            attempts += 1
+            exhausted = attempts >= self.RESUME_ATTEMPT_CAP
+            self._conn.execute(
+                "UPDATE dispatches SET state = 'failed', detail = ?, updated_at = ?"
+                " WHERE id = ? AND state NOT IN ('done', 'failed', 'cancelled')",
+                (f"{reason} (attempt {attempts})", now, dispatch_id),
+            )
+            self._conn.execute(
+                "UPDATE workers SET state = 'released', updated_at = ?"
+                " WHERE id = ? AND state = 'creating'",
+                (now, worker_id),
+            )
+            if trigger_id:
+                self._conn.execute(
+                    "UPDATE triggers SET resume_attempts = ?, updated_at = ? WHERE id = ?",
+                    (attempts, now, trigger_id),
+                )
+            if exhausted:
+                if trigger_id:
+                    self._conn.execute(
+                        "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"
+                        " WHERE id = ? AND state = 'resume'",
+                        ("resume_unavailable", now, trigger_id),
+                    )
+                # The ticket goes back to the state a person can act on.
+                store.transition_ticket(
+                    self._conn, ticket_id, ("revising",), "review"
+                )
+            else:
+                if trigger_id:
+                    self._conn.execute(
+                        "UPDATE triggers SET state = 'resume', reason = ?, updated_at = ?"
+                        " WHERE id = ?",
+                        (reason, now, trigger_id),
+                    )
+                store.transition_ticket(
+                    self._conn, ticket_id, ("revising",), "review"
+                )
+            db.record_audit(
+                self._conn,
+                "node",
+                "dispatch.resume_failed",
+                {
+                    "dispatch_id": dispatch_id,
+                    "ticket_id": ticket_id,
+                    "worker_id": worker_id,
+                    "trigger_id": trigger_id,
+                    "reason": reason,
+                    "attempts": attempts,
+                    "exhausted": exhausted,
+                },
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
 
     async def _on_steer(self, msg: dict, kind: str) -> None:
         trigger_id = str(msg.get("trigger_id") or "")
@@ -1727,7 +1862,7 @@ class ChannelHub:
         ticket_id = str(row["ticket_id"] or "")
         if not ticket_id:
             return TriggerDelivery("routed", "resume_ticket_missing")
-        result = await self.resume_ticket(ticket_id)
+        result = await self.resume_ticket(ticket_id, trigger_id=str(row["id"]))
         now = time.time()
         if result.get("ok"):
             self._conn.execute(
@@ -1748,7 +1883,7 @@ class ChannelHub:
             )
             return TriggerDelivery("routed", "resume_dispatched")
         reason = str(result.get("reason") or "resume_failed")
-        if reason in ("no_node", "node_not_connected"):
+        if reason in ("no_node", "node_not_connected", "candidate_unavailable"):
             return TriggerDelivery("resume", reason, retryable=True)
         self._conn.execute(
             "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"

@@ -124,6 +124,7 @@ def build(cfg: Config | None = None) -> tuple:
         router_rules_chat=cfg.router_rules_chat,
         console_dir=cfg.console_dir or None,
         retain_workers=cfg.retain_workers,
+        resume_context_items=cfg.resume_context_items,
         review_require_verification=cfg.review_require_verification,
         review_require_delivery=cfg.review_require_delivery,
         verifier=build_verifier(cfg),

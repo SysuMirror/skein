@@ -35,7 +35,8 @@ _TRIGGER_FIELDS = (
 _DISPATCH_FIELDS = (
     "id, ticket_id, node_id, worker_id, repo_target, state, attempt, detail, progress,"
     " result, session_id, head_sha, pushed, push_error, pr_url, pr_base, pr_error,"
-    " pr_retry_count, pr_next_attempt_at, created_at, updated_at"
+    " pr_retry_count, pr_next_attempt_at, resume_head_sha, resume_branch,"
+    " resume_decision_id, resume_trigger_id, resume_context, created_at, updated_at"
 )
 _WORKER_FIELDS = (
     "id, node_id, repo_target, ticket_id, thread_id, agent_session_id, branch, head_sha,"
@@ -284,6 +285,7 @@ def _read_ticket_detail(
         (ticket_id,),
         _BINDING_FIELDS,
     )
+    decisions = store.decisions_for_work(conn, "ticket", ticket_id)
     # The receipt and the reviewed candidate are two views of the same evidence selection.
     evidence = store.review_evidence(conn, ticket_id)
     receipt = _receipt_from_evidence(evidence)
@@ -294,6 +296,7 @@ def _read_ticket_detail(
         "triggers": triggers,
         "links": links,
         "bindings": bindings,
+        "decisions": decisions,
         "dispatches": dispatches,
         "workers": workers,
         "verifications": verifications,

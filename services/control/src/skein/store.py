@@ -7,6 +7,7 @@ share.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 
@@ -497,6 +498,118 @@ def release_thread(
     return released
 
 
+# ---------------- authorization decisions (WP-5) -----------------------------
+
+
+def record_authorization(
+    conn: sqlite3.Connection,
+    *,
+    work_kind: str,
+    work_id: str,
+    kind: str,
+    decision: str,
+    actor: str = "",
+    actor_kind: str = "human",
+    source: str = "",
+    source_trigger_id: str | None = None,
+    candidate_id: str = "",
+    dispatch_id: str = "",
+    head_sha: str = "",
+    scope: str = "",
+    reason: str = "",
+    evidence: dict | None = None,
+    policy_version: str = "",
+    decision_id: str = "",
+) -> dict:
+    """Append one versioned authorization decision. Records only — it never grants.
+
+    Version numbers are per (work_kind, work_id), one per row, bumped inside the
+    caller's transaction. ``decision_id`` lets a caller make the append idempotent:
+    when a row with that id already exists it is returned untouched.
+    """
+    if decision_id:
+        existing = conn.execute(
+            "SELECT * FROM authorization_decisions WHERE id = ?", (decision_id,)
+        ).fetchone()
+        if existing is not None:
+            return dict(existing)
+    version = int(
+        conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM authorization_decisions"
+            " WHERE work_kind = ? AND work_id = ?",
+            (work_kind, work_id),
+        ).fetchone()[0]
+    )
+    now = time.time()
+    conn.execute(
+        "INSERT INTO authorization_decisions"
+        " (id, work_kind, work_id, kind, decision, actor, actor_kind, source,"
+        "  source_trigger_id, candidate_id, dispatch_id, head_sha, scope, reason,"
+        "  evidence, policy_version, version, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            decision_id or db.new_id(),
+            work_kind,
+            work_id,
+            kind,
+            decision,
+            actor,
+            actor_kind,
+            source,
+            source_trigger_id,
+            candidate_id,
+            dispatch_id,
+            head_sha,
+            scope,
+            reason,
+            json.dumps(evidence or {}, ensure_ascii=False),
+            policy_version,
+            version,
+            now,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM authorization_decisions WHERE work_kind = ? AND work_id = ?"
+        " AND version = ?",
+        (work_kind, work_id, version),
+    ).fetchone()
+    return dict(row)
+
+
+def latest_authorization(
+    conn: sqlite3.Connection,
+    work_kind: str,
+    work_id: str,
+    *,
+    head_sha: str = "",
+) -> dict | None:
+    """The newest decision for a work record; with ``head_sha``, the newest that
+    names exactly that head. Nothing is cached — the check is a query every time."""
+    sql = (
+        "SELECT * FROM authorization_decisions"
+        " WHERE work_kind = ? AND work_id = ?"
+    )
+    params: list[object] = [work_kind, work_id]
+    if head_sha:
+        sql += " AND head_sha = ?"
+        params.append(head_sha)
+    sql += " ORDER BY version DESC LIMIT 1"
+    row = conn.execute(sql, tuple(params)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def decisions_for_work(
+    conn: sqlite3.Connection, work_kind: str, work_id: str, limit: int = 50
+) -> list[dict]:
+    """The decision timeline for a work record, newest first (limit capped 1..500)."""
+    rows = conn.execute(
+        "SELECT * FROM authorization_decisions WHERE work_kind = ? AND work_id = ?"
+        " ORDER BY version DESC LIMIT ?",
+        (work_kind, work_id, max(1, min(int(limit), 500))),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def apply_review(
     conn: sqlite3.Connection,
     ticket_id: str,
@@ -510,6 +623,7 @@ def apply_review(
     dispatch_id: str | None = None,
     head_sha: str | None = None,
     candidate_id: str | None = None,
+    decision_id: str = "",
 ) -> str:
     """Enforce review policy, audit the decision and move the ticket in one transaction.
 
@@ -520,6 +634,11 @@ def apply_review(
     approval waits until the new candidate lands. ``require_control_verification`` requires
     the control plane's own observation of the same head, not only the node's report.
 
+    ``decision_id`` is an optional idempotency key: when a decision row with that id
+    already exists the review is a replay and succeeds without touching anything. A
+    successful review also appends one row to the ``authorization_decisions`` ledger in
+    the same transaction.
+
     The transaction runs on a private connection when the database is file-backed: the
     process connection is shared with background threads and a ``BEGIN IMMEDIATE`` on it can
     collide with their writes. In-memory databases keep using the caller's connection.
@@ -527,6 +646,11 @@ def apply_review(
     with db.write_connection(conn) as review_conn:
         review_conn.execute("BEGIN IMMEDIATE")
         try:
+            if decision_id and review_conn.execute(
+                "SELECT 1 FROM authorization_decisions WHERE id = ?", (decision_id,)
+            ).fetchone():
+                review_conn.execute("ROLLBACK")
+                return ""
             ticket = review_conn.execute(
                 "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
@@ -596,6 +720,26 @@ def apply_review(
                     "require_control_verification": bool(require_control_verification),
                     "status": to_state,
                 },
+            )
+            # The review outcome is an authorization decision: same transaction,
+            # versioned, queryable by work record and head.
+            record_authorization(
+                review_conn,
+                work_kind="ticket",
+                work_id=ticket_id,
+                kind="review",
+                decision=decision,
+                actor=actor,
+                candidate_id=current_candidate_id,
+                dispatch_id=current_id,
+                head_sha=current_head,
+                scope="ticket.review",
+                evidence={
+                    "verification_state": evidence["state"],
+                    "control_verification_state": evidence["control_state"],
+                    "status": to_state,
+                },
+                decision_id=decision_id,
             )
             review_conn.execute("COMMIT")
             return ""

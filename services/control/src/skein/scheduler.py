@@ -98,12 +98,21 @@ def online_repo_targets(conn: sqlite3.Connection, now: float | None = None) -> l
 
 
 def pick_node(
-    conn: sqlite3.Connection, repo_target: str | None = None, now: float | None = None
+    conn: sqlite3.Connection,
+    repo_target: str | None = None,
+    now: float | None = None,
+    only_node: str = "",
 ) -> str | None:
+    """Pick an online, under-capacity node for a repo target.
+
+    ``only_node`` restricts the choice to one node — used when a candidate is only
+    available there (an unpushed head exists solely in that node's repository).
+    """
     candidates = [
         row
         for row in online(conn, now)
-        if _accepts(row["repo_targets"], repo_target)
+        if (not only_node or str(row["id"]) == only_node)
+        and _accepts(row["repo_targets"], repo_target)
         and active_count(conn, row["id"]) < row["max_workers"]
     ]
     if not candidates:

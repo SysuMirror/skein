@@ -55,6 +55,7 @@ connectors and configuration.
 | GET/POST | `/internal/admission/policies` | `read` / `trigger.ingest` | Read the source admission policies; replace them whole |
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target |
+| GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
 | POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router; chat takes an optional `client_message_id` for idempotent replay |

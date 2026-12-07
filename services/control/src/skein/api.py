@@ -88,6 +88,7 @@ class ReviewIn(BaseModel):
     candidate_id: str | None = None
     dispatch_id: str | None = None
     head_sha: str | None = None
+    decision_id: str = ""
 
 
 class LLMCallIn(BaseModel):
@@ -178,6 +179,7 @@ def create_app(
     router_rules_chat: str = "legacy",
     console_dir: str | None = None,
     retain_workers: bool = True,
+    resume_context_items: int = 5,
     review_require_verification: bool = True,
     review_require_delivery: bool = False,
     verifier: Verifier | None = None,
@@ -216,6 +218,7 @@ def create_app(
         notifier=notifier,
         verifier=verifier,
         require_control_verification=require_control,
+        resume_context_items=resume_context_items,
     )
     app.state.hub = hub
     pr_enabled = pr_service is not None
@@ -889,6 +892,16 @@ def create_app(
             raise HTTPException(status_code=409, detail="no_live_dispatch")
         return {"cancelled": True}
 
+    @app.get("/internal/tickets/{ticket_id}/decisions", dependencies=[require(READ)])
+    def ticket_decisions(ticket_id: str) -> dict:
+        ticket = store.ticket_ref(conn, ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="ticket not found")
+        return {
+            "ticket_id": str(ticket["id"]),
+            "decisions": store.decisions_for_work(conn, "ticket", str(ticket["id"])),
+        }
+
     @app.websocket("/api/agent/channel")
     async def agent_channel(ws: WebSocket) -> None:
         await hub.serve(ws)
@@ -922,6 +935,7 @@ def create_app(
             ),
             dispatch_id=body.dispatch_id.strip() if body.dispatch_id is not None else None,
             head_sha=body.head_sha.strip() if body.head_sha is not None else None,
+            decision_id=body.decision_id.strip()[:64],
         )
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)

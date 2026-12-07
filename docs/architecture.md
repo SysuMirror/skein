@@ -198,13 +198,13 @@ never merges code on anyone's behalf**.
 
 The v6 schema adds four ledgers beside these tables: `thread_links` (canonical issue/PR
 references for a Thread), `thread_bindings` (which work record owns a Thread, and whether it
-may write), `authorization_decisions` (versioned human approval history, backfilled from
-review audits) and `routing_decisions` (replayable Router decisions). The migration
-backfills what existing rows can support; thread bindings are written live by ingest,
-worker activation and PR creation, and can be inspected or corrected by hand through
-`/internal/bindings`. Three invariants are database constraints rather than
-conventions — **one active write binding per Thread**, **one active write subscription per
-Thread and per Ticket**, and **one ready candidate per Ticket** — enforced by partial
+may write), `authorization_decisions` (versioned human approval history, appended live by
+every review) and `routing_decisions` (replayable Router decisions). Thread bindings are
+written by ingest, worker activation and PR creation, and can be inspected or corrected by
+hand through `/internal/bindings`; authorization decisions travel with a resume
+(ids plus display-only context lines). Three invariants are database constraints rather
+than conventions — **one active write binding per Thread**, **one active write subscription
+per Thread and per Ticket**, and **one ready candidate per Ticket** — enforced by partial
 unique indexes. See [schema-migrations.md](schema-migrations.md).
 
 ## Admission before models

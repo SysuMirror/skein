@@ -81,6 +81,8 @@ class Config:
 
     # Worker sessions are retained through review by default; set 0 to release on result.
     retain_workers: bool = True
+    # How many past authorization decisions travel with a resume (ids + context lines).
+    resume_context_items: int = 5
     # A ticket can only be approved after the latest verification passed.
     review_require_verification: bool = True
     # When true, approval also requires a successful push. A configured forge also makes
@@ -313,6 +315,11 @@ class Config:
         timeout = float(source.get("SKEIN_AUTH_TIMEOUT", base.auth_timeout_s) or 0)
         cache_ttl = float(source.get("SKEIN_AUTH_CACHE_TTL", base.auth_cache_ttl_s) or 0)
         rate = int(source.get("SKEIN_API_RATE_LIMIT", base.api_rate_limit) or 0)
+        resume_context_items = int(
+            source.get("SKEIN_RESUME_CONTEXT_ITEMS", base.resume_context_items) or 0
+        )
+        if not 1 <= resume_context_items <= 20:
+            raise ValueError("SKEIN_RESUME_CONTEXT_ITEMS must be between 1 and 20")
         body_limit = int(source.get("SKEIN_API_BODY_LIMIT", base.api_body_limit) or 0)
         upload_limit = int(
             source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
@@ -341,6 +348,7 @@ class Config:
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
+            resume_context_items=resume_context_items,
             review_require_verification=_flag(
                 source, "SKEIN_REVIEW_REQUIRE_VERIFICATION", True
             ),
