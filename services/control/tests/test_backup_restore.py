@@ -18,6 +18,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import pytest
+
 from skein import db
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -207,3 +209,152 @@ def test_restore_reports_a_missing_manifest(tmp_path):
     done = run_restore(backups, "--db", str(tmp_path / "skein.db"))
     assert done.returncode == 3
     assert "manifest" in done.stderr
+
+
+def test_restore_refuses_a_database_held_open_without_a_control_url(tmp_path):
+    """A running control plane holds the WAL database open; the drill must notice.
+
+    The documented drill command passes no --control-url, and an idle WAL connection
+    holds no lock a BEGIN would see — the probe has to ask SQLite for exclusive access.
+    """
+    backups = make_backup(tmp_path)
+    live = tmp_path / "live"
+    live.mkdir()
+    holder = db.connect(live / "skein.db")
+    db.migrate(holder)
+    holder.execute(
+        "INSERT INTO threads (id, source, thread_key, created_at, updated_at)"
+        " VALUES ('held', 'community', 'held', 1, 1)"
+    )
+    try:
+        done = run_restore(backups, "--db", str(live / "skein.db"))
+    finally:
+        holder.close()
+    assert done.returncode == 4, done.stdout + done.stderr
+    assert "in use" in done.stderr
+    # Nothing was touched: the held database still carries its row.
+    conn = sqlite3.connect(live / "skein.db")
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM threads WHERE id = 'held'").fetchone()[0] == 1
+    finally:
+        conn.close()
+    assert not list(live.glob("skein.db.pre-restore-*"))
+
+
+def test_restore_refuses_an_empty_manifest(tmp_path):
+    backups = make_backup(tmp_path)
+    for manifest in backups.glob("skein-*.sha256"):
+        manifest.write_text("\n\n", encoding="utf-8")
+    done = run_restore(backups, "--db", str(tmp_path / "skein.db"))
+    assert done.returncode == 3
+    assert "empty" in done.stderr
+    assert not (tmp_path / "skein.db").exists()
+
+
+def test_restore_refuses_a_manifest_that_does_not_cover_the_backup(tmp_path):
+    backups = make_backup(tmp_path)
+    unrelated = backups / "unrelated.txt"
+    unrelated.write_text("not part of the backup", encoding="utf-8")
+    manifest = min(backups.glob("skein-*.sha256"))
+    manifest.write_text(
+        f"{hashlib.sha256(unrelated.read_bytes()).hexdigest()}  unrelated.txt\n",
+        encoding="utf-8",
+    )
+    done = run_restore(backups, "--db", str(tmp_path / "skein.db"))
+    assert done.returncode == 3
+    assert "does not cover" in done.stderr
+    assert not (tmp_path / "skein.db").exists()
+
+
+def test_restore_refuses_a_truncated_manifest(tmp_path):
+    backups = make_backup(tmp_path)
+    manifest = min(backups.glob("skein-*.sha256"))
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "deadbeef\n", encoding="utf-8")
+    done = run_restore(backups, "--db", str(tmp_path / "skein.db"))
+    assert done.returncode == 3
+    assert "malformed manifest" in done.stderr
+    assert not (tmp_path / "skein.db").exists()
+
+
+def test_restore_keeps_a_crashed_wal_snapshot_openable(tmp_path):
+    """A control plane that died left committed rows in the WAL; the moved-aside
+    snapshot must still open with those rows — nothing may be dropped on the floor."""
+    backups = make_backup(tmp_path)
+    live = tmp_path / "live"
+    live.mkdir()
+    persistent = (
+        "import os, sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+        "conn.execute('PRAGMA journal_mode=WAL')\n"
+        "conn.execute('CREATE TABLE marker (x)')\n"
+        "conn.execute('INSERT INTO marker VALUES (1)')\n"
+        "os._exit(0)\n"  # crash: no clean close, the WAL keeps the commit
+    )
+    subprocess.run([sys.executable, "-c", persistent, str(live / "skein.db")], check=True)
+    assert (live / "skein.db-wal").exists()
+
+    done = run_restore(backups, "--db", str(live / "skein.db"))
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    kept = sorted(live.glob("skein.db.pre-restore-*.bak"))
+    assert len(kept) == 1
+    conn = sqlite3.connect(kept[0])
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM marker").fetchone()[0] == 1
+    finally:
+        conn.close()
+    conn = sqlite3.connect(live / "skein.db")
+    assert conn.execute("SELECT code FROM tickets").fetchone()[0] == "SK-0001"
+    conn.close()
+
+
+def _restore_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("restore_skein", RESTORE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _tar_with(tmp_path: Path, infos) -> tuple[tarfile.TarFile, Path]:
+    path = tmp_path / "members.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        for info in infos:
+            tar.addfile(info, io.BytesIO(b"data") if info.isfile() else None)
+    return tarfile.open(path, "r:gz"), path
+
+
+def test_blob_extraction_refuses_links_and_traversal(tmp_path):
+    module = _restore_module()
+    link = tarfile.TarInfo("blobs/link")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "/etc/passwd"
+    evil = tarfile.TarInfo("../escaped")
+    top = tarfile.TarInfo("blobs/file")
+    top.size = 4
+    for infos in ([link, top], [evil, top], [link]):
+        tar, path = _tar_with(tmp_path, infos)
+        try:
+            with pytest.raises(SystemExit) as caught:
+                module.extract_blobs(tar, tmp_path / "out")
+            assert caught.value.code == 3
+        finally:
+            tar.close()
+            path.unlink()
+
+
+def test_blob_extraction_validates_members_without_the_filter_parameter(tmp_path, monkeypatch):
+    """Python 3.10.0–3.11.3 have no filter=; validated plain extraction is the fallback."""
+    module = _restore_module()
+    monkeypatch.setattr(module, "_EXTRACT_FILTER_SUPPORTED", False)
+    good = tarfile.TarInfo("blobs/aa/bb")
+    good.size = 4
+    directories = tarfile.TarInfo("blobs")
+    directories.type = tarfile.DIRTYPE
+    tar, _path = _tar_with(tmp_path, [directories, good])
+    try:
+        module.extract_blobs(tar, tmp_path / "out")
+    finally:
+        tar.close()
+    assert (tmp_path / "out" / "blobs" / "aa" / "bb").read_bytes() == b"data"

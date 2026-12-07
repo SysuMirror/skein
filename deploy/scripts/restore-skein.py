@@ -2,12 +2,14 @@
 """Restore a Skein control-plane database (and its blobs) from a backup-skein.sh backup.
 
 A backup set is ``skein-<stamp>.db``, optional ``skein-<stamp>.blobs.tar.gz`` and the
-``skein-<stamp>.sha256`` manifest. Restore refuses to run while the control plane is
-reachable or the target database is locked, verifies the manifest checksums and the
+``skein-<stamp>.sha256`` manifest. Restore refuses to run while the control plane answers
+at ``--control-url`` or while any other process holds the target database open, verifies
+that the manifest covers every file of the selected backup and its checksums, checks the
 SQLite integrity of the backup, samples blobs referenced by transcript turns, and only
 then moves any existing target aside as ``<name>.pre-restore-<ts>.bak`` before copying.
 
-Standard library only, so it runs under ``python -I`` with no Skein install.
+Standard library only, so it runs under ``python -I`` with no Skein install, on the
+oldest interpreter the project supports (3.10).
 
 Exit codes: 0 restored, 2 usage error, 3 verification failure, 4 service is running.
 """
@@ -71,12 +73,37 @@ def pick_backup(backup_dir: Path, stamp: str | None) -> tuple[str, Path, Path]:
     return chosen_stamp, chosen, manifest
 
 
-def verify_manifest(backup_dir: Path, manifest: Path) -> None:
+def verify_manifest(backup_dir: Path, manifest: Path, required: set[str]) -> None:
+    """Fail unless the manifest is well-formed, covers the chosen backup and checksums it.
+
+    A manifest that parses to nothing — empty, truncated, or listing only unrelated
+    files — proves nothing; restoring on its strength would silently skip verification.
+    """
+    entries: dict[str, str] = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
-        parts = line.split(None, 1)
-        if len(parts) != 2:
+        if not line.strip():
             continue
-        digest, name = parts[0], parts[1].strip().lstrip("*")
+        parts = line.split(None, 1)
+        digest = parts[0].lower()
+        name = parts[1].strip().lstrip("*") if len(parts) == 2 else ""
+        if (
+            not name
+            or len(digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in digest)
+        ):
+            fail(3, f"malformed manifest line {line!r} in {manifest.name}")
+        # backup-skein.sh writes plain file names; anything else could address files
+        # outside the backup directory.
+        if Path(name).name != name:
+            fail(3, f"manifest entry {name!r} is not a plain file name")
+        entries[name] = digest
+    if not entries:
+        fail(3, f"manifest {manifest.name} is empty; a backup without checksums is not"
+                  " restorable")
+    missing = sorted(required - entries.keys())
+    if missing:
+        fail(3, f"manifest {manifest.name} does not cover {', '.join(missing)}")
+    for name, digest in entries.items():
         path = backup_dir / name
         if not path.exists():
             fail(3, f"manifest lists {name} but it is missing from {backup_dir}")
@@ -133,6 +160,38 @@ def sample_blobs(backup_db: Path, blobs_tar: Path | None) -> list[str]:
     return shas
 
 
+def database_in_use(target_db: Path) -> str:
+    """A reason string when another process has the database open, else ``""``.
+
+    Skein runs the database in WAL mode, where an idle connection holds no lock a
+    ``BEGIN`` would notice — restoring over a live service would otherwise succeed and
+    roll back every write made after the backup. Switching a WAL database back to the
+    rollback journal requires exclusive access, so SQLite itself answers the question.
+    """
+    conn = sqlite3.connect(str(target_db), timeout=0.1)
+    try:
+        try:
+            mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            if mode == "wal":
+                conn.execute("PRAGMA journal_mode = DELETE")
+                conn.execute("PRAGMA journal_mode = WAL")  # leave the file as found
+            else:
+                conn.execute("BEGIN EXCLUSIVE")
+                conn.execute("ROLLBACK")
+        except sqlite3.OperationalError as error:
+            text = str(error).lower()
+            if "lock" in text or "busy" in text:
+                return str(error)
+            return ""
+    except sqlite3.DatabaseError:
+        # Not a database or unreadable: nothing can be using it through SQLite, and
+        # the restore is about to replace the file anyway.
+        return ""
+    finally:
+        conn.close()
+    return ""
+
+
 def refuse_when_running(control_url: str, target_db: Path) -> None:
     if control_url:
         url = control_url.rstrip("/") + "/health/ready"
@@ -144,19 +203,13 @@ def refuse_when_running(control_url: str, target_db: Path) -> None:
         except (urllib.error.URLError, OSError):
             print(f"probe: no service answered at {url}")
     if target_db.exists():
-        conn = sqlite3.connect(str(target_db), timeout=0.1)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("ROLLBACK")
-        except sqlite3.OperationalError as error:
-            if "lock" in str(error).lower() or "busy" in str(error).lower():
-                fail(4, f"target database is locked ({error}); stop the control plane before restoring")
-        except sqlite3.DatabaseError:
-            # Not a database or unreadable: there is nothing to lock, and the restore
-            # is about to replace the file anyway.
-            pass
-        finally:
-            conn.close()
+        reason = database_in_use(target_db)
+        if reason:
+            fail(
+                4,
+                f"target database is in use ({reason}); stop the control plane before restoring",
+            )
+        print("probe: no other process holds the target database")
 
 
 def move_aside(path: Path, label: str) -> Path | None:
@@ -169,6 +222,32 @@ def move_aside(path: Path, label: str) -> Path | None:
     return kept
 
 
+# ``filter=`` reached TarFile.extractall in 3.10.12 / 3.11.4 / 3.12. The project supports
+# 3.10+, and e.g. Debian 12 ships 3.11.2, where passing it raises TypeError.
+_EXTRACT_FILTER_SUPPORTED = hasattr(tarfile, "data_filter")
+
+
+def extract_blobs(tar: tarfile.TarFile, dest: Path) -> None:
+    """Extract a blob tarball after proving every member is a plain file or directory.
+
+    The member check is what the ``data`` filter would enforce; it runs on every
+    interpreter, so old Pythons without the filter parameter are no less safe.
+    """
+    for member in tar.getmembers():
+        name = member.name
+        if (
+            name.startswith(("/", "\\"))
+            or Path(name).is_absolute()
+            or ".." in Path(name).parts
+            or not (member.isfile() or member.isdir())
+        ):
+            fail(3, f"blob tarball member is not a plain file or directory: {name!r}")
+    if _EXTRACT_FILTER_SUPPORTED:
+        tar.extractall(dest, filter="data")
+    else:
+        tar.extractall(dest)
+
+
 def restore(args: argparse.Namespace) -> None:
     backup_dir = Path(args.backup_dir)
     stamp, backup_db, manifest = pick_backup(backup_dir, args.stamp)
@@ -177,7 +256,10 @@ def restore(args: argparse.Namespace) -> None:
         blobs_tar = None
     print(f"select: skein-{stamp}.db{' + blobs tarball' if blobs_tar else ' (database only)'}")
 
-    verify_manifest(backup_dir, manifest)
+    required = {backup_db.name}
+    if blobs_tar is not None:
+        required.add(blobs_tar.name)
+    verify_manifest(backup_dir, manifest, required)
     counts = check_integrity(backup_db)
     print("counts: " + ", ".join(f"{name}={count}" for name, count in counts.items()))
     sample_blobs(backup_db, blobs_tar)
@@ -187,10 +269,18 @@ def restore(args: argparse.Namespace) -> None:
     control_url = args.control_url or _from_env("SKEIN_CONTROL_URL") or ""
     refuse_when_running(control_url, db_path)
 
-    move_aside(db_path, "database")
+    kept = move_aside(db_path, "database")
     for suffix in ("-wal", "-shm"):
         stale = db_path.with_name(db_path.name + suffix)
-        if stale.exists():
+        if not stale.exists():
+            continue
+        if kept is not None:
+            # Keep them next to the moved-aside database: uncommitted WAL frames are
+            # part of the old snapshot, and SQLite reopens them as <db>.bak-wal.
+            target = kept.with_name(kept.name + suffix)
+            stale.rename(target)
+            print(f"aside: {stale.name} moved to {target.name}")
+        else:
             stale.unlink()
             print(f"aside: removed stale {stale.name}")
     shutil.copyfile(backup_db, db_path)
@@ -202,7 +292,7 @@ def restore(args: argparse.Namespace) -> None:
             top = {member.name.split("/")[0] for member in tar.getmembers()}
             if top != {blob_root.name}:
                 fail(3, f"blob tarball contains {sorted(top)}, expected only {blob_root.name!r}")
-            tar.extractall(blob_root.parent, filter="data")
+            extract_blobs(tar, blob_root.parent)
         print(f"restore: blobs -> {blob_root}")
 
     verify_restored(db_path)
