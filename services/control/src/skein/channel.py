@@ -965,6 +965,19 @@ class ChannelHub:
                 result,
             )
             if pr is None:
+                # open_for has no forge for this delivery's repository (no remote
+                # match and no SKEIN_GITHUB_REPOS mapping). Left as a bare return
+                # this state is permanent and invisible: the receipt claims the PR
+                # is still being created, review answers pr_required forever, and
+                # nothing tells an operator what to configure.
+                repo_target = str(result.get("repo_target") or current["repo_target"] or "")
+                self._record_pr_failure(
+                    current,
+                    dispatch_id,
+                    f"no forge mapping for repo target {repo_target!r};"
+                    " add it to SKEIN_GITHUB_REPOS",
+                    now,
+                )
                 return
             self._conn.execute(
                 "UPDATE dispatches SET pr_url = ?, pr_base = ?, pr_error = '',"
@@ -985,26 +998,32 @@ class ChannelHub:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            attempts = int(current["pr_retry_count"] or 0) + 1
-            delay = min(300.0, 15.0 * (2 ** min(attempts, 4)))
-            self._conn.execute(
-                "UPDATE dispatches SET pr_error = ?, pr_retry_count = ?,"
-                " pr_next_attempt_at = ?, updated_at = ? WHERE id = ?",
-                (str(exc)[:300], attempts, now + delay, time.time(), dispatch_id),
-            )
-            db.record_audit(
-                self._conn,
-                "skein",
-                "pr_error",
-                {
-                    "ticket_id": current["ticket_id"],
-                    "dispatch_id": dispatch_id,
-                    "attempts": attempts,
-                    "error": str(exc)[:300],
-                },
-            )
+            self._record_pr_failure(current, dispatch_id, str(exc), now)
         finally:
             self._pr_inflight.discard(dispatch_id)
+
+    def _record_pr_failure(
+        self, current: sqlite3.Row, dispatch_id: str, error: str, now: float
+    ) -> None:
+        """Persist a failed PR attempt: visible on the receipt, audited, backed off."""
+        attempts = int(current["pr_retry_count"] or 0) + 1
+        delay = min(300.0, 15.0 * (2 ** min(attempts, 4)))
+        self._conn.execute(
+            "UPDATE dispatches SET pr_error = ?, pr_retry_count = ?,"
+            " pr_next_attempt_at = ?, updated_at = ? WHERE id = ?",
+            (error[:300], attempts, now + delay, time.time(), dispatch_id),
+        )
+        db.record_audit(
+            self._conn,
+            "skein",
+            "pr_error",
+            {
+                "ticket_id": current["ticket_id"],
+                "dispatch_id": dispatch_id,
+                "attempts": attempts,
+                "error": error[:300],
+            },
+        )
 
     def _record_verification(
         self,

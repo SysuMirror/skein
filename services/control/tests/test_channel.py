@@ -1502,6 +1502,64 @@ def test_repeated_pr_failures_back_off_progressively(rig):
     assert delays[1] > delays[0]
 
 
+class UnmappedPR:
+    """A real PullRequestService with no mapping: open_for answers None, not an error."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def open_for(self, ticket, result):
+        self.calls += 1
+        # Implicitly None: no forge mapping matches the delivery's repo target.
+
+
+def test_an_unmapped_repo_target_is_a_visible_backed_off_failure(rig):
+    """open_for -> None used to leave the receipt saying "PR 正在创建" forever.
+
+    The delivery is pushed but can never open a PR until SKEIN_GITHUB_REPOS covers
+    its repo target; that state must be diagnosed on the row and on the receipt,
+    audited, and held off so it cannot spin the recovery loop.
+    """
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    pr = UnmappedPR()
+    hub._pr = pr
+    ticket_id, result = dispatched(conn, hub, ws)
+
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert (row["state"], row["pushed"], row["pr_url"]) == ("done", 1, "")
+    assert "no forge mapping" in row["pr_error"]
+    assert row["pr_retry_count"] == 1
+    assert row["pr_next_attempt_at"] > time.time()
+    assert pr.calls == 1
+
+    detail = ui_api.ticket_detail(conn, ticket_id)
+    assert "no forge mapping" in detail["receipt"]["pr_error"]
+
+    # Backed off: the row is outside the recovery window, so it cannot starve the
+    # LIMIT 50 scan while an operator fixes the configuration.
+    assert asyncio.run(hub.recover_pending_prs()) == 0
+    assert pr.calls == 1
+
+    # Once due it is retried and the diagnosis is kept until the mapping appears.
+    conn.execute(
+        "UPDATE dispatches SET pr_next_attempt_at = 0 WHERE id = ?",
+        (result["dispatch_id"],),
+    )
+    assert asyncio.run(hub.recover_pending_prs()) == 1
+    row = dispatch_row(conn, result["dispatch_id"])
+    assert row["pr_retry_count"] == 2
+    assert "no forge mapping" in row["pr_error"]
+
+
 def test_a_worker_scoped_frame_without_a_worker_id_is_rejected(rig):
     conn, hub = rig
     ws = FakeWS()
