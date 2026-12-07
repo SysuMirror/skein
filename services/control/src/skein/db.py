@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -114,6 +114,167 @@ CREATE INDEX IF NOT EXISTS idx_routing_decisions_state
     ON routing_decisions (state, created_at);
 """
 
+# v8 tables are part of the fresh baseline and are also created by the v8 step with the
+# same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
+_V8_TABLES = """
+CREATE TABLE IF NOT EXISTS services (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    owner        TEXT NOT NULL DEFAULT '',
+    environment  TEXT NOT NULL DEFAULT '',
+    deploy_ref   TEXT NOT NULL DEFAULT '',
+    repo_target  TEXT NOT NULL DEFAULT '',
+    health_check TEXT NOT NULL DEFAULT '',
+    dependencies TEXT NOT NULL DEFAULT '[]',
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    UNIQUE (name)
+);
+
+CREATE TABLE IF NOT EXISTS service_events (
+    id          TEXT PRIMARY KEY,
+    service_id  TEXT NOT NULL REFERENCES services(id),
+    kind        TEXT NOT NULL,
+    source      TEXT NOT NULL DEFAULT '',
+    external_id TEXT NOT NULL DEFAULT '',
+    payload     TEXT NOT NULL DEFAULT '{}',
+    occurred_at REAL NOT NULL,
+    created_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id           TEXT PRIMARY KEY,
+    service_id   TEXT NOT NULL REFERENCES services(id),
+    environment  TEXT NOT NULL DEFAULT '',
+    fingerprint  TEXT NOT NULL DEFAULT '',
+    state        TEXT NOT NULL DEFAULT 'open',
+    title        TEXT NOT NULL DEFAULT '',
+    ticket_id    TEXT NOT NULL DEFAULT '',
+    opened_at    REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    recovered_at REAL,
+    closed_at    REAL
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_service ON incidents (service_id, state);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_incidents_active_fingerprint
+    ON incidents (service_id, environment, fingerprint)
+    WHERE fingerprint <> '' AND state IN ('open','recovering','escalated');
+
+CREATE TABLE IF NOT EXISTS incident_events (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL REFERENCES incidents(id),
+    kind        TEXT NOT NULL,
+    source      TEXT NOT NULL DEFAULT '',
+    external_id TEXT NOT NULL DEFAULT '',
+    detail      TEXT NOT NULL DEFAULT '{}',
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_incident_events_incident
+    ON incident_events (incident_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_incident_events_dedup
+    ON incident_events (incident_id, kind, source, external_id)
+    WHERE external_id <> '';
+
+CREATE TABLE IF NOT EXISTS runbooks (
+    id          TEXT PRIMARY KEY,
+    service_id  TEXT NOT NULL DEFAULT '' REFERENCES services(id),
+    environment TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runbook_versions (
+    runbook_id      TEXT NOT NULL REFERENCES runbooks(id),
+    version         INTEGER NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'draft',
+    preconditions   TEXT NOT NULL DEFAULT '[]',
+    actions         TEXT NOT NULL DEFAULT '[]',
+    rollback        TEXT NOT NULL DEFAULT '[]',
+    escalation      TEXT NOT NULL DEFAULT '',
+    approval        TEXT NOT NULL DEFAULT '',
+    observe_window_s INTEGER NOT NULL DEFAULT 300,
+    max_attempts    INTEGER NOT NULL DEFAULT 3,
+    created_at      REAL NOT NULL,
+    PRIMARY KEY (runbook_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_runbook_versions_one_enabled
+    ON runbook_versions (runbook_id) WHERE state = 'enabled';
+
+CREATE TABLE IF NOT EXISTS recovery_actions (
+    id               TEXT PRIMARY KEY,
+    incident_id      TEXT NOT NULL REFERENCES incidents(id),
+    runbook_id       TEXT NOT NULL,
+    runbook_version  INTEGER NOT NULL,
+    action_kind      TEXT NOT NULL,
+    action_name      TEXT NOT NULL DEFAULT '',
+    target           TEXT NOT NULL,
+    mode             TEXT NOT NULL,
+    state            TEXT NOT NULL DEFAULT 'authorized',
+    idempotency_key  TEXT NOT NULL,
+    actor            TEXT NOT NULL DEFAULT '',
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    observation_state TEXT NOT NULL DEFAULT '',
+    observe_started_at REAL,
+    created_at       REAL NOT NULL,
+    updated_at       REAL NOT NULL,
+    UNIQUE (idempotency_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recovery_one_unsettled_per_target
+    ON recovery_actions (target)
+    WHERE state IN ('authorized','executing','unknown');
+CREATE INDEX IF NOT EXISTS idx_recovery_actions_incident
+    ON recovery_actions (incident_id, created_at);
+
+CREATE TABLE IF NOT EXISTS recovery_attempts (
+    id         TEXT PRIMARY KEY,
+    action_id  TEXT NOT NULL REFERENCES recovery_actions(id),
+    attempt    INTEGER NOT NULL,
+    state      TEXT NOT NULL,
+    output     TEXT NOT NULL DEFAULT '',
+    started_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_attempts_action
+    ON recovery_attempts (action_id, attempt);
+
+CREATE TABLE IF NOT EXISTS external_prs (
+    id         TEXT PRIMARY KEY,
+    repo_slug  TEXT NOT NULL,
+    number     INTEGER NOT NULL,
+    head_sha   TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT 'open',
+    title      TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (repo_slug, number)
+);
+
+CREATE TABLE IF NOT EXISTS pr_reviews (
+    id             TEXT PRIMARY KEY,
+    external_pr_id TEXT NOT NULL REFERENCES external_prs(id),
+    head_sha       TEXT NOT NULL,
+    verdict        TEXT NOT NULL,
+    actor          TEXT NOT NULL,
+    note           TEXT NOT NULL DEFAULT '',
+    stale          INTEGER NOT NULL DEFAULT 0,
+    created_at     REAL NOT NULL,
+    UNIQUE (external_pr_id, head_sha)
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    sha256     TEXT NOT NULL DEFAULT '',
+    url        TEXT NOT NULL DEFAULT '',
+    work_kind  TEXT NOT NULL DEFAULT '',
+    work_id    TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_identity
+    ON artifacts (kind, sha256, work_kind, work_id) WHERE sha256 <> '';
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
     id          TEXT PRIMARY KEY,
@@ -170,6 +331,9 @@ CREATE TABLE IF NOT EXISTS tickets (
     origin_trigger_id TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
+    service_id  TEXT NOT NULL DEFAULT '',
+    reproduction TEXT NOT NULL DEFAULT '',
+    acceptance  TEXT NOT NULL DEFAULT '[]',
     UNIQUE (source, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status);
@@ -343,6 +507,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox (state, next_attempt_at);
 
+""" + _V8_TABLES + """
 CREATE TABLE IF NOT EXISTS audit (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     actor       TEXT NOT NULL,
@@ -715,6 +880,31 @@ def _apply_v7_outbox_updated(conn: sqlite3.Connection) -> None:
     )
 
 
+_V8_TICKET_COLUMNS = (
+    ("service_id", "ALTER TABLE tickets ADD COLUMN service_id TEXT NOT NULL DEFAULT ''"),
+    ("reproduction", "ALTER TABLE tickets ADD COLUMN reproduction TEXT NOT NULL DEFAULT ''"),
+    ("acceptance", "ALTER TABLE tickets ADD COLUMN acceptance TEXT NOT NULL DEFAULT '[]'"),
+)
+
+
+def _apply_v8_p2_tables(conn: sqlite3.Connection) -> None:
+    """v8: P2 tables and the ticket columns those features read."""
+    if _step_applied(conn, "v8.p2_tables"):
+        return
+    for statement in _statements(_V8_TABLES):
+        conn.execute(statement)
+    # PRAGMA rows are positional: the step also runs through plain sqlite3 handles.
+    existing = {str(row[1]) for row in conn.execute("PRAGMA table_info(tickets)")}
+    for column, ddl in _V8_TICKET_COLUMNS:
+        if column not in existing:
+            conn.execute(ddl)
+    _record_step(
+        conn,
+        "v8.p2_tables",
+        "P2 tables (services/incidents/runbooks/recovery/external-prs/artifacts) + ticket columns",
+    )
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -961,8 +1151,8 @@ def _v6_backfill_authorization_decisions(conn: sqlite3.Connection) -> int:
 def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
     """Create or upgrade the database to the current schema version.
 
-    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3, 4, 5
-    and 6 are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each
+    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3, 4, 5,
+    6 and 7 are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each
     logical change is an idempotent step recorded in ``schema_migrations``. A database
     written by a newer release is rejected — restoring the pre-upgrade backup is the
     rollback path.
@@ -978,13 +1168,13 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
             "database schema is from a newer release; restore a backup made before the"
             " upgrade or run the newer control plane"
         )
-    if current not in (0, 3, 4, 5, 6, SCHEMA_VERSION):
+    if current not in (0, 3, 4, 5, 6, 7, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup and current in (3, 4, 5, 6):
+    if backup and current in (3, 4, 5, 6, 7):
         _backup_before_upgrade(conn, current)
     with _transaction(conn):
         for statement in _statements(SCHEMA):
@@ -993,6 +1183,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v5_dispatch_pr_retry(conn)
         _apply_v6_bindings_and_ledgers(conn)
         _apply_v7_outbox_updated(conn)
+        _apply_v8_p2_tables(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

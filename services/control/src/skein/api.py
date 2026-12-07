@@ -16,6 +16,7 @@ import logging
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
@@ -38,6 +39,9 @@ from skein import (
     store,
     triggers,
     watchdog,
+)
+from skein import (
+    recovery as recovery_exec,
 )
 from skein.access import (
     BINDING_MANAGE,
@@ -66,6 +70,7 @@ from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
 from skein.ratelimit import RateLimiter
+from skein.recovery_api import create_recovery_router
 from skein.router import Router
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
@@ -198,6 +203,11 @@ def create_app(
     github_trusted_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR"),
     github_webhook_rate_limit: int = 600,
     github_repos: dict[str, Any] | None = None,
+    recovery_mode: str = "off",
+    recovery_adapter_command: str = "",
+    recovery_adapter_kind: str = "command",
+    recovery_targets: dict | None = None,
+    recovery_timeout: float = 300.0,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -409,6 +419,39 @@ def create_app(
                 log.exception("control verification recovery failed")
             await asyncio.sleep(60)
 
+    recovery_target_map = {
+        str(key): str(value) for key, value in (recovery_targets or {}).items()
+    }
+    recovery_adapter_config = SimpleNamespace(
+        recovery_adapter=recovery_adapter_kind,
+        recovery_command=recovery_adapter_command,
+        recovery_timeout=recovery_timeout,
+        recovery_targets=recovery_target_map,
+    )
+
+    def build_recovery_adapter() -> Any:
+        return recovery_exec.build_adapter(recovery_adapter_config)
+
+    async def recovery_executor_loop() -> None:
+        # observe records eligibility only, so sweep_attempts stays on execute.
+        # observation_tick is a no-op until an execute action is actually observing.
+        while True:
+            try:
+                adapter = await asyncio.to_thread(build_recovery_adapter)
+                now = time.time()
+                if recovery_mode == "execute":
+                    await asyncio.to_thread(
+                        recovery_exec.sweep_attempts, conn, adapter, now=now
+                    )
+                await asyncio.to_thread(
+                    recovery_exec.observation_tick, conn, adapter, now=time.time()
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("recovery executor failed")
+            await asyncio.sleep(15)
+
     @app.on_event("startup")
     async def start_recovery() -> None:
         recovered = await asyncio.to_thread(
@@ -418,12 +461,15 @@ def create_app(
             log.info("recovered or scheduled %s control verification(s)", recovered)
         # A chat turn left running by a crash would block the session forever.
         await asyncio.to_thread(router.sweep_stale)
+        await asyncio.to_thread(recovery_exec.restart_sweep, conn, now=time.time())
         app.state.recovery_tasks = [
             asyncio.create_task(recovery_loop()),
             asyncio.create_task(pr_recovery_loop()),
             asyncio.create_task(callback_outbox_loop()),
             asyncio.create_task(control_verification_loop()),
         ]
+        if recovery_mode in ("observe", "execute"):
+            app.state.recovery_tasks.append(asyncio.create_task(recovery_executor_loop()))
 
     @app.on_event("shutdown")
     async def close_authenticator() -> None:
@@ -447,6 +493,16 @@ def create_app(
     )
     app.include_router(create_manage_router(connectors, require))
     app.include_router(create_node_token_router(node_token_store, require))
+    if recovery_mode != "off":
+        app.include_router(
+            create_recovery_router(
+                conn,
+                require,
+                mode=recovery_mode,
+                adapter_factory=build_recovery_adapter,
+                targets=recovery_target_map,
+            )
+        )
     public_api.install(
         app,
         conn,

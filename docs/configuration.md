@@ -170,6 +170,22 @@ never opens the database.
 | `SKEIN_WATCHDOG_INTERVAL` | `300` | Poll interval, seconds |
 | `SKEIN_WATCHDOG_TICKETS` | `0` | Turn new signals into triggers (needs `SKEIN_CONTROL_URL` and `SKEIN_TOKEN`) |
 
+## Recovery
+
+Recovery stays off unless a deployment turns it on. `observe` records whether an incident
+is eligible for an enabled runbook action and does not run anything. `execute` runs the
+configured adapter and is meant for test-environment drills only. The child process
+receives an allowlist environment (`PATH`, `SYSTEMROOT`, `SYSTEMDRIVE`, `COMSPEC`, `TMP`,
+`TEMP`, `HOME`), so control-plane credentials are not inherited.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_RECOVERY` | `off` | `off`, `observe`, or `execute`. `off` leaves the recovery routes unregistered and starts no recovery loop. `observe` records eligibility only. `execute` runs the adapter |
+| `SKEIN_RECOVERY_ADAPTER` | `command` | `command` runs `SKEIN_RECOVERY_COMMAND`. `module:<module>:<factory>` loads a factory that receives the config and returns an object with `run` and `observe` |
+| `SKEIN_RECOVERY_COMMAND` | empty | Command template. `{target}` and `{action}` are replaced with the authorized target and action name. Required when the adapter is `command` and recovery is not `off` |
+| `SKEIN_RECOVERY_TARGETS` | `{}` | JSON map of target name → address the executor is allowed to touch. A target outside this map is rejected |
+| `SKEIN_RECOVERY_TIMEOUT` | `300` | Seconds before a recovery command is killed and recorded as `timeout` (`1`–`3600`) |
+
 ## Node agent
 
 The node has its own file:

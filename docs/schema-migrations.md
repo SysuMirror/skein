@@ -14,8 +14,9 @@ served half-migrated.
 | v4 | `control_verifications` (the control plane's independent check of a candidate head) | frozen upgrade source |
 | v5 | `schema_migrations`, the additive-step framework, and the `dispatches` draft-PR retry columns (`pr_error`, `pr_retry_count`, `pr_next_attempt_at`) plus `idx_dispatches_pr_pending` | frozen upgrade source |
 | v6 | `thread_links`, `thread_bindings`, `authorization_decisions`, `routing_decisions`; additive columns on `triggers`, `tickets`, `dispatches`, `audit`, `router_turns`; the single-writer and single-ready-candidate partial unique indexes; cleanup and backfill of legacy rows | frozen upgrade source |
-| v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | current |
-| v8 | reserved | one owner (see below) |
+| v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | frozen upgrade source |
+| v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, `artifacts`, and `tickets.service_id` / `reproduction` / `acceptance` | current |
+| v9 | reserved | one owner (see below) |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps
 (`_apply_v5_dispatch_pr_retry`, `_apply_v6_bindings_and_ledgers`, …). This page describes
@@ -35,7 +36,7 @@ definition ran first.
 - **Fresh database** (`user_version = 0`): `SCHEMA` runs as the latest baseline. Tables are
   declared with every current column already in place, and the version steps are recorded
   in `schema_migrations` without executing any `ALTER` — the columns exist.
-- **Existing database** (`user_version` 3, 4 or 5): every step is replayed in order.
+- **Existing database** (`user_version` 3, 4, 5, 6 or 7): every step is replayed in order.
   Objects are created `IF NOT EXISTS`, columns are added after an existence check, then
   cleanup and backfill run, then indexes are created.
 

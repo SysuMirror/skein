@@ -19,6 +19,7 @@ ROUTER_MODES = ("off", "rules", "model")
 ROUTER_RULES_CHAT_MODES = ("legacy", "deterministic")
 VERIFIER_MODES = ("off", "local")
 AUTH_BUILTINS = ("http", "headers")
+RECOVERY_MODES = ("off", "observe", "execute")
 
 
 def _flag(source: dict[str, str], key: str, default: bool) -> bool:
@@ -164,6 +165,13 @@ class Config:
     watchdog: bool = False
     watchdog_interval: int = 300
     watchdog_tickets: bool = False
+
+    # Recovery (P2). off leaves the routes unregistered and starts no recovery loop.
+    recovery: str = "off"
+    recovery_adapter: str = "command"
+    recovery_command: str = ""
+    recovery_targets: dict = field(default_factory=dict)
+    recovery_timeout: float = 300.0
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -329,6 +337,29 @@ class Config:
         )
         if not 1 <= inbox_limit <= 200:
             raise ValueError("SKEIN_CONSOLE_INBOX_LIMIT must be between 1 and 200")
+        recovery = (source.get("SKEIN_RECOVERY", base.recovery) or "off").strip().lower()
+        if recovery not in RECOVERY_MODES:
+            raise ValueError(f"SKEIN_RECOVERY must be one of {', '.join(RECOVERY_MODES)}")
+        raw_adapter = source.get("SKEIN_RECOVERY_ADAPTER")
+        recovery_adapter = (
+            base.recovery_adapter if raw_adapter is None else raw_adapter.strip()
+        )
+        if not recovery_adapter:
+            raise ValueError("SKEIN_RECOVERY_ADAPTER must not be empty")
+        recovery_command = (
+            source.get("SKEIN_RECOVERY_COMMAND", base.recovery_command) or ""
+        ).strip()
+        recovery_targets = _json(source, "SKEIN_RECOVERY_TARGETS")
+        if not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in recovery_targets.items()
+        ):
+            raise ValueError("SKEIN_RECOVERY_TARGETS must be a JSON object of strings")
+        recovery_timeout = float(
+            source.get("SKEIN_RECOVERY_TIMEOUT", base.recovery_timeout) or 0
+        )
+        if not 1 <= recovery_timeout <= 3600:
+            raise ValueError("SKEIN_RECOVERY_TIMEOUT must be between 1 and 3600")
         body_limit = int(source.get("SKEIN_API_BODY_LIMIT", base.api_body_limit) or 0)
         upload_limit = int(
             source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
@@ -442,4 +473,9 @@ class Config:
                 source.get("SKEIN_WATCHDOG_INTERVAL", base.watchdog_interval)
             ),
             watchdog_tickets=_flag(source, "SKEIN_WATCHDOG_TICKETS", False),
+            recovery=recovery,
+            recovery_adapter=recovery_adapter,
+            recovery_command=recovery_command,
+            recovery_targets={str(key): value for key, value in recovery_targets.items()},
+            recovery_timeout=recovery_timeout,
         )

@@ -187,6 +187,7 @@ def test_fresh_database_reaches_current_version_with_recorded_steps(tmp_path):
         "v5.dispatch_pr_retry",
         "v6.bindings_and_ledgers",
         "v7.outbox_updated",
+        "v8.p2_tables",
     }
     # The pending-PR partial index exists on the fresh baseline too.
     indexes = {
@@ -230,7 +231,25 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
         "idx_thread_bindings_one_active_write",
         "idx_routing_decisions_replay",
         "idx_router_turns_client_message",
+        "idx_incidents_active_fingerprint",
+        "idx_runbook_versions_one_enabled",
+        "idx_recovery_one_unsettled_per_target",
+        "idx_artifacts_identity",
     } <= indexes
+    assert {
+        "services",
+        "service_events",
+        "incidents",
+        "incident_events",
+        "runbooks",
+        "runbook_versions",
+        "recovery_actions",
+        "recovery_attempts",
+        "external_prs",
+        "pr_reviews",
+        "artifacts",
+    } <= tables
+    assert {"service_id", "reproduction", "acceptance"} <= _columns(conn, "tickets")
     conn.close()
 
 
@@ -238,6 +257,8 @@ def test_deferred_architecture_tables_are_absent(tmp_path):
     """ADR-0003's conversation/memory/sandbox model is not part of the current schema."""
     conn = db.connect(tmp_path / "fresh-absent.db")
     db.migrate(conn)
+    # v8's `artifacts` table is the P2 evidence store. ADR-0003's conversation,
+    # memory and sandbox tables stay absent.
     deferred = {
         "conversations",
         "conversation_messages",
@@ -249,7 +270,6 @@ def test_deferred_architecture_tables_are_absent(tmp_path):
         "memory_blocks",
         "memory_versions",
         "sandboxes",
-        "artifacts",
     }
     assert not (deferred & _tables(conn))
     assert not ({"sandbox_id", "context_bundle_id"} & _columns(conn, "workers"))
@@ -286,7 +306,7 @@ def test_upgrade_is_idempotent(tmp_path):
     steps = conn.execute("SELECT name FROM schema_migrations").fetchall()
     assert db.migrate(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT name FROM schema_migrations").fetchall() == steps
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
     conn.close()
 
 
@@ -313,6 +333,68 @@ def test_v6_outbox_rows_get_updated_at_backfilled(tmp_path):
     assert (row[0], row[1], row[2]) == ("failed", 2, now)
     assert row[3] == now  # backfilled from created_at, not left at the default 0
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    conn.close()
+
+
+def test_v7_database_gets_the_p2_tables(tmp_path):
+    conn = db.connect(tmp_path / "v7.db")
+    db.migrate(conn)
+    # Rewind a fresh database to v7: drop the step, the new tables and the new columns.
+    conn.execute("DELETE FROM schema_migrations WHERE name = 'v8.p2_tables'")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    for table in (
+        "artifacts",
+        "pr_reviews",
+        "external_prs",
+        "recovery_attempts",
+        "recovery_actions",
+        "runbook_versions",
+        "runbooks",
+        "incident_events",
+        "incidents",
+        "service_events",
+        "services",
+    ):
+        conn.execute(f"DROP TABLE {table}")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("ALTER TABLE tickets DROP COLUMN service_id")
+    conn.execute("ALTER TABLE tickets DROP COLUMN reproduction")
+    conn.execute("ALTER TABLE tickets DROP COLUMN acceptance")
+    conn.execute("PRAGMA user_version = 7")
+    now = 1_700_000_000.0
+    conn.execute(
+        "INSERT INTO threads (id, source, thread_key, created_at, updated_at)"
+        " VALUES ('th1', 'community', 'post:1', ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT INTO tickets (id, code, thread_id, title, source, external_id,"
+        " status, created_at, updated_at)"
+        " VALUES ('tk1', 'SK-0001', 'th1', 'Fix it', 'community', 'post:1',"
+        " 'review', ?, ?)",
+        (now, now),
+    )
+    conn.commit()
+
+    assert db.migrate(conn) == db.SCHEMA_VERSION
+    assert {
+        "services",
+        "service_events",
+        "incidents",
+        "incident_events",
+        "runbooks",
+        "runbook_versions",
+        "recovery_actions",
+        "recovery_attempts",
+        "external_prs",
+        "pr_reviews",
+        "artifacts",
+    } <= _tables(conn)
+    row = conn.execute(
+        "SELECT service_id, reproduction, acceptance FROM tickets WHERE id = 'tk1'"
+    ).fetchone()
+    assert tuple(row) == ("", "", "[]")
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
     conn.close()
 
 
@@ -377,7 +459,7 @@ def test_upgrade_backup_is_a_valid_prior_snapshot(tmp_path):
     old.close()
     conn = db.connect(tmp_path / "backed.db")
     db.migrate(conn, backup=True)
-    backups = sorted(tmp_path.glob("backed.db.pre-v7-*.bak"))
+    backups = sorted(tmp_path.glob("backed.db.pre-v8-*.bak"))
     assert len(backups) == 1
     saved = sqlite3.connect(backups[0])
     assert saved.execute("PRAGMA user_version").fetchone()[0] == 4
@@ -386,7 +468,7 @@ def test_upgrade_backup_is_a_valid_prior_snapshot(tmp_path):
     saved.close()
     # A second upgrade attempt on the already-current database makes no new backup.
     db.migrate(conn, backup=True)
-    assert len(sorted(tmp_path.glob("backed.db.pre-v7-*.bak"))) == 1
+    assert len(sorted(tmp_path.glob("backed.db.pre-v8-*.bak"))) == 1
     conn.close()
 
 
@@ -408,7 +490,7 @@ def test_plain_connection_can_take_the_upgrade_backup(tmp_path):
     old.close()
     conn = sqlite3.connect(tmp_path / "plain-backup.db")
     assert db.migrate(conn, backup=True) == db.SCHEMA_VERSION
-    backups = sorted(tmp_path.glob("plain-backup.db.pre-v7-*.bak"))
+    backups = sorted(tmp_path.glob("plain-backup.db.pre-v8-*.bak"))
     assert len(backups) == 1
     saved = sqlite3.connect(backups[0])
     assert saved.execute("PRAGMA user_version").fetchone()[0] == 4
@@ -421,7 +503,7 @@ def test_creating_a_fresh_database_makes_no_upgrade_backup(tmp_path):
     # There is no prior state to roll back to; a pre-v6 copy of an empty file is noise.
     conn = db.connect(tmp_path / "fresh-backup.db")
     db.migrate(conn, backup=True)
-    assert not list(tmp_path.glob("fresh-backup.db.pre-v7-*.bak"))
+    assert not list(tmp_path.glob("fresh-backup.db.pre-v8-*.bak"))
     conn.close()
 
 

@@ -27,6 +27,9 @@ connectors and configuration.
 | `forge.py` | Draft PRs through a pluggable code-hosting client |
 | `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters (see [connectors.md](connectors.md)) |
 | `watchdog.py` / `watchdog_agent.py` | Facts and the optional external control loop (HTTP only) |
+| `runbooks.py` | Versioned recovery runbooks: draft, enable, retire |
+| `recovery.py` | Recovery actions, the observation window, reconcile and escalation |
+| `recovery_api.py` | Recovery HTTP routes; unregistered while `SKEIN_RECOVERY=off` |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
 | `llm_trace.py` | Model-call records |
 | `metrics.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, log ring, same-site guard |
@@ -68,6 +71,10 @@ connectors and configuration.
 | GET/POST/PATCH/DELETE | `/internal/connectors*` | `connector.manage` | Connector credentials |
 | GET/POST/DELETE | `/internal/bindings` | `read` / `binding.manage` | List Thread ↔ work bindings; bind by hand (a different active write binding is a 409 unless `demote`); release |
 | POST | `/internal/outbox/{id}/retry` | `connector.manage` | Re-arm one failed outbox row (connector callbacks and thread replies) |
+| GET | `/internal/incidents/{id}/recovery` | `incident.manage` | Recovery actions for one incident, with attempt summaries. 404 when recovery is off or the incident does not exist |
+| POST | `/internal/incidents/{id}/recovery` | `recovery.operate` (signed-in) | Authorize one runbook action. Idempotent on `idempotency_key`. 404 unknown incident, 409 target busy, 422 otherwise |
+| POST | `/internal/recovery/{id}/reconcile` | `recovery.operate` (signed-in) | Settle an `unknown` action as failed, then re-authorize or escalate. 404 missing, 409 when the action is not `unknown` |
+| POST | `/internal/recovery/{id}/escalate` | `recovery.operate` (signed-in) | Escalate the action and its incident. Body `{reason}` |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
 Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one

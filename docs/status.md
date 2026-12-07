@@ -84,6 +84,14 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Container/Kubernetes worker by default | Roadmap | No gVisor or Kubernetes Job backend yet |
 | Host egress allowlist | Roadmap | No proxy or nftables enforcement in the agent |
 
+## Recovery (P2)
+
+| Capability | Status | Notes |
+|---|---|---|
+| Versioned runbooks | Implemented | Drafts are append-only; one enabled version per runbook; enabling requires a named rollback action and retires the previous enabled version (`runbooks.py`; `tests/test_runbooks.py`) |
+| Recovery executor | Implemented | `SKEIN_RECOVERY=off` (default) registers no routes and starts no loop. `observe` records eligibility and never runs. `execute` runs the configured adapter for test-environment drills. One unsettled action per target; an idempotency key replays the existing action (`recovery.py`; `tests/test_recovery.py`) |
+| Observation, reconcile, escalate | Implemented | A successful execute action is `recovered` only after the observation window stays green; a failure resets the window; a window that elapses still failing escalates. Restart moves `executing` to `unknown`, which must be reconciled before another attempt. `recovery.operate` is signed-in only |
+
 ## Verification and delivery
 
 | Capability | Status | Notes |
