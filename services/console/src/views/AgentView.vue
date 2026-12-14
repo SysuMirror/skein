@@ -11,6 +11,7 @@ import {
 } from "../api";
 import ErrorBar from "../components/ErrorBar.vue";
 import { useConsoleStore } from "../store";
+import { formatShort } from "../time";
 
 interface RouterActionView {
   tool: string;
@@ -78,15 +79,6 @@ async function togglePause() {
   } finally {
     pauseBusy.value = false;
   }
-}
-
-function stamp(value?: number): string {
-  if (!value) return "";
-  const date = new Date(value * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes(),
-  )}`;
 }
 
 async function scrollBottom() {
@@ -306,7 +298,7 @@ onMounted(() => {
       >
         <div class="bubble__meta">
           {{ message.role === "user" ? "你" : "雁阵 Router" }}
-          <span v-if="message.created_at">{{ stamp(message.created_at) }}</span>
+          <span v-if="message.created_at">{{ formatShort(message.created_at, "", { blankZero: true, unit: "seconds" }) }}</span>
         </div>
         <div class="bubble__text">{{ message.content }}</div>
         <ul v-if="message.actions?.length" class="bubble__actions" aria-label="执行的动作">

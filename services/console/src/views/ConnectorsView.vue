@@ -13,6 +13,7 @@ import {
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import { useConsoleStore } from "../store";
+import { formatUnixFull } from "../time";
 
 const store = useConsoleStore();
 const dialog = useDialog();
@@ -168,14 +169,6 @@ async function saveCallback(item: ConnectorRecord) {
   }
 }
 
-function formatStamp(ts: number | null): string {
-  if (ts == null) return "—";
-  const date = new Date(ts * 1000);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 watch(canManage, (allowed) => {
   if (allowed) void load();
 });
@@ -295,7 +288,7 @@ onMounted(() => {
                   </button>
                 </div>
               </td>
-              <td class="mono">{{ formatStamp(item.last_used_at) }}</td>
+              <td class="mono">{{ formatUnixFull(item.last_used_at, "—", { precision: "minutes", allowNonPositive: true }) }}</td>
               <td>
                 <span :class="item.revoked_at ? 'bad' : 'ok'">
                   {{ item.revoked_at ? "已吊销" : "有效" }}

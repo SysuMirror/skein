@@ -12,6 +12,7 @@ import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { ticketStatusLabel, triggerStatusLabel } from "../labels";
 import { useLiveStore } from "../live";
+import { formatFull } from "../time";
 
 const POLL_MS = 15000;
 const LIMIT = 200;
@@ -58,7 +59,7 @@ const filtered = computed(() => {
 });
 
 const refreshLabel = computed(() =>
-  refreshedAt.value == null ? "—" : formatStamp(refreshedAt.value),
+  refreshedAt.value == null ? "—" : formatFull(refreshedAt.value, "—", { unit: "millis" }),
 );
 
 const emptyDescription = computed(() =>
@@ -66,19 +67,6 @@ const emptyDescription = computed(() =>
     ? "当前筛选没有命中。换一个状态或来源后再看。"
     : "控制面当前没有 trigger。",
 );
-
-function formatStamp(ts: number): string {
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function formatUnix(ts: number | null | undefined): string {
-  if (ts == null || !Number.isFinite(ts)) return "—";
-  const ms = ts > 1e12 ? ts : ts * 1000;
-  return formatStamp(ms);
-}
 
 function preview(text: string): string {
   const value = text.replace(/\s+/g, " ").trim();
@@ -411,7 +399,7 @@ onUnmounted(() => {
               @keydown.space.self.prevent="openRow(item)"
             >
               <td class="mono">
-                <time>{{ formatUnix(item.created_at) }}</time>
+                <time>{{ formatFull(item.created_at) }}</time>
               </td>
               <td>{{ item.source || "—" }}</td>
               <td class="mono" :title="item.external_id">{{ item.external_id }}</td>
@@ -452,7 +440,7 @@ onUnmounted(() => {
             <dt>话题键</dt>
             <dd class="mono">{{ detail.thread.thread_key }}</dd>
             <dt>创建</dt>
-            <dd class="mono">{{ formatUnix(detail.thread.created_at) }}</dd>
+            <dd class="mono">{{ formatFull(detail.thread.created_at) }}</dd>
           </dl>
           <h3>工单</h3>
           <p v-if="!detail.tickets.length" class="muted">无</p>
@@ -475,7 +463,7 @@ onUnmounted(() => {
               <span class="mono">{{ item.source }} / {{ item.external_id }}</span>
               <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
             </div>
-            <p class="muted">{{ formatUnix(item.created_at) }} · {{ item.reason || "—" }}</p>
+            <p class="muted">{{ formatFull(item.created_at) }} · {{ item.reason || "—" }}</p>
             <pre class="text-block">{{ item.text || "无" }}</pre>
             <div v-if="rowsFor(item).length" class="payload">
               <h4>载荷</h4>

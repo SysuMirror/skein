@@ -15,6 +15,7 @@ import ErrorBar from "./components/ErrorBar.vue";
 import SkyCanvas from "./components/SkyCanvas.vue";
 import { useLiveStore } from "./live";
 import { useConsoleStore } from "./store";
+import { formatFull } from "./time";
 
 const store = useConsoleStore();
 const live = useLiveStore();
@@ -214,23 +215,12 @@ const latestRefreshAt = computed(() => {
 });
 
 const refreshLabel = computed(() =>
-  latestRefreshAt.value == null ? "尚未刷新" : formatStamp(latestRefreshAt.value),
+  latestRefreshAt.value == null ? "尚未刷新" : formatFull(latestRefreshAt.value, "—", { unit: "millis" }),
 );
 
 const refreshIso = computed(() =>
   latestRefreshAt.value == null ? undefined : new Date(latestRefreshAt.value).toISOString(),
 );
-
-function formatStamp(ts: number): string {
-  const date = new Date(ts);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  const month = pad(date.getMonth() + 1);
-  const day = pad(date.getDate());
-  const hours = pad(date.getHours());
-  const minutes = pad(date.getMinutes());
-  const seconds = pad(date.getSeconds());
-  return `${date.getFullYear()}-${month}-${day} ${hours}:${minutes}:${seconds}`;
-}
 
 const section = computed<"runs" | null>(() => {
   const roots = ["/fleet", "/nodes", "/workers", "/events", "/calls", "/signals", "/connectors"];

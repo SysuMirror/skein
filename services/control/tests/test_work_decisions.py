@@ -69,11 +69,11 @@ def test_latest_authorization_checks_the_head_at_query_time(conn):
         head_sha="b" * 40,
     )
 
-    latest = store.latest_authorization(conn, "ticket", ticket_id)
-    assert latest["decision"] == "approve"
-    at_old_head = store.latest_authorization(conn, "ticket", ticket_id, head_sha="a" * 40)
-    assert at_old_head["decision"] == "reject"
-    assert store.latest_authorization(conn, "ticket", ticket_id, head_sha="z" * 40) is None
+    rows = store.decisions_for_work(conn, "ticket", ticket_id)
+    assert rows[0]["decision"] == "approve"
+    at_old_head = [row for row in rows if row["head_sha"] == "a" * 40]
+    assert at_old_head[0]["decision"] == "reject"
+    assert not any(row["head_sha"] == "z" * 40 for row in rows)
 
 
 def test_evidence_is_json_and_decisions_for_work_orders_newest_first(conn):

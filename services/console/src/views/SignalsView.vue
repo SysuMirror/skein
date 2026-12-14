@@ -5,6 +5,7 @@ import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import SignalCard from "../components/SignalCard.vue";
 import { useLiveStore } from "../live";
+import { formatFull } from "../time";
 
 interface SignalField {
   label: string;
@@ -42,7 +43,7 @@ let requestSeq = 0;
 const groups = computed(() => groupSignals(signals.value ?? []));
 const countText = computed(() => (signals.value == null ? "—" : `共 ${signals.value.length} 条`));
 const refreshText = computed(() =>
-  lastRefreshAt.value == null ? "—" : formatStamp(lastRefreshAt.value),
+  lastRefreshAt.value == null ? "—" : formatFull(lastRefreshAt.value, "—", { unit: "millis" }),
 );
 const refreshIso = computed(() =>
   lastRefreshAt.value == null ? undefined : new Date(lastRefreshAt.value).toISOString(),
@@ -81,12 +82,6 @@ function nodeLink(id?: string | null): string | undefined {
 function formatMinutes(ageS: number | undefined): string {
   if (typeof ageS !== "number" || !Number.isFinite(ageS)) return "—";
   return `${Math.max(0, Math.round(ageS / 60))} 分钟`;
-}
-
-function formatStamp(ts: number): string {
-  const date = new Date(ts);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function kindOf(signal: Signal): string {

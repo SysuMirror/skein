@@ -7,7 +7,6 @@ from skein.session_store import (
     TranscriptStore,
     TurnConflict,
     blob_path,
-    get_blob,
     put_blob,
 )
 
@@ -41,14 +40,14 @@ def test_blob_is_content_addressed(tmp_path):
     assert sha1 == sha2
     assert size1 == size2 == 5
     assert blob_path(tmp_path, sha1).exists()
-    assert get_blob(tmp_path, sha1) == b"hello"
+    assert blob_path(tmp_path, sha1).read_bytes() == b"hello"
 
 
 def test_append_turn_writes_blob_and_row(rig):
     _conn, transcripts, ticket_id, root = rig
     turn = transcripts.append_turn("w1", ticket_id, 0, b'{"turn":0}', "abc", "fix/x")
     assert turn.turn_index == 0
-    assert get_blob(root / "blobs", turn.sha256) == b'{"turn":0}'
+    assert blob_path(root / "blobs", turn.sha256).read_bytes() == b'{"turn":0}'
     assert [t.turn_index for t in transcripts.turns("w1")] == [0]
 
 

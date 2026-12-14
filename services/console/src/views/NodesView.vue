@@ -8,6 +8,7 @@ import NodeCard from "../components/NodeCard.vue";
 import NodeDetailDrawer from "../components/NodeDetailDrawer.vue";
 import { NODE_STALE_S, statusLabel as labelOfStatus } from "../labels";
 import { useLiveStore } from "../live";
+import { formatUnixFull } from "../time";
 
 const POLL_MS = 10000;
 
@@ -41,14 +42,6 @@ const nowSec = ref(Date.now() / 1000);
 let timer: number | undefined;
 let disposed = false;
 let requestSeq = 0;
-
-function formatUnix(seconds: number | null | undefined): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "—";
-  const date = new Date(seconds * 1000);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
 
 function formatAge(age: number | null): string {
   if (age == null || !Number.isFinite(age)) return "";
@@ -99,7 +92,7 @@ function toCard(node: NodeRecord, index: number, now: number): NodeCardModel {
   } else if (rawStatus) {
     statusLabel = labelOfStatus(normalized, rawStatus);
   }
-  const stamp = formatUnix(node.last_seen);
+  const stamp = formatUnixFull(node.last_seen);
   const relative = formatAge(age);
   const heartbeat = stamp === "—" ? "—" : relative ? `${stamp} ${relative}` : stamp;
   const heartbeatTitle = heartbeatStale

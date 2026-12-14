@@ -4,6 +4,7 @@ import { NTag, useDialog } from "naive-ui";
 import { ApiError, request } from "../api";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
+import { formatUnixFull } from "../time";
 
 interface ExternalPrCheck {
   name: string;
@@ -96,15 +97,6 @@ function shortSha(sha: string): string {
   return value.length > 7 ? value.slice(0, 7) : value;
 }
 
-function formatUnix(ts: number): string {
-  if (!Number.isFinite(ts) || ts <= 0) return "—";
-  const ms = ts > 1e12 ? ts : ts * 1000;
-  const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 function decisionLabel(decision: string): string {
   return DECISION_LABELS[decision] ?? decision;
 }
@@ -122,7 +114,7 @@ function recordedReview(pr: ExternalPr): ExternalPrReview | null {
 function reviewText(pr: ExternalPr): string {
   const review = recordedReview(pr);
   if (!review) return "";
-  return `已记录：${decisionLabel(review.verdict)} · ${formatUnix(review.created_at)}`;
+  return `已记录：${decisionLabel(review.verdict)} · ${formatUnixFull(review.created_at, "—", { precision: "minutes", unit: "auto" })}`;
 }
 
 function checkTagType(state: string): CheckTag {

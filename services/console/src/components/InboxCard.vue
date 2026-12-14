@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { NTooltip } from "naive-ui";
 import StatusTag from "./StatusTag.vue";
 import { sourceLabel, verificationLabel } from "../labels";
+import { formatFull } from "../time";
 
 const props = defineProps<{
   group: string;
@@ -112,23 +113,10 @@ function ticketTo(id: string): string {
 }
 
 // Same absolute stamp as EventsView. Relative ages would move on every clock tick.
-function formatStamp(ts: number): string {
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function formatUnix(ts: number | null | undefined): string {
-  if (ts == null || !Number.isFinite(ts)) return "—";
-  const ms = ts > 1e12 ? ts : ts * 1000;
-  return formatStamp(ms);
-}
-
 function stampFrom(card: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {
     const value = card[key];
-    if (typeof value === "number") return formatUnix(value);
+    if (typeof value === "number") return formatFull(value);
   }
   return "—";
 }

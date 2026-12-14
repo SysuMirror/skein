@@ -46,10 +46,6 @@ def put_blob(root: Path, data: bytes) -> tuple[str, int]:
     return sha, len(data)
 
 
-def get_blob(root: Path, sha256: str) -> bytes:
-    return blob_path(root, sha256).read_bytes()
-
-
 class TranscriptStore:
     def __init__(self, conn: sqlite3.Connection, root: str | Path) -> None:
         self._conn = conn

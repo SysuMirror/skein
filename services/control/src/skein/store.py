@@ -576,28 +576,6 @@ def record_authorization(
     return dict(row)
 
 
-def latest_authorization(
-    conn: sqlite3.Connection,
-    work_kind: str,
-    work_id: str,
-    *,
-    head_sha: str = "",
-) -> dict | None:
-    """The newest decision for a work record; with ``head_sha``, the newest that
-    names exactly that head. Nothing is cached — the check is a query every time."""
-    sql = (
-        "SELECT * FROM authorization_decisions"
-        " WHERE work_kind = ? AND work_id = ?"
-    )
-    params: list[object] = [work_kind, work_id]
-    if head_sha:
-        sql += " AND head_sha = ?"
-        params.append(head_sha)
-    sql += " ORDER BY version DESC LIMIT 1"
-    row = conn.execute(sql, tuple(params)).fetchone()
-    return dict(row) if row is not None else None
-
-
 def decisions_for_work(
     conn: sqlite3.Connection, work_kind: str, work_id: str, limit: int = 50
 ) -> list[dict]:

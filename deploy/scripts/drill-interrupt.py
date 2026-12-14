@@ -89,7 +89,7 @@ class ForgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/health":
             self._json(200, {"ok": True})
@@ -110,7 +110,7 @@ class ForgeHandler(BaseHTTPRequestHandler):
             return
         self._json(404, {"message": "not found"})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         if self.path != "/repos/owner/repo/pulls":
             self._json(404, {"message": "not found"})
             return
@@ -174,7 +174,7 @@ def compose(override: Path, *args: str, check: bool = True, timeout: float = 900
         *args,
     ]
     result = subprocess.run(
-        command, cwd=REPO, capture_output=True, text=True, timeout=timeout
+        command, check=False, cwd=REPO, capture_output=True, text=True, timeout=timeout
     )
     if check and result.returncode != 0:
         raise RuntimeError(

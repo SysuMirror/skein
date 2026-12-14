@@ -12,6 +12,7 @@ import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { dispatchStatusLabel, workerStatusLabel } from "../labels";
 import { useLiveStore } from "../live";
+import { formatUnixFull } from "../time";
 
 const POLL_MS = 10000;
 
@@ -31,14 +32,6 @@ let timer: number | undefined;
 let disposed = false;
 let listSeq = 0;
 let detailSeq = 0;
-
-function formatUnix(seconds: number | null | undefined): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "—";
-  const date = new Date(seconds * 1000);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
 
 const rows = computed(() => workers.value);
 const countText = computed(() => (loaded.value ? String(workers.value.length) : "—"));
@@ -205,7 +198,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="session__facts">
             <span class="mono">{{ row.branch || "无分支" }}</span>
-            <span>最近 {{ formatUnix(row.last_seen) }}</span>
+            <span>最近 {{ formatUnixFull(row.last_seen) }}</span>
           </span>
           <span class="session__status">
             <StatusTag :status="row.state" :label="workerStatusLabel(row.state)" />
@@ -262,7 +255,7 @@ onBeforeUnmount(() => {
             <dt>会话</dt>
             <dd class="mono">{{ detail.worker.agent_session_id || "—" }}</dd>
             <dt>最近</dt>
-            <dd class="mono">{{ formatUnix(detail.worker.last_seen) }}</dd>
+            <dd class="mono">{{ formatUnixFull(detail.worker.last_seen) }}</dd>
           </dl>
 
           <h3>最近派工</h3>
@@ -298,7 +291,7 @@ onBeforeUnmount(() => {
             <header class="turn__meta">
               <span class="mono">#{{ turn.turn_index }}</span>
               <span class="mono">{{ turn.head_sha || "—" }}</span>
-              <span>{{ formatUnix(turn.created_at) }}</span>
+              <span>{{ formatUnixFull(turn.created_at) }}</span>
             </header>
             <pre class="turn__text">{{ turn.text || "（转录未上传）" }}</pre>
           </article>

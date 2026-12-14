@@ -28,7 +28,6 @@ from skein.connectors import Connector, ConnectorStore
 from skein.ratelimit import RateLimiter
 
 PREFIX = "/api/v1"
-MAX_BODY_BYTES = 64 * 1024
 DEFAULT_LIST_LIMIT = 50
 MAX_LIST_LIMIT = 200
 DEFAULT_RATE_LIMIT = 60

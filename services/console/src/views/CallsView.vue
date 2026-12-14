@@ -8,6 +8,7 @@ import {
 } from "../api";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
+import { formatShort } from "../time";
 
 const sessions = ref<LLMSessionRecord[]>([]);
 const calls = ref<LLMCallRecord[]>([]);
@@ -19,14 +20,6 @@ let timer: number | undefined;
 let alive = true;
 let sessionsInFlight = false;
 let openSeq = 0;
-
-function stamp(ts: number): string {
-  const date = new Date(ts * 1000);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes(),
-  )}`;
-}
 
 async function loadSessions(silent = false) {
   if (sessionsInFlight) return;
@@ -113,7 +106,7 @@ onBeforeUnmount(() => {
             {{ session.source || "chat" }} · {{ session.calls }} 次 · {{ session.tokens }} tokens
           </span>
           <span class="session__meta">
-            {{ session.actor || "匿名" }} · {{ stamp(session.last_at) }}
+            {{ session.actor || "匿名" }} · {{ formatShort(session.last_at, "", { unit: "seconds" }) }}
           </span>
         </button>
         <EmptyState
@@ -136,7 +129,7 @@ onBeforeUnmount(() => {
               <span class="tag" :class="call.status === 'ok' ? 'tag--ok' : 'tag--bad'">
                 {{ call.status }}
               </span>
-              <span class="muted">{{ stamp(call.created_at) }}</span>
+              <span class="muted">{{ formatShort(call.created_at, "", { unit: "seconds" }) }}</span>
             </div>
             <details>
               <summary>输入</summary>

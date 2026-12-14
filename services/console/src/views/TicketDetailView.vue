@@ -27,6 +27,7 @@ import RepoTargetPicker from "../components/RepoTargetPicker.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { useLiveStore } from "../live";
 import { useConsoleStore } from "../store";
+import { formatShort } from "../time";
 
 interface DispatchResult {
   ok: boolean;
@@ -176,7 +177,7 @@ const prRetryNote = computed(() => {
   if (count > 0) {
     const next = deliveryValue.pr_next_attempt_at ?? 0;
     return next > 0
-      ? `草稿 PR 创建失败已重试 ${count} 次，下次自动重试 ${formatStamp(next)}。`
+      ? `草稿 PR 创建失败已重试 ${count} 次，下次自动重试 ${formatShort(next, "无")}。`
       : `草稿 PR 创建失败已重试 ${count} 次，等待下一次自动重试。`;
   }
   return "";
@@ -216,15 +217,6 @@ const canFollowup = computed(
     canOperate.value &&
     (mode.value === "review" || mode.value === "revising" || mode.value === "cancel"),
 );
-
-function formatStamp(ts: number | null | undefined): string {
-  if (ts == null || !Number.isFinite(ts)) return "无";
-  const ms = ts < 1e12 ? ts * 1000 : ts;
-  const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return "无";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
 
 function jsonText(value: unknown): string {
   if (value == null) return "无";
@@ -502,7 +494,7 @@ function back() {
           <p class="head__meta">
             来自 {{ sourceLabel(ticket.source) }}
             <span v-if="ticket.requester"> · 提出人 {{ ticket.requester }}</span>
-            <span> · 更新 {{ formatStamp(ticket.updated_at) }}</span>
+            <span> · 更新 {{ formatShort(ticket.updated_at, "无") }}</span>
           </p>
         </div>
       </header>
@@ -627,7 +619,7 @@ function back() {
                 >打开 ↗</a>
                 <span v-else class="muted">—</span>
               </td>
-              <td class="mono">{{ formatStamp(link.created_at) }}</td>
+              <td class="mono">{{ formatShort(link.created_at, "无") }}</td>
             </tr>
           </tbody>
         </table>
@@ -712,7 +704,7 @@ function back() {
             <div class="timeline__meta">
               <span>{{ sourceLabel(item.source) }}</span>
               <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
-              <time class="mono">{{ formatStamp(item.created_at) }}</time>
+              <time class="mono">{{ formatShort(item.created_at, "无") }}</time>
             </div>
             <p>{{ item.text || "无正文" }}</p>
           </li>
@@ -730,7 +722,7 @@ function back() {
           </thead>
           <tbody>
             <tr v-for="item in decisions" :key="item.id">
-              <td class="mono">{{ formatStamp(item.created_at) }}</td>
+              <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
               <td>{{ decisionLabel(item.decision) }}<span v-if="item.kind" class="muted"> · {{ item.kind }}</span></td>
               <td>{{ item.actor }}</td>
               <td class="mono">{{ item.head_sha ? item.head_sha.slice(0, 12) : "—" }}</td>
@@ -767,7 +759,7 @@ function back() {
                   :label="ticketStatusLabel(sibling.status)"
                 />
               </td>
-              <td class="mono">{{ formatStamp(sibling.updated_at) }}</td>
+              <td class="mono">{{ formatShort(sibling.updated_at, "无") }}</td>
             </tr>
           </tbody>
         </table>
@@ -802,7 +794,7 @@ function back() {
                 <td class="mono">{{ worker.repo_target }}</td>
                 <td>{{ workerStatusLabel(worker.state) }}</td>
                 <td class="mono">{{ worker.branch || "—" }}</td>
-                <td class="mono">{{ formatStamp(worker.updated_at) }}</td>
+                <td class="mono">{{ formatShort(worker.updated_at, "无") }}</td>
               </tr>
             </tbody>
           </table>
@@ -829,7 +821,7 @@ function back() {
                 <td class="mono">{{ dispatch.repo_target }}</td>
                 <td>{{ dispatchStatusLabel(dispatch.state) }}</td>
                 <td>{{ dispatch.detail || "—" }}</td>
-                <td class="mono">{{ formatStamp(dispatch.updated_at) }}</td>
+                <td class="mono">{{ formatShort(dispatch.updated_at, "无") }}</td>
               </tr>
             </tbody>
           </table>
@@ -848,8 +840,8 @@ function back() {
                 <td>{{ bindingModeLabel(binding.mode) }}</td>
                 <td>{{ binding.state }}</td>
                 <td class="mono">{{ binding.work_kind }}/{{ binding.work_id.slice(0, 8) }}</td>
-                <td class="mono">{{ formatStamp(binding.created_at) }}</td>
-                <td class="mono">{{ binding.released_at ? formatStamp(binding.released_at) : "—" }}</td>
+                <td class="mono">{{ formatShort(binding.created_at, "无") }}</td>
+                <td class="mono">{{ binding.released_at ? formatShort(binding.released_at, "无") : "—" }}</td>
               </tr>
             </tbody>
           </table>
@@ -866,7 +858,7 @@ function back() {
                 <td class="mono">{{ item.command || "—" }}</td>
                 <td class="mono">{{ item.exit_code ?? "—" }}</td>
                 <td class="mono">{{ item.head_sha || "—" }}</td>
-                <td class="mono">{{ formatStamp(item.created_at) }}</td>
+                <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
               </tr>
             </tbody>
           </table>
@@ -890,7 +882,7 @@ function back() {
                 <td class="mono">{{ item.command || "—" }}</td>
                 <td class="mono">{{ item.exit_code ?? "—" }}</td>
                 <td class="mono">{{ item.head_sha || "—" }}</td>
-                <td class="mono">{{ formatStamp(item.created_at) }}</td>
+                <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
               </tr>
             </tbody>
           </table>

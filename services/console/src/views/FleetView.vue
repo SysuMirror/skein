@@ -6,6 +6,7 @@ import MeshGraph from "../components/MeshGraph.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { dispatchStatusLabel } from "../labels";
 import { useLiveStore, type Snapshot } from "../live";
+import { formatShort } from "../time";
 
 const POLL_MS = 10000;
 const DISPATCH_ROWS = 8;
@@ -45,14 +46,6 @@ function detailText(detail: unknown): string {
   }
 }
 
-function formatStamp(ts: number): string {
-  if (!Number.isFinite(ts)) return "—";
-  const date = new Date(ts < 1e12 ? ts * 1000 : ts);
-  if (Number.isNaN(date.getTime())) return "—";
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
 const recentDispatches = computed(() => {
   const tickets = new Map<string, string>();
   for (const item of topology.value?.tickets ?? []) tickets.set(item.id, item.code);
@@ -69,7 +62,7 @@ const recentDispatches = computed(() => {
       state: item.state,
       stateLabel: dispatchStatusLabel(item.state),
       detail: detailText(item.detail),
-      at: formatStamp(item.updated_at),
+      at: formatShort(item.updated_at, "—", { precision: "seconds" }),
       failed: item.state === "failed",
     }));
 });

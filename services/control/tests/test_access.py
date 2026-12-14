@@ -15,7 +15,7 @@ def test_roles_are_ordered():
 
 @pytest.mark.parametrize("permission", ALL_CONSOLE)
 def test_higher_roles_inherit_every_lower_permission(permission):
-    minimum = access.min_role(permission)
+    minimum = access.ROLE_GRANTS[permission]
     for role in access.ROLES:
         expected = access.rank(role) >= access.rank(minimum)
         assert access.allows(access.SESSION, role, permission) is expected
@@ -38,7 +38,7 @@ def test_admin_can_operate_and_manage_connectors():
 
 def test_binding_and_incident_management_are_admin_actions():
     for permission in (access.BINDING_MANAGE, access.INCIDENT_MANAGE):
-        assert access.min_role(permission) == access.ADMIN
+        assert access.ROLE_GRANTS[permission] == access.ADMIN
         assert access.allows(access.SESSION, access.ADMIN, permission)
         assert access.allows(access.SESSION, access.OWNER, permission)
         assert not access.allows(access.SESSION, access.MEMBER, permission)
@@ -48,7 +48,7 @@ def test_binding_and_incident_management_are_admin_actions():
 
 def test_recovery_and_pr_review_are_human_only():
     for permission in (access.RECOVERY_OPERATE, access.PR_REVIEW):
-        assert access.min_role(permission) == access.ADMIN
+        assert access.ROLE_GRANTS[permission] == access.ADMIN
         assert access.allows(access.SESSION, access.ADMIN, permission)
         assert access.allows(access.SESSION, access.OWNER, permission)
         assert not access.allows(access.SESSION, access.MEMBER, permission)
@@ -97,9 +97,14 @@ def test_every_permission_has_a_description():
     assert set(access.DESCRIPTIONS) == set(access.ROLE_GRANTS)
 
 
-def test_matrix_table_lists_every_permission():
-    table = access.matrix_table()
-    assert table.count("\n") == len(access.ROLE_GRANTS) + 1
-    assert "| `read` | yes | yes | yes | yes |" in table
-    assert "| `ticket.review` | no | yes | yes | signed-in only |" in table
-    assert "| `router.chat` | no | yes | yes | signed-in only |" in table
+def test_matrix_cells_match_role_grants():
+    for role in access.ROLES:
+        assert access.allows(access.SESSION, role, access.READ)
+    assert access.allows(access.MACHINE, None, access.READ)
+    for permission in (access.TICKET_REVIEW, access.ROUTER_CHAT):
+        assert access.ROLE_GRANTS[permission] == access.ADMIN
+        assert not access.allows(access.SESSION, access.MEMBER, permission)
+        assert access.allows(access.SESSION, access.ADMIN, permission)
+        assert access.allows(access.SESSION, access.OWNER, permission)
+        assert not access.allows(access.MACHINE, None, permission)
+        assert permission in access.HUMAN_ONLY

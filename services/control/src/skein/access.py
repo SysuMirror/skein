@@ -110,20 +110,3 @@ def permissions_of(kind: str, role: str | None) -> list[str]:
     if kind == CONNECTOR:
         return sorted(CONNECTOR_GRANTS)
     return [name for name in ROLE_GRANTS if allows(kind, role, name)]
-
-
-def min_role(permission: str) -> str:
-    return ROLE_GRANTS[permission]
-
-
-def matrix_table() -> str:
-    mark = {True: "yes", False: "no"}
-    lines = [
-        "| Permission | member | admin | owner | machine token | What it covers |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
-    for name in ROLE_GRANTS:
-        cells = [mark[allows(SESSION, role, name)] for role in (MEMBER, ADMIN, OWNER)]
-        machine = "signed-in only" if name in HUMAN_ONLY else "yes"
-        lines.append(f"| `{name}` | {' | '.join(cells)} | {machine} | {DESCRIPTIONS[name]} |")
-    return "\n".join(lines)
