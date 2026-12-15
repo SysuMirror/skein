@@ -519,9 +519,23 @@ function back() {
 
 <template>
   <section class="ticket-page">
-    <button type="button" class="back" @click="back">
-      {{ hasBackHistory ? "← 返回" : "← 工单" }}
-    </button>
+    <header class="ticket-head">
+      <button type="button" class="back" @click="back">
+        {{ hasBackHistory ? "← 返回" : "← 工单" }}
+      </button>
+      <template v-if="ticket">
+        <div class="ticket-head__row">
+          <span class="ticket-code mono">{{ ticket.code }}</span>
+          <status-tag :status="ticket.status" :label="ticketStatusLabel(ticket.status)" />
+          <span class="ticket-meta">
+            来自 {{ sourceLabel(ticket.source) }}
+            <template v-if="ticket.requester"> · 提出人 {{ ticket.requester }}</template>
+            · 更新 {{ formatShort(ticket.updated_at, "无") }}
+          </span>
+        </div>
+        <h2 class="ticket-title">{{ ticket.title }}</h2>
+      </template>
+    </header>
 
     <div v-if="loading && !detail" class="state" aria-busy="true">
       <n-skeleton text :repeat="8" :animated="false" />
@@ -529,37 +543,16 @@ function back() {
     <error-bar v-if="error" :message="error" @retry="load" />
 
     <template v-if="detail && ticket">
-      <header class="head">
-        <div class="head__code mono">{{ ticket.code }}</div>
-        <div class="head__title">
-          <span class="head__state">
-            <status-tag :status="ticket.status" :label="ticketStatusLabel(ticket.status)" />
-          </span>
-          <h2>{{ ticket.title }}</h2>
-          <p class="head__meta">
-            来自 {{ sourceLabel(ticket.source) }}
-            <span v-if="ticket.requester"> · 提出人 {{ ticket.requester }}</span>
-            <span> · 更新 {{ formatShort(ticket.updated_at, "无") }}</span>
-          </p>
-        </div>
-      </header>
-
       <section class="decision" :class="`decision--${mode}`">
         <div class="decision__copy">
           <p class="decision__eyebrow">{{ decisionEyebrow }}</p>
           <template v-if="mode === 'review'">
-            <h3>{{ reviewHeadline }}</h3>
+            <h3>{{ reviewHeadline }}<span v-if="candidateLabel" class="decision__candidate mono">候选 {{ candidateLabel }}</span></h3>
             <p>{{ reviewCopy }}</p>
-            <p v-if="candidateLabel" class="decision__candidate mono">
-              候选 {{ candidateLabel }}
-            </p>
           </template>
           <template v-else-if="mode === 'revising'">
-            <h3>正在按新要求修改</h3>
-            <p>新候选出来后会回到待验收；现在不能验收，可以驳回这次交付。</p>
-            <p v-if="candidateLabel" class="decision__candidate mono">
-              当前候选 {{ candidateLabel }}
-            </p>
+            <h3>正在按新要求修改<span v-if="candidateLabel" class="decision__candidate mono">当前候选 {{ candidateLabel }}</span></h3>
+            <p>新候选出来后回到待验收；现在不能验收，可以驳回这次交付。</p>
           </template>
           <template v-else-if="mode === 'dispatch'">
             <h3>把这张工单派给一个仓库</h3>
@@ -584,31 +577,16 @@ function back() {
 
         <div class="decision__actions">
           <template v-if="mode === 'review' && canReview">
-            <button
-              type="button"
-              class="seal"
-              :disabled="!canApprove || acting != null"
-              @click="approve"
-            >
+            <button type="button" class="primary" :disabled="!canApprove || acting != null" @click="approve">
               {{ acting === "approve" ? "处理中" : "标为已验收" }}
             </button>
-            <button type="button" class="danger" :disabled="acting != null" @click="reject">
-              驳回这张
-            </button>
+            <button type="button" class="danger" :disabled="acting != null" @click="reject">驳回这张</button>
           </template>
           <template v-else-if="mode === 'revising' && canReview">
-            <button type="button" class="danger" :disabled="acting != null" @click="reject">
-              驳回这张
-            </button>
+            <button type="button" class="danger" :disabled="acting != null" @click="reject">驳回这张</button>
           </template>
           <template v-else-if="mode === 'dispatch' && canOperate">
-            <button
-              v-if="repoTargets.length"
-              type="button"
-              class="primary"
-              :disabled="acting != null"
-              @click="dispatch"
-            >
+            <button v-if="repoTargets.length" type="button" class="primary" :disabled="acting != null" @click="dispatch">
               {{
                 acting === "dispatch"
                   ? "派工中"
@@ -627,368 +605,339 @@ function back() {
         </div>
       </section>
 
-      <section v-if="latestDispatch" class="block" aria-labelledby="exec-heading">
-        <div class="block__head">
-          <h3 id="exec-heading">执行</h3>
-          <router-link
-            v-if="activeWorker"
-            :to="`/workers/${encodeURIComponent(activeWorker.id)}`"
-            class="link"
-          >
-            打开执行会话 →
-          </router-link>
-        </div>
-        <dl class="kv exec__kv">
-          <dt>状态</dt>
-          <dd><status-tag :status="latestDispatch.state" :label="dispatchStatusLabel(latestDispatch.state)" /></dd>
-          <dt>执行会话</dt>
-          <dd class="mono">
-            {{ (activeWorker?.id ?? latestDispatch.worker_id).slice(0, 12) }}
-          </dd>
-          <dt>节点 / 仓库</dt>
-          <dd class="mono">{{ latestDispatch.node_id }} · {{ latestDispatch.repo_target }}</dd>
-          <dt>更新</dt>
-          <dd class="mono">{{ formatShort(latestDispatch.updated_at, "无") }}</dd>
-          <template v-if="progressInfo.message">
-            <dt>进度</dt>
-            <dd>{{ progressInfo.message }}</dd>
-          </template>
-        </dl>
-        <div
-          v-if="progressInfo.pct != null"
-          class="exec__bar"
-          role="progressbar"
-          :aria-valuenow="progressInfo.pct"
-          aria-valuemin="0"
-          aria-valuemax="100"
-        >
-          <i :style="{ width: `${progressInfo.pct}%` }" />
-        </div>
-        <div v-if="execTurns.length" class="exec__turns">
-          <p class="exec__turns-label">最近转录</p>
-          <article v-for="turn in execTurns" :key="turn.turn_index" class="exec__turn">
-            <span class="exec__turn-meta mono">
-              第 {{ turn.turn_index + 1 }} 轮 · {{ turn.head_sha ? turn.head_sha.slice(0, 12) : "—" }}
-            </span>
-            <pre class="diff">{{ (turn.text || "（转录未上传）").slice(0, 1600) }}</pre>
-          </article>
-        </div>
-        <p v-else-if="mode === 'cancel'" class="muted exec__pending">
-          执行转录还没上传；打开执行会话可以查看最新状态。
-        </p>
-      </section>
+      <div class="ticket-grid">
+        <main class="ticket-main">
+          <section class="block">
+            <div class="block__head">
+              <h3>交付证据</h3>
+              <span v-if="delivery && mode !== 'cancel'" class="muted">
+                {{ delivery.control_reported_by ? "含控制面独立复核" : "无控制面复核" }}
+              </span>
+            </div>
+            <p v-if="mode === 'cancel'" class="muted">机器正在做，交付之后证据会出现在这里。</p>
+            <p v-else-if="!delivery" class="muted">
+              {{ mode === "dispatch" ? "还没有交付证据。先把这张工单派出去。" : "这次没有留下交付证据。" }}
+            </p>
+            <template v-else>
+              <div class="evidence-line">
+                <status-tag :status="deliveryStatus" :label="deliveryLabel" />
+                <span class="muted">{{ deliveryNote }}</span>
+                <span v-if="delivery.recovered" class="muted">· 节点重启后从已提交工作恢复</span>
+              </div>
+              <dl class="evidence-grid">
+                <div>
+                  <dt>检查命令</dt>
+                  <dd class="mono">{{ delivery.command || "未配置" }}</dd>
+                </div>
+                <div>
+                  <dt>退出码</dt>
+                  <dd class="mono">{{ delivery.exit_code ?? "—" }}</dd>
+                </div>
+                <div>
+                  <dt>提交 Head</dt>
+                  <dd class="mono">{{ delivery.head_sha || "—" }}</dd>
+                </div>
+                <div>
+                  <dt>基线</dt>
+                  <dd class="mono">{{ delivery.base_commit || "—" }}</dd>
+                </div>
+                <div>
+                  <dt>分支</dt>
+                  <dd class="mono">{{ delivery.branch || "—" }}<template v-if="prBase"> → {{ prBase }}</template></dd>
+                </div>
+                <div>
+                  <dt>推送</dt>
+                  <dd>{{ delivery.pushed ? "已推送" : "未推送" }}</dd>
+                </div>
+                <div>
+                  <dt>PR</dt>
+                  <dd>
+                    <a v-if="prUrl" :href="prUrl" target="_blank" rel="noreferrer" class="link">打开 PR ↗</a>
+                    <span v-else class="muted">—</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>证据来源</dt>
+                  <dd>{{ delivery.reported_by === "node" ? "节点上报" : delivery.control_reported_by ? "控制面复核" : "—" }}</dd>
+                </div>
+              </dl>
+              <details v-if="delivery.commits || delivery.diffstat" class="evidence-more">
+                <summary>提交与变更</summary>
+                <pre v-if="delivery.commits" class="diff">{{ delivery.commits }}</pre>
+                <pre class="diff">{{ delivery.diffstat || "无" }}</pre>
+              </details>
+              <details v-if="delivery.log_tail" class="evidence-more">
+                <summary>日志尾</summary>
+                <pre class="diff">{{ delivery.log_tail }}</pre>
+              </details>
+              <p v-if="delivery.push_error" class="bad">{{ delivery.push_error }}</p>
+              <template v-if="prError">
+                <p class="bad">草稿 PR 创建失败：{{ prError }}</p>
+                <p v-if="prRetryNote" class="muted">{{ prRetryNote }}</p>
+              </template>
+              <p v-else-if="delivery.pushed && !prUrl" class="muted">分支已推送，PR 正在创建。</p>
+              <p v-else-if="!delivery.pushed" class="muted">分支未推送，所以没有 PR。</p>
+            </template>
+          </section>
 
-      <section v-if="canFollowup" class="block">
-        <div class="block__head">
-          <h3>补充要求</h3>
-        </div>
-        <followup-composer
-          :ticket-id="ticket.id"
-          :ticket-code="ticket.code"
-          :disabled="acting != null"
-          @sent="() => load()"
-        />
-      </section>
+          <section class="block">
+            <div class="block__head">
+              <h3>这条线索上的话</h3>
+              <span class="muted">{{ triggerTimeline.length }} 条</span>
+            </div>
+            <p v-if="!triggerTimeline.length" class="muted">这条线索还没有消息。</p>
+            <ol v-else class="timeline">
+              <li v-for="item in triggerTimeline" :key="item.id">
+                <div class="timeline__meta">
+                  <span>{{ sourceLabel(item.source) }}</span>
+                  <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
+                  <time class="mono">{{ formatShort(item.created_at, "无") }}</time>
+                </div>
+                <p>{{ item.text || "无正文" }}</p>
+              </li>
+            </ol>
+          </section>
 
-      <section v-if="threadLinks.length" class="block">
-        <div class="block__head">
-          <h3>外部关联</h3>
-          <span class="muted">{{ threadLinks.length }} 条</span>
-        </div>
-        <table class="dense">
-          <thead>
-            <tr><th>来源</th><th>仓库</th><th>类型</th><th>编号</th><th>链接</th><th>时间</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="link in threadLinks" :key="link.id">
-              <td>{{ sourceLabel(link.source) }}</td>
-              <td class="mono">{{ link.repo }}</td>
-              <td class="mono">{{ link.kind }}</td>
-              <td class="mono">#{{ link.number }}</td>
-              <td>
+          <section v-if="canFollowup" class="block">
+            <div class="block__head">
+              <h3>补充要求</h3>
+            </div>
+            <followup-composer
+              :ticket-id="ticket.id"
+              :ticket-code="ticket.code"
+              :disabled="acting != null"
+              @sent="() => load()"
+            />
+          </section>
+
+          <details class="technical">
+            <summary>执行、派工与原始记录</summary>
+            <div class="technical__body">
+              <h4>执行</h4>
+              <p v-if="!detail.workers.length" class="muted">还没有执行记录。</p>
+              <table v-else class="dense">
+                <thead>
+                  <tr><th>执行</th><th>机器</th><th>仓库</th><th>状态</th><th>分支</th><th>更新</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="worker in detail.workers" :key="worker.id">
+                    <td class="mono">
+                      <router-link :to="`/workers/${encodeURIComponent(worker.id)}`" class="link">
+                        {{ worker.id.slice(0, 8) }}
+                      </router-link>
+                    </td>
+                    <td class="mono">
+                      <router-link v-if="worker.node_id" :to="`/nodes/${encodeURIComponent(worker.node_id)}`" class="link">
+                        {{ worker.node_id }}
+                      </router-link>
+                      <span v-else>—</span>
+                    </td>
+                    <td class="mono">{{ worker.repo_target }}</td>
+                    <td>{{ workerStatusLabel(worker.state) }}</td>
+                    <td class="mono">{{ worker.branch || "—" }}</td>
+                    <td class="mono">{{ formatShort(worker.updated_at, "无") }}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <h4>派工</h4>
+              <p v-if="!detail.dispatches.length" class="muted">还没有派工记录。</p>
+              <table v-else class="dense">
+                <thead>
+                  <tr><th>派工</th><th>机器</th><th>仓库</th><th>状态</th><th>说明</th><th>更新</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="dispatch in detail.dispatches" :key="dispatch.id">
+                    <td class="mono">{{ dispatch.id.slice(0, 8) }}</td>
+                    <td class="mono">
+                      <router-link v-if="dispatch.node_id" :to="`/nodes/${encodeURIComponent(dispatch.node_id)}`" class="link">
+                        {{ dispatch.node_id }}
+                      </router-link>
+                      <span v-else>—</span>
+                    </td>
+                    <td class="mono">{{ dispatch.repo_target }}</td>
+                    <td>{{ dispatchStatusLabel(dispatch.state) }}</td>
+                    <td>{{ dispatch.detail || "—" }}</td>
+                    <td class="mono">{{ formatShort(dispatch.updated_at, "无") }}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <h4>线索绑定</h4>
+              <p v-if="!detail.bindings?.length" class="muted">还没有绑定记录。</p>
+              <table v-else class="dense">
+                <thead>
+                  <tr><th>模式</th><th>状态</th><th>对象</th><th>建立</th><th>释放</th></tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="binding in detail.bindings"
+                    :key="`${binding.work_kind}:${binding.work_id}:${binding.created_at}`"
+                  >
+                    <td>{{ bindingModeLabel(binding.mode) }}</td>
+                    <td>{{ binding.state }}</td>
+                    <td class="mono">{{ binding.work_kind }}/{{ binding.work_id.slice(0, 8) }}</td>
+                    <td class="mono">{{ formatShort(binding.created_at, "无") }}</td>
+                    <td class="mono">{{ binding.released_at ? formatShort(binding.released_at, "无") : "—" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <h4>验证</h4>
+              <p v-if="!detail.verifications.length" class="muted">还没有节点验证记录。</p>
+              <table v-else class="dense">
+                <thead>
+                  <tr><th>状态</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in detail.verifications" :key="item.id">
+                    <td>{{ verificationLabel(item.state) }}</td>
+                    <td class="mono">{{ item.command || "—" }}</td>
+                    <td class="mono">{{ item.exit_code ?? "—" }}</td>
+                    <td class="mono">{{ item.head_sha || "—" }}</td>
+                    <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <h4>控制面独立复核</h4>
+              <p v-if="!detail.control_verifications?.length" class="muted">还没有控制面复核记录。</p>
+              <table v-else class="dense">
+                <thead>
+                  <tr>
+                    <th>状态</th><th>节点报告</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in detail.control_verifications" :key="item.id">
+                    <td>
+                      {{ verificationLabel(item.state) }}
+                      <span v-if="item.mismatch" class="bad"> · 与节点不一致</span>
+                      <span v-else-if="item.reason" class="muted"> · {{ item.reason }}</span>
+                    </td>
+                    <td>{{ verificationLabel(item.node_state || "missing") }}</td>
+                    <td class="mono">{{ item.command || "—" }}</td>
+                    <td class="mono">{{ item.exit_code ?? "—" }}</td>
+                    <td class="mono">{{ item.head_sha || "—" }}</td>
+                    <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <details class="raw">
+                <summary>原始结果</summary>
+                <pre class="diff">{{ jsonText(detail.dispatches[0]?.result) }}</pre>
+              </details>
+            </div>
+          </details>
+        </main>
+
+        <aside class="ticket-rail">
+          <section v-if="latestDispatch" class="rail-card">
+            <header class="rail-card__head">
+              <h4>执行</h4>
+              <router-link v-if="activeWorker" :to="`/workers/${encodeURIComponent(activeWorker.id)}`" class="link">
+                会话 →
+              </router-link>
+            </header>
+            <div class="rail-row">
+              <span>状态</span>
+              <status-tag :status="latestDispatch.state" :label="dispatchStatusLabel(latestDispatch.state)" />
+            </div>
+            <div class="rail-row">
+              <span>会话</span>
+              <span class="mono">{{ (activeWorker?.id ?? latestDispatch.worker_id).slice(0, 12) }}</span>
+            </div>
+            <div class="rail-row">
+              <span>节点</span>
+              <span class="mono">{{ latestDispatch.node_id }}</span>
+            </div>
+            <div class="rail-row">
+              <span>仓库</span>
+              <span class="mono">{{ latestDispatch.repo_target }}</span>
+            </div>
+            <div class="rail-row">
+              <span>更新</span>
+              <span class="mono">{{ formatShort(latestDispatch.updated_at, "无") }}</span>
+            </div>
+            <div v-if="progressInfo.message" class="rail-row">
+              <span>进度</span>
+              <span class="rail-row__value">{{ progressInfo.message }}</span>
+            </div>
+            <div
+              v-if="progressInfo.pct != null"
+              class="exec__bar"
+              role="progressbar"
+              :aria-valuenow="progressInfo.pct"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
+              <i :style="{ width: `${progressInfo.pct}%` }" />
+            </div>
+            <details v-if="execTurns.length" class="rail-more">
+              <summary>最近转录 · {{ execTurns.length }} 轮</summary>
+              <article v-for="turn in execTurns" :key="turn.turn_index" class="rail-turn">
+                <span class="rail-turn__meta mono">
+                  第 {{ turn.turn_index + 1 }} 轮 · {{ turn.head_sha ? turn.head_sha.slice(0, 12) : "—" }}
+                </span>
+                <pre class="diff">{{ (turn.text || "（转录未上传）").slice(0, 800) }}</pre>
+              </article>
+            </details>
+            <p v-else-if="mode === 'cancel'" class="rail-note">转录未上传，打开会话查看最新状态。</p>
+          </section>
+
+          <section v-if="decisions.length" class="rail-card">
+            <header class="rail-card__head">
+              <h4>验收与授权</h4>
+              <span class="muted">{{ decisions.length }}</span>
+            </header>
+            <ul class="rail-list">
+              <li v-for="item in decisions" :key="item.id">
+                <span class="rail-list__main">
+                  {{ decisionLabel(item.decision) }}<span class="muted"> · {{ item.actor }}</span>
+                </span>
+                <span class="rail-list__meta mono">{{ formatShort(item.created_at, "无") }} · v{{ item.version }}</span>
+                <span v-if="item.reason" class="rail-list__note">{{ item.reason }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="threadLinks.length" class="rail-card">
+            <header class="rail-card__head">
+              <h4>外部关联</h4>
+              <span class="muted">{{ threadLinks.length }}</span>
+            </header>
+            <ul class="rail-list">
+              <li v-for="link in threadLinks" :key="link.id">
                 <a
                   v-if="link.url"
                   :href="link.url"
                   target="_blank"
                   rel="noreferrer"
-                  class="link"
-                >打开 ↗</a>
-                <span v-else class="muted">—</span>
-              </td>
-              <td class="mono">{{ formatShort(link.created_at, "无") }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+                  class="link rail-list__main"
+                >{{ sourceLabel(link.source) }} · {{ link.repo }} #{{ link.number }} ↗</a>
+                <span v-else class="rail-list__main">{{ sourceLabel(link.source) }} · {{ link.repo }} #{{ link.number }}</span>
+              </li>
+            </ul>
+          </section>
 
-      <section class="block">
-        <div class="block__head">
-          <h3>交付证据</h3>
-          <span v-if="delivery && mode !== 'cancel'" class="muted">
-            {{ delivery.control_reported_by ? "已记录控制面独立复核" : "控制面没有重跑检查" }}
-          </span>
-        </div>
-        <p v-if="mode === 'cancel'" class="muted">机器正在做，交付之后证据会出现在这里。</p>
-        <p v-else-if="!delivery" class="muted">
-          {{
-            mode === "dispatch"
-              ? "还没有交付证据。先把这张工单派出去。"
-              : "这次没有留下交付证据。"
-          }}
-        </p>
-        <template v-else>
-          <div class="evidence">
-            <div class="evidence__state">
-              <status-tag
-                :status="deliveryStatus"
-                :label="deliveryLabel"
-              />
-              <span class="muted">{{ deliveryNote }}</span>
-              <span v-if="delivery.recovered" class="muted">节点重启后从已提交工作恢复，未重跑 Agent</span>
-            </div>
-            <dl class="kv">
-              <dt>检查命令</dt>
-              <dd class="mono">{{ delivery.command || "未配置" }}</dd>
-              <dt>退出码</dt>
-              <dd class="mono">{{ delivery.exit_code ?? "—" }}</dd>
-              <dt>提交 Head</dt>
-              <dd class="mono">{{ delivery.head_sha || "—" }}</dd>
-              <dt>基线提交</dt>
-              <dd class="mono">{{ delivery.base_commit || "—" }}</dd>
-              <dt>提交记录</dt>
-              <dd>
-                <pre v-if="delivery.commits" class="diff">{{ delivery.commits }}</pre>
-                <span v-else class="muted">—</span>
-              </dd>
-              <dt>变更</dt>
-              <dd><pre class="diff">{{ delivery.diffstat || "无" }}</pre></dd>
-              <dt>分支</dt>
-              <dd class="mono">{{ delivery.branch || "—" }}</dd>
-              <dt>目标分支</dt>
-              <dd class="mono">{{ prBase || "—" }}</dd>
-              <dt>推送</dt>
-              <dd>{{ delivery.pushed ? "已推送" : "未推送" }}</dd>
-            </dl>
-            <div v-if="delivery.log_tail" class="logs">
-              <details>
-                <summary>日志尾</summary>
-                <pre class="diff">{{ delivery.log_tail }}</pre>
-              </details>
-            </div>
-            <p v-if="delivery.push_error" class="bad">{{ delivery.push_error }}</p>
-            <template v-if="prError">
-              <p class="bad">草稿 PR 创建失败：{{ prError }}</p>
-              <p v-if="prRetryNote" class="muted">{{ prRetryNote }}</p>
-            </template>
-            <p v-if="prUrl" class="pr-line">
-              <a :href="prUrl" target="_blank" rel="noreferrer">打开 PR ↗</a>
-            </p>
-            <p v-else-if="!delivery.pushed" class="muted">分支未推送，所以没有 PR。</p>
-            <p v-else-if="!prError" class="muted">分支已推送，PR 正在创建。</p>
-          </div>
-        </template>
-      </section>
-
-      <section class="block">
-        <div class="block__head">
-          <h3>这条线索上的话</h3>
-          <span class="muted">{{ triggerTimeline.length }} 条</span>
-        </div>
-        <p v-if="!triggerTimeline.length" class="muted">这条线索还没有消息。</p>
-        <ol v-else class="timeline">
-          <li v-for="item in triggerTimeline" :key="item.id">
-            <div class="timeline__meta">
-              <span>{{ sourceLabel(item.source) }}</span>
-              <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
-              <time class="mono">{{ formatShort(item.created_at, "无") }}</time>
-            </div>
-            <p>{{ item.text || "无正文" }}</p>
-          </li>
-        </ol>
-      </section>
-
-      <section v-if="decisions.length" class="block">
-        <div class="block__head">
-          <h3>验收与授权记录</h3>
-          <span class="muted">{{ decisions.length }} 条</span>
-        </div>
-        <table class="dense">
-          <thead>
-            <tr><th>时间</th><th>决定</th><th>谁</th><th>Head</th><th>版本</th><th>说明</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in decisions" :key="item.id">
-              <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
-              <td>{{ decisionLabel(item.decision) }}<span v-if="item.kind" class="muted"> · {{ item.kind }}</span></td>
-              <td>{{ item.actor }}</td>
-              <td class="mono">{{ item.head_sha ? item.head_sha.slice(0, 12) : "—" }}</td>
-              <td class="mono">v{{ item.version }}</td>
-              <td>{{ item.reason || "—" }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section v-if="threadTickets.length" class="block">
-        <div class="block__head">
-          <h3>同一线索的其它工单</h3>
-          <span class="muted">最近 {{ threadContext?.triggers.length ?? 0 }} 条线索消息</span>
-        </div>
-        <table class="dense">
-          <thead>
-            <tr><th>工单</th><th>标题</th><th>状态</th><th>更新</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="sibling in threadTickets" :key="sibling.id">
-              <td class="mono">
-                <router-link
-                  :to="`/tickets/${encodeURIComponent(sibling.id)}`"
-                  class="link"
-                >
+          <section v-if="threadTickets.length" class="rail-card">
+            <header class="rail-card__head">
+              <h4>同线索工单</h4>
+              <span class="muted">{{ threadTickets.length }}</span>
+            </header>
+            <ul class="rail-list">
+              <li v-for="sibling in threadTickets" :key="sibling.id">
+                <router-link :to="`/tickets/${encodeURIComponent(sibling.id)}`" class="link rail-list__main mono">
                   {{ sibling.code }}
                 </router-link>
-              </td>
-              <td>{{ sibling.title }}</td>
-              <td>
-                <status-tag
-                  :status="sibling.status"
-                  :label="ticketStatusLabel(sibling.status)"
-                />
-              </td>
-              <td class="mono">{{ formatShort(sibling.updated_at, "无") }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <details class="technical">
-        <summary>执行、派工与原始记录</summary>
-        <div class="technical__body">
-          <h4>执行</h4>
-          <p v-if="!detail.workers.length" class="muted">还没有执行记录。</p>
-          <table v-else class="dense">
-            <thead>
-              <tr><th>执行</th><th>机器</th><th>仓库</th><th>状态</th><th>分支</th><th>更新</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="worker in detail.workers" :key="worker.id">
-                <td class="mono">
-                  <router-link :to="`/workers/${encodeURIComponent(worker.id)}`" class="link">
-                    {{ worker.id.slice(0, 8) }}
-                  </router-link>
-                </td>
-                <td class="mono">
-                  <router-link
-                    v-if="worker.node_id"
-                    :to="`/nodes/${encodeURIComponent(worker.node_id)}`"
-                    class="link"
-                  >
-                    {{ worker.node_id }}
-                  </router-link>
-                  <span v-else>—</span>
-                </td>
-                <td class="mono">{{ worker.repo_target }}</td>
-                <td>{{ workerStatusLabel(worker.state) }}</td>
-                <td class="mono">{{ worker.branch || "—" }}</td>
-                <td class="mono">{{ formatShort(worker.updated_at, "无") }}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <h4>派工</h4>
-          <p v-if="!detail.dispatches.length" class="muted">还没有派工记录。</p>
-          <table v-else class="dense">
-            <thead>
-              <tr><th>派工</th><th>机器</th><th>仓库</th><th>状态</th><th>说明</th><th>更新</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="dispatch in detail.dispatches" :key="dispatch.id">
-                <td class="mono">{{ dispatch.id.slice(0, 8) }}</td>
-                <td class="mono">
-                  <router-link
-                    v-if="dispatch.node_id"
-                    :to="`/nodes/${encodeURIComponent(dispatch.node_id)}`"
-                    class="link"
-                  >
-                    {{ dispatch.node_id }}
-                  </router-link>
-                  <span v-else>—</span>
-                </td>
-                <td class="mono">{{ dispatch.repo_target }}</td>
-                <td>{{ dispatchStatusLabel(dispatch.state) }}</td>
-                <td>{{ dispatch.detail || "—" }}</td>
-                <td class="mono">{{ formatShort(dispatch.updated_at, "无") }}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <h4>线索绑定</h4>
-          <p v-if="!detail.bindings?.length" class="muted">还没有绑定记录。</p>
-          <table v-else class="dense">
-            <thead>
-              <tr><th>模式</th><th>状态</th><th>对象</th><th>建立</th><th>释放</th></tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="binding in detail.bindings"
-                :key="`${binding.work_kind}:${binding.work_id}:${binding.created_at}`"
-              >
-                <td>{{ bindingModeLabel(binding.mode) }}</td>
-                <td>{{ binding.state }}</td>
-                <td class="mono">{{ binding.work_kind }}/{{ binding.work_id.slice(0, 8) }}</td>
-                <td class="mono">{{ formatShort(binding.created_at, "无") }}</td>
-                <td class="mono">{{ binding.released_at ? formatShort(binding.released_at, "无") : "—" }}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <h4>验证</h4>
-          <p v-if="!detail.verifications.length" class="muted">还没有节点验证记录。</p>
-          <table v-else class="dense">
-            <thead>
-              <tr><th>状态</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in detail.verifications" :key="item.id">
-                <td>{{ verificationLabel(item.state) }}</td>
-                <td class="mono">{{ item.command || "—" }}</td>
-                <td class="mono">{{ item.exit_code ?? "—" }}</td>
-                <td class="mono">{{ item.head_sha || "—" }}</td>
-                <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <h4>控制面独立复核</h4>
-          <p v-if="!detail.control_verifications?.length" class="muted">还没有控制面复核记录。</p>
-          <table v-else class="dense">
-            <thead>
-              <tr>
-                <th>状态</th><th>节点报告</th><th>命令</th><th>退出码</th><th>Head</th><th>时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in detail.control_verifications" :key="item.id">
-                <td>
-                  {{ verificationLabel(item.state) }}
-                  <span v-if="item.mismatch" class="bad"> · 与节点不一致</span>
-                  <span v-else-if="item.reason" class="muted"> · {{ item.reason }}</span>
-                </td>
-                <td>{{ verificationLabel(item.node_state || "missing") }}</td>
-                <td class="mono">{{ item.command || "—" }}</td>
-                <td class="mono">{{ item.exit_code ?? "—" }}</td>
-                <td class="mono">{{ item.head_sha || "—" }}</td>
-                <td class="mono">{{ formatShort(item.created_at, "无") }}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <details class="raw">
-            <summary>原始结果</summary>
-            <pre class="diff">{{ jsonText(detail.dispatches[0]?.result) }}</pre>
-          </details>
-        </div>
-      </details>
+                <span class="rail-list__note">{{ sibling.title }}</span>
+                <span class="rail-list__meta">{{ ticketStatusLabel(sibling.status) }} · {{ formatShort(sibling.updated_at, "无") }}</span>
+              </li>
+            </ul>
+          </section>
+        </aside>
+      </div>
     </template>
 
     <repo-target-picker
@@ -1004,11 +953,11 @@ function back() {
 <style scoped>
 .ticket-page {
   width: 100%;
-  max-width: 1080px;
+  max-width: 1240px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
   font-size: 14px;
 }
 
@@ -1018,46 +967,42 @@ function back() {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font: 500 12px/1.4 var(--sans);
+  font: inherit;
+  font-size: 12px;
   cursor: pointer;
 }
 
-.back:hover {
-  color: var(--accent);
-}
+.back:hover { color: var(--accent); }
 
-.state {
-  padding: 18px 20px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-}
-
-.head {
+/* 头部：一行代码/状态/元信息 + 标题 */
+.ticket-head {
   display: flex;
-  gap: 18px;
-  align-items: flex-start;
-  padding-bottom: 16px;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
 
-.head__code {
-  color: var(--muted);
-  font-size: 12px;
-  padding-top: 4px;
-}
-
-.head__title {
+.ticket-head__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
 }
 
-.head__state {
-  display: inline-flex;
-  margin-bottom: 5px;
+.ticket-code {
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.head h2 {
+.ticket-meta {
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.ticket-title {
   margin: 0;
   color: var(--text);
   font-size: 20px;
@@ -1065,98 +1010,64 @@ function back() {
   line-height: 1.35;
 }
 
-.head__meta {
-  margin: 7px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
+/* 决策条：吸顶，一眼先看到要做的决定 */
 .decision {
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 14px 16px;
+  gap: 16px;
+  padding: 10px 14px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--muted);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
 }
 
-.decision--review {
-  border-left-color: var(--seal);
-}
-
+.decision--review { border-left-color: var(--seal); }
 .decision--revising,
-.decision--dispatch {
-  border-left-color: var(--accent);
-}
+.decision--dispatch { border-left-color: var(--accent); }
+.decision--cancel { border-left-color: var(--bad); }
+.decision--none { border-left-color: var(--muted); }
 
-.decision--cancel {
-  border-left-color: var(--bad);
-}
+.decision__copy { min-width: 0; }
 
-.decision--none {
-  border-left-color: var(--muted);
-}
-
-.decision__copy {
-  min-width: 0;
-}
-
-.decision .decision__eyebrow {
-  margin: 0 0 6px;
+.decision__eyebrow {
+  margin: 0 0 2px;
   color: var(--muted);
-  font: 500 12px/1.4 var(--sans);
-  letter-spacing: 0;
+  font: 500 11.5px/1.4 var(--sans);
 }
 
-.decision--review .decision__eyebrow {
-  color: var(--seal);
-}
-
-.decision--revising .decision__eyebrow,
-.decision--dispatch .decision__eyebrow {
-  color: var(--accent);
-}
-
-.decision--cancel .decision__eyebrow {
-  color: var(--bad);
-}
+.decision--review .decision__eyebrow { color: var(--seal); }
 
 .decision h3 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
   margin: 0;
   color: var(--text);
-  font-family: var(--sans);
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.4;
 }
 
 .decision p {
-  max-width: 42em;
-  margin: 7px 0 0;
+  margin: 3px 0 0;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
-.decision__note {
-  color: var(--warn) !important;
-}
-
-.decision .decision__candidate {
+.decision__candidate {
   color: var(--muted);
-  font: 12px/1.5 var(--mono);
-  opacity: 1;
+  font-size: 11.5px;
+  font-weight: 400;
 }
 
-.decision__error {
-  color: var(--bad) !important;
-}
+.decision__note { color: var(--warn) !important; }
+.decision__error { color: var(--bad) !important; }
 
 .decision__actions {
   display: flex;
@@ -1164,75 +1075,60 @@ function back() {
   gap: 8px;
 }
 
-.seal {
-  padding: 8px 16px;
-  border: 1px solid var(--seal);
-  border-radius: 8px;
-  background: var(--seal);
-  color: #fff;
-  font: 600 13px/1.4 var(--sans);
+.primary,
+.danger {
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.seal:hover:not(:disabled) {
-  background: var(--seal-hover);
-  border-color: var(--seal-hover);
-}
-
-.seal:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .primary {
-  padding: 8px 16px;
   border: 1px solid var(--accent);
-  border-radius: 8px;
   background: var(--accent);
   color: #fff;
-  font: 600 13px/1.4 var(--sans);
-  cursor: pointer;
-  transition: background 0.15s ease;
 }
 
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
-
-.primary:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
+.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 .danger {
-  padding: 8px 14px;
-  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
-  border-radius: 8px;
-  background: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line));
+  background: transparent;
   color: var(--bad);
-  font: 600 13px/1.4 var(--sans);
-  cursor: pointer;
 }
 
-.danger:hover:not(:disabled) {
-  background: var(--bad-soft);
-  border-color: var(--bad);
+.danger:hover:not(:disabled) { background: var(--bad-soft); border-color: var(--bad); }
+
+.primary:disabled,
+.danger:disabled { opacity: 0.45; cursor: default; }
+
+/* 双栏：主评审区 + 上下文栏 */
+.ticket-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 24px;
+  align-items: start;
 }
 
-.danger:disabled {
-  opacity: 0.45;
-  cursor: default;
+@media (max-width: 960px) {
+  .ticket-grid { grid-template-columns: minmax(0, 1fr); }
+  .ticket-rail { order: 2; }
+}
+
+.ticket-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .block {
-  padding: 16px 0 6px;
-  border: none;
+  padding: 14px 0;
   border-top: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+}
+
+.ticket-main > .block:first-child {
+  border-top: none;
+  padding-top: 4px;
 }
 
 .block__head {
@@ -1240,280 +1136,168 @@ function back() {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
-.block h3,
-.technical summary {
+.block__head h3 {
   margin: 0;
   color: var(--text);
-  font-family: var(--sans);
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 
-.block__head .muted {
-  font-size: 12px;
-}
+.block__head .muted { font-size: 11.5px; }
 
-.evidence__state {
+.evidence-line {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
 }
 
-.kv {
+.evidence-grid {
   display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 8px 14px;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px 24px;
   margin: 0;
 }
 
-.kv dt {
+.evidence-grid div { min-width: 0; }
+
+.evidence-grid dt {
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  margin-bottom: 1px;
 }
 
-.kv dd {
+.evidence-grid dd {
   margin: 0;
-  min-width: 0;
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 12.5px;
   word-break: break-word;
 }
 
-.kv dd.mono {
-  font-size: 12px;
+.evidence-grid .mono { font-size: 12px; }
+
+.evidence-more {
+  margin-top: 10px;
 }
+
+.evidence-more summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.evidence-more .diff { margin-top: 6px; }
 
 .diff {
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
+  max-height: 240px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   color: var(--text);
-  font: 12px/1.6 var(--mono);
+  font: 11.5px/1.6 var(--mono);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.technical .diff {
-  white-space: pre;
-  word-break: normal;
-}
+.bad { color: var(--bad); }
 
-.logs {
-  margin-top: 10px;
-}
+.link { color: var(--accent); text-decoration: none; }
+.link:hover, .link:focus-visible { text-decoration: underline; }
 
-.logs summary,
-.raw summary {
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.logs .diff {
-  margin-top: 8px;
-}
-
-.bad {
-  color: var(--bad);
-}
-
-.pr-line {
-  margin: 10px 0 0;
-}
-
-.pr-line a,
-.link {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-.pr-line a:hover,
-.pr-line a:focus-visible,
-.link:hover,
-.link:focus-visible {
-  text-decoration: underline;
-}
-
+/* 时间线：紧凑行 */
 .timeline {
-  display: flex;
-  flex-direction: column;
+  list-style: none;
   margin: 0;
   padding: 0;
-  list-style: none;
 }
 
 .timeline li {
-  position: relative;
-  padding: 0 0 16px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
 }
 
-.timeline li:last-child {
-  padding-bottom: 0;
-}
-
-.timeline li::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 8px;
-  bottom: -8px;
-  width: 1px;
-  background: var(--line);
-}
-
-.timeline li:last-child::before {
-  display: none;
-}
-
-.timeline li::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-}
+.timeline li:first-child { border-top: none; padding-top: 2px; }
 
 .timeline__meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   color: var(--muted);
-  font-size: 11.5px;
-}
-
-.timeline__meta .mono {
   font-size: 11.5px;
 }
 
 .timeline p {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: var(--text);
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.6;
   white-space: pre-wrap;
 }
 
-.technical {
+/* 上下文栏 */
+.ticket-rail {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rail-card {
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
 }
 
-.technical summary {
-  padding: 16px 20px;
-  cursor: pointer;
+.rail-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
 }
 
-.technical__body {
-  padding: 0 20px 20px;
+.rail-card__head h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
-.technical h4 {
-  margin: 16px 0 8px;
+.rail-card__head .muted { font-size: 11.5px; }
+.rail-card__head .link { font-size: 12px; }
+
+.rail-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
 }
 
-table.dense {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
+.rail-row > span:last-child {
+  color: var(--text);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-table.dense th {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
-}
-
-table.dense td {
-  padding: 9px 10px;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
-}
-
-table.dense tbody tr:hover td {
-  background: var(--bg-sunken);
-}
-
-table.dense .mono {
-  font-size: 12px;
-}
-
-.raw {
-  margin-top: 14px;
-}
-
-.raw .diff {
-  margin-top: 8px;
-}
-
-@media (max-width: 760px) {
-  .head {
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .head h2 {
-    font-size: 20px;
-  }
-
-  .decision {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .decision__actions {
-    justify-content: flex-start;
-  }
-
-  .kv {
-    grid-template-columns: 1fr;
-    gap: 2px;
-  }
-
-  .kv dd {
-    margin-bottom: 8px;
-  }
-
-  .block {
-    padding: 14px;
-  }
-
-  table.dense {
-    display: block;
-    overflow-x: auto;
-  }
-}
-
-.exec__kv {
-  margin-bottom: 10px;
-}
+.rail-row__value { white-space: normal; }
 
 .exec__bar {
-  height: 6px;
-  margin: 2px 0 12px;
+  height: 5px;
+  margin: 6px 0 2px;
   border-radius: 999px;
   background: var(--bg-sunken);
   overflow: hidden;
@@ -1527,32 +1311,128 @@ table.dense .mono {
   transition: width 0.4s ease;
 }
 
-.exec__turns {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 4px;
+.rail-more { margin-top: 8px; }
+
+.rail-more summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.exec__turns-label {
-  margin: 0;
+.rail-turn { margin-top: 8px; }
+
+.rail-turn__meta {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.rail-turn .diff { max-height: 160px; }
+
+.rail-note {
+  margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
 }
 
-.exec__turn {
+.rail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 
-.exec__turn-meta {
+.rail-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+
+.rail-list li:first-child { border-top: none; padding-top: 2px; }
+
+.rail-list__main {
+  color: var(--text);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.rail-list__meta {
   color: var(--muted);
   font-size: 11.5px;
 }
 
-.exec__pending {
-  margin: 6px 0 0;
+.rail-list__note {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 技术细节 */
+.technical {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.technical summary {
+  padding: 12px 0;
+  color: var(--muted);
   font-size: 12.5px;
+  cursor: pointer;
+}
+
+.technical summary:hover { color: var(--text); }
+
+.technical__body { padding: 0 0 12px; }
+
+.technical h4 {
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+table.dense {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+table.dense th,
+table.dense td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+table.dense th {
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.raw { margin-top: 12px; }
+
+.raw summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.raw .diff { margin-top: 6px; }
+
+.state { padding: 8px 0; }
+
+@media (max-width: 640px) {
+  .decision { flex-direction: column; align-items: stretch; }
+  .decision__actions { justify-content: flex-start; }
+  .ticket-title { font-size: 18px; }
+  .diff { max-height: 200px; }
 }
 </style>
