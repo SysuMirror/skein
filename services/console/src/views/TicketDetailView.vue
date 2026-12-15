@@ -7,11 +7,15 @@ import {
   cancelTicket,
   fetchNodes,
   fetchTicket,
+  fetchWorker,
   request,
   reviewTicket,
+  type Dispatch,
   type NodeRecord,
   type Receipt,
   type TicketDetailResponse,
+  type WorkerRecord,
+  type WorkerTurn,
 } from "../api";
 import {
   dispatchStatusLabel,
@@ -190,6 +194,45 @@ const candidateLabel = computed(() => {
 });
 const triggerTimeline = computed(() => detail.value?.triggers ?? []);
 
+/* 执行：当前或最近一次派工、对应执行会话与最近转录 */
+const latestDispatch = computed<Dispatch | null>(() => detail.value?.dispatches[0] ?? null);
+const activeWorker = computed<WorkerRecord | null>(() => {
+  const dispatchValue = latestDispatch.value;
+  const workers = detail.value?.workers ?? [];
+  if (dispatchValue) {
+    const match = workers.find((worker) => worker.id === dispatchValue.worker_id);
+    if (match) return match;
+  }
+  return workers[0] ?? null;
+});
+const progressInfo = computed<{ message: string; pct: number | null }>(() => {
+  const raw = latestDispatch.value?.progress;
+  if (!raw || typeof raw !== "object") return { message: "", pct: null };
+  const record = raw as Record<string, unknown>;
+  const parts: string[] = [];
+  if (typeof record.step === "string" && record.step) parts.push(record.step);
+  if (typeof record.message === "string" && record.message) parts.push(record.message);
+  const pct =
+    typeof record.pct === "number" && Number.isFinite(record.pct)
+      ? Math.max(0, Math.min(100, Math.round(record.pct)))
+      : null;
+  return { message: parts.join(" · "), pct };
+});
+const execTurns = ref<WorkerTurn[]>([]);
+let turnsWorker = "";
+
+async function loadExecutionTurns(workerId: string) {
+  if (!workerId || turnsWorker === workerId) return;
+  turnsWorker = workerId;
+  try {
+    const body = await fetchWorker(workerId);
+    if (!alive) return;
+    execTurns.value = body.turns.slice(-2);
+  } catch {
+    // 转录只是执行区的增强信息，读取失败不打扰主流程
+  }
+}
+
 const DECISION_LABELS: Record<string, string> = {
   approve: "验收通过",
   reject: "驳回",
@@ -255,6 +298,8 @@ async function load() {
     const body = await fetchTicket(id);
     if (!alive || seq !== loadSeq) return;
     detail.value = body;
+    const worker = activeWorker.value;
+    if (worker) void loadExecutionTurns(worker.id);
     repoTargets.value = [];
     if (body.ticket.status !== "staged" || !canOperate.value) return;
     const snapNodes = live.snapshot?.topology.nodes;
@@ -580,6 +625,57 @@ function back() {
             </button>
           </template>
         </div>
+      </section>
+
+      <section v-if="latestDispatch" class="block" aria-labelledby="exec-heading">
+        <div class="block__head">
+          <h3 id="exec-heading">执行</h3>
+          <router-link
+            v-if="activeWorker"
+            :to="`/workers/${encodeURIComponent(activeWorker.id)}`"
+            class="link"
+          >
+            打开执行会话 →
+          </router-link>
+        </div>
+        <dl class="kv exec__kv">
+          <dt>状态</dt>
+          <dd><status-tag :status="latestDispatch.state" :label="dispatchStatusLabel(latestDispatch.state)" /></dd>
+          <dt>执行会话</dt>
+          <dd class="mono">
+            {{ (activeWorker?.id ?? latestDispatch.worker_id).slice(0, 12) }}
+          </dd>
+          <dt>节点 / 仓库</dt>
+          <dd class="mono">{{ latestDispatch.node_id }} · {{ latestDispatch.repo_target }}</dd>
+          <dt>更新</dt>
+          <dd class="mono">{{ formatShort(latestDispatch.updated_at, "无") }}</dd>
+          <template v-if="progressInfo.message">
+            <dt>进度</dt>
+            <dd>{{ progressInfo.message }}</dd>
+          </template>
+        </dl>
+        <div
+          v-if="progressInfo.pct != null"
+          class="exec__bar"
+          role="progressbar"
+          :aria-valuenow="progressInfo.pct"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <i :style="{ width: `${progressInfo.pct}%` }" />
+        </div>
+        <div v-if="execTurns.length" class="exec__turns">
+          <p class="exec__turns-label">最近转录</p>
+          <article v-for="turn in execTurns" :key="turn.turn_index" class="exec__turn">
+            <span class="exec__turn-meta mono">
+              第 {{ turn.turn_index + 1 }} 轮 · {{ turn.head_sha ? turn.head_sha.slice(0, 12) : "—" }}
+            </span>
+            <pre class="diff">{{ (turn.text || "（转录未上传）").slice(0, 1600) }}</pre>
+          </article>
+        </div>
+        <p v-else-if="mode === 'cancel'" class="muted exec__pending">
+          执行转录还没上传；打开执行会话可以查看最新状态。
+        </p>
       </section>
 
       <section v-if="canFollowup" class="block">
@@ -1409,5 +1505,54 @@ table.dense .mono {
     display: block;
     overflow-x: auto;
   }
+}
+
+.exec__kv {
+  margin-bottom: 10px;
+}
+
+.exec__bar {
+  height: 6px;
+  margin: 2px 0 12px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.exec__bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+.exec__turns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.exec__turns-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.exec__turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exec__turn-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.exec__pending {
+  margin: 6px 0 0;
+  font-size: 12.5px;
 }
 </style>
