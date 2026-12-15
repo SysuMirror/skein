@@ -716,14 +716,21 @@ html {
   gap: 2px;
   margin: -4px 0 16px;
   border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.runs-tabs::-webkit-scrollbar {
+  display: none;
 }
 .runs-tabs__item {
   position: relative;
+  flex: 0 0 auto;
   padding: 8px 12px;
   border: none;
   background: none;
   color: var(--muted);
   font: 14px/1.4 var(--sans);
+  white-space: nowrap;
   cursor: pointer;
 }
 .runs-tabs__item:hover { color: var(--text); }

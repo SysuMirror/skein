@@ -1016,10 +1016,7 @@ function clamp(value: number, min: number, max: number): number {
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  background: var(--bg-elevated);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-1);
+  background: transparent;
 }
 
 .mesh {

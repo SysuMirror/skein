@@ -20,17 +20,13 @@ const shownId = computed(() => (props.id.trim() ? props.id : "—"));
 
 <template>
   <article class="signal" :class="`signal--${tone}`">
-    <div class="signal__row">
-      <div class="field field--id">
-        <span class="field__label">编号</span>
-        <span class="field__value mono" :title="shownId">{{ shownId }}</span>
-      </div>
-      <div
-        v-for="field in fields"
-        :key="field.label"
-        class="field"
-        :class="{ 'field--wide': field.wide }"
-      >
+    <span class="signal__id mono" :title="shownId">{{ shownId }}</span>
+    <template v-for="field in fields" :key="field.label">
+      <span v-if="field.wide" class="field field--wide">
+        <span class="field__label">{{ field.label }}</span>
+        <span class="field__value">{{ field.value }}</span>
+      </span>
+      <span v-else class="field">
         <span class="field__label">{{ field.label }}</span>
         <router-link
           v-if="field.to"
@@ -38,99 +34,67 @@ const shownId = computed(() => (props.id.trim() ? props.id : "—"));
           class="field__value field__link"
           :class="{ mono: field.mono }"
           :title="field.mono ? field.value : undefined"
-        >
-          {{ field.value }}
-        </router-link>
+        >{{ field.value }}</router-link>
         <span
           v-else
           class="field__value"
           :class="{ mono: field.mono }"
           :title="field.mono ? field.value : undefined"
-        >
-          {{ field.value }}
-        </span>
-      </div>
-    </div>
+        >{{ field.value }}</span>
+      </span>
+    </template>
   </article>
 </template>
 
 <style scoped>
 .signal {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: 16px;
-  row-gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.signal__id {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  padding: 16px 16px 16px 19px;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--muted);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-}
-
-.signal--warn {
-  border-left-color: var(--warn);
-}
-
-.signal--bad {
-  border-left-color: var(--bad);
-}
-
-.signal--muted {
-  border-left-color: var(--muted);
-}
-
-.signal__row {
-  display: contents;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .field {
-  display: flex;
-  grid-column: 1;
+  display: inline-flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   max-width: 100%;
 }
 
-.field:has(.field__link) {
-  grid-column: 2;
-  justify-self: end;
-}
-
 .field--wide {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
 }
 
 .field__label {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 12px;
-  letter-spacing: 0;
+  font-size: 11.5px;
 }
 
 .field__value {
   min-width: 0;
-  overflow: visible;
   color: var(--text);
-  font-size: 13px;
-  white-space: normal;
+  font-size: 12.5px;
   overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
-.field--id .field__value {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.field:not(.field--id):not(.field--wide) .field__value:not(.field__link) {
-  color: var(--muted);
-  font-size: 12px;
+.field--wide .field__value {
+  white-space: pre-wrap;
 }
 
 .mono {
@@ -138,37 +102,13 @@ const shownId = computed(() => (props.id.trim() ? props.id : "—"));
   font-variant-numeric: tabular-nums;
 }
 
-.field--wide .field__value {
-  color: var(--text);
-  font-size: 13px;
-  white-space: pre-wrap;
-}
-
 .field__link {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  font: 500 12px/1.4 var(--sans);
+  color: var(--accent);
   text-decoration: none;
 }
 
-.field__link.mono {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.field__link:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
+.field__link:hover,
 .field__link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  text-decoration: underline;
 }
 </style>

@@ -4,8 +4,8 @@ import { useRoute, useRouter } from "vue-router";
 import { fetchNodes, type NodeRecord } from "../api";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
-import NodeCard from "../components/NodeCard.vue";
-import NodeDetailDrawer from "../components/NodeDetailDrawer.vue";
+import NodeDetail from "../components/NodeDetail.vue";
+import StatusTag from "../components/StatusTag.vue";
 import { NODE_STALE_S, statusLabel as labelOfStatus } from "../labels";
 import { useLiveStore } from "../live";
 import { formatUnixFull } from "../time";
@@ -135,10 +135,6 @@ function selectNode(id: string): void {
   }
 }
 
-function closeNode(): void {
-  void router.replace("/nodes");
-}
-
 function syncNodeRoute(): void {
   const raw = route.params.id;
   selectedNodeId.value = typeof raw === "string" ? raw : null;
@@ -212,7 +208,10 @@ onBeforeUnmount(() => {
 <template>
   <section class="page" aria-labelledby="nodes-heading">
     <header class="page-head">
-      <h2 id="nodes-heading" class="page__title">节点</h2>
+      <div class="page-head__lead">
+        <h2 id="nodes-heading" class="page__title">节点</h2>
+        <p class="page-sub">部署 node agent 的机器，拨入后自动出现。</p>
+      </div>
       <div class="page-head__actions">
         <p class="count" :title="`在线数 / 总数。在线指状态为 online，且最近心跳不超过 ${NODE_STALE_S} 秒`">
           <span class="muted">在线</span>
@@ -225,10 +224,8 @@ onBeforeUnmount(() => {
     <ErrorBar v-if="error" :message="error" @retry="load" />
 
     <p v-if="loading && !loaded" class="sr">正在加载节点</p>
-    <div v-if="loading && !loaded" class="cards" aria-busy="true">
+    <div v-if="loading && !loaded" class="pane" aria-busy="true">
       <div v-for="index in 3" :key="index" class="skeleton" aria-hidden="true">
-        <span></span>
-        <span></span>
         <span></span>
         <span></span>
       </div>
@@ -238,61 +235,88 @@ onBeforeUnmount(() => {
       title="尚无节点接入"
       description="在目标机器部署 node agent，拨入后会自动出现在这里。"
     />
-    <div v-else-if="cards.length" class="cards">
-      <NodeCard
-        v-for="card in cards"
-        :key="card.key"
-        :title="card.title"
-        :node-id="card.nodeId"
-        :status="card.status"
-        :status-label="card.statusLabel"
-        :status-code="card.statusCode"
-        :host="card.host"
-        :repo-targets="card.repoTargets"
-        :capacity="card.capacity"
-        :heartbeat="card.heartbeat"
-        :heartbeat-stale="card.heartbeatStale"
-        :heartbeat-title="card.heartbeatTitle"
-        :status-title="card.statusTitle"
-        @select="selectNode"
-      />
+    <div v-else-if="cards.length" class="split">
+      <div class="pane pane--list">
+        <div role="list" aria-label="节点列表">
+          <button
+            v-for="card in cards"
+            :key="card.key"
+            type="button"
+            class="row"
+            role="listitem"
+            :class="{ 'is-selected': card.nodeId === selectedNodeId }"
+            :aria-pressed="card.nodeId === selectedNodeId"
+            @click="selectNode(card.nodeId)"
+          >
+            <span class="row__top">
+              <span class="row__name">{{ card.title }}</span>
+              <span class="row__status" :title="card.statusTitle || undefined">
+                <status-tag :status="card.status" :label="card.statusLabel" />
+                <span v-if="card.statusCode" class="mono status-code">{{ card.statusCode }}</span>
+              </span>
+              <span
+                class="row__time mono"
+                :class="{ 'is-stale': card.heartbeatStale }"
+                :title="card.heartbeatTitle || card.heartbeat"
+              >{{ card.heartbeat }}</span>
+            </span>
+            <span class="row__meta">
+              <span class="mono">{{ card.nodeId }}</span>
+              <span class="mono">{{ card.host }}</span>
+              <span v-for="(tag, index) in card.repoTargets" :key="`${index}-${tag}`" class="tag">{{ tag }}</span>
+              <span v-if="!card.repoTargets.length" class="muted">未声明仓库</span>
+              <span>容量 {{ card.capacity }}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+      <div class="pane pane--detail">
+        <EmptyState
+          v-if="!selectedNode"
+          title="未选择节点"
+          description="从左侧选择一个节点查看详情。"
+        />
+        <NodeDetail v-else :node="selectedNode" />
+      </div>
     </div>
-    <NodeDetailDrawer
-      v-if="selectedNode"
-      :node="selectedNode"
-      @close="closeNode"
-    />
   </section>
 </template>
 
 <style scoped>
 .page {
-  container-type: inline-size;
   position: relative;
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  overflow-x: clip;
 }
 
 .page-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+}
+
+.page-head__lead {
+  min-width: 0;
 }
 
 .page-head .page__title {
   min-width: 0;
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
+}
+
+.page-sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .page-head__actions {
@@ -323,11 +347,10 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 13px/1.4 var(--sans);
-  letter-spacing: 0;
   cursor: pointer;
 }
 
@@ -339,43 +362,160 @@ onBeforeUnmount(() => {
 .ghost:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-color: var(--accent);
-  color: var(--accent);
 }
 
-.cards {
+.split {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pane {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.pane--detail {
+  overflow: visible;
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.row:first-child {
+  border-top: 0;
+}
+
+.row:hover {
+  background: var(--bg-sunken);
+}
+
+.row.is-selected {
+  background: var(--accent-soft);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.row__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
+.row__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.row__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.status-code {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.row__time {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.row__time.is-stale {
+  color: var(--warn);
+}
+
+.row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.row__meta .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.tag {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.page :deep(.empty) {
+  padding: 30px 18px;
+  text-align: center;
+}
+
 .skeleton {
-  min-height: 148px;
-  padding: 16px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--line-strong);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-1);
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.skeleton:first-child {
+  border-top: 0;
 }
 
 .skeleton span {
   display: block;
   width: 88%;
   height: 10px;
-  margin: 12px 0;
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--bg-sunken);
 }
 
 .skeleton span:first-child {
   width: 46%;
-  height: 14px;
-}
-
-.skeleton span:nth-child(3) {
-  width: 72%;
 }
 
 .sr {
@@ -388,17 +528,5 @@ onBeforeUnmount(() => {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-}
-
-@container (max-width: 920px) {
-  .cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container (max-width: 520px) {
-  .cards {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>

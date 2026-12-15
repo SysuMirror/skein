@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { NDrawer, NDrawerContent, NTooltip } from "naive-ui";
+import { NTooltip } from "naive-ui";
 import {
   fetchThread,
   fetchTriggers,
@@ -12,7 +12,7 @@ import ErrorBar from "../components/ErrorBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { ticketStatusLabel, triggerStatusLabel } from "../labels";
 import { useLiveStore } from "../live";
-import { formatFull } from "../time";
+import { formatFull, formatShort } from "../time";
 
 const POLL_MS = 15000;
 const LIMIT = 200;
@@ -33,8 +33,6 @@ const source = ref("");
 const error = ref<string | null>(null);
 const loading = ref(false);
 const refreshing = ref(false);
-const refreshedAt = ref<number | null>(null);
-const drawerOpen = ref(false);
 const active = ref<TriggerRecord | null>(null);
 const detail = ref<ThreadDetailResponse | null>(null);
 const threadLoading = ref(false);
@@ -58,22 +56,11 @@ const filtered = computed(() => {
   return triggers.value.filter((item) => item.source.toLowerCase().includes(wanted));
 });
 
-const refreshLabel = computed(() =>
-  refreshedAt.value == null ? "—" : formatFull(refreshedAt.value, "—", { unit: "millis" }),
-);
-
 const emptyDescription = computed(() =>
   state.value || source.value.trim()
     ? "当前筛选没有命中。换一个状态或来源后再看。"
     : "控制面当前没有 trigger。",
 );
-
-function preview(text: string): string {
-  const value = text.replace(/\s+/g, " ").trim();
-  if (!value) return "—";
-  const chars = Array.from(value);
-  return chars.length <= 120 ? value : `${chars.slice(0, 119).join("")}…`;
-}
 
 const PAYLOAD_VALUE_MAX = 80;
 
@@ -253,7 +240,6 @@ async function load(fromUser = false) {
     if (!alive || token !== seq) return;
     triggers.value = Array.isArray(result.triggers) ? result.triggers : [];
     error.value = null;
-    refreshedAt.value = Date.now();
   } catch (err) {
     if (!alive || token !== seq) return;
     if (initial) triggers.value = [];
@@ -269,7 +255,6 @@ async function load(fromUser = false) {
 async function openRow(item: TriggerRecord) {
   const token = ++threadSeq;
   active.value = item;
-  drawerOpen.value = true;
   detail.value = null;
   threadError.value = null;
   if (!item.thread_id) {
@@ -290,15 +275,6 @@ async function openRow(item: TriggerRecord) {
   }
 }
 
-function closeDrawer() {
-  threadSeq += 1;
-  drawerOpen.value = false;
-}
-
-function onDrawerShow(value: boolean) {
-  if (!value) closeDrawer();
-}
-
 watch(state, () => {
   void load(true);
 });
@@ -312,7 +288,6 @@ watch(snapshotTriggerSig, (sig) => {
     triggers.value = snap.triggers;
     error.value = null;
     loading.value = false;
-    refreshedAt.value = live.updatedAt || Date.now();
     return;
   }
   void load();
@@ -323,7 +298,6 @@ onMounted(() => {
   const snap = live.snapshot;
   if (snap && !state.value && snap.summary.triggers.total <= snap.triggers.length) {
     triggers.value = snap.triggers;
-    refreshedAt.value = live.updatedAt || Date.now();
   } else {
     void load();
   }
@@ -340,14 +314,12 @@ onUnmounted(() => {
 
 <template>
   <section class="events">
-    <header class="events__head">
-      <div>
-        <h2>触发</h2>
-        <p class="muted">任何来源的事件先进入这里；由程序决定忽略、记录、建单或直通。</p>
+    <header class="page-head">
+      <div class="page-head__lead">
+        <h2 class="page__title">触发</h2>
+        <p class="page-sub">任何来源的事件先进入这里；由程序决定忽略、记录、建单或直通。</p>
       </div>
-      <div class="events__meta">
-        <span class="muted mono">{{ filtered.length }} 条</span>
-        <span class="muted mono">刷新 {{ refreshLabel }}</span>
+      <div class="page-head__actions">
         <button type="button" class="ghost" :disabled="refreshing" @click="load(true)">
           {{ refreshing ? "刷新中" : "刷新" }}
         </button>
@@ -356,121 +328,169 @@ onUnmounted(() => {
 
     <error-bar v-if="error" :message="error" @retry="load(true)" />
 
-    <div class="filters">
-      <label>
-        状态
+    <div class="toolbar">
+      <label class="filter">
+        <span>状态</span>
         <select v-model="state" aria-label="状态">
           <option v-for="item in STATE_FILTERS" :key="item.value" :value="item.value">
             {{ item.label }}
           </option>
         </select>
       </label>
-      <label>
-        来源
-        <input v-model="source" type="search" placeholder="例如 chat / forum / monitoring" />
+      <label class="filter">
+        <span>来源</span>
+        <input v-model="source" type="search" placeholder="chat / forum / monitoring" aria-label="来源" />
       </label>
+      <span class="toolbar__count mono">{{ filtered.length }} 条</span>
     </div>
 
-    <div class="panel">
-      <div v-if="loading" class="muted pad">正在读取触发…</div>
-      <div v-else-if="filtered.length" class="scroll">
-        <table class="dense">
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>来源</th>
-              <th>外部编号</th>
-              <th>状态</th>
-              <th>工单</th>
-              <th>提及</th>
-              <th>文本</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="item in filtered"
-              :key="item.id"
-              class="row"
-              tabindex="0"
-              role="button"
-              :aria-label="`查看 ${item.external_id || item.id} 的 Thread`"
-              @click="openRow(item)"
-              @keydown.enter.self.prevent="openRow(item)"
-              @keydown.space.self.prevent="openRow(item)"
-            >
-              <td class="mono">
-                <time>{{ formatFull(item.created_at) }}</time>
-              </td>
-              <td>{{ item.source || "—" }}</td>
-              <td class="mono" :title="item.external_id">{{ item.external_id }}</td>
-              <td><status-tag :status="item.state" :label="triggerStatusLabel(item.state)" /></td>
-              <td class="mono">
-                <router-link
-                  v-if="item.ticket_id"
-                  :to="`/tickets/${encodeURIComponent(item.ticket_id)}`"
-                  class="link"
-                  @click.stop
-                >
-                  {{ item.ticket_id.slice(0, 8) }}
-                </router-link>
-                <span v-else>—</span>
-              </td>
-              <td>{{ item.mentioned ? "是" : "否" }}</td>
-              <td class="text" :title="item.text">{{ preview(item.text) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <empty-state v-else title="没有触发" :description="emptyDescription" />
-    </div>
-
-    <n-drawer
-      :show="drawerOpen"
-      :width="560"
-      placement="right"
-      @update:show="onDrawerShow"
-    >
-      <n-drawer-content title="Thread" closable :native-scrollbar="true">
-        <error-bar v-if="threadError" :message="threadError" @retry="active && openRow(active)" />
-        <div v-else-if="threadLoading" class="muted">读取中…</div>
-        <template v-else-if="detail">
-          <dl class="kv">
-            <dt>来源</dt>
-            <dd>{{ detail.thread.source }}</dd>
-            <dt>话题键</dt>
-            <dd class="mono">{{ detail.thread.thread_key }}</dd>
-            <dt>创建</dt>
-            <dd class="mono">{{ formatFull(detail.thread.created_at) }}</dd>
-          </dl>
-          <h3>工单</h3>
-          <p v-if="!detail.tickets.length" class="muted">无</p>
-          <ul v-else class="list">
-            <li v-for="ticket in detail.tickets" :key="ticket.id">
-              <router-link
-                :to="`/tickets/${encodeURIComponent(ticket.id)}`"
-                class="ticket-link"
-                @click="closeDrawer"
-              >
-                <span class="mono">{{ ticket.code }}</span>
-                <span>{{ ticket.title }}</span>
-              </router-link>
-              <status-tag :status="ticket.status" :label="ticketStatusLabel(ticket.status)" />
-            </li>
-          </ul>
-          <h3>触发</h3>
-          <article v-for="item in detail.triggers" :key="item.id" class="trigger">
-            <div class="trigger__meta">
-              <span class="mono">{{ item.source }} / {{ item.external_id }}</span>
+    <div class="split">
+      <section class="pane pane--list" aria-label="事件列表">
+        <div v-if="loading" class="pad muted">正在读取触发…</div>
+        <div v-else-if="filtered.length" class="rows" role="list">
+          <div
+            v-for="item in filtered"
+            :key="item.id"
+            class="row"
+            :class="{ 'is-selected': active?.id === item.id }"
+            role="listitem"
+            tabindex="0"
+            :aria-label="`查看 ${item.external_id || item.id} 的 Thread`"
+            @click="openRow(item)"
+            @keydown.enter.self.prevent="openRow(item)"
+            @keydown.space.self.prevent="openRow(item)"
+          >
+            <span class="row__top">
+              <time class="row__time mono">{{ formatShort(item.created_at) }}</time>
+              <span class="row__source">{{ item.source || "—" }}</span>
               <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
-            </div>
-            <p class="muted">{{ formatFull(item.created_at) }} · {{ item.reason || "—" }}</p>
-            <pre class="text-block">{{ item.text || "无" }}</pre>
-            <div v-if="rowsFor(item).length" class="payload">
+              <router-link
+                v-if="item.ticket_id"
+                :to="`/tickets/${encodeURIComponent(item.ticket_id)}`"
+                class="row__ticket mono"
+                @click.stop
+              >{{ item.ticket_id.slice(0, 8) }}</router-link>
+              <span v-if="item.mentioned" class="row__mention" title="被提及">@</span>
+            </span>
+            <span class="row__body">
+              <span class="row__text">{{ item.text || "无正文" }}</span>
+              <span class="row__ext mono" :title="item.external_id">{{ item.external_id }}</span>
+            </span>
+          </div>
+        </div>
+        <empty-state v-else title="没有触发" :description="emptyDescription" />
+      </section>
+
+      <aside class="pane pane--detail" aria-label="Thread 详情">
+        <empty-state
+          v-if="!active"
+          title="未选择事件"
+          description="从左侧选择一条事件查看它的 Thread。"
+        />
+        <template v-else>
+          <header class="detail__head">
+            <h3>Thread</h3>
+            <p class="mono muted">{{ active.source }} / {{ active.external_id }}</p>
+          </header>
+          <div class="detail__body">
+            <error-bar v-if="threadError" :message="threadError" @retry="active && openRow(active)" />
+            <p v-else-if="threadLoading" class="muted pad">读取中…</p>
+            <template v-else-if="detail">
+              <dl class="kv">
+                <div><dt>来源</dt><dd>{{ detail.thread.source }}</dd></div>
+                <div><dt>话题键</dt><dd class="mono">{{ detail.thread.thread_key }}</dd></div>
+                <div><dt>创建</dt><dd class="mono">{{ formatFull(detail.thread.created_at) }}</dd></div>
+              </dl>
+              <section class="detail-section">
+                <h4>工单 <span class="mono muted">{{ detail.tickets.length }}</span></h4>
+                <p v-if="!detail.tickets.length" class="muted small">无</p>
+                <ul v-else class="ticket-list">
+                  <li v-for="ticket in detail.tickets" :key="ticket.id">
+                    <router-link
+                      :to="`/tickets/${encodeURIComponent(ticket.id)}`"
+                      class="ticket-link"
+                    >
+                      <span class="mono">{{ ticket.code }}</span>
+                      <span>{{ ticket.title }}</span>
+                    </router-link>
+                    <status-tag :status="ticket.status" :label="ticketStatusLabel(ticket.status)" />
+                  </li>
+                </ul>
+              </section>
+              <section class="detail-section">
+                <h4>触发 <span class="mono muted">{{ detail.triggers.length }}</span></h4>
+                <article v-for="item in detail.triggers" :key="item.id" class="trigger">
+                  <div class="trigger__meta">
+                    <span class="mono">{{ item.source }} / {{ item.external_id }}</span>
+                    <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
+                  </div>
+                  <p class="trigger__sub muted">{{ formatFull(item.created_at) }} · {{ item.reason || "—" }}</p>
+                  <pre class="text-block">{{ item.text || "无" }}</pre>
+                  <div v-if="rowsFor(item).length" class="payload">
+                    <h4>载荷</h4>
+                    <table class="payload__table">
+                      <tbody>
+                        <tr
+                          v-for="row in rowsFor(item)"
+                          :key="row.key"
+                          :class="row.highlight ? `is-${row.highlight}` : undefined"
+                        >
+                          <th scope="row">{{ row.key }}</th>
+                          <td>
+                            <ul v-if="row.links.length" class="payload__links">
+                              <li v-for="(link, linkIndex) in row.links" :key="linkIndex">
+                                <n-tooltip v-if="link.truncated" placement="top">
+                                  <template #trigger>
+                                    <a class="payload__link" :href="link.href" target="_blank" rel="noopener noreferrer">
+                                      {{ link.display }}
+                                    </a>
+                                  </template>
+                                  <pre class="payload__full">{{ linkTooltip(link) }}</pre>
+                                </n-tooltip>
+                                <a
+                                  v-else
+                                  class="payload__link"
+                                  :href="link.href"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  :title="link.href"
+                                >
+                                  {{ link.display }}
+                                </a>
+                              </li>
+                            </ul>
+                            <n-tooltip v-else-if="row.truncated" placement="top">
+                              <template #trigger>
+                                <span
+                                  class="payload__clip"
+                                  :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
+                                >
+                                  {{ row.display }}
+                                </span>
+                              </template>
+                              <pre class="payload__full">{{ row.full }}</pre>
+                            </n-tooltip>
+                            <span
+                              v-else
+                              :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
+                            >
+                              {{ row.display }}
+                            </span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+              </section>
+            </template>
+            <p v-else-if="active && !activePayloadRows.length" class="muted pad">没有可显示的 Thread。</p>
+            <div v-if="activePayloadRows.length" class="payload">
               <h4>载荷</h4>
               <table class="payload__table">
                 <tbody>
                   <tr
-                    v-for="row in rowsFor(item)"
+                    v-for="row in activePayloadRows"
                     :key="row.key"
                     :class="row.highlight ? `is-${row.highlight}` : undefined"
                   >
@@ -480,12 +500,7 @@ onUnmounted(() => {
                         <li v-for="(link, linkIndex) in row.links" :key="linkIndex">
                           <n-tooltip v-if="link.truncated" placement="top">
                             <template #trigger>
-                              <a
-                                class="payload__link"
-                                :href="link.href"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
+                              <a class="payload__link" :href="link.href" target="_blank" rel="noopener noreferrer">
                                 {{ link.display }}
                               </a>
                             </template>
@@ -525,71 +540,10 @@ onUnmounted(() => {
                 </tbody>
               </table>
             </div>
-          </article>
+          </div>
         </template>
-        <p v-else-if="active && !activePayloadRows.length" class="muted">没有可显示的 Thread。</p>
-        <div v-if="activePayloadRows.length" class="payload">
-          <h4>载荷</h4>
-          <table class="payload__table">
-            <tbody>
-              <tr
-                v-for="row in activePayloadRows"
-                :key="row.key"
-                :class="row.highlight ? `is-${row.highlight}` : undefined"
-              >
-                <th scope="row">{{ row.key }}</th>
-                <td>
-                  <ul v-if="row.links.length" class="payload__links">
-                    <li v-for="(link, linkIndex) in row.links" :key="linkIndex">
-                      <n-tooltip v-if="link.truncated" placement="top">
-                        <template #trigger>
-                          <a
-                            class="payload__link"
-                            :href="link.href"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {{ link.display }}
-                          </a>
-                        </template>
-                        <pre class="payload__full">{{ linkTooltip(link) }}</pre>
-                      </n-tooltip>
-                      <a
-                        v-else
-                        class="payload__link"
-                        :href="link.href"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        :title="link.href"
-                      >
-                        {{ link.display }}
-                      </a>
-                    </li>
-                  </ul>
-                  <n-tooltip v-else-if="row.truncated" placement="top">
-                    <template #trigger>
-                      <span
-                        class="payload__clip"
-                        :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
-                      >
-                        {{ row.display }}
-                      </span>
-                    </template>
-                    <pre class="payload__full">{{ row.full }}</pre>
-                  </n-tooltip>
-                  <span
-                    v-else
-                    :class="row.highlight === 'severity' ? severityClass(row.full) : undefined"
-                  >
-                    {{ row.display }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </n-drawer-content>
-    </n-drawer>
+      </aside>
+    </div>
   </section>
 </template>
 
@@ -598,49 +552,41 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.events__head {
+.page-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
-.events__head h2 {
+.page-head__lead {
+  min-width: 0;
+}
+
+.page__title {
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
 }
 
-.events__head p {
-  margin: 6px 0 0;
+.page-sub {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.6;
-}
-
-.events__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  color: var(--muted);
-  font-size: 12px;
-  letter-spacing: 0;
 }
 
 .ghost {
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 13px/1.4 var(--sans);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -654,107 +600,108 @@ onUnmounted(() => {
   cursor: default;
 }
 
-.filters {
+.toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 16px;
+  gap: 8px 14px;
   margin-bottom: 10px;
   color: var(--muted);
   font-size: 12.5px;
-  line-height: 1.4;
 }
 
-.filters label {
+.filter {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-.filters select,
-.filters input {
-  padding: 5px 10px;
+.filter select,
+.filter input {
+  padding: 5px 9px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 12.5px/1.4 var(--sans);
 }
 
-.filters input {
-  min-width: 220px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
+.filter input {
+  width: 200px;
+  max-width: 100%;
 }
 
-.filters input::placeholder {
-  color: #98a09b;
+.filter input::placeholder {
+  color: var(--muted);
 }
 
-.filters select:focus-visible,
-.filters input:focus-visible {
+.filter select:focus-visible,
+.filter input:focus-visible {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.panel {
-  overflow: hidden;
+.toolbar__count {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pane {
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+
+.pane--detail {
+  overflow: visible;
 }
 
 .pad {
-  padding: 18px;
-}
-
-.scroll {
-  overflow-x: auto;
-}
-
-table.dense {
-  width: 100%;
-  border-collapse: collapse;
+  padding: 16px 14px;
+  margin: 0;
   font-size: 13px;
 }
 
-table.dense th {
-  padding: 8px 10px;
-  text-align: left;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0;
-  border-bottom: 1px solid var(--line);
-}
-
-table.dense td {
-  padding: 9px 10px;
-  border-bottom: 1px solid var(--line);
-  vertical-align: top;
-}
-
-table.dense td:nth-child(1),
-table.dense td:nth-child(3) {
-  font-size: 12px;
-}
-
-table.dense td:nth-child(2),
-table.dense td:nth-child(5),
-table.dense td:nth-child(6) {
-  font-size: 12.5px;
-}
-
-table.dense tbody tr:hover td,
-.row:focus-visible td {
-  background: var(--bg-sunken);
+.rows {
+  display: flex;
+  flex-direction: column;
 }
 
 .row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
   cursor: pointer;
+}
+
+.rows > .row:first-child {
+  border-top: none;
+}
+
+.row:hover {
+  background: var(--bg-sunken);
+}
+
+.row.is-selected {
+  background: var(--accent-soft);
 }
 
 .row:focus-visible {
@@ -762,60 +709,161 @@ table.dense tbody tr:hover td,
   outline-offset: -2px;
 }
 
-.text {
-  max-width: 420px;
+.row__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.row__time {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.row__source {
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.row__ticket {
+  color: var(--accent);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+
+.row__ticket:hover {
+  text-decoration: underline;
+}
+
+.row__mention {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.row__body {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.row__text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.events h3 {
-  margin: 18px 0 8px;
   color: var(--text);
-  font-family: var(--sans);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.kv {
-  display: grid;
-  grid-template-columns: 90px 1fr;
-  gap: 6px 12px;
-  margin: 0 0 16px;
   font-size: 13px;
 }
 
+.row__ext {
+  flex: 0 1 40%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.detail__head {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail__head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.detail__head p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.detail__body {
+  padding: 12px 14px 14px;
+}
+
+.kv {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.kv div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
 .kv dt {
+  flex: 0 0 auto;
   color: var(--muted);
   font-size: 12px;
 }
 
 .kv dd {
   margin: 0;
-  color: var(--text);
-  word-break: break-word;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
-.kv dd.mono,
-.list .mono,
-.trigger__meta .mono {
+.detail-section {
+  margin-top: 14px;
+}
+
+.detail-section h4 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 6px;
+  color: var(--muted);
   font-size: 12px;
+  font-weight: 600;
 }
 
-.list {
-  margin: 0 0 16px;
+.detail-section h4 .muted {
+  font-weight: 400;
+}
+
+.small {
+  margin: 4px 0;
+  font-size: 12.5px;
+}
+
+.ticket-list {
+  margin: 0;
   padding: 0;
   list-style: none;
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-size: 13px;
 }
 
-.list li {
+.ticket-list li {
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
 }
 
 .link,
@@ -839,28 +887,42 @@ table.dense tbody tr:hover td,
 }
 
 .trigger {
-  margin-bottom: 14px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.trigger:first-of-type {
+  border-top: none;
+  padding-top: 2px;
 }
 
 .trigger__meta {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 12.5px;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
+.trigger__meta .mono {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.trigger__sub {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
 }
 
 .text-block {
   margin: 8px 0 0;
   padding: 8px 10px;
-  max-height: 240px;
+  max-height: 220px;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   color: var(--text);
   font: 13px/1.6 var(--sans);
@@ -873,41 +935,38 @@ table.dense tbody tr:hover td,
 }
 
 .payload h4 {
-  margin: 0 0 6px;
+  margin: 0 0 4px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0;
 }
 
 .payload__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
+  table-layout: fixed;
 }
 
 .payload__table th {
-  width: 88px;
-  padding: 8px 10px;
+  width: 82px;
+  padding: 6px 8px;
   text-align: left;
   white-space: nowrap;
+  vertical-align: top;
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
-  letter-spacing: 0;
   border-bottom: 1px solid var(--line);
 }
 
 .payload__table td {
-  padding: 9px 10px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
   color: var(--text);
-  font-size: 13px;
-}
-
-.payload__table tbody tr:hover td {
-  background: var(--bg-sunken);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .payload__clip {
@@ -917,8 +976,8 @@ table.dense tbody tr:hover td,
 
 .payload__full {
   margin: 0;
-  max-width: 420px;
-  max-height: 240px;
+  max-width: 380px;
+  max-height: 220px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;

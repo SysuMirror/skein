@@ -180,47 +180,45 @@ onMounted(() => {
 
 <template>
   <section v-if="!canManage" class="connectors">
-    <header class="head">
-      <div>
-        <h2>连接器</h2>
-        <p class="muted">
-          当前账号没有管理连接器的权限：查看、签发、轮换与吊销连接器凭证仅对管理员开放。
-        </p>
+    <header class="page-head">
+      <div class="page-head__lead">
+        <h2 class="page__title">连接器</h2>
+        <p class="page-sub">当前账号没有管理连接器的权限：查看、签发、轮换与吊销连接器凭证仅对管理员开放。</p>
       </div>
     </header>
   </section>
   <section v-else class="connectors">
-    <header class="head">
-      <div>
-        <h2>连接器</h2>
-        <p class="muted">
-          连接器把任意来源的事件提交成 trigger。每个凭证只能提交自己声明的来源；密钥只显示一次。
-        </p>
+    <header class="page-head">
+      <div class="page-head__lead">
+        <h2 class="page__title">连接器</h2>
+        <p class="page-sub">连接器把任意来源的事件提交成 trigger。每个凭证只能提交自己声明的来源；密钥只显示一次。</p>
       </div>
-      <button type="button" class="ghost" :disabled="loading" @click="load">
-        {{ loading ? "刷新中" : "刷新" }}
-      </button>
+      <div class="page-head__actions">
+        <button type="button" class="ghost" :disabled="loading" @click="load">
+          {{ loading ? "刷新中" : "刷新" }}
+        </button>
+      </div>
     </header>
 
     <ErrorBar v-if="error" :message="error" @retry="load" />
 
-    <section class="panel">
-      <h3>签发连接器</h3>
+    <section class="pane">
+      <header class="pane__head"><h3>签发连接器</h3></header>
       <div class="form">
-        <label>名称<input v-model="form.name" placeholder="inbox" /></label>
-        <label>来源<input v-model="form.source" placeholder="webhook / forum / chat" /></label>
-        <label>用途<input v-model="form.purpose" placeholder="turns webhook events into tickets" /></label>
-        <label>回调 URL<input v-model="form.callback_url" placeholder="https://bot.example.com/hook" /></label>
+        <label><span>名称</span><input v-model="form.name" placeholder="inbox" /></label>
+        <label><span>来源</span><input v-model="form.source" placeholder="webhook / forum / chat" /></label>
+        <label><span>用途</span><input v-model="form.purpose" placeholder="turns webhook events into tickets" /></label>
+        <label><span>回调 URL</span><input v-model="form.callback_url" placeholder="https://bot.example.com/hook" /></label>
         <button type="button" class="primary" :disabled="issuing" @click="issue">
           {{ issuing ? "签发中" : "签发" }}
         </button>
       </div>
-      <p class="muted small">
+      <p class="hint">
         来源写 <span class="mono">*</span> 表示该凭证可提交任意来源；一般连接器只应声明一个来源。
       </p>
     </section>
 
-    <section v-if="issued?.key || issued?.callback_secret" class="panel panel--issued">
+    <section v-if="issued?.key || issued?.callback_secret" class="pane pane--issued">
       <div class="issued__head">
         <h3>只显示这一次</h3>
         <button type="button" class="mini" @click="issued = null">关闭</button>
@@ -241,31 +239,53 @@ onMounted(() => {
           </dd>
         </template>
       </dl>
-      <p class="muted small">
+      <p class="hint">
         放进连接器自己的环境变量，例如 <span class="mono">SKEIN_CONNECTOR_KEY</span>。不要提交进仓库。
       </p>
     </section>
 
-    <section class="panel panel--list">
-      <h3>已签发 <span class="muted">{{ connectors.length }}</span></h3>
-      <div v-if="loading" class="muted pad">读取中…</div>
-      <EmptyState v-else-if="!connectors.length" title="还没有连接器" description="签发一个凭证，或从环境文件声明。" />
-      <div v-else class="cred-list">
-        <article v-for="item in connectors" :key="item.id" class="cred">
-          <div class="cred__top">
-            <div class="cred__id">
-              <div class="cred__name">{{ item.name }}</div>
-              <div class="cred__source mono">{{ item.source }}</div>
-              <div class="muted tiny">{{ item.created_via }}</div>
-            </div>
-            <span :class="item.revoked_at ? 'bad' : 'ok'">
-              {{ item.revoked_at ? "已吊销" : "有效" }}
-            </span>
-          </div>
-          <p class="cred__purpose">{{ item.purpose || "—" }}</p>
-          <div class="cred__callback">
-            <span class="muted">回调</span>
-            <span class="callback">
+    <div class="split">
+      <section class="pane">
+        <header class="pane__head">
+          <h3>已签发 <span class="muted mono">{{ connectors.length }}</span></h3>
+        </header>
+        <div v-if="loading" class="pad muted">读取中…</div>
+        <EmptyState
+          v-else-if="!connectors.length"
+          title="还没有连接器"
+          description="签发一个凭证，或从环境文件声明。"
+        />
+        <div v-else class="creds">
+          <article v-for="item in connectors" :key="item.id" class="cred">
+            <header class="cred__top">
+              <span class="cred__name">{{ item.name }}</span>
+              <span class="cred__source mono" :title="item.source">{{ item.source }}</span>
+              <span class="pill" :class="item.revoked_at ? 'pill--bad' : 'pill--ok'">
+                {{ item.revoked_at ? "已吊销" : "有效" }}
+              </span>
+              <span class="cred__via muted">{{ item.created_via }}</span>
+              <span class="cred__actions">
+                <button
+                  type="button"
+                  class="mini"
+                  :disabled="item.revoked_at != null"
+                  @click="rotate(item)"
+                >
+                  轮换
+                </button>
+                <button
+                  type="button"
+                  class="mini danger"
+                  :disabled="item.revoked_at != null"
+                  @click="revoke(item)"
+                >
+                  吊销
+                </button>
+              </span>
+            </header>
+            <p class="cred__purpose">{{ item.purpose || "—" }}</p>
+            <div class="cred__callback">
+              <span class="muted">回调</span>
               <input
                 v-model="callbackDrafts[item.id]"
                 placeholder="https://…"
@@ -279,74 +299,59 @@ onMounted(() => {
               >
                 保存
               </button>
-            </span>
-          </div>
-          <p class="cred__used">
-            <span class="muted">最近使用</span>
-            <span class="mono">{{ formatUnixFull(item.last_used_at, "—", { precision: "minutes", allowNonPositive: true }) }}</span>
-          </p>
-          <div class="actions">
-            <button
-              type="button"
-              class="mini"
-              :disabled="item.revoked_at != null"
-              @click="rotate(item)"
-            >
-              轮换
-            </button>
-            <button
-              type="button"
-              class="mini danger"
-              :disabled="item.revoked_at != null"
-              @click="revoke(item)"
-            >
-              吊销
-            </button>
-          </div>
-        </article>
-      </div>
-    </section>
+            </div>
+            <p class="cred__used">
+              <span class="muted">最近使用</span>
+              <span class="mono">{{ formatUnixFull(item.last_used_at, "—", { precision: "minutes", allowNonPositive: true }) }}</span>
+            </p>
+          </article>
+        </div>
+      </section>
 
-    <section class="panel">
-      <h3>提交一个 trigger</h3>
-      <pre class="code">{{ example }}</pre>
-      <p class="muted small">
-        参考仓库连接器文档 <span class="mono">docs/connectors.md</span>：幂等键是
-        <span class="mono">(source, external_id)</span>；同一个 <span class="mono">thread_key</span>
-        的后续事件会进入同一个工单或同一个 worker。
-      </p>
-    </section>
+      <aside class="pane pane--docs">
+        <header class="pane__head"><h3>提交一个 trigger</h3></header>
+        <pre class="code">{{ example }}</pre>
+        <p class="hint">
+          参考仓库连接器文档 <span class="mono">docs/connectors.md</span>：幂等键是
+          <span class="mono">(source, external_id)</span>；同一个 <span class="mono">thread_key</span>
+          的后续事件会进入同一个工单或同一个 worker。
+        </p>
+      </aside>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .connectors {
-  display: grid;
-  gap: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
 }
 
-.head {
+.page-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
 }
 
-.head h2 {
+.page-head__lead {
+  min-width: 0;
+}
+
+.page__title {
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
 }
 
-.head p {
-  margin: 6px 0 0;
+.page-sub {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
@@ -354,10 +359,11 @@ onMounted(() => {
   flex: 0 0 auto;
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 13px/1.4 var(--sans);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -366,43 +372,41 @@ onMounted(() => {
   color: var(--accent);
 }
 
-.ghost:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .ghost:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.panel {
-  padding: 16px;
+.pane {
+  min-width: 0;
+  padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
 }
 
-.panel--list {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+.pane__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 
-.panel h3 {
-  margin: 0 0 12px;
+.pane__head h3 {
+  margin: 0;
   color: var(--text);
-  font-family: var(--sans);
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
-  letter-spacing: 0;
 }
 
-.panel--issued {
-  border-color: var(--warn);
+.pane__head .muted {
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.pane--issued {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
   background: var(--warn-soft);
 }
 
@@ -411,28 +415,32 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .issued__head h3 {
   margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
-.secret-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(300px, 0.8fr);
+  gap: 12px;
+  align-items: start;
 }
 
-input:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+@media (max-width: 980px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 10px;
   align-items: end;
 }
@@ -442,20 +450,22 @@ input:disabled {
   gap: 4px;
   color: var(--muted);
   font-size: 12px;
+  min-width: 0;
 }
 
 input {
   width: 100%;
-  padding: 8px 10px;
+  min-width: 0;
+  padding: 6px 9px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
-  font: 13px/1.6 var(--sans);
+  font: 13px/1.5 var(--sans);
 }
 
 input::placeholder {
-  color: #98a09b;
+  color: var(--muted);
 }
 
 input:focus-visible {
@@ -464,25 +474,24 @@ input:focus-visible {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .primary {
-  padding: 8px 16px;
+  padding: 6px 16px;
   border: 1px solid var(--accent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--accent);
   color: #fff;
-  font: 600 13px/1.4 var(--sans);
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
-  transition: background 0.15s ease;
 }
 
 .primary:hover:not(:disabled) {
   border-color: var(--accent-hover);
   background: var(--accent-hover);
-}
-
-.primary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .primary:disabled {
@@ -496,9 +505,9 @@ input:focus-visible {
 
 .kv {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: 8px 12px;
-  margin: 0;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0 0 8px;
   font-size: 13px;
 }
 
@@ -511,75 +520,100 @@ input:focus-visible {
   margin: 0;
   color: var(--text);
   font-size: 13px;
-  word-break: break-all;
+  min-width: 0;
+}
+
+.secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .key {
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.pad {
+  padding: 14px 0;
+  margin: 0;
+  font-size: 13px;
 }
 
 .connectors :deep(.empty) {
-  padding: 28px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  padding: 24px 12px;
   text-align: center;
 }
 
-.cred-list {
+.creds {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
 .cred {
   display: grid;
-  gap: 8px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.cred:first-child {
+  border-top: none;
+  padding-top: 2px;
 }
 
 .cred__top {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.cred__id {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
   min-width: 0;
 }
 
 .cred__name {
   color: var(--text);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.4;
 }
 
 .cred__source {
-  margin-top: 2px;
   color: var(--muted);
   font-size: 12px;
 }
 
+.cred__via {
+  font-size: 11.5px;
+}
+
+.cred__actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
 .cred__purpose {
   margin: 0;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.6;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
 .cred__callback {
-  display: grid;
-  gap: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   color: var(--muted);
+  font-size: 12px;
+}
+
+.cred__callback input {
+  flex: 1 1 180px;
+  width: auto;
+  font-family: var(--mono);
   font-size: 12px;
 }
 
@@ -592,28 +626,14 @@ input:focus-visible {
   font-size: 12px;
 }
 
-.cred__used .mono,
-.callback input {
-  font-family: var(--mono);
+.cred__used .mono {
   font-size: 12px;
-}
-
-.callback {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.callback input {
-  flex: 1 1 180px;
-  min-width: 0;
-  width: auto;
 }
 
 .mini {
   padding: 4px 10px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 12px/1.4 var(--sans);
@@ -625,14 +645,8 @@ input:focus-visible {
   color: var(--accent);
 }
 
-.mini:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .mini.danger {
   border-color: color-mix(in srgb, var(--bad) 35%, var(--line));
-  background: var(--bg-elevated);
   color: var(--bad);
   font-weight: 600;
 }
@@ -640,6 +654,7 @@ input:focus-visible {
 .mini.danger:hover:not(:disabled) {
   border-color: var(--bad);
   background: var(--bad-soft);
+  color: var(--bad);
 }
 
 .mini:disabled {
@@ -647,78 +662,60 @@ input:focus-visible {
   cursor: default;
 }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .code {
   margin: 0 0 8px;
-  padding: 10px;
-  overflow-x: auto;
+  padding: 9px 10px;
+  max-height: 280px;
+  overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.55;
   white-space: pre;
 }
 
-.small {
+.hint {
   margin: 8px 0 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.6;
 }
 
-.tiny {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.ok,
-.bad {
+.pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
+  gap: 5px;
+  padding: 1px 8px;
   border-radius: 999px;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.6;
   white-space: nowrap;
 }
 
-.ok::before,
-.bad::before {
+.pill::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: currentColor;
   opacity: 0.85;
 }
 
-.ok {
+.pill--ok {
   background: var(--ok-soft);
   color: var(--ok);
 }
 
-.bad {
+.pill--bad {
   background: var(--bad-soft);
   color: var(--bad);
 }
 
-.pad {
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+.muted {
   color: var(--muted);
-  font-size: 13px;
 }
 
 .mono {

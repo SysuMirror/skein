@@ -5,7 +5,7 @@ import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import SignalCard from "../components/SignalCard.vue";
 import { useLiveStore } from "../live";
-import { formatFull } from "../time";
+import { formatShort } from "../time";
 
 interface SignalField {
   label: string;
@@ -43,10 +43,7 @@ let requestSeq = 0;
 const groups = computed(() => groupSignals(signals.value ?? []));
 const countText = computed(() => (signals.value == null ? "—" : `共 ${signals.value.length} 条`));
 const refreshText = computed(() =>
-  lastRefreshAt.value == null ? "—" : formatFull(lastRefreshAt.value, "—", { unit: "millis" }),
-);
-const refreshIso = computed(() =>
-  lastRefreshAt.value == null ? undefined : new Date(lastRefreshAt.value).toISOString(),
+  lastRefreshAt.value == null ? "—" : formatShort(lastRefreshAt.value, "—"),
 );
 const showSkeleton = computed(() => signals.value === null && error.value === "");
 const showEmpty = computed(
@@ -245,55 +242,46 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page" :aria-busy="refreshing">
-    <header class="signals-head">
-      <div class="signals-head__lead">
+    <header class="page-head">
+      <div class="page-head__lead">
         <h2 class="page__title">信号</h2>
-        <p class="signals-head__note">
-          <span class="mono">{{ countText }}</span>
-          <span class="signals-head__stamp">
-            <span class="muted">最近刷新</span>
-            <time class="mono" :datetime="refreshIso">{{ refreshText }}</time>
-          </span>
-        </p>
+        <p class="page-sub">派工超时、派工失败、节点离线但有在途工单。</p>
       </div>
-      <button type="button" class="ghost" aria-label="刷新信号" :aria-busy="refreshing" @click="refresh">
-        刷新
-      </button>
+      <div class="page-head__actions">
+        <p class="count">
+          <span class="mono">{{ countText }}</span>
+          <span class="muted">· 最近刷新 <span class="mono">{{ refreshText }}</span></span>
+        </p>
+        <button type="button" class="ghost" aria-label="刷新信号" :aria-busy="refreshing" @click="refresh">
+          刷新
+        </button>
+      </div>
     </header>
 
     <ErrorBar v-if="error" :message="error" @retry="refresh" />
 
-    <div v-if="showSkeleton" class="skeleton" aria-busy="true">
-      <p class="skeleton__status muted">加载中</p>
-      <div aria-hidden="true">
-        <div class="skeleton__bar skeleton__bar--title"></div>
-        <div class="skeleton__bar"></div>
-        <div class="skeleton__bar"></div>
-        <div class="skeleton__bar"></div>
-      </div>
+    <div v-if="showSkeleton" class="pane" aria-busy="true">
+      <p class="pad muted">加载中…</p>
     </div>
-
     <EmptyState
       v-else-if="showEmpty"
       title="暂无信号"
       description="派工超时、派工失败、节点离线但有在途工单会出现在这里。"
     />
-
-    <div v-else-if="groups.length > 0" class="groups">
-      <section v-for="group in groups" :key="group.kind" class="group" :class="`group--${group.tone}`">
-        <h3 class="group__head">
-          <span class="group__title" :class="`tone-${group.tone}`">{{ group.title }}</span>
+    <div v-else-if="groups.length > 0" class="pane">
+      <section v-for="group in groups" :key="group.kind" class="group">
+        <header class="group__head">
+          <span class="group__dot" :class="`tone-${group.tone}`" aria-hidden="true"></span>
+          <h3>{{ group.title }}</h3>
           <span class="group__count mono">{{ group.items.length }} 条</span>
-        </h3>
-        <div class="group__list">
-          <SignalCard
-            v-for="(signal, index) in group.items"
-            :key="`${group.kind}:${signal.id}:${index}`"
-            :id="signal.id"
-            :tone="group.tone"
-            :fields="fieldsOf(signal)"
-          />
-        </div>
+        </header>
+        <SignalCard
+          v-for="(signal, index) in group.items"
+          :key="`${group.kind}:${signal.id}:${index}`"
+          :id="signal.id"
+          :tone="group.tone"
+          :fields="fieldsOf(signal)"
+        />
       </section>
     </div>
   </section>
@@ -303,68 +291,66 @@ onBeforeUnmount(() => {
 .page {
   min-width: 0;
   max-width: 100%;
-  overflow-x: clip;
 }
 
-.signals-head {
+.page-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px 16px;
-  min-width: 0;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
-.signals-head__lead {
+.page-head__lead {
   min-width: 0;
 }
 
-.signals-head .page__title {
+.page__title {
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
 }
 
-.signals-head__note {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px 14px;
-  margin: 6px 0 0;
+.page-sub {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
-.signals-head__stamp {
+.page-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 auto;
+}
+
+.count {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-
-.signals-head__note .mono,
-.signals-head__stamp time {
+  gap: 4px 6px;
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
-  overflow-wrap: anywhere;
+}
+
+.count .mono {
+  font-size: 12px;
 }
 
 .ghost {
   flex: 0 0 auto;
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 13px/1.4 var(--sans);
-  letter-spacing: 0;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -373,131 +359,71 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
-.ghost:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .ghost[aria-busy="true"] {
   opacity: 0.55;
 }
 
-.page :deep(.error-bar) {
+.pane {
   min-width: 0;
-  max-width: 100%;
-}
-
-.page :deep(.error-bar__text) {
-  overflow-wrap: anywhere;
-}
-
-.page :deep(.empty) {
-  padding: 36px 24px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  text-align: center;
+  overflow: hidden;
 }
 
-.skeleton__status {
-  margin: 0 0 8px;
+.pad {
+  padding: 16px 14px;
+  margin: 0;
   font-size: 13px;
 }
 
-.skeleton__bar {
-  height: 64px;
-  margin-top: 10px;
+.page :deep(.empty) {
+  padding: 30px 18px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  text-align: center;
 }
 
-.skeleton__bar--title {
-  width: min(180px, 40%);
-  height: 12px;
-  margin-top: 0;
-  margin-bottom: 8px;
-  border: none;
-  border-radius: 4px;
-  background: var(--bg-sunken);
-  box-shadow: none;
-}
-
-.groups {
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.group {
-  min-width: 0;
-  max-width: 100%;
+.group + .group {
+  border-top: 1px solid var(--line-strong);
 }
 
 .group__head {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px 12px;
-  min-width: 0;
-  margin: 0 0 10px;
-  padding: 0;
-  font-size: 15px;
-  font-weight: 600;
-  box-shadow: none;
-}
-
-.group__title {
-  display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  color: var(--text);
-  font-family: var(--sans);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0;
-  overflow-wrap: anywhere;
+  padding: 7px 14px;
+  background: var(--bg-sunken);
 }
 
-.group__title::before {
-  content: "";
-  width: 6px;
-  height: 6px;
+.group__head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.group__dot {
+  width: 7px;
+  height: 7px;
   flex: 0 0 auto;
   border-radius: 50%;
   background: var(--muted);
-  box-shadow: none;
 }
 
-.group__count {
-  flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.group__list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.tone-bad::before {
+.group__dot.tone-bad {
   background: var(--bad);
 }
 
-.tone-warn::before {
+.group__dot.tone-warn {
   background: var(--warn);
 }
 
-.tone-muted::before {
-  background: var(--muted);
+.group__count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
 }
 </style>

@@ -26,15 +26,19 @@ const byStatus = computed<Record<string, number>>(
   () => summary.value?.tickets.by_status ?? {},
 );
 const reviewCount = computed(() => byStatus.value.review ?? 0);
+const stagedCount = computed(() => byStatus.value.staged ?? 0);
+const runningCount = computed(() => (byStatus.value.assigned ?? 0) + (byStatus.value.running ?? 0));
 const workerCount = computed(() =>
   Object.values(summary.value?.workers.by_state ?? {}).reduce((total, value) => total + value, 0),
 );
-const activeCount = computed(() =>
-  ["staged", "assigned", "running"].reduce((total, key) => total + (byStatus.value[key] ?? 0), 0),
-);
+const activeCount = computed(() => stagedCount.value + runningCount.value);
 const finishedCount = computed(() =>
-  ["done", "rejected"].reduce((total, key) => total + (byStatus.value[key] ?? 0), 0),
+  (byStatus.value.done ?? 0) + (byStatus.value.rejected ?? 0),
 );
+const onlineNodes = computed(
+  () => topology.value?.nodes.filter((node) => node.status === "online").length ?? 0,
+);
+const nodesTotal = computed(() => topology.value?.nodes.length ?? 0);
 
 function detailText(detail: unknown): string {
   if (detail == null) return "";
@@ -66,7 +70,6 @@ const recentDispatches = computed(() => {
       failed: item.state === "failed",
     }));
 });
-
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -126,91 +129,91 @@ onUnmounted(() => {
 <template>
   <section class="page">
     <header class="page-head">
-      <h2 class="page__title">
-        总览
-        <span v-if="live.state === 'open'" class="page__note">实时</span>
-      </h2>
-      <button type="button" class="ghost" :disabled="loading" @click="load()">刷新</button>
+      <div class="page-head__lead">
+        <h2 class="page__title">总览</h2>
+        <p class="page-sub">控制面的运行态势：待办、最近派工与节点拓扑。</p>
+      </div>
+      <div class="page-head__actions">
+        <button type="button" class="ghost" :disabled="loading" @click="load()">刷新</button>
+      </div>
     </header>
-    <ErrorBar v-if="error" :message="error" @retry="load()" />
-    <p v-if="loading && !summary && !topology" class="muted load">加载中</p>
 
-    <div v-if="summary" class="metrics">
-      <div class="metric metric--attention">
-        <span class="metric__label">待验收</span>
-        <span class="metric__value">{{ reviewCount }}</span>
-        <span class="metric__hint">需要人做决定</span>
-      </div>
-      <div class="metric">
-        <span class="metric__label">进行中</span>
-        <span class="metric__value">{{ activeCount }}</span>
-        <span class="metric__hint">待派 / 已派 / 正在做</span>
-      </div>
-      <div class="metric">
-        <span class="metric__label">已结束</span>
-        <span class="metric__value">{{ finishedCount }}</span>
-        <span class="metric__hint">已验收或已驳回</span>
-      </div>
-      <div class="metrics__aside">
-        <span>触发 <b class="mono">{{ summary.triggers.total }}</b></span>
-        <span>Worker <b class="mono">{{ workerCount }}</b></span>
-      </div>
+    <ErrorBar v-if="error" :message="error" @retry="load()" />
+    <p v-if="loading && !summary && !topology" class="muted load">加载中…</p>
+
+    <div v-if="summary" class="strip" role="group" aria-label="总览数字">
+      <router-link to="/tickets?status=review" class="stat stat--attention">
+        <span class="stat__label">待验收</span>
+        <span class="stat__value">{{ reviewCount }}</span>
+        <span class="stat__hint">需要人做决定</span>
+      </router-link>
+      <router-link to="/tickets" class="stat">
+        <span class="stat__label">进行中</span>
+        <span class="stat__value">{{ activeCount }}</span>
+        <span class="stat__hint">待派 {{ stagedCount }} · 在做 {{ runningCount }}</span>
+      </router-link>
+      <router-link to="/tickets" class="stat">
+        <span class="stat__label">已结束</span>
+        <span class="stat__value">{{ finishedCount }}</span>
+        <span class="stat__hint">已验收或已驳回</span>
+      </router-link>
+      <router-link to="/events" class="stat">
+        <span class="stat__label">触发</span>
+        <span class="stat__value">{{ summary.triggers.total }}</span>
+        <span class="stat__hint">全部来源事件</span>
+      </router-link>
+      <router-link to="/workers" class="stat">
+        <span class="stat__label">Worker</span>
+        <span class="stat__value">{{ workerCount }}</span>
+        <span class="stat__hint">{{ onlineNodes }}/{{ nodesTotal }} 节点在线</span>
+      </router-link>
     </div>
 
-    <section v-if="recentDispatches.length" class="dispatches">
-      <h3>最近派工</h3>
-      <div class="scroll">
-        <table class="dense">
-          <thead>
-            <tr>
-              <th scope="col">时间</th>
-              <th scope="col">工单</th>
-              <th scope="col">仓库目标</th>
-              <th scope="col">节点</th>
-              <th scope="col">状态</th>
-              <th scope="col">说明</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in recentDispatches"
-              :key="row.id"
-              :class="{ 'is-failed': row.failed }"
-            >
-              <td class="mono">{{ row.at }}</td>
-              <td class="mono">
-                <router-link :to="`/tickets/${encodeURIComponent(row.ticketId)}`" class="link">
-                  {{ row.code }}
-                </router-link>
-              </td>
-              <td class="meta-cell">{{ row.repo_target }}</td>
-              <td class="meta-cell">
-                <router-link
-                  v-if="row.nodeId"
-                  :to="`/nodes/${encodeURIComponent(row.nodeId)}`"
-                  class="link"
-                >
-                  {{ row.node }}
-                </router-link>
-                <span v-else>—</span>
-              </td>
-              <td><status-tag :status="row.state" :label="row.stateLabel" /></td>
-              <td>
-                <span class="detail" :title="row.detail || undefined">{{ row.detail || "—" }}</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <div class="layout">
+      <section class="pane pane--graph" aria-label="拓扑">
+        <header class="pane__head">
+          <h3>拓扑</h3>
+          <span class="muted">节点 · 工单 · Worker</span>
+        </header>
+        <MeshGraph
+          v-if="topology"
+          :nodes="topology.nodes"
+          :tickets="topology.tickets"
+          :dispatches="topology.dispatches"
+          :workers="topology.workers"
+        />
+        <p v-else class="pane__empty muted">还没有拓扑数据。</p>
+      </section>
 
-    <MeshGraph
-      v-if="topology"
-      :nodes="topology.nodes"
-      :tickets="topology.tickets"
-      :dispatches="topology.dispatches"
-      :workers="topology.workers"
-    />
+      <aside class="pane pane--list" aria-label="最近派工">
+        <header class="pane__head">
+          <h3>最近派工</h3>
+          <router-link to="/events" class="pane__more">事件 →</router-link>
+        </header>
+        <div v-if="recentDispatches.length" class="rows" role="list">
+          <router-link
+            v-for="row in recentDispatches"
+            :key="row.id"
+            :to="`/tickets/${encodeURIComponent(row.ticketId)}`"
+            class="row"
+            :class="{ 'is-failed': row.failed }"
+            role="listitem"
+          >
+            <span class="row__top">
+              <span class="row__code mono">{{ row.code }}</span>
+              <status-tag :status="row.state" :label="row.stateLabel" />
+              <span class="row__time mono">{{ row.at }}</span>
+            </span>
+            <span class="row__meta">
+              <span class="mono">{{ row.node }}</span>
+              <span class="mono">{{ row.repo_target }}</span>
+              <span v-if="row.detail" class="row__detail" :title="row.detail">{{ row.detail }}</span>
+            </span>
+          </router-link>
+        </div>
+        <p v-else class="pane__empty">还没有派工记录。</p>
+      </aside>
+    </div>
   </section>
 </template>
 
@@ -218,58 +221,57 @@ onUnmounted(() => {
 .page {
   min-width: 0;
   max-width: 100%;
-  overflow-x: clip;
 }
 
 .page-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
-.page-head .page__title {
+.page-head__lead {
   min-width: 0;
+}
+
+.page__title {
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
 }
 
-.page__note {
-  margin-left: 10px;
+.page-sub {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-family: var(--sans);
-  font-size: 13px;
-  font-weight: 400;
-  letter-spacing: 0;
+  font-size: 12.5px;
   line-height: 1.6;
-  vertical-align: 2px;
+}
+
+.page-head__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
 }
 
 .ghost {
   flex: 0 0 auto;
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 13px/1.4 var(--sans);
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .ghost:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
-}
-
-.ghost:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .ghost:disabled {
@@ -279,159 +281,227 @@ onUnmounted(() => {
 
 .load {
   margin: 0 0 10px;
-}
-
-.metrics {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: 12px;
-  min-width: 0;
-  max-width: 100%;
-  margin: 0 0 16px;
-}
-
-.metric {
-  display: flex;
-  flex: 1 1 160px;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 132px;
-  max-width: 100%;
-  padding: 12px 16px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-1);
-}
-
-.metric__label {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.metric__value {
-  color: var(--text);
-  font-family: var(--serif);
-  font-size: 26px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-}
-
-.metric__hint {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.metric--attention .metric__value {
-  color: var(--seal);
-}
-
-.metrics__aside {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.metrics__aside b {
-  margin-left: 4px;
-  color: var(--text);
-  font-weight: 600;
-}
-
-.dispatches {
-  margin: 0 0 16px;
-  padding: 14px 16px 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-1);
-}
-
-.dispatches h3 {
-  margin: 0 0 8px;
-  color: var(--text);
-  font-family: var(--sans);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.scroll {
-  max-width: 100%;
-  overflow-x: auto;
-}
-
-.dense {
-  width: 100%;
-  border-collapse: collapse;
   font-size: 13px;
 }
 
-.dense th {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-align: left;
-  white-space: nowrap;
+/* 汇总条：一个面板，发丝线分格 */
+.strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  overflow: hidden;
 }
 
-.dense td {
-  padding: 9px 10px;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
-  overflow-wrap: anywhere;
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-left: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
 }
 
-.dense tbody tr:hover td {
+.stat:first-child {
+  border-left: none;
+}
+
+.stat:hover {
   background: var(--bg-sunken);
 }
 
-.dense tr.is-failed td:first-child {
-  box-shadow: inset 2px 0 0 var(--bad);
-}
-
-.mono {
-  font-family: var(--mono);
+.stat__label {
+  color: var(--muted);
   font-size: 12px;
+  line-height: 1.5;
+}
+
+.stat__value {
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 
-.meta-cell {
-  font-size: 12.5px;
+.stat--attention .stat__value {
+  color: var(--accent);
 }
 
-.detail {
-  display: block;
-  min-width: 0;
+.stat__hint {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.link {
-  color: var(--accent);
-  text-decoration: none;
+@media (max-width: 1000px) {
+  .strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .stat:nth-child(4) {
+    border-left: none;
+  }
+
+  .stat:nth-child(n + 4) {
+    border-top: 1px solid var(--line);
+  }
 }
 
-.link:hover,
-.link:focus-visible {
+@media (max-width: 600px) {
+  .strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat {
+    border-left: 1px solid var(--line);
+    border-top: 1px solid var(--line);
+  }
+
+  .stat:nth-child(odd) {
+    border-left: none;
+  }
+
+  .stat:nth-child(-n + 2) {
+    border-top: none;
+  }
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pane {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.pane--graph {
+  padding: 12px 14px 6px;
+}
+
+.pane__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.pane__head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.pane__head .muted {
+  font-size: 11.5px;
+}
+
+.pane__more {
+  color: var(--accent);
+  font-size: 12.5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.pane__more:hover {
   text-decoration: underline;
 }
 
-.link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.pane__empty {
+  margin: 0;
+  padding: 18px 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+}
+
+.rows > .row:first-child {
+  border-top: none;
+}
+
+.row:hover {
+  background: var(--bg-sunken);
+}
+
+.row.is-failed {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+
+.row__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row__code {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.row__time {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.row__meta .mono {
+  font-size: 12px;
+}
+
+.row__detail {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
