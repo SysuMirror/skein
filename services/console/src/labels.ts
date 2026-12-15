@@ -142,15 +142,3 @@ export function verificationLabel(state: string): string {
   }
 }
 
-export function signalLabel(kind: string): string {
-  switch (kind) {
-    case "dispatch_timeout":
-      return "派工超时";
-    case "dispatch_failed":
-      return "派工失败";
-    case "node_offline_with_work":
-      return "机器离线，仍有工作在途";
-    default:
-      return kind || "未知信号";
-  }
-}

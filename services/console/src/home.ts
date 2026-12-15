@@ -13,17 +13,6 @@ export interface HomeEvent {
   text: string;
 }
 
-export interface DeliveryBucket {
-  start: number;
-  count: number;
-}
-
-export function startOfDay(now = Date.now() / 1000): number {
-  const date = new Date(now * 1000);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime() / 1000;
-}
-
 export function activeDispatches(dispatches: Dispatch[]): Dispatch[] {
   return dispatches.filter((item) =>
     ["pending", "created", "dispatched", "running"].includes(item.state),
@@ -42,36 +31,6 @@ export function dedupeStuck(signals: Signal[]): Signal[] {
       seen.add(key);
       return true;
     });
-}
-
-export function runningTickets(tickets: Ticket[]): Ticket[] {
-  return tickets
-    .filter((ticket) => ticket.status === "assigned" || ticket.status === "running")
-    .sort((a, b) => b.updated_at - a.updated_at);
-}
-
-export function deliveryBuckets(
-  dispatches: Dispatch[],
-  now = Date.now() / 1000,
-  hours = 12,
-  bucketHours = 2,
-): DeliveryBucket[] {
-  const bucketSeconds = bucketHours * 3600;
-  const start = Math.floor((now - hours * 3600) / bucketSeconds) * bucketSeconds;
-  const buckets: DeliveryBucket[] = [];
-  for (let index = 0; index < hours / bucketHours; index += 1) {
-    buckets.push({ start: start + index * bucketSeconds, count: 0 });
-  }
-  for (const dispatch of dispatches) {
-    if (dispatch.state !== "done") continue;
-    if (dispatch.updated_at < buckets[0].start) continue;
-    const index = Math.min(
-      buckets.length - 1,
-      Math.floor((dispatch.updated_at - buckets[0].start) / bucketSeconds),
-    );
-    if (index >= 0) buckets[index].count += 1;
-  }
-  return buckets;
 }
 
 export function buildActivity(
@@ -132,22 +91,3 @@ export function buildActivity(
   return events.sort((a, b) => b.at - a.at).slice(0, limit);
 }
 
-export function countToday(
-  tickets: Ticket[],
-  triggers: TriggerRecord[],
-  now = Date.now() / 1000,
-): { accepted: number; rejected: number; feedback: number } {
-  const since = startOfDay(now);
-  let accepted = 0;
-  let rejected = 0;
-  for (const ticket of tickets) {
-    if (ticket.updated_at < since) continue;
-    if (ticket.status === "done") accepted += 1;
-    else if (ticket.status === "rejected") rejected += 1;
-  }
-  return {
-    accepted,
-    rejected,
-    feedback: triggers.filter((trigger) => trigger.created_at >= since).length,
-  };
-}

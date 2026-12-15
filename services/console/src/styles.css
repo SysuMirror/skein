@@ -452,18 +452,6 @@ html {
   height: 16px;
 }
 
-.sidebar__item--sub {
-  height: 30px;
-  font-size: 13px;
-  padding-left: 34px;
-  color: var(--muted);
-}
-
-.sidebar__item--sub.active {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
 .sidebar__ticket {
   display: flex;
   flex-direction: column;
@@ -510,20 +498,6 @@ html {
   gap: 7px;
   font-size: 12px;
   color: var(--muted);
-}
-
-.sidebar__row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.sidebar__row time {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sidebar__dot {
@@ -634,15 +608,10 @@ html {
     display: none;
   }
 
-  .sidebar__item,
-  .sidebar__item--sub {
+  .sidebar__item {
     flex: 0 0 auto;
     height: 32px;
     padding: 0 10px;
-  }
-
-  .sidebar__item--sub {
-    padding-left: 10px;
   }
 
   .sidebar__foot {
@@ -666,7 +635,6 @@ html {
   }
 }
 
-.sidebar__grow { flex: 1 1 auto; min-width: 0; }
 .sidebar__group--empty { justify-content: flex-start; color: var(--muted); font-size: 12px; padding: 4px 8px; }
 
 /* ---- sidebar v2.2: brand / collapse / runs tabs ---- */

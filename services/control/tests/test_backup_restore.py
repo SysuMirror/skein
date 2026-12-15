@@ -358,3 +358,27 @@ def test_blob_extraction_validates_members_without_the_filter_parameter(tmp_path
     finally:
         tar.close()
     assert (tmp_path / "out" / "blobs" / "aa" / "bb").read_bytes() == b"data"
+
+
+def test_blob_extraction_fallback_normalizes_member_modes(tmp_path, monkeypatch):
+    """Without filter=, archived modes must not survive: directories stay traversable
+    and files lose setuid/world-write bits, mirroring the data filter's rules."""
+    module = _restore_module()
+    monkeypatch.setattr(module, "_EXTRACT_FILTER_SUPPORTED", False)
+    directory = tarfile.TarInfo("blobs")
+    directory.type = tarfile.DIRTYPE
+    directory.mode = 0o644  # no owner execute: plain extractall cannot create children
+    script = tarfile.TarInfo("blobs/run.sh")
+    script.size = 4
+    script.mode = 0o4777
+    data = tarfile.TarInfo("blobs/data.json")
+    data.size = 4
+    data.mode = 0o666
+    tar, _path = _tar_with(tmp_path, [directory, script, data])
+    try:
+        module.extract_blobs(tar, tmp_path / "out")
+        modes = {member.name: member.mode for member in tar.getmembers()}
+    finally:
+        tar.close()
+    assert modes == {"blobs": 0o755, "blobs/run.sh": 0o755, "blobs/data.json": 0o644}
+    assert (tmp_path / "out" / "blobs" / "data.json").read_bytes() == b"data"

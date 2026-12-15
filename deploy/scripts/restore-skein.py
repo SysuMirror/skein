@@ -227,11 +227,29 @@ def move_aside(path: Path, label: str) -> Path | None:
 _EXTRACT_FILTER_SUPPORTED = hasattr(tarfile, "data_filter")
 
 
+def _data_filter_mode(member: tarfile.TarInfo) -> int:
+    """The permissions the ``data`` filter leaves on a plain file or directory.
+
+    Directories ignore the archived mode (they are created with the process default);
+    files drop the high bits and group/other write, keep the owner execute bit only
+    when the owner had it, and always get owner read/write.
+    """
+    if member.isdir():
+        return 0o755
+    mode = member.mode & 0o755
+    if not mode & 0o100:
+        mode &= ~0o111
+    return mode | 0o600
+
+
 def extract_blobs(tar: tarfile.TarFile, dest: Path) -> None:
     """Extract a blob tarball after proving every member is a plain file or directory.
 
     The member check is what the ``data`` filter would enforce; it runs on every
     interpreter, so old Pythons without the filter parameter are no less safe.
+    Those old interpreters also lack the filter's permission rules, so the fallback
+    normalizes every member's mode itself: an archived directory without owner
+    execute would otherwise make extracting its children fail on POSIX.
     """
     for member in tar.getmembers():
         name = member.name
@@ -245,6 +263,8 @@ def extract_blobs(tar: tarfile.TarFile, dest: Path) -> None:
     if _EXTRACT_FILTER_SUPPORTED:
         tar.extractall(dest, filter="data")
     else:
+        for member in tar.getmembers():
+            member.mode = _data_filter_mode(member)
         tar.extractall(dest)
 
 

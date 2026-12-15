@@ -926,10 +926,6 @@ onUnmounted(() => {
 }
 
 @media (max-width: 640px) {
-  .inbox-board__groups {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .home-card {
     padding: 14px;
   }
