@@ -178,14 +178,6 @@ onBeforeUnmount(() => {
     />
     <div v-else-if="workers.length" class="split">
       <div class="pane pane--list">
-        <div class="workers-head">
-          <span>Worker</span>
-          <span>节点</span>
-          <span>仓库</span>
-          <span>状态</span>
-          <span>分支</span>
-          <span>更新</span>
-        </div>
         <div role="list" aria-label="worker 列表">
         <button
           v-for="row in rows"
@@ -197,19 +189,17 @@ onBeforeUnmount(() => {
           :aria-pressed="row.id === selectedId"
           @click="selectWorker(row)"
         >
-          <span class="worker-cell">
+          <span class="session__top">
             <span class="worker-id mono" :title="row.id">{{ row.id }}</span>
-            <span class="worker-sub">
-              {{ row.ticket_id ? `工单 #${row.ticket_id.slice(0, 8)}` : "未挂工单" }}
-            </span>
-          </span>
-          <span class="cell">{{ row.node_id || "—" }}</span>
-          <span class="cell">{{ row.repo_target || "—" }}</span>
-          <span class="session__status">
             <StatusTag :status="row.state" :label="workerStatusLabel(row.state)" />
+            <span class="session__time mono">{{ formatUnixFull(row.last_seen) }}</span>
           </span>
-          <span class="mono cell">{{ row.branch || "无分支" }}</span>
-          <span class="mono cell">{{ formatUnixFull(row.last_seen) }}</span>
+          <span class="session__meta">
+            <span>{{ row.ticket_id ? `工单 #${row.ticket_id.slice(0, 8)}` : "未挂工单" }}</span>
+            <span v-if="row.node_id">{{ row.node_id }}</span>
+            <span v-if="row.repo_target">{{ row.repo_target }}</span>
+            <span v-if="row.branch" class="mono">{{ row.branch }}</span>
+          </span>
         </button>
         </div>
       </div>
@@ -222,6 +212,10 @@ onBeforeUnmount(() => {
         <ErrorBar v-else-if="detailError" :message="detailError" @retry="loadDetail(selectedId)" />
         <div v-else-if="detailLoading && !detail" class="muted pad">读取中…</div>
         <div v-else-if="detail" class="worker-detail">
+          <header class="worker-detail__head">
+            <h3>Worker 会话</h3>
+            <p class="muted mono">{{ detail.worker.id }}</p>
+          </header>
           <dl class="kv">
             <dt>Worker</dt>
             <dd class="mono">{{ detail.worker.id }}</dd>
@@ -293,16 +287,18 @@ onBeforeUnmount(() => {
             </dd>
           </dl>
 
-          <h3>转录</h3>
-          <p v-if="!detail.turns.length" class="muted">暂无轮次</p>
-          <article v-for="turn in detail.turns" :key="turn.turn_index" class="turn">
-            <header class="turn__meta">
-              <span class="mono">#{{ turn.turn_index }}</span>
-              <span class="mono">{{ turn.head_sha || "—" }}</span>
-              <span>{{ formatUnixFull(turn.created_at) }}</span>
-            </header>
-            <pre class="turn__text">{{ turn.text || "（转录未上传）" }}</pre>
-          </article>
+          <h3>会话转录</h3>
+          <p v-if="!detail.turns.length" class="muted">暂无轮次。节点上传转录后会显示在这里。</p>
+          <div v-else class="turns">
+            <article v-for="turn in detail.turns" :key="turn.turn_index" class="turn">
+              <header class="turn__meta">
+                <span class="mono">第 {{ turn.turn_index + 1 }} 轮</span>
+                <span class="mono">{{ turn.head_sha ? turn.head_sha.slice(0, 12) : "—" }}</span>
+                <span class="mono">{{ formatUnixFull(turn.created_at) }}</span>
+              </header>
+              <pre class="turn__text">{{ turn.text || "（转录未上传）" }}</pre>
+            </article>
+          </div>
         </div>
       </div>
     </div>
@@ -336,8 +332,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: 0;
   line-height: 1.35;
@@ -434,26 +429,12 @@ onBeforeUnmount(() => {
   box-shadow: none;
 }
 
-.workers-head,
 .session {
-  display: grid;
-  grid-template-columns: minmax(140px, 1.4fr) minmax(88px, 1fr) minmax(88px, 1fr) auto minmax(88px, 0.9fr) minmax(112px, 0.9fr);
-  gap: 8px 12px;
-  align-items: center;
-  min-width: 720px;
-}
-
-.workers-head {
-  padding: 8px 14px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  border-bottom: 1px solid var(--line);
-}
-
-.session {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   width: 100%;
-  padding: 12px 14px;
+  padding: 10px 14px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: transparent;
@@ -468,7 +449,7 @@ onBeforeUnmount(() => {
 }
 
 .session:hover {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .session.is-selected {
@@ -480,11 +461,34 @@ onBeforeUnmount(() => {
   outline-offset: -2px;
 }
 
-.worker-cell {
+.session__top {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+}
+
+.session__time {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.session__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.session__meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .worker-id {
@@ -495,33 +499,30 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.session:hover .worker-id,
-.session:focus-visible .worker-id {
-  text-decoration: underline;
-}
-
-.worker-sub,
-.cell {
-  overflow: hidden;
-  color: var(--text);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.worker-sub {
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .mono {
   font-family: var(--mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
-.session__status {
-  justify-self: start;
+.worker-detail__head {
+  margin-bottom: 10px;
+}
+
+.worker-detail__head h3 {
+  margin: 0 0 2px;
+}
+
+.worker-detail__head p {
+  margin: 0;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.turns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .worker-detail h3 {
@@ -582,11 +583,10 @@ onBeforeUnmount(() => {
 }
 
 .turn {
-  margin-bottom: 12px;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #f7f6f1;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
 }
 
 .turn__meta {

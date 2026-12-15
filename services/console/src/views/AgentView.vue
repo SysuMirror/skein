@@ -76,6 +76,12 @@ const blockedLabel = computed(() => {
   if (!reason) return "";
   return reason === "active_cap" ? "全局并发已满" : "来源日预算已满";
 });
+const railCollapsed = ref(localStorage.getItem("skein.rail") === "collapsed");
+
+function toggleRail() {
+  railCollapsed.value = !railCollapsed.value;
+  localStorage.setItem("skein.rail", railCollapsed.value ? "collapsed" : "expanded");
+}
 
 async function loadState() {
   try {
@@ -345,8 +351,25 @@ onMounted(() => {
       </form>
     </div>
 
-    <aside class="agent__rail" aria-label="Router 状态">
-      <h3 class="rail__title">Router</h3>
+    <aside
+      class="agent__rail"
+      :class="{ 'agent__rail--collapsed': railCollapsed }"
+      aria-label="Router 状态"
+    >
+      <div class="rail__head">
+        <h3 class="rail__title">Router</h3>
+        <button
+          type="button"
+          class="rail__collapse"
+          :title="railCollapsed ? '展开' : '收起'"
+          @click="toggleRail"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9.5 3.5 5 8l4.5 4.5" />
+          </svg>
+        </button>
+      </div>
+      <div class="rail__body">
 
       <div class="rail__status">
         <span
@@ -398,6 +421,21 @@ onMounted(() => {
           <pre>{{ lastModelError }}</pre>
         </details>
       </div>
+      </div>
+      <button
+        v-if="railCollapsed"
+        type="button"
+        class="rail__mini"
+        title="展开 Router 状态"
+        @click="toggleRail"
+      >
+        <span
+          class="rail__dot"
+          :class="{ 'is-paused': !routerState || routerState.paused || routerState.mode === 'off' }"
+          aria-hidden="true"
+        ></span>
+        <span class="rail__mini-label">Router</span>
+      </button>
     </aside>
   </section>
 </template>
@@ -656,6 +694,73 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
+}
+
+.rail__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rail__collapse {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.rail__collapse:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.rail__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.rail__mini {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.rail__mini:hover {
+  color: var(--text);
+}
+
+.rail__mini-label {
+  writing-mode: vertical-rl;
+  letter-spacing: 0.18em;
+  font-size: 12px;
+}
+
+.agent__rail--collapsed {
+  flex-basis: 40px;
+  width: 40px;
+  padding: 10px 0;
+  align-items: center;
+  overflow: visible;
+}
+
+.agent__rail--collapsed .rail__head,
+.agent__rail--collapsed .rail__body {
+  display: none;
 }
 
 .rail__title {

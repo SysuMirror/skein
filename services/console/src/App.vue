@@ -13,7 +13,7 @@ import { fetchRouterSessions, type RouterSessionRecord } from "./api";
 import ErrorBar from "./components/ErrorBar.vue";
 import { useLiveStore } from "./live";
 import { useConsoleStore } from "./store";
-import { formatFull, formatShort } from "./time";
+import { formatShort } from "./time";
 
 const store = useConsoleStore();
 const live = useLiveStore();
@@ -100,6 +100,7 @@ const navItems = computed(() =>
     { label: "今日", key: "/inbox", show: true },
     { label: "工单", key: "/tickets", show: true },
     { label: "外部 PR", key: "/external-prs", show: store.features.pr_review },
+    { label: "运行", key: "/fleet", show: true },
   ].filter((item) => item.show),
 );
 
@@ -133,6 +134,18 @@ async function loadSessions() {
   }
 }
 
+const sidebarCollapsed = ref(localStorage.getItem("skein.sidebar") === "collapsed");
+
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value;
+  localStorage.setItem("skein.sidebar", sidebarCollapsed.value ? "collapsed" : "expanded");
+}
+
+const userInitial = computed(() => {
+  const name = store.user?.name || store.user?.email || "";
+  return name ? name.slice(0, 1).toUpperCase() : "·";
+});
+
 const booting = computed(() => !store.booted);
 
 const landing = computed(() => store.booted && !store.connected && route.path !== "/about");
@@ -163,28 +176,6 @@ watch(
     else live.stop();
   },
   { immediate: true },
-);
-
-async function refreshAll() {
-  await store.refresh();
-  if (store.connected) {
-    await live.refreshNow();
-  }
-}
-
-const latestRefreshAt = computed(() => {
-  const sessionAt = store.lastRefreshAt ?? 0;
-  const liveAt = live.updatedAt || 0;
-  const latest = Math.max(sessionAt, liveAt);
-  return latest > 0 ? latest : null;
-});
-
-const refreshLabel = computed(() =>
-  latestRefreshAt.value == null ? "尚未刷新" : formatFull(latestRefreshAt.value, "—", { unit: "millis" }),
-);
-
-const refreshIso = computed(() =>
-  latestRefreshAt.value == null ? undefined : new Date(latestRefreshAt.value).toISOString(),
 );
 
 const section = computed<"runs" | null>(() => {
@@ -289,18 +280,46 @@ watch(
         </div>
 
         <div v-else class="shell">
-          <aside class="sidebar" aria-label="主导航">
+          <aside
+            class="sidebar"
+            :class="{ 'sidebar--collapsed': sidebarCollapsed }"
+            aria-label="主导航"
+          >
             <div class="sidebar__brand">
-              <span class="sidebar__logo" aria-hidden="true">雁</span>
+              <span class="sidebar__logo" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2.2 10.4 5.4 7l3.2 3.4" />
+                  <path d="M7.6 6.1 10.4 3.4l3.3 2.7" />
+                </svg>
+              </span>
               <span class="sidebar__name">雁阵</span>
+              <span
+                class="sidebar__dot sidebar__brand-dot"
+                :class="{
+                  live: store.connected && live.state === 'open',
+                  warn: store.connected && live.state !== 'open',
+                }"
+                :title="feedLabel"
+                aria-hidden="true"
+              ></span>
+              <button
+                type="button"
+                class="sidebar__collapse"
+                :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+                @click="toggleSidebar"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9.5 3.5 5 8l4.5 4.5" />
+                </svg>
+              </button>
             </div>
             <div class="sidebar__actions">
-              <button type="button" class="sidebar__item" @click="router.push('/agent')">
+              <button type="button" class="sidebar__item" title="新建会话" @click="router.push('/agent')">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M11.1 2.9a1.4 1.4 0 0 1 2 2l-6.6 6.6-2.7.7.7-2.7 6.6-6.6z" />
                   <path d="M2.75 13.25h10.5" />
                 </svg>
-                新建会话
+                <span class="sidebar__label">新建会话</span>
               </button>
             </div>
             <nav class="sidebar__nav">
@@ -311,6 +330,7 @@ watch(
                 class="sidebar__item"
                 :class="{ active: navActive(item.key) }"
                 :aria-current="navActive(item.key) ? 'page' : undefined"
+                :title="item.label"
                 @click="openNav(item.key)"
               >
                 <svg v-if="item.key === '/inbox'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -325,12 +345,12 @@ watch(
                   <path d="M9.25 2.6V6h3.4M5.75 8.75h4.5M5.75 11h3" />
                 </svg>
                 <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="4.25" cy="3.5" r="1.55" />
-                  <circle cx="4.25" cy="12.5" r="1.55" />
-                  <circle cx="11.75" cy="8" r="1.55" />
-                  <path d="M4.25 5.05v5.9M4.25 6.15c.4 1.85 1.7 2.7 3.7 2.7h2.15" />
+                  <rect x="2.25" y="2.25" width="4.6" height="4.6" rx="1" />
+                  <rect x="9.15" y="2.25" width="4.6" height="4.6" rx="1" />
+                  <rect x="2.25" y="9.15" width="4.6" height="4.6" rx="1" />
+                  <rect x="9.15" y="9.15" width="4.6" height="4.6" rx="1" />
                 </svg>
-                {{ item.label }}
+                <span class="sidebar__label">{{ item.label }}</span>
               </button>
               <template v-if="store.can('router.chat')">
                 <div class="sidebar__group">
@@ -352,12 +372,30 @@ watch(
                 </button>
                 <p v-if="!sessions.length" class="sidebar__group sidebar__group--empty">还没有会话</p>
               </template>
-              <div class="sidebar__group"><span>运行</span></div>
+            </nav>
+            <div class="sidebar__foot">
+              <div v-if="store.user" class="sidebar__user" :title="store.user.name || store.user.email">
+                <span class="sidebar__avatar" aria-hidden="true">{{ userInitial }}</span>
+                <span class="sidebar__user-name">{{ store.user.name || store.user.email }}</span>
+                <span
+                  v-if="store.roleLabel && store.roleLabel !== (store.user.name || store.user.email)"
+                  class="sidebar__role"
+                >{{ store.roleLabel }}</span>
+                <button type="button" class="sidebar__link sidebar__out" title="退出" @click="applyLogout">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6.25 2.75H4a1.25 1.25 0 0 0-1.25 1.25v8A1.25 1.25 0 0 0 4 13.25h2.25M10.25 5.5 12.75 8l-2.5 2.5M12.5 8H6" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </aside>
+          <main class="main">
+            <nav v-if="section" class="runs-tabs" aria-label="运行分区">
               <button
                 v-for="item in RUNS_NAV"
                 :key="item.key"
                 type="button"
-                class="sidebar__item sidebar__item--sub"
+                class="runs-tabs__item"
                 :class="{ active: subnavActive(item.key) }"
                 :aria-current="subnavActive(item.key) ? 'page' : undefined"
                 @click="openNav(item.key)"
@@ -365,47 +403,6 @@ watch(
                 {{ item.label }}
               </button>
             </nav>
-            <div class="sidebar__foot">
-              <div class="sidebar__row">
-                <span
-                  class="sidebar__dot"
-                  :class="{
-                    live: store.connected && live.state === 'open',
-                    warn: store.connected && live.state !== 'open',
-                  }"
-                  aria-hidden="true"
-                ></span>
-                <span>{{ feedLabel }}</span>
-                <span v-if="store.authProvider">{{ store.authProvider }}</span>
-              </div>
-              <div class="sidebar__row">
-                <span class="sidebar__grow">最近刷新</span>
-                <time
-                  :key="latestRefreshAt ?? 0"
-                  class="mono sidebar__time"
-                  :datetime="refreshIso"
-                  :title="refreshLabel"
-                >{{ latestRefreshAt == null ? "—" : formatShort(latestRefreshAt) }}</time>
-                <button
-                  type="button"
-                  class="sidebar__link sidebar__out"
-                  :disabled="store.refreshing || live.refreshing"
-                  @click="refreshAll"
-                >
-                  刷新
-                </button>
-              </div>
-              <div v-if="store.user" class="sidebar__user">
-                <span>{{ store.user.name || store.user.email }}</span>
-                <span
-                  v-if="store.roleLabel && store.roleLabel !== (store.user.name || store.user.email)"
-                  class="sidebar__role"
-                >{{ store.roleLabel }}</span>
-                <button type="button" class="sidebar__link sidebar__out" @click="applyLogout">退出</button>
-              </div>
-            </div>
-          </aside>
-          <main class="main">
             <error-bar
               v-if="degraded"
               message="鉴权服务暂时不可用，已保留上次身份"
