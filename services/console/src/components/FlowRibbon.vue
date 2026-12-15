@@ -47,38 +47,22 @@ const router = useRouter();
   position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
+  gap: 0;
   min-width: 0;
-  padding: 14px 12px 10px;
-  background: linear-gradient(180deg, rgba(79, 216, 235, 0.04), transparent 60%),
-    var(--bg-elevated);
+  overflow: hidden;
+  padding: 4px;
+  background: var(--bg-elevated);
   border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
 }
 
 .flow__rail {
-  position: absolute;
-  top: 30px;
-  right: 5%;
-  left: 5%;
-  height: 1px;
-  overflow: hidden;
-  background: linear-gradient(90deg, transparent, rgba(79, 216, 235, 0.35), transparent);
+  display: none;
 }
 
 .flow__comet {
-  position: absolute;
-  top: -1px;
-  left: -64px;
-  width: 64px;
-  height: 3px;
-  background: linear-gradient(90deg, transparent, var(--cyan), transparent);
-  box-shadow: 0 0 12px var(--cyan);
-  animation: comet 5.2s linear infinite;
-}
-
-.flow--busy .flow__comet {
-  animation-duration: 2.4s;
-  box-shadow: 0 0 18px var(--cyan);
+  display: none;
 }
 
 .stage {
@@ -86,109 +70,102 @@ const router = useRouter();
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
-  padding: 6px 10px 4px;
+  padding: 12px 16px 12px 18px;
   background: transparent;
   border: none;
-  border-left: 1px solid rgba(48, 58, 84, 0.8);
+  border-left: 1px solid var(--line);
   color: var(--text);
   text-align: left;
   cursor: pointer;
 }
 
-.stage::before {
+.stage:first-child {
+  border-left: none;
+}
+
+.stage:not(:last-child)::after {
   content: "";
   position: absolute;
-  top: -8px;
-  left: -3px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 8px currentColor;
-  opacity: 0.7;
+  top: 28px;
+  right: 10px;
+  width: 6px;
+  height: 6px;
+  border-top: 1px solid var(--line-strong);
+  border-right: 1px solid var(--line-strong);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.flow--busy .stage:not(:first-child) {
+  border-left-color: color-mix(in srgb, var(--accent) 35%, var(--line));
 }
 
 .stage:hover,
 .stage:focus-visible {
-  background: rgba(79, 216, 235, 0.05);
-  outline: none;
+  background: #faf9f5;
 }
 
-.stage:hover .stage__value,
-.stage:focus-visible .stage__value {
-  text-shadow: 0 0 18px currentColor;
+.stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .stage__idx {
-  color: var(--muted);
+  color: var(--accent);
   font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.2em;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .stage__label {
-  color: var(--muted);
-  font-size: 12px;
-  letter-spacing: 0.14em;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .stage__value {
-  color: currentColor;
-  font-family: var(--mono);
-  font-size: 24px;
-  line-height: 1.15;
-  font-weight: 700;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage__value :deep(.mono) {
+  color: inherit;
+  font-family: var(--sans);
+  font-size: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .stage__sub {
   max-width: 100%;
   overflow: hidden;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.stage--cyan {
-  color: var(--cyan);
-}
-
-.stage--violet {
-  color: var(--violet);
-}
-
-.stage--amber {
-  color: var(--amber);
-}
-
-.stage--ok {
-  color: var(--ok);
-}
-
-.stage--bad {
-  color: var(--bad);
-}
-
+.stage--cyan,
+.stage--violet,
+.stage--amber,
+.stage--ok,
+.stage--bad,
 .stage--muted {
-  color: var(--muted);
-}
-
-@keyframes comet {
-  from {
-    left: -64px;
-  }
-
-  to {
-    left: 100%;
-  }
+  color: var(--text);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .flow__comet {
     animation: none;
-    opacity: 0.4;
   }
 }
 
@@ -198,7 +175,11 @@ const router = useRouter();
   }
 
   .stage {
-    padding: 4px 8px 4px;
+    padding: 10px 12px;
+  }
+
+  .stage:not(:last-child)::after {
+    display: none;
   }
 }
 </style>

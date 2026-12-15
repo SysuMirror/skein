@@ -246,75 +246,64 @@ onMounted(() => {
       </p>
     </section>
 
-    <section class="panel">
+    <section class="panel panel--list">
       <h3>已签发 <span class="muted">{{ connectors.length }}</span></h3>
       <div v-if="loading" class="muted pad">读取中…</div>
       <EmptyState v-else-if="!connectors.length" title="还没有连接器" description="签发一个凭证，或从环境文件声明。" />
-      <div v-else class="scroll">
-        <table class="dense">
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>来源</th>
-              <th>用途</th>
-              <th>回调</th>
-              <th>最近使用</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in connectors" :key="item.id">
-              <td>
-                <span class="mono">{{ item.name }}</span>
-                <div class="muted tiny">{{ item.created_via }}</div>
-              </td>
-              <td><span class="mono">{{ item.source }}</span></td>
-              <td>{{ item.purpose || "—" }}</td>
-              <td>
-                <div class="callback">
-                  <input
-                    v-model="callbackDrafts[item.id]"
-                    placeholder="https://…"
-                    :disabled="item.revoked_at != null"
-                  />
-                  <button
-                    type="button"
-                    class="mini"
-                    :disabled="item.revoked_at != null"
-                    @click="saveCallback(item)"
-                  >
-                    保存
-                  </button>
-                </div>
-              </td>
-              <td class="mono">{{ formatUnixFull(item.last_used_at, "—", { precision: "minutes", allowNonPositive: true }) }}</td>
-              <td>
-                <span :class="item.revoked_at ? 'bad' : 'ok'">
-                  {{ item.revoked_at ? "已吊销" : "有效" }}
-                </span>
-              </td>
-              <td class="actions">
-                <button
-                  type="button"
-                  class="mini"
-                  :disabled="item.revoked_at != null"
-                  @click="rotate(item)"
-                >
-                  轮换
-                </button>
-                <button
-                  type="button"
-                  class="mini danger"
-                  :disabled="item.revoked_at != null"
-                  @click="revoke(item)"
-                >
-                  吊销
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-else class="cred-list">
+        <article v-for="item in connectors" :key="item.id" class="cred">
+          <div class="cred__top">
+            <div class="cred__id">
+              <div class="cred__name">{{ item.name }}</div>
+              <div class="cred__source mono">{{ item.source }}</div>
+              <div class="muted tiny">{{ item.created_via }}</div>
+            </div>
+            <span :class="item.revoked_at ? 'bad' : 'ok'">
+              {{ item.revoked_at ? "已吊销" : "有效" }}
+            </span>
+          </div>
+          <p class="cred__purpose">{{ item.purpose || "—" }}</p>
+          <div class="cred__callback">
+            <span class="muted">回调</span>
+            <span class="callback">
+              <input
+                v-model="callbackDrafts[item.id]"
+                placeholder="https://…"
+                :disabled="item.revoked_at != null"
+              />
+              <button
+                type="button"
+                class="mini"
+                :disabled="item.revoked_at != null"
+                @click="saveCallback(item)"
+              >
+                保存
+              </button>
+            </span>
+          </div>
+          <p class="cred__used">
+            <span class="muted">最近使用</span>
+            <span class="mono">{{ formatUnixFull(item.last_used_at, "—", { precision: "minutes", allowNonPositive: true }) }}</span>
+          </p>
+          <div class="actions">
+            <button
+              type="button"
+              class="mini"
+              :disabled="item.revoked_at != null"
+              @click="rotate(item)"
+            >
+              轮换
+            </button>
+            <button
+              type="button"
+              class="mini danger"
+              :disabled="item.revoked_at != null"
+              @click="revoke(item)"
+            >
+              吊销
+            </button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -332,9 +321,9 @@ onMounted(() => {
 
 <style scoped>
 .connectors {
-  min-width: 0;
   display: grid;
-  gap: 12px;
+  gap: 14px;
+  min-width: 0;
 }
 
 .head {
@@ -347,43 +336,74 @@ onMounted(() => {
 .head h2 {
   margin: 0;
   color: var(--text);
-  font-size: 16px;
-  letter-spacing: 0.14em;
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .head p {
-  margin: 4px 0 0;
-  font-size: 12px;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .ghost {
-  border: none;
-  background: transparent;
-  color: var(--muted);
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
 }
 
 .ghost:hover:not(:disabled) {
+  border-color: var(--accent);
   color: var(--accent);
 }
 
+.ghost:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .panel {
-  padding: 14px;
+  padding: 16px;
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.72);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+}
+
+.panel--list {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .panel h3 {
-  margin: 0 0 10px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.12em;
+  margin: 0 0 12px;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .panel--issued {
-  border-color: rgba(79, 216, 235, 0.5);
-  background: rgba(12, 24, 42, 0.85);
+  border-color: var(--warn);
+  background: var(--warn-soft);
 }
 
 .issued__head {
@@ -421,102 +441,183 @@ input:disabled {
   display: grid;
   gap: 4px;
   color: var(--muted);
-  font-size: 11px;
-}
-
-input {
-  padding: 7px 8px;
-  border: 1px solid var(--line);
-  background: rgba(4, 6, 14, 0.8);
-  color: var(--text);
-  font: inherit;
   font-size: 12px;
 }
 
-input:focus {
+input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: 13px/1.6 var(--sans);
+}
+
+input::placeholder {
+  color: #98a09b;
+}
+
+input:focus-visible {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .primary {
-  padding: 8px 14px;
+  padding: 8px 16px;
   border: 1px solid var(--accent);
-  background: transparent;
-  color: var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 13px/1.4 var(--sans);
   cursor: pointer;
-  font: inherit;
+  transition: background 0.15s ease;
 }
 
 .primary:hover:not(:disabled) {
-  background: rgba(79, 216, 235, 0.08);
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+
+.primary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .primary:disabled {
-  opacity: 0.4;
+  opacity: 0.45;
   cursor: default;
+}
+
+.form .primary {
+  justify-self: start;
 }
 
 .kv {
   display: grid;
-  grid-template-columns: 120px 1fr;
+  grid-template-columns: 120px minmax(0, 1fr);
   gap: 8px 12px;
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .kv dt {
   color: var(--muted);
+  font-size: 12px;
 }
 
 .kv dd {
   margin: 0;
+  color: var(--text);
+  font-size: 13px;
   word-break: break-all;
 }
 
 .key {
-  color: var(--accent);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
 }
 
-.scroll {
-  overflow-x: auto;
+.connectors :deep(.empty) {
+  padding: 28px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  text-align: center;
 }
 
-table.dense {
-  width: 100%;
-  border-collapse: collapse;
+.cred-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cred {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+}
+
+.cred__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cred__id {
+  min-width: 0;
+}
+
+.cred__name {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.cred__source {
+  margin-top: 2px;
+  color: var(--muted);
   font-size: 12px;
 }
 
-table.dense th,
-table.dense td {
-  padding: 8px;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  vertical-align: top;
+.cred__purpose {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
-table.dense th {
+.cred__callback {
+  display: grid;
+  gap: 4px;
   color: var(--muted);
-  font-weight: 500;
+  font-size: 12px;
+}
+
+.cred__used {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cred__used .mono,
+.callback input {
+  font-family: var(--mono);
+  font-size: 12px;
 }
 
 .callback {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .callback input {
-  min-width: 180px;
+  flex: 1 1 180px;
+  min-width: 0;
+  width: auto;
 }
 
 .mini {
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 12px/1.4 var(--sans);
   cursor: pointer;
-  font: inherit;
-  font-size: 11px;
 }
 
 .mini:hover:not(:disabled) {
@@ -524,18 +625,31 @@ table.dense th {
   color: var(--accent);
 }
 
+.mini:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mini.danger {
+  border-color: color-mix(in srgb, var(--bad) 35%, var(--line));
+  background: var(--bg-elevated);
+  color: var(--bad);
+  font-weight: 600;
+}
+
 .mini.danger:hover:not(:disabled) {
   border-color: var(--bad);
-  color: var(--bad);
+  background: var(--bad-soft);
 }
 
 .mini:disabled {
-  opacity: 0.4;
+  opacity: 0.45;
   cursor: default;
 }
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -544,30 +658,70 @@ table.dense th {
   padding: 10px;
   overflow-x: auto;
   border: 1px solid var(--line);
-  background: rgba(4, 6, 14, 0.85);
+  border-radius: 8px;
+  background: var(--bg-sunken);
   color: var(--text);
-  font-size: 11px;
+  font-family: var(--mono);
+  font-size: 12px;
   white-space: pre;
 }
 
 .small {
-  margin: 6px 0 0;
-  font-size: 11px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .tiny {
-  font-size: 10px;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ok,
+.bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.ok::before,
+.bad::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
 }
 
 .ok {
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
 .bad {
+  background: var(--bad-soft);
   color: var(--bad);
 }
 
 .pad {
-  padding: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mono {
+  font-family: var(--mono);
 }
 </style>

@@ -58,7 +58,7 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
         <span v-else class="muted">未声明</span>
       </dd>
       <dt>容量</dt>
-      <dd class="mono" title="max_workers">{{ capacity }}</dd>
+      <dd title="max_workers">{{ capacity }}</dd>
       <dt>最近心跳</dt>
       <dd class="mono meta__fine" :class="{ 'is-stale': heartbeatStale }" :title="heartbeatTitle || undefined">
         {{ heartbeat }}
@@ -72,31 +72,23 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
   --bar: var(--muted);
   position: relative;
   min-width: 0;
-  padding: 12px 4px 12px 14px;
-  border: none;
-  background: transparent;
+  padding: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--bar);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
   cursor: pointer;
 }
 
+.card:hover {
+  border-color: var(--line-strong);
+  border-left-color: var(--bar);
+}
+
 .card:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.card:hover .card__title {
-  color: #fff;
-  text-shadow: 0 0 10px rgba(79, 216, 235, 0.55);
-}
-
-.card::before {
-  content: "";
-  position: absolute;
-  top: 10px;
-  bottom: 10px;
-  left: 0;
-  width: 2px;
-  background: var(--bar);
-  box-shadow: 0 0 8px var(--bar);
 }
 
 .card.is-ok {
@@ -115,10 +107,6 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
   --bar: var(--accent);
 }
 
-.card:hover {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--bar) 9%, transparent), transparent 76%);
-}
-
 .card__top {
   display: flex;
   align-items: flex-start;
@@ -131,16 +119,11 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: 0.04em;
-  text-shadow: 0 0 10px rgba(79, 216, 235, 0.45);
-}
-
-.card:hover .card__title {
-  text-shadow: 0 0 12px rgba(79, 216, 235, 0.75);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0;
 }
 
 .card__status {
@@ -155,14 +138,14 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
 
 .card__status :deep(.status-tag.is-code) {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .status-code {
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -170,15 +153,15 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
 .card__id {
   margin: 2px 0 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .meta {
   display: grid;
   grid-template-columns: 4.5em minmax(0, 1fr);
-  gap: 3px 8px;
-  margin: 8px 0 0;
+  gap: 4px 8px;
+  margin: 10px 0 0;
 }
 
 .meta dt,
@@ -191,56 +174,42 @@ const rawCode = computed(() => props.statusLabel === props.status && props.statu
 .meta dt {
   color: var(--muted);
   font-size: 12px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
+}
+
+.meta dd {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .meta__fine {
   color: var(--muted);
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 10px;
+  gap: 4px 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .tag {
-  position: relative;
   max-width: 100%;
-  padding-left: 11px;
-  border: none;
-  color: var(--cyan);
-  font-family: var(--mono);
-  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
-  text-shadow: 0 0 8px rgba(79, 216, 235, 0.4);
-}
-
-.tag::before {
-  content: "";
-  position: absolute;
-  top: 0.48em;
-  left: 0;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 6px currentColor;
-}
-
-.tag--invalid {
-  color: var(--warn);
-  text-shadow: 0 0 8px rgba(245, 185, 66, 0.45);
 }
 
 .is-stale {
   color: var(--warn);
-  text-shadow: 0 0 8px rgba(245, 185, 66, 0.4);
 }
 </style>

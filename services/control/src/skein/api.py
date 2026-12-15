@@ -794,6 +794,23 @@ def create_app(
         ).fetchall()
         return {"session_id": session_id[:64], "messages": [dict(row) for row in rows]}
 
+    @app.get("/internal/router/sessions", dependencies=[require(READ)])
+    def router_sessions(limit: int = 30) -> dict:
+        capped = min(max(1, int(limit)), 100)
+        rows = conn.execute(
+            "SELECT s.id, s.summary, s.created_at, s.updated_at,"
+            " (SELECT m.content FROM router_messages m"
+            "  WHERE m.session_id = s.id AND m.role = 'user'"
+            "  ORDER BY m.rowid LIMIT 1) AS first_user,"
+            " (SELECT COUNT(*) FROM router_messages m WHERE m.session_id = s.id)"
+            "  AS message_count"
+            " FROM router_sessions s"
+            " WHERE EXISTS (SELECT 1 FROM router_messages m WHERE m.session_id = s.id)"
+            " ORDER BY s.updated_at DESC LIMIT ?",
+            (capped,),
+        ).fetchall()
+        return {"sessions": [dict(row) for row in rows]}
+
     @app.get("/internal/router/state", dependencies=[require(READ)])
     def router_state() -> dict:
         return router.state()

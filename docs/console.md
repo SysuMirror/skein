@@ -11,7 +11,7 @@
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
 | `/inbox` (`/today` redirects here) | Today | `/internal/stream` | Live formation (nodes on two wings, the human review gate at the apex), a situation line, counters, the review/staged/stuck lanes, activity, fleet health and the review ledger |
-| `/agent` | Agent | `/internal/router/chat`, `/internal/router/thread/primary`, `/internal/router/state` | Talk to the one continuous Router; pause/resume auto-dispatch and see its budgets |
+| `/agent`, `/agent/:session` | Agent | `/internal/router/chat`, `/internal/router/thread/{session}`, `/internal/router/sessions`, `/internal/router/state` | One page per Router conversation; `/agent` starts a new one, the sidebar lists recent sessions; a right rail shows auto-dispatch state, budgets and pause/resume |
 | `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; the ticket page dispatches, cancels, accepts/rejects, and holds the receipt, triggers, workers and verifications |
 | `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / workers) and the recent-dispatch table |
 | `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, repository targets, capabilities, capacity, last heartbeat |
@@ -104,10 +104,16 @@ returns a `logout_url`. See [authentication.md](authentication.md).
 
 ## Visual and motion
 
-Restrained, with one display centrepiece: the home is a live formation map, not a generic
-dashboard. Nodes sit on two wings, review tickets ring the human gate at the apex, and active
-dispatches draw arcs toward it. Every mark maps to a real node, worker, ticket or dispatch;
-empty wings stay empty and say so.
+An enterprise admin console in the Ant Design / Arco tradition: a cool neutral canvas,
+white cards, one blue primary, all-sans typography, monospace only for identifiers and
+timestamps. The shell is a Codex-style left sidebar: brand, "new conversation", the main
+navigation, the recent Router conversations (each `/agent/<session>` is a real, resumable
+conversation), the operations group, and connection/user state at the bottom. No top bar.
+
+There is still one display centrepiece: the home is a live formation map, not a generic
+dashboard. Nodes sit on two wings, review tickets ring the human gate at the apex, and
+active dispatches draw arcs toward it. Every mark maps to a real node, worker, ticket or
+dispatch; empty wings stay empty and say so.
 
 - Every ticket shown in the lanes maps to a real staged, review, revising or stuck object;
   empty lanes say what is missing instead of showing demo data.

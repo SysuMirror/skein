@@ -22,9 +22,12 @@ const text = computed(() => props.label ?? statusLabel(props.status));
   align-items: center;
   gap: 6px;
   max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -35,30 +38,31 @@ const text = computed(() => props.label ?? statusLabel(props.status));
   flex: 0 0 auto;
   border-radius: 50%;
   background: currentColor;
-  box-shadow: 0 0 6px currentColor;
+  opacity: 0.85;
 }
 
 .status-tag--ok {
+  background: var(--ok-soft);
   color: var(--ok);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--ok) 55%, transparent);
 }
 
 .status-tag--warn {
+  background: var(--warn-soft);
   color: var(--warn);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--warn) 55%, transparent);
 }
 
 .status-tag--bad {
+  background: var(--bad-soft);
   color: var(--bad);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--bad) 55%, transparent);
 }
 
 .status-tag--info {
+  background: var(--accent-soft);
   color: var(--accent);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .status-tag--neutral {
+  background: var(--bg-sunken);
   color: var(--muted);
 }
 </style>

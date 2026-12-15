@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
           <span class="muted">在线</span>
           <span class="mono">{{ countText }}</span>
         </p>
-        <button type="button" class="btn" @click="load">刷新</button>
+        <button type="button" class="ghost" @click="load">刷新</button>
       </div>
     </header>
 
@@ -281,20 +281,18 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
-  margin-bottom: 8px;
-  padding-bottom: 8px;
-  background-image: linear-gradient(90deg, rgba(79, 216, 235, 0.4), transparent 72%);
-  background-repeat: no-repeat;
-  background-position: left bottom;
-  background-size: 100% 1px;
+  margin-bottom: 16px;
 }
 
 .page-head .page__title {
   min-width: 0;
   margin: 0;
-  color: var(--muted);
-  font-weight: 500;
-  letter-spacing: 0.22em;
+  color: var(--text);
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .page-head__actions {
@@ -308,86 +306,72 @@ onBeforeUnmount(() => {
 .count {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
+  color: var(--muted);
+  font-size: 13px;
   white-space: nowrap;
 }
 
 .count .mono {
-  color: var(--cyan);
-  font-size: 16px;
-  font-weight: 700;
-  text-shadow: 0 0 12px rgba(79, 216, 235, 0.55);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
 }
 
-.btn {
-  position: relative;
+.ghost {
   flex: 0 0 auto;
-  padding: 4px 8px 7px;
-  background: transparent;
-  border: none;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
   color: var(--text);
-  letter-spacing: 0.12em;
+  font: 500 13px/1.4 var(--sans);
+  letter-spacing: 0;
   cursor: pointer;
 }
 
-.btn::after {
-  content: "";
-  position: absolute;
-  right: 10%;
-  bottom: 2px;
-  left: 10%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, currentColor, transparent);
-  opacity: 0.85;
-  transform: scaleX(0);
-  transition: transform 0.22s ease;
+.ghost:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
-.btn:hover,
-.btn:focus-visible {
-  color: var(--cyan);
-  text-shadow: 0 0 8px rgba(79, 216, 235, 0.75);
-}
-
-.btn:hover::after,
-.btn:focus-visible::after {
-  transform: scaleX(1);
-}
-
-.btn:focus-visible {
-  outline: 1px solid var(--cyan);
+.ghost:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px 28px;
+  gap: 12px;
   min-width: 0;
-  padding-left: 4px;
 }
 
 .skeleton {
-  min-height: 132px;
-  padding: 14px 8px 10px 16px;
-  border: none;
-  background: transparent;
-  box-shadow: inset 2px 0 0 rgba(79, 216, 235, 0.28);
+  min-height: 148px;
+  padding: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
 }
 
 .skeleton span {
   display: block;
   width: 88%;
-  height: 1px;
-  margin: 14px 0;
-  background: linear-gradient(90deg, rgba(125, 137, 184, 0.55), transparent 80%);
+  height: 10px;
+  margin: 12px 0;
+  border-radius: 999px;
+  background: var(--bg-sunken);
 }
 
 .skeleton span:first-child {
   width: 46%;
-  height: 2px;
-  background: linear-gradient(90deg, rgba(79, 216, 235, 0.55), transparent 80%);
+  height: 14px;
 }
 
 .skeleton span:nth-child(3) {

@@ -678,6 +678,21 @@ export interface RouterThread {
   messages: RouterMessageRecord[];
 }
 
+export interface RouterSessionRecord {
+  id: string;
+  summary: string;
+  created_at: number;
+  updated_at: number;
+  first_user: string;
+  message_count: number;
+}
+
+export function fetchRouterSessions(
+  limit = 30,
+): Promise<{ sessions: RouterSessionRecord[] }> {
+  return request(`/internal/router/sessions?limit=${limit}`);
+}
+
 export interface RouterChatResp {
   session_id: string;
   reply: string;

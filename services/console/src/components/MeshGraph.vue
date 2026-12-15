@@ -426,7 +426,7 @@ function layout(width: number, height: number): Built {
       label: "",
       sub: "",
       title: workerTitle(worker, nodeById, ticketById),
-      color: "var(--cyan)",
+      color: "var(--violet)",
       off: false,
       ax: 0.32,
       ay: 0.46,
@@ -501,7 +501,7 @@ function placeOrphans(
       x: round1(start + gap * index),
       y,
       title: workerTitle(worker, nodeById, ticketById),
-      color: "var(--muted)",
+      color: "var(--violet)",
     })),
     hidden: Math.max(0, ordered.length - shown.length),
   };
@@ -823,33 +823,39 @@ function workerTitle(
 
 function nodeTone(status: string): { label: string; color: string; off: boolean } {
   const value = status.trim().toLowerCase();
-  if (value === "online") return { label: statusLabel("online"), color: "var(--cyan)", off: false };
+  if (value === "online") return { label: statusLabel("online"), color: "var(--accent)", off: false };
   if (value === "offline") return { label: statusLabel("offline"), color: "var(--bad)", off: true };
   return { label: statusLabel(value, "未知"), color: "var(--muted)", off: true };
 }
 
 function ticketTone(status: string): { label: string; color: string } {
   const value = status.trim().toLowerCase();
+  const color =
+    value === "review" || value === "revising"
+      ? "var(--warn)"
+      : value === "done"
+        ? "var(--ok)"
+        : value === "rejected"
+          ? "var(--bad)"
+          : value === "staged"
+            ? "var(--info)"
+            : "var(--muted)";
   switch (value) {
     case "review":
-      return { label: ticketStatusLabel(value), color: "var(--violet)" };
+    case "revising":
     case "staged":
-      return { label: ticketStatusLabel(value), color: "var(--amber)" };
     case "running":
-      return { label: ticketStatusLabel(value), color: "var(--blue)" };
     case "done":
-      return { label: ticketStatusLabel(value), color: "var(--ok)" };
     case "rejected":
-      return { label: ticketStatusLabel(value), color: "var(--bad)" };
     case "assigned":
-      return { label: ticketStatusLabel(value), color: "var(--cyan)" };
+      return { label: ticketStatusLabel(value), color };
     case "pending":
-      return { label: statusLabel(value), color: "var(--amber)" };
+      return { label: statusLabel(value), color };
     case "failed":
     case "error":
-      return { label: statusLabel(value), color: "var(--bad)" };
+      return { label: statusLabel(value), color };
     default:
-      return { label: statusLabel(value, "其他"), color: "var(--muted)" };
+      return { label: statusLabel(value, "其他"), color };
   }
 }
 
@@ -950,16 +956,18 @@ function clamp(value: number, min: number, max: number): number {
           @keydown.space.prevent.stop="pick(glyph)"
         >
           <title>{{ glyph.title }}</title>
-          <path
-            v-if="glyph.kind === 'node'"
-            class="hex"
-            d="M-11 -6.5 L0 -13 L11 -6.5 L11 6.5 L0 13 L-11 6.5 Z"
-          />
-          <rect v-else-if="glyph.kind === 'ticket'" class="box" x="-8" y="-8" width="16" height="16" />
+          <circle v-if="glyph.kind === 'node'" class="mark" r="11" />
+          <rect v-else-if="glyph.kind === 'ticket'" class="box" x="-8" y="-8" width="16" height="16" rx="3" />
           <template v-else>
             <circle class="hit" r="10" />
             <circle class="dot" r="4.2" />
           </template>
+          <text
+            v-if="glyph.kind === 'node' && glyph.label"
+            class="on-mark"
+            text-anchor="middle"
+            dominant-baseline="central"
+          >{{ Array.from(glyph.label)[0] }}</text>
           <circle v-if="selectedKey === glyph.key" class="ring" :r="glyph.kind === 'worker' ? 9 : 16" />
           <text v-if="glyph.label" class="nlabel" y="24" text-anchor="middle">{{ glyph.label }}</text>
           <text v-if="glyph.sub" class="nsub" y="36" text-anchor="middle">{{ glyph.sub }}</text>
@@ -967,31 +975,31 @@ function clamp(value: number, min: number, max: number): number {
       </svg>
     </div>
     <div class="legend">
-      <span class="legend__item legend__item--cyan">
-        <svg class="legend__icon" width="18" height="16" viewBox="-12 -14 24 28" aria-hidden="true">
-          <path class="hex" d="M-11 -6.5 L0 -13 L11 -6.5 L11 6.5 L0 13 L-11 6.5 Z" />
+      <span class="legend__item">
+        <svg class="legend__icon legend__icon--node" width="16" height="16" viewBox="-8 -8 16 16" aria-hidden="true">
+          <circle class="mark" r="6" />
         </svg>
         节点 · 在线
       </span>
-      <span class="legend__item legend__item--bad">
-        <svg class="legend__icon" width="18" height="16" viewBox="-12 -14 24 28" aria-hidden="true">
-          <path class="hex" d="M-11 -6.5 L0 -13 L11 -6.5 L11 6.5 L0 13 L-11 6.5 Z" />
+      <span class="legend__item">
+        <svg class="legend__icon legend__icon--off" width="16" height="16" viewBox="-8 -8 16 16" aria-hidden="true">
+          <circle class="mark" r="6" />
         </svg>
         离线
       </span>
-      <span class="legend__item legend__item--ticket">
-        <svg class="legend__icon" width="16" height="16" viewBox="-10 -10 20 20" aria-hidden="true">
-          <rect class="box" x="-8" y="-8" width="16" height="16" />
+      <span class="legend__item">
+        <svg class="legend__icon legend__icon--ticket" width="16" height="16" viewBox="-8 -8 16 16" aria-hidden="true">
+          <rect class="box" x="-6" y="-6" width="12" height="12" rx="2" />
         </svg>
         工单
       </span>
-      <span class="legend__item legend__item--cyan">
-        <svg class="legend__icon" width="16" height="16" viewBox="-8 -8 16 16" aria-hidden="true">
+      <span class="legend__item">
+        <svg class="legend__icon legend__icon--worker" width="16" height="16" viewBox="-8 -8 16 16" aria-hidden="true">
           <circle class="dot" r="4.2" />
         </svg>
         Worker
       </span>
-      <span class="legend__item legend__item--cyan">
+      <span class="legend__item">
         <svg class="legend__icon legend__icon--line" width="28" height="8" viewBox="0 0 28 8" aria-hidden="true">
           <line class="edge edge--dispatch" x1="0" y1="4" x2="28" y2="4" />
         </svg>
@@ -1008,10 +1016,10 @@ function clamp(value: number, min: number, max: number): number {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  background: var(--bg-elevated);
   border: 1px solid var(--line);
-  background:
-    radial-gradient(70% 80% at 50% 42%, rgba(79, 216, 235, 0.05), transparent 70%),
-    var(--bg);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
 }
 
 .mesh {
@@ -1020,6 +1028,7 @@ function clamp(value: number, min: number, max: number): number {
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
+  background: #fbfaf6;
 }
 
 .mesh__svg {
@@ -1036,13 +1045,13 @@ function clamp(value: number, min: number, max: number): number {
 
 .edge {
   fill: none;
-  stroke-width: 1.15;
+  stroke: var(--line-strong);
+  stroke-width: 1;
   pointer-events: none;
 }
 
 .edge--dispatch {
-  stroke: var(--cyan);
-  stroke-opacity: 0.55;
+  stroke: var(--line-strong);
 }
 
 .glyph {
@@ -1054,44 +1063,38 @@ function clamp(value: number, min: number, max: number): number {
   outline: none;
 }
 
-.glyph--node:not(.is-off):not(:hover):not(.is-selected) {
-  filter: drop-shadow(0 0 4px var(--cyan));
+.glyph:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.glyph--ticket:not(:hover):not(.is-selected) {
-  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 70%, transparent));
-}
-
-.glyph--worker:not(.is-off):not(:hover):not(.is-selected) {
-  filter: drop-shadow(0 0 3px var(--cyan));
-}
-
-.glyph:hover,
-.glyph:focus-visible,
-.glyph.is-selected {
-  filter: drop-shadow(0 0 8px currentColor);
-}
-
-.hex,
+.mark,
 .box,
 .dot {
   fill: currentColor;
-  stroke: currentColor;
-  stroke-width: 1.4;
+  stroke: transparent;
+  stroke-width: 2px;
 }
 
-.hex,
-.box {
-  fill-opacity: 0.14;
+.glyph:hover .mark,
+.glyph:hover .box,
+.glyph:hover .dot,
+.glyph:focus-visible .mark,
+.glyph:focus-visible .box,
+.glyph:focus-visible .dot,
+.glyph.is-selected .mark,
+.glyph.is-selected .box,
+.glyph.is-selected .dot {
+  stroke: var(--accent);
 }
 
-.dot {
-  fill-opacity: 0.4;
-  stroke-width: 1.3;
+.glyph--worker.is-off .dot {
+  opacity: 0.55;
 }
 
 .hit,
 .ring,
+.on-mark,
 .nlabel,
 .nsub {
   pointer-events: none;
@@ -1103,25 +1106,22 @@ function clamp(value: number, min: number, max: number): number {
 
 .ring {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1;
-  stroke-dasharray: 2 2;
+  stroke: none;
+}
+
+.on-mark {
+  fill: #fff;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .nlabel,
 .nsub {
-  font-family: var(--mono, ui-monospace, monospace);
-  text-anchor: middle;
-}
-
-.nlabel {
-  fill: var(--text);
+  fill: var(--muted);
+  font-family: var(--sans);
   font-size: 11px;
-}
-
-.nsub {
-  fill: currentColor;
-  font-size: 10px;
+  text-anchor: middle;
 }
 
 .info {
@@ -1135,10 +1135,13 @@ function clamp(value: number, min: number, max: number): number {
   justify-content: space-between;
   gap: 10px;
   margin: 0;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
   color: var(--text);
   font-size: 12px;
-  letter-spacing: 0.02em;
-  text-shadow: 0 0 8px rgba(4, 6, 14, 0.95);
+  letter-spacing: 0;
   pointer-events: none;
 }
 
@@ -1151,23 +1154,24 @@ function clamp(value: number, min: number, max: number): number {
 
 .info__link {
   flex: 0 0 auto;
-  padding: 2px 8px;
-  border: 1px solid rgba(79, 216, 235, 0.45);
-  background: rgba(4, 6, 14, 0.85);
-  color: var(--cyan);
-  font-size: 11px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--accent);
+  font: 500 12px/1.4 var(--sans);
   text-decoration: none;
   pointer-events: auto;
 }
 
 .info__link:hover,
 .info__link:focus-visible {
-  border-color: var(--cyan);
-  color: #fff;
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .info__link:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -1180,7 +1184,8 @@ function clamp(value: number, min: number, max: number): number {
   max-width: 100%;
   min-width: 0;
   margin: 0;
-  padding: 8px 12px 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
 }
@@ -1188,6 +1193,7 @@ function clamp(value: number, min: number, max: number): number {
 .note {
   display: block;
   padding-top: 0;
+  border-top: none;
   overflow-wrap: anywhere;
 }
 
@@ -1196,33 +1202,43 @@ function clamp(value: number, min: number, max: number): number {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
   white-space: nowrap;
-}
-
-.legend__item--cyan {
-  color: var(--cyan);
-}
-
-.legend__item--bad {
-  color: var(--bad);
-}
-
-.legend__item--ticket {
-  color: var(--text);
 }
 
 .legend__icon {
   display: block;
   flex: 0 0 auto;
   overflow: visible;
+  color: var(--muted);
+}
+
+.legend__icon .mark,
+.legend__icon .box,
+.legend__icon .dot {
+  stroke-width: 0;
+}
+
+.legend__icon--node {
+  color: var(--accent);
+}
+
+.legend__icon--off {
+  color: var(--bad);
+}
+
+.legend__icon--worker {
+  color: var(--violet);
 }
 
 .legend__icon--line {
-  color: inherit;
+  color: var(--line-strong);
 }
 
 .legend__hint {
   margin: 0;
   color: var(--muted);
+  font-size: 12px;
 }
 </style>

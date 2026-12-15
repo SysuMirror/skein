@@ -125,27 +125,30 @@ onUnmounted(() => {
 
 <template>
   <section class="page">
-    <h2 class="page__title">
-      总览
-      <span v-if="live.state === 'open'" class="page__live">实时</span>
-    </h2>
+    <header class="page-head">
+      <h2 class="page__title">
+        总览
+        <span v-if="live.state === 'open'" class="page__note">实时</span>
+      </h2>
+      <button type="button" class="ghost" :disabled="loading" @click="load()">刷新</button>
+    </header>
     <ErrorBar v-if="error" :message="error" @retry="load()" />
     <p v-if="loading && !summary && !topology" class="muted load">加载中</p>
 
     <div v-if="summary" class="metrics">
       <div class="metric metric--attention">
         <span class="metric__label">待验收</span>
-        <span class="metric__value mono">{{ reviewCount }}</span>
+        <span class="metric__value">{{ reviewCount }}</span>
         <span class="metric__hint">需要人做决定</span>
       </div>
       <div class="metric">
         <span class="metric__label">进行中</span>
-        <span class="metric__value mono">{{ activeCount }}</span>
+        <span class="metric__value">{{ activeCount }}</span>
         <span class="metric__hint">待派 / 已派 / 正在做</span>
       </div>
       <div class="metric">
         <span class="metric__label">已结束</span>
-        <span class="metric__value mono">{{ finishedCount }}</span>
+        <span class="metric__value">{{ finishedCount }}</span>
         <span class="metric__hint">已验收或已驳回</span>
       </div>
       <div class="metrics__aside">
@@ -180,8 +183,8 @@ onUnmounted(() => {
                   {{ row.code }}
                 </router-link>
               </td>
-              <td class="mono">{{ row.repo_target }}</td>
-              <td class="mono">
+              <td class="meta-cell">{{ row.repo_target }}</td>
+              <td class="meta-cell">
                 <router-link
                   v-if="row.nodeId"
                   :to="`/nodes/${encodeURIComponent(row.nodeId)}`"
@@ -218,78 +221,114 @@ onUnmounted(() => {
   overflow-x: clip;
 }
 
-.load {
-  margin: 0 0 10px;
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
 }
 
-.page__live {
-  margin-left: 8px;
-  padding: 1px 6px;
-  border: 1px solid var(--ok);
-  color: var(--ok);
-  font-size: 10px;
-  letter-spacing: 0.16em;
+.page-head .page__title {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
+}
+
+.page__note {
+  margin-left: 10px;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.6;
   vertical-align: 2px;
+}
+
+.ghost {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.ghost:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ghost:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.load {
+  margin: 0 0 10px;
 }
 
 .metrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: stretch;
+  gap: 12px;
   min-width: 0;
   max-width: 100%;
-  margin: 0 0 12px;
+  margin: 0 0 16px;
 }
 
 .metric {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 10px;
-  min-width: 0;
-  max-width: 100%;
-  padding: 6px 10px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--line);
-}
-
-.metric__label {
-  color: var(--muted);
-}
-
-.metric__value {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.metric__part {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
-.metric {
+  flex: 1 1 160px;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
   min-width: 132px;
-  padding: 10px 14px;
+  max-width: 100%;
+  padding: 12px 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
+}
+
+.metric__label {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .metric__value {
+  color: var(--text);
+  font-family: var(--serif);
   font-size: 26px;
-  line-height: 1.1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
 }
 
 .metric__hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .metric--attention .metric__value {
-  color: var(--amber);
-  text-shadow: 0 0 14px rgba(210, 153, 34, 0.45);
+  color: var(--seal);
 }
 
 .metrics__aside {
@@ -307,27 +346,22 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-.dot {
-  display: inline-block;
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
 .dispatches {
-  margin: 0 0 14px;
-  padding: 8px 2px 8px 14px;
-  border-left: 1px solid rgba(79, 216, 235, 0.35);
-  box-shadow: -10px 0 16px -14px rgba(79, 216, 235, 0.85);
+  margin: 0 0 16px;
+  padding: 14px 16px 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-1);
 }
 
 .dispatches h3 {
   margin: 0 0 8px;
-  color: var(--cyan);
-  font-size: 11px;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 2px;
+  letter-spacing: 0;
 }
 
 .scroll {
@@ -338,31 +372,44 @@ onUnmounted(() => {
 .dense {
   width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 12px;
+  font-size: 13px;
 }
 
-.dense th,
+.dense th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: left;
+  white-space: nowrap;
+}
+
 .dense td {
-  padding: 4px 8px;
-  border-bottom: 1px solid rgba(125, 137, 184, 0.14);
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;
 }
 
-.dense th {
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+.dense tbody tr:hover td {
+  background: #faf9f5;
+}
+
+.dense tr.is-failed td:first-child {
+  box-shadow: inset 2px 0 0 var(--bad);
 }
 
 .mono {
-  color: #d5def8;
   font-family: var(--mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.meta-cell {
+  font-size: 12.5px;
 }
 
 .detail {
@@ -373,16 +420,8 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.dense tr.is-failed td {
-  color: var(--bad);
-}
-
-.dense tr.is-failed .mono {
-  color: var(--bad);
-}
-
 .link {
-  color: var(--cyan);
+  color: var(--accent);
   text-decoration: none;
 }
 
@@ -392,11 +431,7 @@ onUnmounted(() => {
 }
 
 .link:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.dense tr.is-failed .link {
-  color: var(--bad);
 }
 </style>

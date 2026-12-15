@@ -140,13 +140,15 @@ onBeforeUnmount(() => {
 <template>
   <section class="page" :class="{ 'page--error': error }" aria-labelledby="workers-heading">
     <header class="page-head">
-      <h2 id="workers-heading" class="page__title">Worker</h2>
-      <div class="page-head__actions">
+      <div class="page-head__lead">
+        <h2 id="workers-heading" class="page__title">Worker</h2>
         <p class="count" title="当前列表中的 worker 总数">
           <span class="muted">总数</span>
           <span class="mono">{{ countText }}</span>
         </p>
-        <button type="button" class="btn" @click="refresh">刷新</button>
+      </div>
+      <div class="page-head__actions">
+        <button type="button" class="ghost" @click="refresh">刷新</button>
       </div>
     </header>
 
@@ -175,7 +177,16 @@ onBeforeUnmount(() => {
       description="派工后节点会创建隔离的 worker，并在这里显示状态与转录。"
     />
     <div v-else-if="workers.length" class="split">
-      <div class="pane" role="list" aria-label="worker 列表">
+      <div class="pane pane--list">
+        <div class="workers-head">
+          <span>Worker</span>
+          <span>节点</span>
+          <span>仓库</span>
+          <span>状态</span>
+          <span>分支</span>
+          <span>更新</span>
+        </div>
+        <div role="list" aria-label="worker 列表">
         <button
           v-for="row in rows"
           :key="row.id"
@@ -186,24 +197,21 @@ onBeforeUnmount(() => {
           :aria-pressed="row.id === selectedId"
           @click="selectWorker(row)"
         >
-          <span class="session__title">
-            {{ row.ticket_id ? `工单 #${row.ticket_id.slice(0, 8)}` : "未挂工单" }}
+          <span class="worker-cell">
+            <span class="worker-id mono" :title="row.id">{{ row.id }}</span>
+            <span class="worker-sub">
+              {{ row.ticket_id ? `工单 #${row.ticket_id.slice(0, 8)}` : "未挂工单" }}
+            </span>
           </span>
-          <span class="session__id mono" :title="row.id">Worker {{ row.id.slice(0, 8) }}</span>
-          <span class="session__line">
-            <span class="muted">节点</span>
-            <span>{{ row.node_id || "—" }}</span>
-            <span class="muted">仓库目标</span>
-            <span>{{ row.repo_target || "—" }}</span>
-          </span>
-          <span class="session__facts">
-            <span class="mono">{{ row.branch || "无分支" }}</span>
-            <span>最近 {{ formatUnixFull(row.last_seen) }}</span>
-          </span>
+          <span class="cell">{{ row.node_id || "—" }}</span>
+          <span class="cell">{{ row.repo_target || "—" }}</span>
           <span class="session__status">
             <StatusTag :status="row.state" :label="workerStatusLabel(row.state)" />
           </span>
+          <span class="mono cell">{{ row.branch || "无分支" }}</span>
+          <span class="mono cell">{{ formatUnixFull(row.last_seen) }}</span>
         </button>
+        </div>
       </div>
       <div class="pane pane--transcript">
         <EmptyState
@@ -313,57 +321,85 @@ onBeforeUnmount(() => {
 
 .page-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   min-width: 0;
-  margin-bottom: 8px;
-  padding-bottom: 8px;
-  background-image: linear-gradient(90deg, rgba(79, 216, 235, 0.4), transparent 72%);
-  background-repeat: no-repeat;
-  background-position: left bottom;
-  background-size: 100% 1px;
+  margin-bottom: 14px;
+}
+
+.page-head__lead {
+  min-width: 0;
 }
 
 .page-head .page__title {
   min-width: 0;
   margin: 0;
-  color: var(--muted);
-  font-weight: 500;
-  letter-spacing: 0.22em;
+  color: var(--text);
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .page-head__actions {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
-  gap: 16px;
+  gap: 10px;
 }
 
 .count {
-  margin: 0;
   display: flex;
   gap: 8px;
-  font-size: 12px;
-}
-
-.btn {
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  background: transparent;
+  margin: 6px 0 0;
   color: var(--muted);
-  cursor: pointer;
-  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.count .mono {
   font-size: 12px;
 }
 
-.btn:hover {
+.ghost {
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.ghost:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }
 
+.ghost:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.page :deep(.empty) {
+  padding: 36px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+}
+
 .split {
   display: grid;
-  grid-template-columns: minmax(280px, 380px) 1fr;
+  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 0.9fr);
   gap: 12px;
   align-items: start;
 }
@@ -375,46 +411,113 @@ onBeforeUnmount(() => {
 }
 
 .pane {
-  border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.72);
   min-height: 240px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+}
+
+.pane--list {
+  overflow-x: auto;
 }
 
 .pane--transcript {
-  padding: 14px;
+  padding: 16px;
+}
+
+.pane :deep(.empty) {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.workers-head,
+.session {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) minmax(88px, 1fr) minmax(88px, 1fr) auto minmax(88px, 0.9fr) minmax(112px, 0.9fr);
+  gap: 8px 12px;
+  align-items: center;
+  min-width: 720px;
+}
+
+.workers-head {
+  padding: 8px 14px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--line);
 }
 
 .session {
-  display: grid;
-  gap: 5px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: transparent;
   color: inherit;
+  font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.session:hover,
-.session.is-selected {
-  background: rgba(79, 216, 235, 0.08);
+.session:last-child {
+  border-bottom: 0;
 }
 
-.session__title {
+.session:hover {
+  background: #faf9f5;
+}
+
+.session.is-selected {
+  background: var(--accent-soft);
+}
+
+.session:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.worker-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.worker-id {
+  overflow: hidden;
+  color: var(--accent);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session:hover .worker-id,
+.session:focus-visible .worker-id {
+  text-decoration: underline;
+}
+
+.worker-sub,
+.cell {
+  overflow: hidden;
   color: var(--text);
   font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.session__id,
-.session__line,
-.session__facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.worker-sub {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .session__status {
@@ -423,10 +526,11 @@ onBeforeUnmount(() => {
 
 .worker-detail h3 {
   margin: 18px 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.12em;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .kv {
@@ -434,55 +538,74 @@ onBeforeUnmount(() => {
   grid-template-columns: 90px 1fr;
   gap: 6px 12px;
   margin: 0;
-  font-size: 12px;
 }
 
 .kv dt {
   color: var(--muted);
+  font-size: 12px;
 }
 
 .kv dd {
   margin: 0;
   color: var(--text);
+  font-size: 13px;
   word-break: break-word;
 }
 
-.link {
-  color: var(--cyan);
+.kv dd.mono,
+.turn__meta .mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.link,
+.worker-detail a {
+  color: var(--accent);
   text-decoration: none;
 }
 
 .link:hover,
-.link:focus-visible {
+.link:focus-visible,
+.worker-detail a:hover,
+.worker-detail a:focus-visible {
   text-decoration: underline;
 }
 
-.link:focus-visible {
-  outline: 1px solid var(--cyan);
+.link:focus-visible,
+.worker-detail a:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.bad {
+  color: var(--bad);
 }
 
 .turn {
   margin-bottom: 12px;
+  overflow: hidden;
   border: 1px solid var(--line);
-  background: rgba(4, 6, 14, 0.6);
+  border-radius: 8px;
+  background: #f7f6f1;
 }
 
 .turn__meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .turn__text {
   margin: 0;
-  padding: 8px;
   max-height: 260px;
+  padding: 8px;
   overflow: auto;
   color: var(--text);
+  font-family: var(--mono);
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -490,6 +613,14 @@ onBeforeUnmount(() => {
 
 .pad {
   padding: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sr {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .skeleton {
@@ -500,7 +631,8 @@ onBeforeUnmount(() => {
 
 .skeleton span {
   height: 10px;
-  background: rgba(79, 216, 235, 0.08);
+  border-radius: 4px;
+  background: var(--bg-sunken);
 }
 
 .skeleton--tall span {

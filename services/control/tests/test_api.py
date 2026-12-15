@@ -695,6 +695,33 @@ def test_router_chat_is_the_human_interface(rig):
     assert [item["role"] for item in thread] == ["user", "assistant"]
 
 
+def test_router_sessions_list_titles_and_order(rig):
+    now = time.time()
+    for index, (session, text, stamp) in enumerate(
+        [("s-old", "early question", now - 60), ("s-new", "latest question", now)]
+    ):
+        rig.conn.execute(
+            "INSERT INTO router_sessions (id, summary, created_at, updated_at)"
+            " VALUES (?, '', ?, ?)",
+            (session, stamp, stamp),
+        )
+        rig.conn.execute(
+            "INSERT INTO router_messages (id, session_id, role, content, created_at)"
+            " VALUES (?, ?, 'user', ?, ?)",
+            (f"m-u-{index}", session, text, stamp),
+        )
+        rig.conn.execute(
+            "INSERT INTO router_messages (id, session_id, role, content, created_at)"
+            " VALUES (?, ?, 'assistant', 'ok', ?)",
+            (f"m-a-{index}", session, stamp + 1),
+        )
+    body = rig.client.get("/internal/router/sessions", headers=machine()).json()
+    sessions = body["sessions"]
+    assert [item["id"] for item in sessions] == ["s-new", "s-old"]
+    assert sessions[0]["first_user"] == "latest question"
+    assert sessions[0]["message_count"] == 2
+
+
 def test_turn_upload_and_conflict(rig):
     client = rig.client
     body = {

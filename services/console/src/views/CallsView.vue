@@ -102,10 +102,10 @@ onBeforeUnmount(() => {
           @click="open(session.session_id)"
         >
           <span class="session__id mono">{{ session.session_id.slice(0, 18) }}</span>
-          <span class="session__meta">
+          <span class="session__count">
             {{ session.source || "chat" }} · {{ session.calls }} 次 · {{ session.tokens }} tokens
           </span>
-          <span class="session__meta">
+          <span class="session__time mono">
             {{ session.actor || "匿名" }} · {{ formatShort(session.last_at, "", { unit: "seconds" }) }}
           </span>
         </button>
@@ -124,8 +124,8 @@ onBeforeUnmount(() => {
             <div class="call__head">
               <span class="mono">{{ call.model || "unknown" }}</span>
               <span class="tag">{{ call.source || "chat" }}</span>
-              <span>{{ call.latency_ms }}ms</span>
-              <span>{{ call.prompt_tokens + call.completion_tokens }} tokens</span>
+              <span class="meta"><span class="meta__n">{{ call.latency_ms }}</span>ms</span>
+              <span class="meta"><span class="meta__n">{{ call.prompt_tokens + call.completion_tokens }}</span> tokens</span>
               <span class="tag" :class="call.status === 'ok' ? 'tag--ok' : 'tag--bad'">
                 {{ call.status }}
               </span>
@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
 
 .calls__head {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
 }
@@ -165,34 +165,38 @@ onBeforeUnmount(() => {
 .calls__head h2 {
   margin: 0;
   color: var(--text);
-  font-size: 18px;
-  letter-spacing: 0.12em;
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .calls__sub {
   margin: 6px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .ghost {
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
 }
 
-.ghost:hover:not(:disabled),
-.ghost:focus-visible:not(:disabled) {
-  border-color: var(--cyan);
-  color: var(--cyan);
+.ghost:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .ghost:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -203,7 +207,7 @@ onBeforeUnmount(() => {
 
 .calls__split {
   display: grid;
-  grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr);
   gap: 16px;
   min-height: 60vh;
 }
@@ -211,47 +215,71 @@ onBeforeUnmount(() => {
 .calls__sessions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   max-height: 72vh;
   overflow: auto;
   padding-right: 4px;
 }
 
+.calls :deep(.empty) {
+  padding: 28px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+}
+
 .session {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid transparent;
-  border-left: 2px solid transparent;
-  background: transparent;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
   color: var(--text);
+  font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.session:hover,
-.session:focus-visible {
-  border-color: var(--line);
-  border-left-color: var(--cyan);
-  background: var(--bg-elevated);
+.session:hover {
+  background: #faf9f5;
 }
 
-.session--active {
-  border-color: var(--line);
-  border-left-color: var(--cyan);
-  background: var(--bg-elevated);
+.session:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.session--active,
+.session--active:hover {
+  background: var(--accent-soft);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .session__id {
-  color: var(--cyan);
-  font-size: 12px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.session__meta {
+.session__count {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.session__time {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .calls__detail {
@@ -271,39 +299,63 @@ onBeforeUnmount(() => {
 }
 
 .call {
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .call__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 12px;
   color: var(--muted);
-  font-size: 11px;
-}
-
-.call__head span:first-child {
-  color: var(--text);
   font-size: 12px;
 }
 
+.call__head > .mono {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.meta__n {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .tag {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: none;
+  border-radius: 999px;
+  background: var(--bg-sunken);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tag::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
 }
 
 .tag--ok {
-  border-color: rgba(87, 217, 163, 0.45);
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
 .tag--bad {
-  border-color: rgba(242, 109, 125, 0.45);
+  background: var(--bad-soft);
   color: var(--bad);
 }
 
@@ -313,8 +365,13 @@ details {
 
 summary {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
+}
+
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 pre {
@@ -323,22 +380,29 @@ pre {
   padding: 10px;
   overflow: auto;
   border: 1px solid var(--line);
-  background: var(--bg);
+  border-radius: 8px;
+  background: #f7f6f1;
   color: var(--text);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 @media (max-width: 900px) {
+  .calls__head {
+    flex-wrap: wrap;
+  }
+
   .calls__split {
     grid-template-columns: 1fr;
   }
+
   .calls__sessions {
     max-height: 32vh;
   }
+
   .calls__detail {
     max-height: none;
   }

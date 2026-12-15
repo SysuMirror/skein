@@ -286,6 +286,11 @@ const cardView = computed<CardModel>(() => {
   gap: 12px;
   min-width: 0;
   padding: 10px 14px;
+  background: var(--bg-elevated);
+}
+
+.inbox-card:hover {
+  background: #faf9f5;
 }
 
 .inbox-card__main {
@@ -301,6 +306,7 @@ const cardView = computed<CardModel>(() => {
   flex: 1 1 160px;
   min-width: 0;
   color: var(--text);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
@@ -310,12 +316,14 @@ const cardView = computed<CardModel>(() => {
 }
 
 .inbox-card__link {
-  color: var(--cyan);
+  color: var(--accent);
+  font-size: 12px;
   text-decoration: none;
 }
 
 .inbox-card__link:hover,
 .inbox-card__link:focus-visible {
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 
@@ -332,8 +340,9 @@ const cardView = computed<CardModel>(() => {
 
 .inbox-card__action,
 .inbox-card__kicker {
-  color: var(--cyan);
+  color: var(--accent);
   font-size: 12px;
+  font-weight: 600;
 }
 
 .inbox-card--blocked .inbox-card__kicker {
@@ -341,7 +350,7 @@ const cardView = computed<CardModel>(() => {
 }
 
 .inbox-card--disclosure .inbox-card__kicker {
-  color: var(--warn);
+  color: var(--violet);
 }
 
 .inbox-card__block:hover .inbox-card__action,
@@ -354,7 +363,7 @@ const cardView = computed<CardModel>(() => {
 .inbox-card__link:focus-visible,
 .inbox-card__block:focus-visible,
 .inbox-card__pr:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -376,18 +385,18 @@ const cardView = computed<CardModel>(() => {
 .inbox-card__pr {
   display: inline-flex;
   align-items: center;
-  color: var(--cyan);
+  color: var(--accent);
 }
 
 .inbox-card__pr:hover,
 .inbox-card__pr:focus-visible {
-  color: var(--text);
+  color: var(--accent-hover);
 }
 
 .inbox-card__time {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 

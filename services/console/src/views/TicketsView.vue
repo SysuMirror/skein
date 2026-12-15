@@ -129,6 +129,16 @@ watch(
 );
 
 watch(
+  () => route.query.new,
+  (value) => {
+    if (value !== "1" || !canFile.value) return;
+    createOpen.value = true;
+    void router.replace({ query: {} });
+  },
+  { immediate: true },
+);
+
+watch(
   () => live.snapshot,
   (snap) => {
     if (snap) applySnapshotTickets(snap, false);
@@ -268,10 +278,12 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
         </label>
       </div>
       <template #footer>
-        <button type="button" class="ghost" @click="createOpen = false">取消</button>
-        <button type="button" class="primary" :aria-busy="creating" @click="submitCreate">
-          {{ creating ? "建单中" : "建单" }}
-        </button>
+        <div class="dialog-actions">
+          <button type="button" class="ghost" @click="createOpen = false">取消</button>
+          <button type="button" class="primary" :aria-busy="creating" @click="submitCreate">
+            {{ creating ? "建单中" : "建单" }}
+          </button>
+        </div>
       </template>
     </n-modal>
   </section>
@@ -297,12 +309,16 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
 .head h2 {
   margin: 0;
   color: var(--text);
-  font-size: 22px;
+  font-family: var(--serif);
+  font-size: 24px;
   font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .head p {
   margin: 6px 0 0;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -319,75 +335,100 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
   font-size: 12px;
 }
 
-.ghost,
-.primary {
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  background: transparent;
+.ghost {
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
   color: var(--text);
-  font: inherit;
-  font-size: 12px;
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
 }
 
-.ghost {
-  color: var(--muted);
+.ghost:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
-.ghost:hover:not(:disabled) {
-  border-color: var(--cyan);
-  color: var(--cyan);
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .primary {
-  border-color: var(--cyan);
-  background: var(--cyan);
-  color: #041018;
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 13px/1.4 var(--sans);
+  cursor: pointer;
+  transition: background 0.15s ease;
 }
 
-.primary:hover {
-  background: #7ae6f4;
+.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.primary:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 .filter {
-  padding: 4px 9px;
-  border: 1px solid transparent;
+  padding: 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font: inherit;
-  font-size: 12px;
+  font: 500 12.5px/1.4 var(--sans);
   cursor: pointer;
 }
 
-.filter:hover,
+.filter:hover:not(.on) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .filter.on {
-  border-color: rgba(79, 216, 235, 0.35);
-  color: var(--cyan);
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .hint {
-  padding: 16px;
+  padding: 16px 18px;
   border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
   color: var(--muted);
   font-size: 13px;
 }
 
 .empty {
-  padding: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 36px 24px;
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.72);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  text-align: center;
 }
 
 .empty h3 {
   margin: 0;
   color: var(--text);
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -399,15 +440,25 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
 
 .empty__actions {
   display: flex;
+  justify-content: center;
   gap: 8px;
   margin-top: 18px;
+}
+
+.empty .primary,
+.empty .ghost {
+  padding: 5px 12px;
+  font-size: 12.5px;
 }
 
 .list {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.55);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .row {
@@ -418,7 +469,7 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
   width: 100%;
   padding: 12px 16px;
   border: 0;
-  border-bottom: 1px solid rgba(48, 58, 84, 0.55);
+  border-bottom: 1px solid var(--line);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -431,12 +482,12 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
 }
 
 .row:hover {
-  background: rgba(79, 216, 235, 0.05);
+  background: #faf9f5;
 }
 
 .row__code {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .row__main {
@@ -449,19 +500,15 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
 .row__title {
   overflow: hidden;
   color: var(--text);
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.row:hover .row__title {
-  color: var(--cyan);
-}
-
 .row__meta {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .row__go {
@@ -470,7 +517,7 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
 }
 
 .row:hover .row__go {
-  color: var(--cyan);
+  color: var(--accent);
 }
 
 .create-form {
@@ -485,6 +532,28 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
   gap: 6px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.create-form :deep(.n-input) {
+  --n-color: #fff !important;
+  --n-color-focus: #fff !important;
+  --n-color-hover: #fff !important;
+  --n-text-color: var(--text) !important;
+  --n-caret-color: var(--text) !important;
+  --n-placeholder-color: #98a09b !important;
+  --n-border: 1px solid var(--line-strong) !important;
+  --n-border-hover: 1px solid var(--accent) !important;
+  --n-border-focus: 1px solid var(--accent) !important;
+  --n-box-shadow-focus: 0 0 0 3px var(--accent-soft) !important;
+  --n-border-radius: 8px !important;
+  background-color: #fff !important;
+  border-radius: 8px !important;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 @media (max-width: 720px) {

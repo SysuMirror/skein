@@ -20,11 +20,10 @@ const emit = defineEmits<{
   min-width: 0;
   max-width: 100%;
   margin-bottom: 12px;
-  padding: 6px 0 6px 12px;
-  background: transparent;
-  border: none;
-  border-left: 1px solid var(--bad);
-  box-shadow: -8px 0 16px -12px var(--bad);
+  padding: 8px 12px;
+  background: var(--bad-soft);
+  border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
+  border-radius: 8px;
   color: var(--bad);
 }
 
@@ -32,41 +31,22 @@ const emit = defineEmits<{
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
-  text-shadow: 0 0 10px rgba(242, 109, 125, 0.35);
+  color: var(--bad);
+  font-size: 13px;
 }
 
 .error-bar__retry {
-  position: relative;
   flex: 0 0 auto;
-  padding: 2px 8px 4px;
+  padding: 0;
   background: transparent;
   border: none;
-  color: var(--cyan);
-  letter-spacing: 0.08em;
+  color: var(--accent);
+  font-size: 12px;
   cursor: pointer;
-  transition: color 0.18s, text-shadow 0.18s;
-}
-
-.error-bar__retry::after {
-  content: "";
-  position: absolute;
-  right: 10%;
-  bottom: 0;
-  left: 10%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, currentColor, transparent);
-  transform: scaleX(0);
-  transition: transform 0.22s ease;
 }
 
 .error-bar__retry:hover,
 .error-bar__retry:focus-visible {
-  color: var(--cyan);
-  text-shadow: 0 0 8px rgba(79, 216, 235, 0.75);
-}
-
-.error-bar__retry:hover::after,
-.error-bar__retry:focus-visible::after {
-  transform: scaleX(1);
+  text-decoration: underline;
 }
 </style>

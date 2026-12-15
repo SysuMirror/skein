@@ -246,17 +246,19 @@ onBeforeUnmount(() => {
 <template>
   <section class="page" :aria-busy="refreshing">
     <header class="signals-head">
-      <h2 class="page__title">信号</h2>
-      <div class="signals-head__meta">
-        <span class="mono">{{ countText }}</span>
-        <span class="signals-head__stamp">
-          <span class="muted">最近刷新</span>
-          <time class="mono" :datetime="refreshIso">{{ refreshText }}</time>
-        </span>
-        <button type="button" class="refresh" aria-label="刷新信号" :aria-busy="refreshing" @click="refresh">
-          刷新
-        </button>
+      <div class="signals-head__lead">
+        <h2 class="page__title">信号</h2>
+        <p class="signals-head__note">
+          <span class="mono">{{ countText }}</span>
+          <span class="signals-head__stamp">
+            <span class="muted">最近刷新</span>
+            <time class="mono" :datetime="refreshIso">{{ refreshText }}</time>
+          </span>
+        </p>
       </div>
+      <button type="button" class="ghost" aria-label="刷新信号" :aria-busy="refreshing" @click="refresh">
+        刷新
+      </button>
     </header>
 
     <ErrorBar v-if="error" :message="error" @retry="refresh" />
@@ -307,26 +309,36 @@ onBeforeUnmount(() => {
 .signals-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px 16px;
+  gap: 12px 16px;
   min-width: 0;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.signals-head__lead {
+  min-width: 0;
 }
 
 .signals-head .page__title {
   margin: 0;
+  color: var(--text);
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
-.signals-head__meta {
+.signals-head__note {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px 12px;
-  margin-left: auto;
-  min-width: 0;
+  align-items: baseline;
+  gap: 8px 14px;
+  margin: 6px 0 0;
   color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .signals-head__stamp {
@@ -337,53 +349,36 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.signals-head__note .mono,
 .signals-head__stamp time {
-  color: #d5def8;
+  color: var(--muted);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
-.refresh {
-  position: relative;
+.ghost {
   flex: 0 0 auto;
-  padding: 2px 4px 5px;
-  background: none;
-  border: none;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
   color: var(--text);
-  letter-spacing: 2px;
+  font: 500 13px/1.4 var(--sans);
+  letter-spacing: 0;
   cursor: pointer;
-  transition: color 0.18s, text-shadow 0.18s;
 }
 
-.refresh::after {
-  content: "";
-  position: absolute;
-  right: 10%;
-  bottom: 0;
-  left: 10%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, currentColor, transparent);
-  transform: scaleX(0);
-  transition: transform 0.22s ease;
-  pointer-events: none;
+.ghost:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
-.refresh:hover,
-.refresh:focus-visible {
-  color: var(--cyan);
-  text-shadow: 0 0 10px rgba(79, 216, 235, 0.75);
-}
-
-.refresh:hover::after,
-.refresh:focus-visible::after {
-  transform: scaleX(1);
-}
-
-.refresh:focus-visible {
-  outline: 1px solid var(--cyan);
+.ghost:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.refresh[aria-busy="true"] {
+.ghost[aria-busy="true"] {
   opacity: 0.55;
 }
 
@@ -396,16 +391,27 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
+.page :deep(.empty) {
+  padding: 36px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+}
+
 .skeleton__status {
   margin: 0 0 8px;
+  font-size: 13px;
 }
 
 .skeleton__bar {
-  height: 28px;
-  margin-top: 0;
-  background: linear-gradient(90deg, rgba(79, 216, 235, 0.05), transparent 72%);
-  border: none;
-  border-top: 1px solid rgba(125, 137, 184, 0.14);
+  height: 64px;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .skeleton__bar--title {
@@ -413,15 +419,16 @@ onBeforeUnmount(() => {
   height: 12px;
   margin-top: 0;
   margin-bottom: 8px;
-  border-top: none;
-  background: rgba(79, 216, 235, 0.16);
-  box-shadow: 0 0 8px rgba(79, 216, 235, 0.2);
+  border: none;
+  border-radius: 4px;
+  background: var(--bg-sunken);
+  box-shadow: none;
 }
 
 .groups {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 22px;
   min-width: 0;
   max-width: 100%;
 }
@@ -437,27 +444,23 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px 12px;
   min-width: 0;
-  margin: 0 0 2px;
-  padding-bottom: 4px;
-  font-size: 12px;
+  margin: 0 0 10px;
+  padding: 0;
+  font-size: 15px;
   font-weight: 600;
-  box-shadow: inset 0 -1px 0 rgba(125, 137, 184, 0.2);
-}
-
-.group--warn .group__head {
-  box-shadow: inset 0 -1px 0 rgba(245, 185, 66, 0.4);
-}
-
-.group--bad .group__head {
-  box-shadow: inset 0 -1px 0 rgba(242, 109, 125, 0.4);
+  box-shadow: none;
 }
 
 .group__title {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  letter-spacing: 0.14em;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 
@@ -467,39 +470,34 @@ onBeforeUnmount(() => {
   height: 6px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 6px currentColor;
+  background: var(--muted);
+  box-shadow: none;
 }
 
 .group__count {
   flex: 0 0 auto;
   color: var(--muted);
+  font-size: 12px;
   font-weight: 400;
 }
 
 .group__list {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 10px;
   min-width: 0;
   max-width: 100%;
 }
 
-.group__list :deep(.signal:first-child) {
-  border-top-width: 0;
+.tone-bad::before {
+  background: var(--bad);
 }
 
-.tone-bad {
-  color: var(--bad);
-  text-shadow: 0 0 8px rgba(242, 109, 125, 0.55);
+.tone-warn::before {
+  background: var(--warn);
 }
 
-.tone-warn {
-  color: var(--amber);
-  text-shadow: 0 0 8px rgba(245, 185, 66, 0.55);
-}
-
-.tone-muted {
-  color: var(--muted);
+.tone-muted::before {
+  background: var(--muted);
 }
 </style>

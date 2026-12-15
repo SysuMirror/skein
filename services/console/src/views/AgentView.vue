@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { NAlert } from "naive-ui";
+import { useRoute, useRouter } from "vue-router";
 import {
   fetchRouterState,
   fetchRouterThread,
@@ -26,7 +26,6 @@ interface AgentMessage extends RouterMessageRecord {
   failed?: boolean;
 }
 
-const SESSION = "primary";
 const SUGGESTIONS = [
   "现在有什么要我处理？",
   "哪张单卡住了？",
@@ -41,8 +40,13 @@ const TOOL_LABELS: Record<string, string> = {
   inspect: "查看工单",
 };
 
+const route = useRoute();
+const router = useRouter();
 const store = useConsoleStore();
 const canChat = computed(() => store.can("router.chat"));
+const activeSession = ref<string>(
+  typeof route.params.session === "string" ? route.params.session : "",
+);
 const messages = ref<AgentMessage[]>([]);
 const draft = ref("");
 const loading = ref(false);
@@ -59,6 +63,18 @@ const pendingDecisions = computed(() => {
   const value = routerState.value?.pending_decisions;
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
   return value;
+});
+const modeLabel = computed(() => {
+  const state = routerState.value;
+  if (!state) return "状态未读取";
+  if (state.mode === "off") return "未启用";
+  if (state.paused) return "已暂停";
+  return "运行中";
+});
+const blockedLabel = computed(() => {
+  const reason = routerState.value?.blocked?.reason;
+  if (!reason) return "";
+  return reason === "active_cap" ? "全局并发已满" : "来源日预算已满";
 });
 
 async function loadState() {
@@ -86,13 +102,27 @@ async function scrollBottom() {
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight;
 }
 
+function newSessionId(): string {
+  const uuid =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+  return uuid.replace(/-/g, "").slice(0, 32);
+}
+
 async function loadThread() {
+  const session = activeSession.value;
+  if (!session) {
+    messages.value = [];
+    return;
+  }
   try {
-    const body = await fetchRouterThread(SESSION);
+    const body = await fetchRouterThread(session);
+    if (activeSession.value !== session) return;
     messages.value = body.messages;
     await scrollBottom();
   } catch {
-    messages.value = [];
+    if (activeSession.value === session) messages.value = [];
   }
 }
 
@@ -154,10 +184,16 @@ async function send(text?: string, isRetry = false) {
     messages.value.push({ role: "user", content: message });
     draft.value = "";
   }
+  let target = activeSession.value;
+  if (!target) {
+    target = newSessionId();
+    activeSession.value = target;
+    void router.replace(`/agent/${target}`);
+  }
   loading.value = true;
   await scrollBottom();
   try {
-    const body = await sendRouterMessage(message, SESSION);
+    const body = await sendRouterMessage(message, target);
     lastFailedText.value = null;
     const actions = formatActions(
       Array.isArray(body.actions) ? body.actions : [],
@@ -201,6 +237,20 @@ watch(canChat, (allowed) => {
   }
 });
 
+watch(
+  () => route.params.session,
+  (value) => {
+    const next = typeof value === "string" ? value : "";
+    if (next === activeSession.value) return;
+    activeSession.value = next;
+    error.value = null;
+    messages.value = [];
+    if (!canChat.value) return;
+    void loadThread();
+    void loadState();
+  },
+);
+
 onMounted(() => {
   if (!canChat.value) return;
   void loadThread();
@@ -209,287 +259,198 @@ onMounted(() => {
 </script>
 
 <template>
-  <section v-if="!store.can('router.chat')" class="agent">
-    <header class="agent__head">
-      <div>
-        <h2>雁阵 Router</h2>
-        <p class="agent__sub">
-          当前账号没有使用 Router 的权限：Router 以你的名义查询和操作，只对管理员开放。
-        </p>
-      </div>
-    </header>
+  <section v-if="!store.can('router.chat')" class="agent agent--denied">
+    <div class="denied">
+      <h3>雁阵 Router</h3>
+      <p>当前账号没有使用 Router 的权限：Router 以你的名义查询和操作，只对管理员开放。</p>
+    </div>
   </section>
   <section v-else class="agent">
-    <div v-if="modelDegraded || pendingDecisions > 0" class="agent__banners">
-      <n-alert v-if="modelDegraded" type="warning" :bordered="false">
-        模型网关不可用，Router 已降级为规则模式
-        <details v-if="lastModelError" class="agent__model-error">
-          <summary>最近一次模型错误</summary>
-          <pre>{{ lastModelError }}</pre>
-        </details>
-      </n-alert>
-      <n-alert v-if="pendingDecisions > 0" type="info" :bordered="false">
-        <router-link to="/inbox" class="agent__pending-link">
-          有 {{ pendingDecisions }} 条决策等待人工处理
-        </router-link>
-      </n-alert>
-    </div>
-    <header class="agent__head">
-      <div>
-        <h2>雁阵 Router</h2>
-        <p class="agent__sub">
-          一个连续的 Agent：查工单、节点、运行和模型调用；派工/取消只在明确要求时执行。
-        </p>
+    <div class="agent__main">
+      <div ref="scroller" class="agent__body">
+        <div class="agent__thread">
+          <div v-if="!messages.length" class="agent__welcome">
+            <h3>今天要处理什么？</h3>
+            <p class="agent__welcome-sub">
+              我只读雁阵的真实状态；不会自动合入、不会自动验收、不会删资源。
+            </p>
+            <div class="agent__suggestions">
+              <button
+                v-for="item in SUGGESTIONS"
+                :key="item"
+                type="button"
+                @click="send(item)"
+              >
+                {{ item }}
+              </button>
+            </div>
+          </div>
+
+          <article
+            v-for="(message, index) in messages"
+            :key="index"
+            class="bubble"
+            :class="message.role === 'user' ? 'bubble--user' : 'bubble--agent'"
+          >
+            <div class="bubble__meta">
+              <span>{{ message.role === "user" ? "你" : "雁阵 Router" }}</span>
+              <span v-if="message.created_at" class="mono">
+                {{ formatShort(message.created_at, "", { blankZero: true, unit: "seconds" }) }}
+              </span>
+            </div>
+            <div class="bubble__text">{{ message.content }}</div>
+            <ul v-if="message.actions?.length" class="bubble__actions" aria-label="执行的动作">
+              <li
+                v-for="(act, idx) in message.actions"
+                :key="`${index}-${idx}`"
+                class="bubble__action"
+                :class="{ 'is-error': Boolean(act.error) }"
+              >
+                <span class="bubble__action-tag">{{ act.label }}</span>
+                <span class="mono">{{ act.summary }}</span>
+                <router-link
+                  v-if="act.ticketId"
+                  :to="`/tickets/${encodeURIComponent(act.ticketId)}`"
+                  class="bubble__action-link"
+                >
+                  查看工单 →
+                </router-link>
+              </li>
+            </ul>
+          </article>
+
+          <article v-if="loading" class="bubble bubble--agent">
+            <div class="bubble__meta"><span>雁阵 Router</span></div>
+            <div class="bubble__text muted">查一下…</div>
+          </article>
+        </div>
       </div>
-      <div v-if="routerState" class="router-state">
-        <span class="router-state__label">
-          <span
-            class="router-state__dot"
-            :class="{ 'is-paused': routerState.paused || routerState.mode === 'off' }"
-            aria-hidden="true"
-          ></span>
-          自动派工
-          {{ routerState.mode === "off" ? "未启用" : routerState.paused ? "已暂停" : "运行中" }}
-        </span>
-        <span class="router-state__meta mono">
-          在途 {{ routerState.active_dispatches }}/{{ routerState.max_active || "∞" }}
-        </span>
-        <span v-if="routerState.blocked?.reason" class="router-state__blocked">
-          {{ routerState.blocked.reason === "active_cap" ? "全局并发已满" : "来源日预算已满" }}
-        </span>
+
+      <error-bar v-if="error" :message="error" @retry="retryLast" />
+
+      <form class="agent__compose" @submit.prevent="send()">
+        <textarea
+          v-model="draft"
+          rows="2"
+          placeholder="例如：现在哪张单卡住了？ / 把 SK-xxxx 派给 app"
+          :disabled="loading"
+          @keydown.enter.exact.prevent="send()"
+        ></textarea>
+        <div class="agent__compose-bar">
+          <span class="agent__hint">Enter 发送 · Shift+Enter 换行</span>
+          <button class="agent__send" type="submit" :disabled="loading || !draft.trim()">
+            {{ loading ? "处理中" : "发送" }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <aside class="agent__rail" aria-label="Router 状态">
+      <h3 class="rail__title">Router</h3>
+
+      <div class="rail__status">
+        <span
+          class="rail__dot"
+          :class="{ 'is-paused': !routerState || routerState.paused || routerState.mode === 'off' }"
+          aria-hidden="true"
+        ></span>
+        <span>自动派工 {{ modeLabel }}</span>
+      </div>
+
+      <template v-if="routerState">
+        <dl class="rail__kv">
+          <div>
+            <dt>模式</dt>
+            <dd>{{ routerState.effective_mode || routerState.mode }}</dd>
+          </div>
+          <div>
+            <dt>在途</dt>
+            <dd class="mono">{{ routerState.active_dispatches }} / {{ routerState.max_active || "∞" }}</dd>
+          </div>
+          <div>
+            <dt>来源日预算</dt>
+            <dd class="mono">{{ routerState.max_per_source_per_day || "不限" }}</dd>
+          </div>
+        </dl>
+
+        <p v-if="blockedLabel" class="rail__blocked">{{ blockedLabel }}</p>
+
+        <router-link v-if="pendingDecisions > 0" to="/inbox" class="rail__pending">
+          待人工决策 <b class="mono">{{ pendingDecisions }}</b> →
+        </router-link>
+
         <button
-          v-if="store.can('router.chat')"
           type="button"
-          class="router-state__toggle"
+          class="rail__toggle"
+          :class="{ 'is-primary': routerState.paused }"
           :disabled="pauseBusy || routerState.mode === 'off'"
           @click="togglePause"
         >
-          {{ routerState.paused ? "恢复" : "暂停" }}
+          {{ routerState.paused ? "恢复自动派工" : "暂停自动派工" }}
         </button>
+      </template>
+      <p v-else class="rail__muted">状态未读取。</p>
+
+      <div v-if="modelDegraded" class="rail__alert">
+        模型网关不可用，已降级为规则模式
+        <details v-if="lastModelError" class="rail__error-detail">
+          <summary>最近一次模型错误</summary>
+          <pre>{{ lastModelError }}</pre>
+        </details>
       </div>
-    </header>
-
-    <ErrorBar v-if="error" :message="error" @retry="retryLast" />
-
-    <div ref="scroller" class="agent__body">
-      <div v-if="!messages.length" class="agent__welcome">
-        <p class="agent__eyebrow">控制台</p>
-        <h3>今天要处理什么？</h3>
-        <p class="muted">
-          我只读雁阵的真实状态；不会自动合入、不会自动验收、不会删资源。
-        </p>
-        <div class="agent__suggestions">
-          <button
-            v-for="item in SUGGESTIONS"
-            :key="item"
-            type="button"
-            @click="send(item)"
-          >
-            {{ item }}
-          </button>
-        </div>
-      </div>
-
-      <article
-        v-for="(message, index) in messages"
-        :key="index"
-        class="bubble"
-        :class="message.role === 'user' ? 'bubble--user' : 'bubble--agent'"
-      >
-        <div class="bubble__meta">
-          {{ message.role === "user" ? "你" : "雁阵 Router" }}
-          <span v-if="message.created_at">{{ formatShort(message.created_at, "", { blankZero: true, unit: "seconds" }) }}</span>
-        </div>
-        <div class="bubble__text">{{ message.content }}</div>
-        <ul v-if="message.actions?.length" class="bubble__actions" aria-label="执行的动作">
-          <li
-            v-for="(act, idx) in message.actions"
-            :key="`${index}-${idx}`"
-            class="bubble__action"
-            :class="{ 'is-error': Boolean(act.error) }"
-          >
-            <span class="bubble__action-tag">{{ act.label }}</span>
-            <span class="mono">{{ act.summary }}</span>
-            <router-link
-              v-if="act.ticketId"
-              :to="`/tickets/${encodeURIComponent(act.ticketId)}`"
-              class="bubble__action-link"
-            >
-              查看工单 →
-            </router-link>
-          </li>
-        </ul>
-      </article>
-
-      <article v-if="loading" class="bubble bubble--agent">
-        <div class="bubble__meta">雁阵 Router</div>
-        <div class="bubble__text muted">查一下…</div>
-      </article>
-    </div>
-
-    <form class="agent__compose" @submit.prevent="send()">
-      <textarea
-        v-model="draft"
-        rows="2"
-        placeholder="例如：现在哪张单卡住了？ / 把 SK-xxxx 派给 app"
-        :disabled="loading"
-        @keydown.enter.exact.prevent="send()"
-      ></textarea>
-      <button type="submit" :disabled="loading || !draft.trim()">
-        {{ loading ? "处理中" : "发送" }}
-      </button>
-    </form>
+    </aside>
   </section>
 </template>
 
 <style scoped>
 .agent {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  height: calc(100vh - 190px);
-  min-height: 420px;
+  justify-content: center;
+  gap: 20px;
+  height: calc(100vh - 60px);
+  min-height: 480px;
 }
 
-.agent__banners {
+.agent__main {
+  flex: 0 1 780px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.agent__model-error {
-  margin-top: 6px;
-  font-size: 12px;
-}
-
-.agent__model-error summary {
-  cursor: pointer;
-}
-
-.agent__model-error pre {
-  margin: 6px 0 0;
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font: inherit;
-}
-
-.agent__pending-link {
-  color: inherit;
-  font-weight: 600;
-}
-
-.agent__pending-link:hover,
-.agent__pending-link:focus-visible {
-  text-decoration: underline;
-}
-
-.agent__head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.agent__head h2 {
-  margin: 0;
-  color: var(--text);
-  font-size: 18px;
-  letter-spacing: 0.12em;
-}
-
-.agent__sub {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.router-state {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px 12px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.router-state__label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.router-state__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 8px var(--ok);
-}
-
-.router-state__dot.is-paused {
-  background: var(--warn);
-  box-shadow: 0 0 8px var(--warn);
-}
-
-.router-state__meta {
-  color: var(--muted);
-}
-
-.router-state__blocked {
-  color: var(--warn);
-}
-
-.router-state__toggle {
-  padding: 4px 9px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.router-state__toggle:hover:not(:disabled) {
-  border-color: var(--cyan);
-  color: var(--cyan);
-}
-
-.router-state__toggle:disabled {
-  opacity: 0.4;
-  cursor: default;
+  gap: 10px;
 }
 
 .agent__body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
-  padding: 18px 16px;
-  border: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(10, 16, 36, 0.9), rgba(4, 6, 14, 0.95));
+  padding: 4px 2px 8px;
 }
 
+.agent__thread {
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+/* 空态：Codex 式居中问候 */
 .agent__welcome {
   max-width: 560px;
-  margin: 6vh auto 0;
+  margin: 16vh auto 0;
   text-align: center;
-}
-
-.agent__eyebrow {
-  margin: 0 0 6px;
-  color: var(--accent);
-  font-size: 11px;
-  letter-spacing: 0.28em;
-  text-transform: uppercase;
 }
 
 .agent__welcome h3 {
   margin: 0 0 8px;
   color: var(--text);
   font-size: 22px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.agent__welcome-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .agent__suggestions {
@@ -497,34 +458,44 @@ onMounted(() => {
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 18px;
+  margin-top: 20px;
 }
 
 .agent__suggestions button {
-  padding: 7px 12px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
+  padding: 5px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 12.5px/1.5 var(--sans);
   cursor: pointer;
 }
 
-.agent__suggestions button:hover {
+.agent__suggestions button:hover,
+.agent__suggestions button:focus-visible {
   border-color: var(--accent);
   color: var(--accent);
 }
 
+/* 消息气泡 */
 .bubble {
-  max-width: min(720px, 86%);
-  margin: 0 0 14px;
-  padding: 10px 12px;
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+}
+
+.bubble--agent {
+  background: var(--bg-elevated);
   border: 1px solid var(--line);
-  background: rgba(10, 16, 36, 0.72);
+  box-shadow: var(--shadow-1);
 }
 
 .bubble--user {
+  width: fit-content;
+  max-width: min(620px, 86%);
   margin-left: auto;
-  border-color: rgba(79, 216, 235, 0.35);
+  background: var(--accent-soft);
 }
 
 .bubble__meta {
@@ -533,26 +504,33 @@ onMounted(() => {
   gap: 12px;
   margin-bottom: 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.bubble__meta .mono {
+  font-size: 11.5px;
 }
 
 .bubble__text {
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.bubble--user .bubble__text {
+  color: var(--text);
 }
 
 .bubble__actions {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   margin: 10px 0 0;
-  padding: 8px 0 0;
-  border-top: 1px solid rgba(48, 58, 84, 0.6);
+  padding: 0;
   list-style: none;
-  font-size: 11px;
 }
 
 .bubble__action {
@@ -560,7 +538,13 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  color: var(--muted);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .bubble__action.is-error {
@@ -568,18 +552,17 @@ onMounted(() => {
 }
 
 .bubble__action-tag {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
 }
 
 .bubble__action.is-error .bubble__action-tag {
-  border-color: rgba(242, 109, 125, 0.5);
   color: var(--bad);
 }
 
 .bubble__action-link {
-  color: var(--cyan);
+  color: var(--accent);
   text-decoration: none;
 }
 
@@ -588,41 +571,285 @@ onMounted(() => {
   text-decoration: underline;
 }
 
+/* 输入条 */
 .agent__compose {
   display: flex;
-  gap: 10px;
-  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+}
+
+.agent__compose:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .agent__compose textarea {
-  flex: 1;
+  width: 100%;
+  min-height: 52px;
   resize: vertical;
-  min-height: 54px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  background: rgba(4, 6, 14, 0.8);
+  padding: 2px;
+  border: none;
+  background: transparent;
   color: var(--text);
-  font: inherit;
-  font-size: 13px;
+  font: 13.5px/1.6 var(--sans);
+}
+
+.agent__compose textarea::placeholder {
+  color: #86909c;
 }
 
 .agent__compose textarea:focus {
   outline: none;
-  border-color: var(--accent);
 }
 
-.agent__compose button {
-  min-width: 88px;
+.agent__compose-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent__hint {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.agent__send {
+  flex: 0 0 auto;
+  min-width: 68px;
+  padding: 6px 16px;
   border: 1px solid var(--accent);
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
 }
 
-.agent__compose button:disabled {
-  opacity: 0.4;
+.agent__send:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.agent__send:disabled {
+  opacity: 0.45;
   cursor: default;
+}
+
+/* 右侧窄栏 */
+.agent__rail {
+  flex: 0 0 240px;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+}
+
+.rail__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rail__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.rail__dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.rail__dot.is-paused {
+  background: var(--warn);
+}
+
+.rail__kv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 0;
+}
+
+.rail__kv div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rail__kv dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rail__kv dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.rail__blocked {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.rail__pending {
+  color: var(--accent);
+  font-size: 12.5px;
+  text-decoration: none;
+}
+
+.rail__pending:hover,
+.rail__pending:focus-visible {
+  text-decoration: underline;
+}
+
+.rail__toggle {
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 12.5px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.rail__toggle:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rail__toggle.is-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.rail__toggle.is-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.rail__toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rail__muted {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.rail__alert {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.rail__error-detail {
+  margin-top: 4px;
+}
+
+.rail__error-detail summary {
+  cursor: pointer;
+}
+
+.rail__error-detail pre {
+  margin: 6px 0 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 11.5px/1.5 var(--mono);
+}
+
+/* 权限不足 */
+.agent--denied {
+  height: auto;
+  align-items: flex-start;
+}
+
+.denied {
+  max-width: 560px;
+  margin: 10vh auto 0;
+  text-align: center;
+}
+
+.denied h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.denied p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 1080px) {
+  .agent__rail {
+    flex-basis: 220px;
+  }
+}
+
+@media (max-width: 900px) {
+  .agent {
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
+  }
+
+  .agent__main {
+    flex: 1 1 auto;
+  }
+
+  .agent__body {
+    max-height: 56vh;
+  }
+
+  .agent__rail {
+    flex: 0 0 auto;
+    order: -1;
+    align-self: stretch;
+    max-height: none;
+  }
 }
 </style>

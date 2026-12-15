@@ -59,75 +59,84 @@ const store = useConsoleStore();
 
 <style scoped>
 .about {
-  max-width: 860px;
+  max-width: 760px;
   min-width: 0;
+  margin: 0 auto;
 }
 
 .about__head {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
 }
 
 .about__head h2 {
   margin: 0;
   color: var(--text);
-  font-size: 16px;
-  letter-spacing: 0.14em;
+  font-family: var(--serif);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .ghost {
-  padding: 4px 10px 6px;
-  background: transparent;
+  flex: 0 0 auto;
+  padding: 4px 0;
   border: none;
-  color: var(--cyan);
-  font-size: 12px;
-  letter-spacing: 0.1em;
+  background: transparent;
+  color: var(--accent);
+  font: 500 13px/1.4 var(--sans);
+  letter-spacing: 0;
   cursor: pointer;
 }
 
+.ghost:hover {
+  text-decoration: underline;
+}
+
 .ghost:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .about__lead {
-  margin: 22px 0 6px;
+  margin: 18px 0 6px;
   color: var(--text);
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.7;
 }
 
 .about__sub {
-  max-width: 680px;
+  max-width: none;
   margin: 0;
   color: var(--muted);
   font-size: 14px;
-  line-height: 1.8;
+  line-height: 1.7;
 }
 
 .about__block {
-  margin-top: 22px;
-  padding-left: 14px;
-  border-left: 1px solid rgba(79, 216, 235, 0.3);
+  margin-top: 28px;
+  padding: 0;
+  border: none;
 }
 
 .about__block h3 {
-  margin: 0 0 8px;
-  color: var(--cyan);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.16em;
+  margin: 0 0 12px;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .flow {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px 18px;
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -143,67 +152,82 @@ const store = useConsoleStore();
 .flow li {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 8px 10px;
-  background: var(--bg-elevated);
+  gap: 4px;
+  padding: 14px;
   border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
   counter-increment: flow;
 }
 
 .flow li::before {
   content: counter(flow, decimal-leading-zero);
-  color: var(--cyan);
+  color: var(--accent);
   font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.1em;
+  font-size: 12px;
+  letter-spacing: 0;
 }
 
 .flow b {
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .flow span {
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 .areas {
   display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 7px 12px;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px 16px;
   margin: 0;
-  font-size: 13px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
+  font-size: 14px;
 }
 
 .areas dt {
   color: var(--text);
+  font-size: 14px;
   font-weight: 600;
 }
 
 .areas dd {
   margin: 0;
   color: var(--muted);
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 .not {
   margin: 0;
-  padding-left: 18px;
+  padding: 4px 0 0 18px;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.9;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 .about__foot {
-  margin-top: 22px;
+  margin-top: 28px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-sunken);
+  color: var(--text);
   font-family: var(--mono);
-  color: var(--cyan);
+  font-size: 12.5px;
 }
 </style>

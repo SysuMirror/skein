@@ -69,38 +69,49 @@ watch(
   gap: 8px;
 }
 
-.picker__option,
-.picker__cancel {
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  background: transparent;
+.picker__option {
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
   color: var(--text);
-  font: inherit;
-  font-size: 12px;
+  font: 500 13px/1.4 var(--mono);
   text-align: left;
   cursor: pointer;
 }
 
 .picker__option:hover,
-.picker__option:focus-visible,
+.picker__option:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.picker__cancel {
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
+  text-align: center;
+  cursor: pointer;
+}
+
 .picker__cancel:hover,
 .picker__cancel:focus-visible {
-  border-color: var(--cyan);
-  color: var(--cyan);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .picker__option:focus-visible,
 .picker__cancel:focus-visible {
-  outline: 1px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 .picker__foot {
   display: flex;
   justify-content: flex-end;
-}
-
-.picker__cancel {
-  color: var(--muted);
 }
 </style>

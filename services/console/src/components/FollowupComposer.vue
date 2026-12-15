@@ -105,13 +105,14 @@ async function send() {
 <style scoped>
 .followup {
   width: 100%;
+  color: var(--text);
   font-size: 13px;
 }
 
 .followup__hint {
   margin: 0 0 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
@@ -124,18 +125,24 @@ async function send() {
 .followup__input {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  background: rgba(4, 6, 14, 0.8);
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
   color: var(--text);
-  font: inherit;
-  line-height: 1.6;
+  font: 13px/1.6 var(--sans);
   resize: vertical;
 }
 
+.followup__input::placeholder {
+  color: #98a09b;
+}
+
+.followup__input:focus,
 .followup__input:focus-visible {
-  outline: 1px solid var(--cyan);
-  outline-offset: 0;
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .followup__input:disabled {
@@ -144,18 +151,20 @@ async function send() {
 
 .followup__send {
   flex: 0 0 auto;
-  padding: 8px 14px;
-  border: 1px solid var(--cyan);
-  background: var(--cyan);
-  color: #041018;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
   align-self: flex-end;
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 13px/1.4 var(--sans);
+  cursor: pointer;
+  transition: background 0.15s ease;
 }
 
 .followup__send:hover:not(:disabled) {
-  background: #7ae6f4;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .followup__send:disabled {
@@ -166,14 +175,14 @@ async function send() {
 .followup__pending {
   margin: 8px 0 0;
   color: var(--warn);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
 .followup__error {
   margin: 8px 0 0;
   color: var(--bad);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 

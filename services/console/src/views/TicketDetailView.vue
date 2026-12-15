@@ -541,7 +541,7 @@ function back() {
           <template v-if="mode === 'review' && canReview">
             <button
               type="button"
-              class="primary"
+              class="seal"
               :disabled="!canApprove || acting != null"
               @click="approve"
             >
@@ -922,13 +922,20 @@ function back() {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font: inherit;
-  font-size: 12px;
+  font: 500 12px/1.4 var(--sans);
   cursor: pointer;
 }
 
 .back:hover {
-  color: var(--cyan);
+  color: var(--accent);
+}
+
+.state {
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .head {
@@ -957,8 +964,10 @@ function back() {
 .head h2 {
   margin: 0;
   color: var(--text);
+  font-family: var(--serif);
   font-size: 24px;
   font-weight: 600;
+  letter-spacing: 0;
   line-height: 1.35;
 }
 
@@ -971,46 +980,65 @@ function back() {
 
 .decision {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 20px;
   padding: 18px 20px;
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.8);
+  border-left: 3px solid var(--muted);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .decision--review {
-  border-top: 2px solid var(--warn);
+  border-left-color: var(--seal);
 }
 
-.decision--revising {
-  border-top: 2px solid var(--cyan);
-}
-
+.decision--revising,
 .decision--dispatch {
-  border-top: 2px solid var(--cyan);
+  border-left-color: var(--accent);
 }
 
 .decision--cancel {
-  border-top: 2px solid var(--bad);
+  border-left-color: var(--bad);
+}
+
+.decision--none {
+  border-left-color: var(--muted);
 }
 
 .decision__copy {
   min-width: 0;
 }
 
-.decision__eyebrow {
+.decision .decision__eyebrow {
   margin: 0 0 6px;
   color: var(--muted);
-  font: 11px/1 var(--mono);
-  letter-spacing: 0.08em;
+  font: 500 12px/1.4 var(--sans);
+  letter-spacing: 0;
+}
+
+.decision--review .decision__eyebrow {
+  color: var(--seal);
+}
+
+.decision--revising .decision__eyebrow,
+.decision--dispatch .decision__eyebrow {
+  color: var(--accent);
+}
+
+.decision--cancel .decision__eyebrow {
+  color: var(--bad);
 }
 
 .decision h3 {
   margin: 0;
   color: var(--text);
-  font-size: 18px;
+  font-family: var(--sans);
+  font-size: 17px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .decision p {
@@ -1025,9 +1053,10 @@ function back() {
   color: var(--warn) !important;
 }
 
-.decision__candidate {
-  font: 11px/1.5 var(--mono);
-  opacity: 0.75;
+.decision .decision__candidate {
+  color: var(--muted);
+  font: 12px/1.5 var(--mono);
+  opacity: 1;
 }
 
 .decision__error {
@@ -1040,19 +1069,41 @@ function back() {
   gap: 8px;
 }
 
-.primary,
-.danger {
-  padding: 8px 14px;
-  border: 1px solid var(--cyan);
-  background: var(--cyan);
-  color: #041018;
-  font: inherit;
-  font-size: 13px;
+.seal {
+  padding: 8px 16px;
+  border: 1px solid var(--seal);
+  border-radius: 8px;
+  background: var(--seal);
+  color: #fff;
+  font: 600 13px/1.4 var(--sans);
   cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.seal:hover:not(:disabled) {
+  background: var(--seal-hover);
+  border-color: var(--seal-hover);
+}
+
+.seal:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.primary {
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 13px/1.4 var(--sans);
+  cursor: pointer;
+  transition: background 0.15s ease;
 }
 
 .primary:hover:not(:disabled) {
-  background: #7ae6f4;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .primary:disabled {
@@ -1061,19 +1112,31 @@ function back() {
 }
 
 .danger {
-  border-color: rgba(242, 109, 125, 0.6);
-  background: transparent;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
+  border-radius: 8px;
+  background: var(--bg-elevated);
   color: var(--bad);
+  font: 600 13px/1.4 var(--sans);
+  cursor: pointer;
 }
 
 .danger:hover:not(:disabled) {
-  background: rgba(242, 109, 125, 0.08);
+  background: var(--bad-soft);
+  border-color: var(--bad);
+}
+
+.danger:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .block {
-  padding: 16px 20px;
+  padding: 18px 20px;
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.55);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .block__head {
@@ -1088,16 +1151,18 @@ function back() {
 .technical summary {
   margin: 0;
   color: var(--text);
+  font-family: var(--sans);
   font-size: 15px;
   font-weight: 600;
 }
 
 .block__head .muted {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .evidence__state {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
@@ -1106,31 +1171,45 @@ function back() {
 .kv {
   display: grid;
   grid-template-columns: 90px minmax(0, 1fr);
-  gap: 7px 14px;
+  gap: 8px 14px;
   margin: 0;
-  font-size: 12px;
 }
 
 .kv dt {
   color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .kv dd {
   margin: 0;
   min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
   word-break: break-word;
+}
+
+.kv dd.mono {
+  font-size: 12px;
 }
 
 .diff {
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
-  border: 1px solid rgba(48, 58, 84, 0.55);
-  background: rgba(4, 6, 14, 0.8);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f6f1;
   color: var(--text);
-  font: 11px/1.6 var(--mono);
+  font: 12px/1.6 var(--mono);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.technical .diff {
+  white-space: pre;
+  word-break: normal;
 }
 
 .logs {
@@ -1158,7 +1237,7 @@ function back() {
 
 .pr-line a,
 .link {
-  color: var(--cyan);
+  color: var(--accent);
   text-decoration: none;
 }
 
@@ -1169,27 +1248,46 @@ function back() {
   text-decoration: underline;
 }
 
-.link:focus-visible {
-  outline: 1px solid var(--cyan);
-  outline-offset: 2px;
-}
-
 .timeline {
   display: flex;
   flex-direction: column;
-  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .timeline li {
-  padding: 10px 0;
-  border-bottom: 1px solid rgba(48, 58, 84, 0.55);
+  position: relative;
+  padding: 0 0 16px 16px;
 }
 
 .timeline li:last-child {
-  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.timeline li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  bottom: -8px;
+  width: 1px;
+  background: var(--line);
+}
+
+.timeline li:last-child::before {
+  display: none;
+}
+
+.timeline li::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 .timeline__meta {
@@ -1198,7 +1296,11 @@ function back() {
   align-items: center;
   gap: 9px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 11.5px;
+}
+
+.timeline__meta .mono {
+  font-size: 11.5px;
 }
 
 .timeline p {
@@ -1211,16 +1313,18 @@ function back() {
 
 .technical {
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.4);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .technical summary {
-  padding: 13px 20px;
+  padding: 16px 20px;
   cursor: pointer;
 }
 
 .technical__body {
-  padding: 0 20px 18px;
+  padding: 0 20px 20px;
 }
 
 .technical h4 {
@@ -1233,20 +1337,32 @@ function back() {
 table.dense {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 13px;
 }
 
-table.dense th,
+table.dense th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
 table.dense td {
-  padding: 6px 8px;
-  border-bottom: 1px solid rgba(48, 58, 84, 0.55);
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
 }
 
-table.dense th {
-  color: var(--muted);
-  font-weight: 500;
+table.dense tbody tr:hover td {
+  background: #faf9f5;
+}
+
+table.dense .mono {
+  font-size: 12px;
 }
 
 .raw {

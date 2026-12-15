@@ -299,11 +299,16 @@ onUnmounted(() => {
                 rel="noopener noreferrer"
                 :title="check.state || check.name"
               >
-                <n-tag :type="check.type" size="small">{{ check.name }}</n-tag>
+                <span class="chip" :class="`chip--${check.type}`">{{ check.name }}</span>
               </a>
-              <n-tag v-else :type="check.type" size="small" :title="check.state || check.name">
+              <span
+                v-else
+                class="chip"
+                :class="`chip--${check.type}`"
+                :title="check.state || check.name"
+              >
                 {{ check.name }}
-              </n-tag>
+              </span>
             </template>
           </template>
           <span v-else class="muted">无 CI 检查</span>
@@ -336,6 +341,7 @@ onUnmounted(() => {
 <style scoped>
 .external-prs__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
@@ -345,29 +351,38 @@ onUnmounted(() => {
 .external-prs__head h2 {
   margin: 0;
   color: var(--text);
-  font-size: 16px;
-  letter-spacing: 0.14em;
+  font-family: var(--serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
 }
 
 .external-prs__head p {
-  margin: 4px 0 0;
-  font-size: 12px;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .external-prs__head code {
-  font-family: var(--mono, ui-monospace, monospace);
-  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
 }
 
 .ghost {
-  padding: 4px 12px 6px;
-  border: none;
-  background: transparent;
-  color: var(--muted);
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
   cursor: pointer;
 }
 
 .ghost:hover:not(:disabled) {
+  border-color: var(--accent);
   color: var(--accent);
 }
 
@@ -382,9 +397,11 @@ onUnmounted(() => {
 }
 
 .card {
-  padding: 14px 16px;
+  padding: 18px;
   border: 1px solid var(--line);
-  background: rgba(8, 12, 26, 0.72);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .card__top {
@@ -396,21 +413,24 @@ onUnmounted(() => {
 }
 
 .card__repo {
-  color: var(--cyan);
-  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
   text-decoration: none;
 }
 
 a.card__repo:hover,
 a.card__repo:focus-visible {
+  color: var(--accent);
   text-decoration: underline;
 }
 
 .card__title {
   margin: 8px 0 0;
   color: var(--text);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 .card__meta {
@@ -422,56 +442,100 @@ a.card__repo:focus-visible {
   font-size: 12px;
 }
 
+.card__meta .mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .card__checks {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  margin-top: 10px;
+  margin-top: 12px;
   font-size: 12px;
 }
 
 .check {
   color: inherit;
   text-decoration: none;
+  border-radius: 999px;
 }
 
-.check:focus-visible {
-  outline: 1px solid var(--cyan);
-  outline-offset: 2px;
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.chip--success {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.chip--warning {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.chip--error {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.chip--default {
+  background: var(--bg-sunken);
+  color: var(--muted);
+}
+
+.chip--info {
+  background: var(--info-soft);
+  color: var(--info);
 }
 
 .card__error {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
+  border-radius: 8px;
+  background: var(--bad-soft);
   color: var(--bad);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .card__recorded {
   margin: 12px 0 0;
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .card__actions {
   display: flex;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
-.primary,
-.danger {
-  padding: 6px 12px;
-  border: 1px solid var(--cyan);
-  background: var(--cyan);
-  color: #041018;
-  font: inherit;
-  font-size: 12px;
+.primary {
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 13px/1.4 var(--sans);
   cursor: pointer;
+  transition: background 0.15s ease;
 }
 
 .primary:hover:not(:disabled) {
-  background: #7ae6f4;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .primary:disabled,
@@ -481,12 +545,17 @@ a.card__repo:focus-visible {
 }
 
 .danger {
-  border-color: rgba(242, 109, 125, 0.6);
-  background: transparent;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
+  border-radius: 8px;
+  background: var(--bg-elevated);
   color: var(--bad);
+  font: 600 13px/1.4 var(--sans);
+  cursor: pointer;
 }
 
 .danger:hover:not(:disabled) {
-  background: rgba(242, 109, 125, 0.08);
+  background: var(--bad-soft);
+  border-color: var(--bad);
 }
 </style>

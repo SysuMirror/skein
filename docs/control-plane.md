@@ -65,6 +65,7 @@ connectors and configuration.
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
 | POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router; chat takes an optional `client_message_id` for idempotent replay |
+| GET | `/internal/router/sessions` | `read` | Recent Router conversations (title from the first user message, message count, last update) for the console sidebar |
 | GET | `/internal/routing/decisions` | `router.chat` (signed-in) | Routing decision ledger; `?state=pending_human` is the pending drill-down (the queue itself is `/internal/inbox`) |
 | POST | `/internal/worker/turn` | node token | Transcript turns; the worker must belong to that node |
 | GET/POST/DELETE | `/internal/node-tokens*` | `node.manage` | Per-node tokens |

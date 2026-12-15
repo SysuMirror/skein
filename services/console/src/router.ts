@@ -19,7 +19,7 @@ export const router = createRouter({
     { path: "/", redirect: "/inbox" },
     { path: "/today", redirect: "/inbox" },
     { path: "/inbox", component: HomeView },
-    { path: "/agent", component: AgentView },
+    { path: "/agent/:session?", component: AgentView },
     { path: "/about", component: AboutView },
     { path: "/tickets", component: TicketsView },
     { path: "/tickets/:id", component: TicketDetailView },

@@ -376,8 +376,8 @@ function pips(slot: NodeSlot): number {
             />
           </g>
           <g v-if="slot.stuck" class="node__alarm" :transform="`translate(${slot.x + 10} ${slot.y - 10})`">
-            <circle r="4" />
-            <text y="2.6" text-anchor="middle">!</text>
+            <circle r="7" />
+            <text y="3.5" text-anchor="middle">!</text>
           </g>
         </g>
       </g>
@@ -410,11 +410,10 @@ function pips(slot: NodeSlot): number {
   height: 100%;
   min-height: 280px;
   margin: 0;
-  border: 1px solid rgba(48, 58, 84, 0.55);
-  background:
-    radial-gradient(58% 58% at 50% 30%, rgba(79, 216, 235, 0.08), transparent 72%),
-    rgba(2, 4, 10, 0.55);
   overflow: hidden;
+  background: linear-gradient(180deg, #fbfaf6, #f6f4ee);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
 .formation__svg {
@@ -431,11 +430,12 @@ function pips(slot: NodeSlot): number {
   align-items: center;
   justify-content: space-between;
   gap: 4px 12px;
-  padding: 5px 10px 6px;
-  border-top: 1px solid rgba(48, 58, 84, 0.45);
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.04em;
+  font-family: var(--sans);
+  font-size: 12px;
+  letter-spacing: 0;
 }
 
 .formation__legend {
@@ -456,15 +456,15 @@ function pips(slot: NodeSlot): number {
 
 .lg {
   display: inline-block;
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   margin-right: 3px;
+  border-radius: 1px;
   vertical-align: 0;
 }
 
 .lg--node {
-  background: var(--cyan);
-  box-shadow: 0 0 6px var(--cyan);
+  background: var(--accent);
 }
 
 .lg--worker {
@@ -472,79 +472,86 @@ function pips(slot: NodeSlot): number {
 }
 
 .lg--review {
-  background: var(--amber);
+  border-radius: 50%;
+  background: var(--seal);
 }
 
 .lg--arc {
-  width: 10px;
-  height: 1px;
-  background: var(--cyan);
+  width: 12px;
+  height: 0;
+  background: transparent;
+  border-top: 1px dashed var(--accent);
+  opacity: 0.35;
 }
 
 .wings path {
   fill: none;
-  stroke: rgba(79, 216, 235, 0.13);
+  stroke: var(--line-strong);
   stroke-width: 1;
   stroke-dasharray: 3 6;
 }
 
 .wing--far {
-  stroke: rgba(79, 216, 235, 0.07);
+  stroke: color-mix(in srgb, var(--line-strong) 55%, transparent);
 }
 
 .wing--mid {
-  stroke: rgba(79, 216, 235, 0.13);
+  stroke: color-mix(in srgb, var(--line-strong) 78%, transparent);
 }
 
 .wing--inner {
-  stroke: rgba(79, 216, 235, 0.19);
+  stroke: var(--line-strong);
 }
 
 .cross {
-  stroke: rgba(79, 216, 235, 0.07);
+  stroke: color-mix(in srgb, var(--line-strong) 70%, transparent);
   stroke-dasharray: 2 10;
 }
 
 .spine {
-  stroke: rgba(79, 216, 235, 0.07);
+  stroke: color-mix(in srgb, var(--line-strong) 70%, transparent);
   stroke-dasharray: 2 9;
 }
 
 .spine--ticks {
-  stroke: rgba(79, 216, 235, 0.12);
+  stroke: var(--line-strong);
   stroke-dasharray: none;
 }
 
 .arc {
   fill: none;
-  stroke: rgba(79, 216, 235, 0.55);
+  stroke: var(--accent);
   stroke-width: 1.2;
   stroke-dasharray: 4 5;
+  opacity: 0.35;
   animation: arc-flow 7s linear infinite;
 }
 
 .arc--offline {
-  stroke: rgba(242, 109, 125, 0.55);
+  stroke: var(--muted);
+  opacity: 0.8;
   animation: none;
 }
 
 .arc-label {
   cursor: pointer;
-  outline: none;
 }
 
 .arc-label text {
-  fill: var(--cyan);
+  fill: var(--accent);
   font-family: var(--mono);
-  font-size: 8px;
-  paint-order: stroke;
-  stroke: #04060e;
-  stroke-width: 3px;
+  font-size: 10px;
+  letter-spacing: 0;
 }
 
 .arc-label:hover text,
 .arc-label:focus-visible text {
-  fill: #fff;
+  fill: var(--accent-hover);
+}
+
+.arc-label:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 @keyframes arc-flow {
@@ -554,40 +561,43 @@ function pips(slot: NodeSlot): number {
 }
 
 .gate__halo {
-  fill: rgba(79, 216, 235, 0.05);
+  fill: var(--seal-soft);
   stroke: none;
 }
 
 .gate__orbit {
   fill: none;
-  stroke: rgba(79, 216, 235, 0.06);
+  stroke: var(--line-strong);
   stroke-width: 1;
   stroke-dasharray: 1 7;
 }
 
 .gate__orbit--near {
-  stroke: rgba(79, 216, 235, 0.1);
+  stroke: var(--line-strong);
   stroke-dasharray: 2 5;
 }
 
 .gate__outer {
   fill: none;
-  stroke: rgba(79, 216, 235, 0.72);
-  stroke-width: 1.2;
+  stroke: var(--seal);
+  stroke-width: 1.4;
   stroke-dasharray: 3 4;
-  filter: drop-shadow(0 0 6px rgba(79, 216, 235, 0.5));
 }
 
 .gate__inner {
   fill: none;
-  stroke: rgba(79, 216, 235, 0.24);
+  stroke: color-mix(in srgb, var(--seal) 45%, transparent);
   stroke-width: 1;
 }
 
 .gate--empty .gate__outer {
-  stroke: rgba(125, 137, 184, 0.5);
+  stroke: var(--seal);
   stroke-dasharray: 2 5;
-  filter: none;
+  opacity: 0.45;
+}
+
+.gate--empty .gate__halo {
+  fill: transparent;
 }
 
 .gate--empty .gate__count {
@@ -595,138 +605,157 @@ function pips(slot: NodeSlot): number {
 }
 
 .gate__count {
-  fill: #eaf9ff;
+  fill: var(--seal);
   font-family: var(--mono);
-  font-size: 19px;
-  font-weight: 700;
-  filter: drop-shadow(0 0 6px rgba(79, 216, 235, 0.8));
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .gate__label {
   fill: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.12em;
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0;
 }
 
 .gate__more {
   fill: var(--muted);
-  font-size: 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0;
 }
 
 .gate-marker {
   cursor: pointer;
-  outline: none;
 }
 
 .gate-marker rect {
-  fill: var(--amber);
-  filter: drop-shadow(0 0 4px rgba(245, 185, 66, 0.8));
+  fill: var(--bg-elevated);
+  stroke: var(--seal);
+  stroke-width: 1.2;
 }
 
 .gate-marker:hover rect,
 .gate-marker:focus-visible rect {
-  fill: #fff;
-  filter: drop-shadow(0 0 7px var(--amber));
+  fill: var(--seal-soft);
+  stroke: var(--seal-hover);
+}
+
+.gate-marker:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .node {
   cursor: pointer;
-  outline: none;
 }
 
 .node__mark {
-  fill: var(--cyan);
-  stroke: var(--cyan);
+  fill: var(--accent);
+  stroke: var(--accent);
   stroke-width: 1;
-  filter: drop-shadow(0 0 5px rgba(79, 216, 235, 0.55));
-  transition: filter 0.15s;
+  transition: fill 0.15s ease, stroke 0.15s ease;
 }
 
 .node--offline .node__mark {
-  fill: rgba(242, 109, 125, 0.08);
-  stroke: var(--bad);
+  fill: var(--bg-elevated);
+  stroke: var(--muted);
   stroke-width: 1.2;
   stroke-dasharray: 2 2;
-  filter: none;
 }
 
 .node--stale .node__mark {
   fill: var(--warn);
   stroke: var(--warn);
-  filter: drop-shadow(0 0 5px rgba(245, 185, 66, 0.55));
+  stroke-dasharray: none;
 }
 
 .node:hover .node__mark,
 .node:focus-visible .node__mark {
-  fill: #fff;
-  stroke: #fff;
-  filter: drop-shadow(0 0 8px var(--cyan));
+  fill: var(--accent-hover);
+  stroke: var(--accent-hover);
 }
 
 .node--offline:hover .node__mark,
 .node--offline:focus-visible .node__mark {
-  fill: rgba(242, 109, 125, 0.2);
-  stroke: var(--bad);
-  filter: drop-shadow(0 0 8px var(--bad));
+  fill: var(--bg-sunken);
+  stroke: var(--text);
+}
+
+.node--stale:hover .node__mark,
+.node--stale:focus-visible .node__mark {
+  fill: color-mix(in srgb, var(--warn) 72%, var(--text));
+  stroke: color-mix(in srgb, var(--warn) 72%, var(--text));
+}
+
+.node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .node__label {
   fill: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0;
   pointer-events: none;
 }
 
-.node:hover .node__label {
+.node:hover .node__label,
+.node:focus-visible .node__label {
   fill: var(--text);
 }
 
 .node__pips rect {
-  fill: none;
-  stroke: rgba(177, 140, 255, 0.55);
-  stroke-width: 1;
+  fill: var(--line);
+  stroke: none;
 }
 
 .node__pips rect.is-busy {
   fill: var(--violet);
-  stroke: var(--violet);
-  filter: drop-shadow(0 0 3px rgba(177, 140, 255, 0.7));
+  stroke: none;
 }
 
 .node__alarm circle {
   fill: var(--bad);
-  filter: drop-shadow(0 0 4px var(--bad));
 }
 
 .node__alarm text {
-  fill: #fff;
-  font-family: var(--mono);
-  font-size: 7px;
+  fill: var(--bg-elevated);
+  font-family: var(--sans);
+  font-size: 10px;
   font-weight: 700;
+  letter-spacing: 0;
   pointer-events: none;
 }
 
 .alarm {
   cursor: pointer;
-  outline: none;
 }
 
 .alarm rect {
-  fill: rgba(242, 109, 125, 0.08);
-  stroke: rgba(242, 109, 125, 0.6);
+  fill: var(--bad-soft);
+  stroke: var(--bad);
   stroke-width: 1;
 }
 
 .alarm__text {
   fill: var(--bad);
-  font-family: var(--mono);
-  font-size: 9px;
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0;
 }
 
 .alarm:hover rect,
 .alarm:focus-visible rect {
+  fill: color-mix(in srgb, var(--bad) 16%, var(--bg-elevated));
   stroke: var(--bad);
-  fill: rgba(242, 109, 125, 0.16);
+}
+
+.alarm:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
