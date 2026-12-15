@@ -411,7 +411,7 @@ function pips(slot: NodeSlot): number {
   min-height: 280px;
   margin: 0;
   overflow: hidden;
-  background: linear-gradient(180deg, #fbfaf6, #f6f4ee);
+  background: transparent;
   border: 1px solid var(--line);
   border-radius: 10px;
 }

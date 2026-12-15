@@ -449,7 +449,7 @@ input {
   padding: 8px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
-  background: #fff;
+  background: var(--bg-elevated);
   color: var(--text);
   font: 13px/1.6 var(--sans);
 }

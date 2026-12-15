@@ -964,10 +964,8 @@ function back() {
 .head h2 {
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
 }
 
@@ -983,10 +981,11 @@ function back() {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 18px 20px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--muted);
   border-radius: var(--radius);
+  background: var(--bg-elevated);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-1);
 }
@@ -1132,11 +1131,12 @@ function back() {
 }
 
 .block {
-  padding: 18px 20px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  padding: 16px 0 6px;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .block__head {
@@ -1200,7 +1200,7 @@ function back() {
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f7f6f1;
+  background: var(--bg-sunken);
   color: var(--text);
   font: 12px/1.6 var(--mono);
   white-space: pre-wrap;
@@ -1358,7 +1358,7 @@ table.dense td {
 }
 
 table.dense tbody tr:hover td {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 table.dense .mono {

@@ -79,7 +79,7 @@ onBeforeUnmount(() => {
   <section class="calls">
     <header class="calls__head">
       <div>
-        <h2>会话</h2>
+        <h2>模型调用</h2>
         <p class="calls__sub">
           每次对话和模型调用 · {{ sessions.length }} 个会话
         </p>
@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
 }
 
 .session:hover {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .session:focus-visible {
@@ -381,7 +381,7 @@ pre {
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f7f6f1;
+  background: var(--bg-sunken);
   color: var(--text);
   font-family: var(--mono);
   font-size: 12px;

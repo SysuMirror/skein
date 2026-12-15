@@ -290,7 +290,7 @@ const cardView = computed<CardModel>(() => {
 }
 
 .inbox-card:hover {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .inbox-card__main {

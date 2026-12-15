@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { NCard, NSkeleton } from "naive-ui";
+import { NSkeleton } from "naive-ui";
 import {
   fetchInbox,
   fetchSignals,
@@ -348,22 +348,19 @@ onUnmounted(() => {
         <n-skeleton v-if="!inboxError" text :repeat="4" :animated="false" />
         <p v-else class="inbox-board__empty">待办还没有读到。</p>
       </div>
-      <div v-else class="inbox-board__groups">
-        <n-card
+      <div v-else class="inbox-panel">
+        <section
           v-for="group in inboxGroups"
           :key="group.key"
-          size="small"
-          :class="['inbox-group', `inbox-group--${group.key}`]"
-          :content-style="{ padding: '0' }"
+          :class="['inbox-col', `inbox-col--${group.key}`]"
+          :aria-label="`${group.label} ${group.count}`"
         >
-          <template #header>
-            <span class="inbox-group__label">
-              <i class="inbox-group__dot" aria-hidden="true"></i>
-              {{ group.label }}
-              <span class="inbox-group__count mono">{{ group.count }}</span>
-            </span>
-          </template>
-          <div v-if="group.cards.length">
+          <header class="inbox-col__head">
+            <i class="inbox-col__dot" aria-hidden="true"></i>
+            <span>{{ group.label }}</span>
+            <span class="inbox-col__count mono">{{ group.count }}</span>
+          </header>
+          <div v-if="group.cards.length" class="inbox-col__list">
             <inbox-card
               v-for="(card, index) in group.cards"
               :key="inboxCardKey(group.key, card, index)"
@@ -371,8 +368,8 @@ onUnmounted(() => {
               :card="card"
             />
           </div>
-          <p v-else class="inbox-group__empty">{{ group.empty }}</p>
-        </n-card>
+          <p v-else class="inbox-col__empty">{{ group.empty }}</p>
+        </section>
       </div>
     </section>
 
@@ -538,63 +535,108 @@ onUnmounted(() => {
   font-size: 12.5px;
 }
 
-.inbox-board__groups {
+.inbox-panel {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 14px;
-}
-
-.inbox-group {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
   border-radius: var(--radius);
+  background: var(--bg-elevated);
+  overflow: hidden;
 }
 
-.inbox-group__label {
-  display: inline-flex;
+.inbox-col {
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border-left: 1px solid var(--line);
+}
+
+.inbox-col:first-child {
+  border-left: none;
+}
+
+.inbox-col__head {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
-  font-weight: 600;
+  gap: 7px;
+  padding: 2px 2px 8px;
   color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
-.inbox-group__dot {
-  width: 8px;
-  height: 8px;
+.inbox-col__dot {
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--muted);
 }
 
-.inbox-group--review .inbox-group__dot {
+.inbox-col--review .inbox-col__dot {
   background: var(--accent);
 }
 
-.inbox-group--decision .inbox-group__dot {
+.inbox-col--decision .inbox-col__dot {
   background: var(--violet);
 }
 
-.inbox-group--blocked .inbox-group__dot {
+.inbox-col--blocked .inbox-col__dot {
   background: var(--bad);
 }
 
-.inbox-group--disclosure .inbox-group__dot {
+.inbox-col--disclosure .inbox-col__dot {
   background: var(--warn);
 }
 
-.inbox-group__count {
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--bg-sunken);
+.inbox-col__count {
+  margin-left: auto;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 400;
-  line-height: 1.7;
 }
 
-.inbox-group__empty {
+.inbox-col__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-col__empty {
   margin: 0;
-  padding: 20px 16px;
+  padding: 10px 2px;
   color: var(--muted);
   font-size: 12.5px;
+}
+
+@media (max-width: 1200px) {
+  .inbox-panel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .inbox-col {
+    border-top: 1px solid var(--line);
+  }
+
+  .inbox-col:nth-child(-n + 2) {
+    border-top: none;
+  }
+
+  .inbox-col:nth-child(odd) {
+    border-left: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .inbox-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .inbox-col {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+
+  .inbox-col:first-child {
+    border-top: none;
+  }
 }
 
 .inbox-board__pending,

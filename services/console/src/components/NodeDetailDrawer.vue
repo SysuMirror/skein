@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
 }
 
 .row:hover {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .state {

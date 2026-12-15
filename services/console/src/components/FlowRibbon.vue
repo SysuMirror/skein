@@ -104,7 +104,7 @@ const router = useRouter();
 
 .stage:hover,
 .stage:focus-visible {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .stage:focus-visible {

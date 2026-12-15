@@ -482,7 +482,7 @@ if (!live.snapshot || !applySnapshotTickets(live.snapshot, true)) {
 }
 
 .row:hover {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .row__code {

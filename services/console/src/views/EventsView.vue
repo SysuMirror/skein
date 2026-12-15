@@ -676,7 +676,7 @@ onUnmounted(() => {
   padding: 5px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
-  background: #fff;
+  background: var(--bg-elevated);
   color: var(--text);
   font: 12.5px/1.4 var(--sans);
 }
@@ -750,7 +750,7 @@ table.dense td:nth-child(6) {
 
 table.dense tbody tr:hover td,
 .row:focus-visible td {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .row {
@@ -861,7 +861,7 @@ table.dense tbody tr:hover td,
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f7f6f1;
+  background: var(--bg-sunken);
   color: var(--text);
   font: 13px/1.6 var(--sans);
   white-space: pre-wrap;
@@ -907,7 +907,7 @@ table.dense tbody tr:hover td,
 }
 
 .payload__table tbody tr:hover td {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .payload__clip {

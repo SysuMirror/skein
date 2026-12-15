@@ -141,7 +141,8 @@ onBeforeUnmount(() => {
   <section class="page" :class="{ 'page--error': error }" aria-labelledby="workers-heading">
     <header class="page-head">
       <div class="page-head__lead">
-        <h2 id="workers-heading" class="page__title">Worker</h2>
+        <h2 id="workers-heading" class="page__title">Worker 执行</h2>
+        <p class="page-sub">每个派工一个隔离执行会话；与 Router 的对话在左侧「对话」里。</p>
         <p class="count" title="当前列表中的 worker 总数">
           <span class="muted">总数</span>
           <span class="mono">{{ countText }}</span>
@@ -213,7 +214,7 @@ onBeforeUnmount(() => {
         <div v-else-if="detailLoading && !detail" class="muted pad">读取中…</div>
         <div v-else-if="detail" class="worker-detail">
           <header class="worker-detail__head">
-            <h3>Worker 会话</h3>
+            <h3>Worker 执行会话</h3>
             <p class="muted mono">{{ detail.worker.id }}</p>
           </header>
           <dl class="kv">
@@ -254,7 +255,7 @@ onBeforeUnmount(() => {
             <dd class="mono">{{ detail.worker.branch || "—" }}</dd>
             <dt>Head</dt>
             <dd class="mono">{{ detail.worker.head_sha || "—" }}</dd>
-            <dt>会话</dt>
+            <dt>Agent 会话</dt>
             <dd class="mono">{{ detail.worker.agent_session_id || "—" }}</dd>
             <dt>最近</dt>
             <dd class="mono">{{ formatUnixFull(detail.worker.last_seen) }}</dd>
@@ -287,8 +288,8 @@ onBeforeUnmount(() => {
             </dd>
           </dl>
 
-          <h3>会话转录</h3>
-          <p v-if="!detail.turns.length" class="muted">暂无轮次。节点上传转录后会显示在这里。</p>
+          <h3>执行转录</h3>
+          <p v-if="!detail.turns.length" class="muted">暂无轮次。节点上传执行转录后会显示在这里。</p>
           <div v-else class="turns">
             <article v-for="turn in detail.turns" :key="turn.turn_index" class="turn">
               <header class="turn__meta">
@@ -343,6 +344,13 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   align-items: center;
   gap: 10px;
+}
+
+.page-sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .count {

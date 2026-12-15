@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
+  darkTheme,
   dateZhCN,
   zhCN,
   NConfigProvider,
@@ -20,56 +21,54 @@ const live = useLiveStore();
 const route = useRoute();
 const router = useRouter();
 
-const themeOverrides: GlobalThemeOverrides = {
+const lightOverrides: GlobalThemeOverrides = {
   common: {
-    primaryColor: "#1677ff",
-    primaryColorHover: "#4096ff",
-    primaryColorPressed: "#0958d9",
-    primaryColorSuppl: "#1677ff",
-    infoColor: "#1677ff",
-    infoColorHover: "#4096ff",
-    infoColorPressed: "#0958d9",
-    infoColorSuppl: "#1677ff",
-    successColor: "#00b42a",
-    successColorHover: "#23c343",
-    successColorPressed: "#009a29",
-    successColorSuppl: "#00b42a",
-    warningColor: "#d25f00",
-    warningColorHover: "#e07a2a",
-    warningColorPressed: "#a84b00",
-    warningColorSuppl: "#d25f00",
-    errorColor: "#f53f3f",
-    errorColorHover: "#f76560",
-    errorColorPressed: "#cb272d",
-    errorColorSuppl: "#f53f3f",
-    bodyColor: "#f5f6f7",
+    primaryColor: "#2563eb",
+    primaryColorHover: "#1d4fd8",
+    primaryColorPressed: "#1a44c2",
+    primaryColorSuppl: "#2563eb",
+    infoColor: "#2563eb",
+    infoColorHover: "#1d4fd8",
+    infoColorPressed: "#1a44c2",
+    infoColorSuppl: "#2563eb",
+    successColor: "#15803d",
+    successColorHover: "#166534",
+    successColorPressed: "#14532d",
+    successColorSuppl: "#15803d",
+    warningColor: "#b45309",
+    warningColorHover: "#92400e",
+    warningColorPressed: "#78350f",
+    warningColorSuppl: "#b45309",
+    errorColor: "#d92d20",
+    errorColorHover: "#b42318",
+    errorColorPressed: "#912018",
+    errorColorSuppl: "#d92d20",
+    bodyColor: "#f6f6f4",
     cardColor: "#ffffff",
     modalColor: "#ffffff",
     popoverColor: "#ffffff",
     tableColor: "#ffffff",
-    tableHeaderColor: "#f2f3f5",
-    tableColorHover: "#f7f8fa",
-    tableColorStriped: "#f7f8fa",
+    tableHeaderColor: "#f2f2ee",
+    tableColorHover: "#f0f0ec",
+    tableColorStriped: "#fafaf8",
     inputColor: "#ffffff",
-    hoverColor: "rgba(22, 119, 255, 0.06)",
-    pressedColor: "rgba(22, 119, 255, 0.12)",
-    borderColor: "#c9cdd4",
-    dividerColor: "#e5e6eb",
+    hoverColor: "rgba(37, 99, 235, 0.06)",
+    pressedColor: "rgba(37, 99, 235, 0.12)",
+    borderColor: "#cfcfc7",
+    dividerColor: "#e4e4de",
     borderRadius: "8px",
     borderRadiusSmall: "4px",
-    textColorBase: "#1d2129",
-    textColor1: "#1d2129",
-    textColor2: "#4e5969",
-    textColor3: "#86909c",
-    placeholderColor: "#86909c",
-    iconColor: "#86909c",
-    iconColorHover: "#1677ff",
-    scrollbarColor: "rgba(29, 33, 41, 0.16)",
-    scrollbarColorHover: "rgba(29, 33, 41, 0.28)",
-    fontFamily:
-      '"Noto Sans SC", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif',
-    fontFamilyMono:
-      '"JetBrains Mono", "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace',
+    textColorBase: "#17181a",
+    textColor1: "#17181a",
+    textColor2: "#3e4045",
+    textColor3: "#62656b",
+    placeholderColor: "#8a8d92",
+    iconColor: "#62656b",
+    iconColorHover: "#2563eb",
+    scrollbarColor: "rgba(23, 24, 26, 0.18)",
+    scrollbarColorHover: "rgba(23, 24, 26, 0.3)",
+    fontFamily: '"Noto Sans SC", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif',
+    fontFamilyMono: '"JetBrains Mono", "Cascadia Mono", "SF Mono", ui-monospace, Consolas, monospace',
     fontSize: "14px",
     fontSizeSmall: "12px",
   },
@@ -77,17 +76,89 @@ const themeOverrides: GlobalThemeOverrides = {
     borderRadiusTiny: "4px",
     borderRadiusSmall: "4px",
     borderRadiusMedium: "6px",
-    borderRadiusLarge: "8px",
+    borderRadiusLarge: "6px",
     fontWeight: "500",
   },
   Input: {
     borderRadius: "6px",
     color: "#ffffff",
     colorFocus: "#ffffff",
-    borderFocus: "1px solid #1677ff",
-    boxShadowFocus: "0 0 0 3px #e8f3ff",
+    borderFocus: "1px solid #2563eb",
+    boxShadowFocus: "0 0 0 3px #e7eefc",
   },
-  Card: { borderRadius: "8px", color: "#ffffff", borderColor: "#e5e6eb" },
+  Card: { borderRadius: "8px", color: "#ffffff", borderColor: "#e4e4de" },
+  Alert: { borderRadius: "8px" },
+  Drawer: { borderRadius: "8px" },
+  Modal: { borderRadius: "12px" },
+  Tag: { borderRadius: "4px" },
+};
+
+const darkOverrides: GlobalThemeOverrides = {
+  common: {
+    primaryColor: "#6ea0ff",
+    primaryColorHover: "#8fb5ff",
+    primaryColorPressed: "#4c84e6",
+    primaryColorSuppl: "#6ea0ff",
+    infoColor: "#6ea0ff",
+    infoColorHover: "#8fb5ff",
+    infoColorPressed: "#4c84e6",
+    infoColorSuppl: "#6ea0ff",
+    successColor: "#4ac26b",
+    successColorHover: "#63d383",
+    successColorPressed: "#37a857",
+    successColorSuppl: "#4ac26b",
+    warningColor: "#d9a13b",
+    warningColorHover: "#e3b25c",
+    warningColorPressed: "#b9862c",
+    warningColorSuppl: "#d9a13b",
+    errorColor: "#f2584a",
+    errorColorHover: "#f5766b",
+    errorColorPressed: "#d9402f",
+    errorColorSuppl: "#f2584a",
+    bodyColor: "#101112",
+    cardColor: "#17181a",
+    modalColor: "#17181a",
+    popoverColor: "#1f2022",
+    tableColor: "#17181a",
+    tableHeaderColor: "#1f2022",
+    tableColorHover: "#202124",
+    tableColorStriped: "#141516",
+    inputColor: "#17181a",
+    hoverColor: "rgba(110, 160, 255, 0.10)",
+    pressedColor: "rgba(110, 160, 255, 0.18)",
+    borderColor: "#3a3c40",
+    dividerColor: "#2a2b2e",
+    borderRadius: "8px",
+    borderRadiusSmall: "4px",
+    textColorBase: "#e8e8e6",
+    textColor1: "#e8e8e6",
+    textColor2: "#c4c6c8",
+    textColor3: "#9a9c9f",
+    placeholderColor: "#7c7f83",
+    iconColor: "#9a9c9f",
+    iconColorHover: "#6ea0ff",
+    scrollbarColor: "rgba(255, 255, 255, 0.18)",
+    scrollbarColorHover: "rgba(255, 255, 255, 0.3)",
+    fontFamily: '"Noto Sans SC", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif',
+    fontFamilyMono: '"JetBrains Mono", "Cascadia Mono", "SF Mono", ui-monospace, Consolas, monospace',
+    fontSize: "14px",
+    fontSizeSmall: "12px",
+  },
+  Button: {
+    borderRadiusTiny: "4px",
+    borderRadiusSmall: "4px",
+    borderRadiusMedium: "6px",
+    borderRadiusLarge: "6px",
+    fontWeight: "500",
+  },
+  Input: {
+    borderRadius: "6px",
+    color: "#17181a",
+    colorFocus: "#17181a",
+    borderFocus: "1px solid #6ea0ff",
+    boxShadowFocus: "0 0 0 3px rgba(110, 160, 255, 0.18)",
+  },
+  Card: { borderRadius: "8px", color: "#17181a", borderColor: "#2a2b2e" },
   Alert: { borderRadius: "8px" },
   Drawer: { borderRadius: "8px" },
   Modal: { borderRadius: "12px" },
@@ -110,7 +181,7 @@ const RUNS_NAV = computed(() =>
     { label: "节点", key: "/nodes", show: true },
     { label: "Worker", key: "/workers", show: true },
     { label: "事件", key: "/events", show: true },
-    { label: "会话", key: "/calls", show: true },
+    { label: "模型调用", key: "/calls", show: true },
     { label: "信号", key: "/signals", show: true },
     { label: "连接器", key: "/connectors", show: store.can("connector.manage") },
   ].filter((item) => item.show),
@@ -135,6 +206,16 @@ async function loadSessions() {
 }
 
 const sidebarCollapsed = ref(localStorage.getItem("skein.sidebar") === "collapsed");
+
+const isDark = ref(document.documentElement.dataset.theme === "dark");
+watch(isDark, (value) => {
+  document.documentElement.dataset.theme = value ? "dark" : "light";
+  localStorage.setItem("skein.theme", value ? "dark" : "light");
+});
+
+function toggleTheme() {
+  isDark.value = !isDark.value;
+}
 
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value;
@@ -219,7 +300,8 @@ watch(
 <template>
   <n-config-provider
     class="app-root"
-    :theme-overrides="themeOverrides"
+    :theme="isDark ? darkTheme : null"
+    :theme-overrides="isDark ? darkOverrides : lightOverrides"
     :locale="zhCN"
     :date-locale="dateZhCN"
   >
@@ -304,6 +386,20 @@ watch(
               ></span>
               <button
                 type="button"
+                class="sidebar__theme"
+                :title="isDark ? '切换到浅色' : '切换到深色'"
+                @click="toggleTheme"
+              >
+                <svg v-if="isDark" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="3.2" />
+                  <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+                </svg>
+                <svg v-else width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1z" />
+                </svg>
+              </button>
+              <button
+                type="button"
                 class="sidebar__collapse"
                 :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
                 @click="toggleSidebar"
@@ -354,7 +450,7 @@ watch(
               </button>
               <template v-if="store.can('router.chat')">
                 <div class="sidebar__group">
-                  <span>会话</span>
+                  <span>对话</span>
                   <span>{{ sessions.length }}</span>
                 </div>
                 <button

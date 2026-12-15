@@ -1028,7 +1028,7 @@ function clamp(value: number, min: number, max: number): number {
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
-  background: #fbfaf6;
+  background: transparent;
 }
 
 .mesh__svg {
@@ -1110,7 +1110,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 .on-mark {
-  fill: #fff;
+  fill: var(--bg-elevated);
   font-family: var(--sans);
   font-size: 11px;
   font-weight: 600;

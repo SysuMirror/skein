@@ -395,7 +395,7 @@ onUnmounted(() => {
 }
 
 .dense tbody tr:hover td {
-  background: #faf9f5;
+  background: var(--bg-sunken);
 }
 
 .dense tr.is-failed td:first-child {
