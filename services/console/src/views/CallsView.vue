@@ -77,105 +77,115 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="calls">
-    <header class="calls__head">
-      <div>
-        <h2>模型调用</h2>
-        <p class="calls__sub">
-          每次对话和模型调用 · {{ sessions.length }} 个会话
-        </p>
+    <header class="page-head">
+      <div class="page-head__lead">
+        <h2 class="page__title">模型调用</h2>
+        <p class="page-sub">每次对话和模型调用的留痕 · {{ sessions.length }} 个会话</p>
       </div>
-      <button type="button" class="ghost" :disabled="loading" @click="loadSessions(false)">
-        {{ loading ? "刷新中" : "刷新" }}
-      </button>
+      <div class="page-head__actions">
+        <button type="button" class="ghost" :disabled="loading" @click="loadSessions(false)">
+          {{ loading ? "刷新中" : "刷新" }}
+        </button>
+      </div>
     </header>
 
     <ErrorBar v-if="error" :message="error" @retry="loadSessions(false)" />
 
-    <div class="calls__split">
-      <aside class="calls__sessions">
-        <button
-          v-for="session in sessions"
-          :key="session.session_id"
-          type="button"
-          class="session"
-          :class="{ 'session--active': session.session_id === selected }"
-          @click="open(session.session_id)"
-        >
-          <span class="session__id mono">{{ session.session_id.slice(0, 18) }}</span>
-          <span class="session__count">
-            {{ session.source || "chat" }} · {{ session.calls }} 次 · {{ session.tokens }} tokens
-          </span>
-          <span class="session__time mono">
-            {{ session.actor || "匿名" }} · {{ formatShort(session.last_at, "", { unit: "seconds" }) }}
-          </span>
-        </button>
+    <div class="split">
+      <aside class="pane pane--list" aria-label="调用会话">
+        <div v-if="sessions.length" class="rows" role="list">
+          <button
+            v-for="session in sessions"
+            :key="session.session_id"
+            type="button"
+            class="row"
+            role="listitem"
+            :class="{ 'is-selected': session.session_id === selected }"
+            :aria-pressed="session.session_id === selected"
+            @click="open(session.session_id)"
+          >
+            <span class="row__top">
+              <span class="row__id mono">{{ session.session_id.slice(0, 18) }}</span>
+              <span class="row__time mono">{{ formatShort(session.last_at, "", { unit: "seconds" }) }}</span>
+            </span>
+            <span class="row__meta">
+              <span>{{ session.source || "chat" }}</span>
+              <span>{{ session.calls }} 次</span>
+              <span class="mono">{{ session.tokens }} tokens</span>
+              <span>{{ session.actor || "匿名" }}</span>
+            </span>
+          </button>
+        </div>
         <EmptyState
-          v-if="!sessions.length && !loading"
+          v-else-if="!loading"
           title="还没有调用"
           description="Agent 或外部服务调用过模型之后，这里会出现每一次调用的留痕。"
         />
       </aside>
 
-      <div class="calls__detail">
-        <div v-if="!selected" class="calls__hint">选择左侧会话</div>
+      <section class="pane pane--detail" aria-label="调用详情">
+        <EmptyState v-if="!selected" title="未选择会话" description="从左侧选择一个会话查看调用。" />
         <template v-else>
-          <p class="calls__hint mono">{{ selected }} · {{ calls.length }} 次调用</p>
-          <article v-for="call in calls" :key="call.id" class="call">
-            <div class="call__head">
-              <span class="mono">{{ call.model || "unknown" }}</span>
-              <span class="tag">{{ call.source || "chat" }}</span>
-              <span class="meta"><span class="meta__n">{{ call.latency_ms }}</span>ms</span>
-              <span class="meta"><span class="meta__n">{{ call.prompt_tokens + call.completion_tokens }}</span> tokens</span>
-              <span class="tag" :class="call.status === 'ok' ? 'tag--ok' : 'tag--bad'">
-                {{ call.status }}
-              </span>
-              <span class="muted">{{ formatShort(call.created_at, "", { unit: "seconds" }) }}</span>
-            </div>
-            <details>
-              <summary>输入</summary>
-              <pre>{{ call.prompt || "（空）" }}</pre>
-            </details>
-            <details>
-              <summary>输出</summary>
-              <pre>{{ call.response || call.error || "（空）" }}</pre>
-            </details>
-          </article>
-          <p v-if="callsLoading" class="calls__hint">加载中…</p>
+          <header class="detail__head">
+            <h3 class="mono">{{ selected }}</h3>
+            <span class="muted">{{ calls.length }} 次调用</span>
+          </header>
+          <div class="detail__body">
+            <article v-for="call in calls" :key="call.id" class="call">
+              <div class="call__head">
+                <span class="call__model mono">{{ call.model || "unknown" }}</span>
+                <span class="tag">{{ call.source || "chat" }}</span>
+                <span class="meta"><b class="mono">{{ call.latency_ms }}</b> ms</span>
+                <span class="meta"><b class="mono">{{ call.prompt_tokens + call.completion_tokens }}</b> tokens</span>
+                <span class="tag" :class="call.status === 'ok' ? 'tag--ok' : 'tag--bad'">{{ call.status }}</span>
+                <span class="muted mono call__time">{{ formatShort(call.created_at, "", { unit: "seconds" }) }}</span>
+              </div>
+              <details>
+                <summary>输入</summary>
+                <pre>{{ call.prompt || "（空）" }}</pre>
+              </details>
+              <details>
+                <summary>输出</summary>
+                <pre>{{ call.response || call.error || "（空）" }}</pre>
+              </details>
+            </article>
+            <p v-if="callsLoading" class="muted pad">加载中…</p>
+          </div>
         </template>
-      </div>
+      </section>
     </div>
   </section>
 </template>
 
 <style scoped>
 .calls {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
   min-width: 0;
 }
 
-.calls__head {
+.page-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  margin-bottom: 12px;
 }
 
-.calls__head h2 {
+.page-head__lead {
+  min-width: 0;
+}
+
+.page__title {
   margin: 0;
   color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: 0;
   line-height: 1.35;
 }
 
-.calls__sub {
-  margin: 6px 0 0;
+.page-sub {
+  margin: 4px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
@@ -183,10 +193,11 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 6px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text);
   font: 500 13px/1.4 var(--sans);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -195,133 +206,169 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
-.ghost:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .ghost:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.calls__split {
+.split {
   display: grid;
-  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr);
-  gap: 16px;
-  min-height: 60vh;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
 }
 
-.calls__sessions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 72vh;
-  overflow: auto;
-  padding-right: 4px;
+@media (max-width: 900px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
-.calls :deep(.empty) {
-  padding: 28px 16px;
+.pane {
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+
+.pane--detail {
+  overflow: visible;
+}
+
+.pane :deep(.empty) {
+  padding: 30px 16px;
   text-align: center;
 }
 
-.session {
+.rows {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   width: 100%;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  color: var(--text);
+  padding: 9px 14px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.session:hover {
+.row:first-child {
+  border-top: 0;
+}
+
+.row:hover {
   background: var(--bg-sunken);
 }
 
-.session:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.session--active,
-.session--active:hover {
+.row.is-selected {
   background: var(--accent-soft);
-  border-color: transparent;
-  box-shadow: none;
 }
 
-.session__id {
+.row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.row__top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row__id {
+  min-width: 0;
   overflow: hidden;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.session__count {
   color: var(--text);
   font-size: 12.5px;
-  line-height: 1.5;
+  font-weight: 500;
 }
 
-.session__time {
+.row__time {
+  margin-left: auto;
+  flex: 0 0 auto;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
-.calls__detail {
+.row__meta {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  max-height: 72vh;
-  overflow: auto;
-  padding-right: 4px;
-}
-
-.calls__hint {
-  margin: 0;
+  flex-wrap: wrap;
+  gap: 2px 10px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.detail__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px 9px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail__head h3 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.detail__head .muted {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+}
+
+.detail__body {
+  padding: 4px 14px 12px;
 }
 
 .call {
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.call:first-child {
+  border-top: 0;
 }
 
 .call__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: 4px 10px;
   color: var(--muted);
   font-size: 12px;
 }
 
-.call__head > .mono {
+.call__model {
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
-.meta__n {
+.call__time {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+
+.meta b {
   color: var(--text);
   font-weight: 600;
 }
@@ -329,21 +376,20 @@ onBeforeUnmount(() => {
 .tag {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border: none;
+  gap: 5px;
+  padding: 1px 8px;
   border-radius: 999px;
   background: var(--bg-sunken);
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.6;
   white-space: nowrap;
 }
 
 .tag::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: currentColor;
   opacity: 0.85;
@@ -360,7 +406,7 @@ onBeforeUnmount(() => {
 }
 
 details {
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 summary {
@@ -369,42 +415,34 @@ summary {
   cursor: pointer;
 }
 
-summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+summary:hover {
+  color: var(--text);
 }
 
 pre {
   max-height: 260px;
   margin: 6px 0 0;
-  padding: 10px;
+  padding: 8px 10px;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-@media (max-width: 900px) {
-  .calls__head {
-    flex-wrap: wrap;
-  }
+.pad {
+  padding: 10px 0;
+  margin: 0;
+  font-size: 13px;
+}
 
-  .calls__split {
-    grid-template-columns: 1fr;
-  }
-
-  .calls__sessions {
-    max-height: 32vh;
-  }
-
-  .calls__detail {
-    max-height: none;
-  }
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 </style>
