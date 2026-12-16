@@ -12,6 +12,9 @@
 >
 > 完整评审简报（交给另一位思考者的长文）：
 > [REVIEW-BRIEF.md](REVIEW-BRIEF.md)
+>
+> 用 Skein 在本地迭代一个真实项目的实验记录（问题、修复与未解决项）：
+> [local-experiment-2026-12-16.md](local-experiment-2026-12-16.md)
 
 ## 1. 结论
 

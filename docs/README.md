@@ -28,6 +28,9 @@ may lag behind and say so.
   Router memory vs conversation memory, cross-conversation context, and human corrections.
 - [super-agent/ADR-0003-schema.md](super-agent/ADR-0003-schema.md) — schema v5 tables and
   the v4 → v5 migration.
+- [super-agent/local-experiment-2026-12-16.md](super-agent/local-experiment-2026-12-16.md) —
+  a local end-to-end run against a real repository with a small model: what broke, what was
+  fixed, what is still open
 
 ## Concepts and connectors
 
