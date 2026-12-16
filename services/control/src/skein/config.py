@@ -88,6 +88,10 @@ class Config:
     router_rules_chat: str = "legacy"
     llm_base: str = ""
     llm_key: str = ""
+    # Shared by a reasoning model's thinking and its answer; extra fields go in the request
+    # body (for example a gateway's "disable thinking" switch).
+    llm_max_tokens: int = 1200
+    llm_extra_body: dict = field(default_factory=dict)
 
     # Worker sessions are retained through review by default; set 0 to release on result.
     retain_workers: bool = True
@@ -416,6 +420,10 @@ class Config:
             router_rules_chat=rules_chat,
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
+            llm_max_tokens=max(
+                1, int(source.get("SKEIN_LLM_MAX_TOKENS", base.llm_max_tokens) or 0)
+            ),
+            llm_extra_body=_json(source, "SKEIN_LLM_EXTRA_BODY"),
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
             resume_context_items=resume_context_items,
             console_inbox_limit=inbox_limit,

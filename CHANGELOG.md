@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   `WORKER_TASK_TIMEOUT_MS`, `WORKER_VERIFY_TIMEOUT_MS`, `WORKER_STRICT_TOOLS` and
   `WORKER_SALVAGE_ON_TIMEOUT` on the node; a default git identity and, on Windows,
   `USERPROFILE` for the worker and cleanup of the agent's orphaned shells.
+- `SKEIN_LLM_MAX_TOKENS` and `SKEIN_LLM_EXTRA_BODY` shape the Router's model requests, and
+  the reply parser tolerates fenced, tool-call-wrapped and multi-object answers.
 - Signed GitHub ingress (`POST /api/v1/github/webhook`): HMAC-verified events become
   durable triggers with author trust, echo filtering and lazy thread binding; the public
   API refuses the reserved `source=github`, and only the machine token may submit it for

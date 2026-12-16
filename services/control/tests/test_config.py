@@ -232,3 +232,17 @@ def test_require_auth_does_not_fail_open_on_an_unknown_value():
         Config.from_env({"SKEIN_REQUIRE_AUTH": "on"})
     with pytest.raises(ValueError, match="SKEIN_REQUIRE_AUTH"):
         Config.from_env({"SKEIN_REQUIRE_AUTH": ""})
+
+
+def test_model_budget_and_request_extras_come_from_the_environment():
+    cfg = Config.from_env({})
+    assert cfg.llm_max_tokens == 1200
+    assert cfg.llm_extra_body == {}
+    cfg = Config.from_env(
+        {
+            "SKEIN_LLM_MAX_TOKENS": "3000",
+            "SKEIN_LLM_EXTRA_BODY": '{"chat_template_kwargs":{"enable_thinking":false}}',
+        }
+    )
+    assert cfg.llm_max_tokens == 3000
+    assert cfg.llm_extra_body == {"chat_template_kwargs": {"enable_thinking": False}}

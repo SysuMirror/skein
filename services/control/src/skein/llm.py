@@ -29,10 +29,20 @@ class ChatModel(Protocol):
 
 
 class OpenAICompatModel:
-    def __init__(self, base: str, key: str, timeout: float = 90.0) -> None:
+    def __init__(
+        self,
+        base: str,
+        key: str,
+        timeout: float = 90.0,
+        max_tokens: int = 1200,
+        extra_body: dict | None = None,
+    ) -> None:
         self._base = base.rstrip("/")
         self._key = key
         self._timeout = timeout
+        # A reasoning model spends this budget on its thinking before the answer.
+        self._max_tokens = max(1, int(max_tokens))
+        self._extra_body = dict(extra_body or {})
 
     @property
     def configured(self) -> bool:
@@ -45,7 +55,8 @@ class OpenAICompatModel:
             "model": model,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 1200,
+            "max_tokens": self._max_tokens,
+            **self._extra_body,
         }
         try:
             async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as client:
@@ -86,7 +97,12 @@ def _tokens(usage: Any, *names: str) -> int:
 
 
 def parse_json_object(text: str) -> dict | None:
-    """Parse a JSON object from a model reply, tolerating a Markdown code fence."""
+    """Parse a JSON object from a model reply.
+
+    A Markdown code fence is tolerated. A tool-calling model may also wrap its answer in
+    ``<tool_call>`` text or emit several objects: the first object that looks like a
+    Router reply (it has ``reply`` or ``actions``) wins.
+    """
     raw = (text or "").strip()
     if raw.startswith("```"):
         raw = raw.strip("`")
@@ -101,5 +117,17 @@ def parse_json_object(text: str) -> dict | None:
         try:
             data = json.loads(raw[start : end + 1])
         except ValueError:
-            return None
-    return data if isinstance(data, dict) else None
+            data = None
+    if isinstance(data, dict):
+        return data
+    decoder = json.JSONDecoder()
+    index = raw.find("{")
+    while index >= 0:
+        try:
+            candidate, _ = decoder.raw_decode(raw, index)
+        except ValueError:
+            candidate = None
+        if isinstance(candidate, dict) and ("reply" in candidate or "actions" in candidate):
+            return candidate
+        index = raw.find("{", index + 1)
+    return None

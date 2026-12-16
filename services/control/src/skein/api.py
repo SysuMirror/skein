@@ -191,6 +191,8 @@ def create_app(
     docs: bool = False,
     llm_base: str = "",
     llm_key: str = "",
+    llm_max_tokens: int = 1200,
+    llm_extra_body: dict | None = None,
     router_model: str = "",
     router_mode: str = "off",
     router_max_per_source_per_day: int = 50,
@@ -255,7 +257,11 @@ def create_app(
     )
     app.state.hub = hub
     pr_enabled = pr_service is not None
-    model = OpenAICompatModel(llm_base, llm_key) if llm_base and llm_key else None
+    model = (
+        OpenAICompatModel(llm_base, llm_key, max_tokens=llm_max_tokens, extra_body=llm_extra_body)
+        if llm_base and llm_key
+        else None
+    )
     router = Router(
         conn,
         hub,

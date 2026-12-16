@@ -70,6 +70,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Model-chosen actions | Prototype | `SKEIN_ROUTER=model` with a configured gateway: chat and a throttled proactive tick let the model choose actions, and inspect results are fed back once; offline reports state; a missing gateway degrades to rules with `degraded_reason` in `/internal/router/state` |
 | Rules-first auto-dispatch | Implemented | Dispatches a staged ticket only when exactly one repo target is online; zero or several targets parks one deduplicated `ask_human` decision that clears when the target recovers; sources over budget are excluded before the batch limit |
 | Router pause + budgets | Implemented | `GET/POST /internal/router/state`; rules and model ticks enforce the per-source daily and global active caps; rules and model chat responses carry `decisions` and `replayed` |
+| Model budget and thinking switch | Implemented | `SKEIN_LLM_MAX_TOKENS` and `SKEIN_LLM_EXTRA_BODY` shape every Router model request; the parser tolerates fenced, `<tool_call>`-wrapped and multi-object replies (`llm.py`, `config.py`; `tests/test_llm.py`) |
 | Trigger batching | Roadmap | The loop dispatches one ticket at a time today |
 | Orphaned dispatch recovery | Implemented | `repair.py`; a dispatched candidate keeps the ticket in `review`, a dispatch without one returns it to `staged`, and the worker is released |
 | Durable result / steer delivery | Implemented | Node outbox + control acks; replayed after reconnect (`services/node-agent/outbox.mjs`) |
