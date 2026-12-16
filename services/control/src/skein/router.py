@@ -40,10 +40,11 @@ Answer briefly and concretely. If the person asks for work, you may create a tic
 dispatch it. Never claim that something was merged.
 
 Reply with one JSON object:
-{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|dispatch|cancel|inspect", "args": {...}}]}
+{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect", "args": {...}}]}
 Use an empty actions list when no action is needed.
 Tools:
 - create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; execution overrides the node's verify command, timeouts and strict tool mode for this ticket; all of them are optional)
+- split_ticket {"ticket": "SK-... or id (a staged ticket)", "parts": [{"title": "...", "summary": "...", "acceptance": ["..."], "scope": {...}, "execution": {...}}, ...]} (split a staged ticket that is too big into 2 to 8 smaller tickets; the original becomes split and every part is its own staged ticket with its own thread)
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
 - inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
@@ -54,6 +55,7 @@ MODEL_TICK_INTERVAL = 30.0
 # proactive loop may try again, up to MAX_AUTO_RETRIES failed dispatches per ticket.
 RETRY_BACKOFF_S = 300.0
 MAX_AUTO_RETRIES = 3
+MAX_SPLIT_PARTS = 8
 
 PROACTIVE_INSTRUCTION = """\
 This is a proactive tick, not a chat turn. No person is waiting for a reply, so the
@@ -346,7 +348,7 @@ class Router:
             # The model writes its prose before the actions run, so it can cite a ticket
             # that was not the one acted on. The record of what changed is appended verbatim.
             if not failed and any(
-                item.get("tool") in ("create_ticket", "dispatch", "cancel")
+                item.get("tool") in ("create_ticket", "split_ticket", "dispatch", "cancel")
                 and not item.get("error")
                 for item in executed
             ):
@@ -499,7 +501,7 @@ class Router:
         if (
             not confirmed
             and scope == "chat"
-            and name in ("dispatch", "cancel")
+            and name in ("dispatch", "cancel", "split_ticket")
             and ticket is not None
             and not (
                 str(ticket["code"]).upper() in _mentioned_tickets(input_text)
@@ -514,15 +516,16 @@ class Router:
                 reason="ticket_not_named",
                 **common,
             )
+            error = (
+                "not split: this ticket was not named in the message; name the ticket code to confirm"
+                if name == "split_ticket"
+                else (
+                    f"not {name}ed: this ticket was not named in the message;"
+                    f" confirm with /{name} {ticket['code']}"
+                )
+            )
             return (
-                {
-                    "tool": name,
-                    "error": (
-                        f"not {name}ed: this ticket was not named in the message;"
-                        f" confirm with /{name} {ticket['code']}"
-                    ),
-                    "args": args,
-                },
+                {"tool": name, "error": error, "args": args},
                 None if recorded["duplicate"] else recorded["decision"],
             )
         recorded = routing.record_decision(
@@ -537,12 +540,16 @@ class Router:
             result=item,
         )
         finished = routing.get_decision(self._conn, str(recorded["decision"]["id"]))
-        if not item.get("error") and ticket is not None and name in ("dispatch", "cancel"):
+        if not item.get("error") and ticket is not None and name in (
+            "dispatch",
+            "cancel",
+            "split_ticket",
+        ):
             # The action a parked confirmation or a failure hold asked for has happened.
-            for key in (
-                f"{name}_confirm:{ticket['id']}",
-                f"dispatch_blocked:{ticket['id']}",
-            ):
+            keys = [f"{name}_confirm:{ticket['id']}"]
+            if name in ("dispatch", "cancel"):
+                keys.append(f"dispatch_blocked:{ticket['id']}")
+            for key in keys:
                 routing.resolve_pending(self._conn, replay_key=key, note="ticket acted on")
         return item, finished if finished is not None else recorded["decision"]
 
@@ -791,6 +798,121 @@ class Router:
                     "ticket_id": result.ticket_id,
                     "ticket_code": str(created_ticket["code"]) if created_ticket else "",
                     "thread_key": thread_key,
+                }
+            if name == "split_ticket":
+                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
+                if ticket is None:
+                    return {"tool": name, "error": "ticket_not_found"}
+                if str(ticket["status"]) != "staged":
+                    return {"tool": name, "error": f"not_staged ({ticket['status']})"}
+                parts = args.get("parts")
+                if not isinstance(parts, list) or not 2 <= len(parts) <= MAX_SPLIT_PARTS:
+                    return {
+                        "tool": name,
+                        "error": f"parts must be a list of 2 to {MAX_SPLIT_PARTS} ticket specs",
+                    }
+                specs: list[dict] = []
+                for index, part in enumerate(parts, start=1):
+                    if not isinstance(part, dict):
+                        return {"tool": name, "error": f"part {index}: must be an object"}
+                    part_title = str(part.get("title") or "").strip()[:200]
+                    if not part_title:
+                        return {"tool": name, "error": f"part {index}: title is required"}
+                    part_summary = str(part.get("summary") or "")
+                    if len((part_summary or part_title).strip()) < 2:
+                        return {"tool": name, "error": f"part {index}: summary is too short"}
+                    part_scope: dict | None = None
+                    raw_part_scope = part.get("scope")
+                    if raw_part_scope not in (None, {}, ""):
+                        try:
+                            part_scope = change_scope.normalize(raw_part_scope)
+                        except (TypeError, ValueError) as exc:
+                            return {"tool": name, "error": f"part {index}: invalid scope: {exc}"}
+                    part_execution: dict | None = None
+                    raw_part_execution = part.get("execution")
+                    if raw_part_execution not in (None, {}, ""):
+                        try:
+                            part_execution = change_execution.normalize(raw_part_execution)
+                        except (TypeError, ValueError) as exc:
+                            return {
+                                "tool": name,
+                                "error": f"part {index}: invalid execution: {exc}",
+                            }
+                    specs.append(
+                        {
+                            "title": part_title,
+                            "summary": part_summary,
+                            "acceptance": store.clean_acceptance(part.get("acceptance")),
+                            "scope": part_scope,
+                            "execution": part_execution,
+                        }
+                    )
+                thread_row = self._conn.execute(
+                    "SELECT source, thread_key FROM threads WHERE id = ?",
+                    (str(ticket["thread_id"]),),
+                ).fetchone()
+                if thread_row is None:
+                    return {"tool": name, "error": "thread_missing"}
+                thread_source = str(thread_row["source"])
+                base_key = str(thread_row["thread_key"])
+                actor = str(getattr(principal, "sub", "") or "")
+                children: list[str] = []
+                for index, spec in enumerate(specs, start=1):
+                    suffix = f"#part-{index}"
+                    thread_key = base_key[: 256 - len(suffix)] + suffix
+                    ingested = triggers.ingest(
+                        self._conn,
+                        triggers.TriggerIn(
+                            source="chat",
+                            external_id=f"chat:{db.new_id()}",
+                            thread_key=thread_key,
+                            thread_source=thread_source,
+                            title=spec["title"],
+                            actor=actor,
+                            text=spec["summary"] or spec["title"],
+                            mentioned=True,
+                        ),
+                    )
+                    if not ingested.ticket_id:
+                        return {
+                            "tool": name,
+                            "error": (
+                                f"part {index} was not admitted"
+                                f" ({ingested.reason or ingested.state});"
+                                f" created: {', '.join(children) or 'none'}"
+                            ),
+                            "children": ", ".join(children),
+                        }
+                    child_id = str(ingested.ticket_id)
+                    store.set_ticket_parent(self._conn, child_id, str(ticket["id"]))
+                    if spec["acceptance"]:
+                        store.set_ticket_acceptance(self._conn, child_id, spec["acceptance"])
+                    if spec["scope"] is not None and change_scope.restricted(spec["scope"]):
+                        store.set_ticket_scope(self._conn, child_id, spec["scope"])
+                    if spec["execution"]:
+                        store.set_ticket_execution(self._conn, child_id, spec["execution"])
+                    child = store.ticket_ref(self._conn, child_id)
+                    children.append(str(child["code"]) if child is not None else "")
+                if not store.transition_ticket(
+                    self._conn, str(ticket["id"]), ("staged",), "split"
+                ):
+                    return {
+                        "tool": name,
+                        "error": "not_staged (the ticket changed while splitting)",
+                        "children": ", ".join(children),
+                    }
+                db.record_audit(
+                    self._conn,
+                    "router",
+                    "ticket.split",
+                    {"ticket_id": str(ticket["id"]), "children": children},
+                )
+                return {
+                    "tool": name,
+                    "ticket_code": str(ticket["code"]),
+                    "ticket_id": str(ticket["id"]),
+                    "children": ", ".join(children),
+                    "count": len(children),
                 }
             if name == "dispatch":
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))

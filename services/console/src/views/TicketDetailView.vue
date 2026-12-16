@@ -1128,6 +1128,40 @@ function back() {
             </ul>
           </section>
 
+          <section
+            v-if="detail.split && (detail.split.parent || detail.split.children.length)"
+            class="rail-card"
+          >
+            <header class="rail-card__head">
+              <h4>拆分关系</h4>
+              <span class="muted">{{ (detail.split.parent ? 1 : 0) + detail.split.children.length }}</span>
+            </header>
+            <ul class="rail-list">
+              <li v-if="detail.split.parent">
+                <router-link
+                  :to="`/tickets/${encodeURIComponent(detail.split.parent.id)}`"
+                  class="link rail-list__main mono"
+                >
+                  {{ detail.split.parent.code }}
+                </router-link>
+                <span class="rail-list__note">拆分自：{{ detail.split.parent.title }}</span>
+                <span class="rail-list__meta">{{ ticketStatusLabel(detail.split.parent.status) }}</span>
+              </li>
+              <li v-for="child in detail.split.children" :key="child.id">
+                <router-link
+                  :to="`/tickets/${encodeURIComponent(child.id)}`"
+                  class="link rail-list__main mono"
+                >
+                  {{ child.code }}
+                </router-link>
+                <span class="rail-list__note">{{ child.title }}</span>
+                <span class="rail-list__meta">
+                  {{ ticketStatusLabel(child.status) }} · {{ formatShort(child.updated_at, "无") }}
+                </span>
+              </li>
+            </ul>
+          </section>
+
           <section v-if="threadTickets.length" class="rail-card">
             <header class="rail-card__head">
               <h4>同线索工单</h4>

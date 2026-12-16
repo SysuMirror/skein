@@ -331,9 +331,13 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 - Tool arguments are accepted nested or flat, a ticket code in the message is always
   inspected, and an empty model answer is retried once before a status answer is built
   from the Context Bundle.
-- `create_ticket` takes a bounded `acceptance` list and an optional `scope` (`allow` /
-  `deny` repo-relative path patterns); a malformed scope is rejected before any ticket is
-  created.
+- `create_ticket` takes a bounded `acceptance` list, an optional `scope` (`allow` /
+  `deny` repo-relative path patterns) and an optional `execution` override; a malformed
+  scope or execution is rejected before any ticket is created.
+- `split_ticket` turns one staged ticket that is too big into 2 to 8 child tickets: each
+  child is a staged ticket in its own thread with its own optional acceptance, scope and
+  execution, and the original is marked `split`. Ticket detail, the Context Bundle brief
+  and the console show the parent and the children.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.

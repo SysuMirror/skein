@@ -35,6 +35,26 @@ def test_ticket_detail_includes_thread_triggers_workers_and_receipt(rig):
     assert detail["receipt"]["command"] == "python -m pytest -q"
 
 
+def test_ticket_detail_shows_split_parent_and_children(rig):
+    parent = _ticket_id(rig)
+    thread_id = store.ensure_thread(rig.conn, "community", "thread-child")
+    child = store.create_ticket(
+        rig.conn,
+        title="Child one",
+        thread_id=thread_id,
+        source="community",
+        external_id="event-child",
+    )
+    store.set_ticket_parent(rig.conn, child, parent)
+    detail = rig.client.get(f"/internal/tickets/{parent}", headers=machine()).json()
+    assert detail["split"]["parent"] is None
+    assert [row["id"] for row in detail["split"]["children"]] == [child]
+    assert detail["split"]["children"][0]["title"] == "Child one"
+    child_detail = rig.client.get(f"/internal/tickets/{child}", headers=machine()).json()
+    assert child_detail["split"]["parent"]["id"] == parent
+    assert child_detail["split"]["children"] == []
+
+
 def test_trigger_and_thread_queries(rig):
     triggers = rig.client.get("/internal/triggers", headers=machine()).json()["triggers"]
     assert triggers[0]["external_id"] == "event-1"

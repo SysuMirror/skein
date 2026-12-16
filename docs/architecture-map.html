@@ -192,7 +192,7 @@
       mod: 'auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance 与 scope；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle · 新', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
       mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/delivery/service/incident/link/routing/discussion），脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
@@ -201,7 +201,7 @@
       mod: 'llm.py', desc: '单一 OpenAI 兼容客户端；无网关/模型失败时降级为规则与确定性路径，并记录错误状态。'},
 
     ticket: {label: 'Ticket · 候选', sub: 'candidate 绑定 head_sha', x: 640, y: 555, w: 250, h: 56,
-      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance 与 scope（allow/deny 路径规则），越界由控制面按 changed_files 判定。'},
+      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖，越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单。'},
     decisions: {label: '授权决策账本', sub: 'authorization_decisions · 同事务', x: 640, y: 635, w: 250, h: 56,
       mod: 'store.py · db.py', desc: '每次 approval / rejection / request_changes / 跟进接受拒绝以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
     review: {label: '人审硬闸 · review', sub: 'ticket.review → 入账 → release', x: 640, y: 715, w: 250, h: 56,

@@ -81,7 +81,7 @@ def _slice(
     }
 
 
-def _brief(ticket: sqlite3.Row) -> list[dict[str, Any]]:
+def _brief(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str, Any]]:
     parts = [f"{ticket['code']} [{ticket['status']}] {ticket['title']}"]
     summary = str(ticket["summary"] or "").strip()
     if summary:
@@ -100,6 +100,28 @@ def _brief(ticket: sqlite3.Row) -> list[dict[str, Any]]:
     execution_text = change_execution.describe(ticket["execution"])
     if execution_text:
         parts.append("Execution: " + _line(execution_text, 300))
+    parent_id = str(ticket["parent_ticket_id"] or "")
+    if parent_id:
+        parent = conn.execute(
+            "SELECT code, title FROM tickets WHERE id = ?", (parent_id,)
+        ).fetchone()
+        if parent is not None:
+            parts.append(
+                f"Part of: {parent['code']} — {_line(parent['title'], 120)}"
+            )
+    children = conn.execute(
+        "SELECT code, title, status FROM tickets WHERE parent_ticket_id = ?"
+        " ORDER BY created_at, rowid LIMIT 10",
+        (str(ticket["id"]),),
+    ).fetchall()
+    if children:
+        parts.append(
+            "Split into: "
+            + "; ".join(
+                f"{row['code']} [{row['status']}] {_line(row['title'], 80)}"
+                for row in children
+            )
+        )
     return [
         _slice(
             "brief",
@@ -405,7 +427,7 @@ def build_ticket_context(
         conn, str(ticket["service_id"] or "")
     )
     groups: list[tuple[str, list[dict[str, Any]]]] = [
-        ("brief", _brief(ticket)),
+        ("brief", _brief(conn, ticket)),
         ("decision", _decisions(conn, ticket_id)),
         ("delivery", _delivery(conn, ticket_id, ticket["scope"])),
         ("service", service_slices),

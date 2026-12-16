@@ -1110,6 +1110,240 @@ def test_chat_create_ticket_rejects_malformed_execution_without_creating(conn):
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
 
 
+def test_chat_split_ticket_creates_children_and_marks_the_parent_split(conn):
+    parent = make_ticket(conn, external_id="split-1")
+    code = ticket_code(conn, parent)
+    model = SequenceModel(
+        [
+            {
+                "reply": "Splitting it into two.",
+                "actions": [
+                    {
+                        "tool": "split_ticket",
+                        "args": {
+                            "ticket": code,
+                            "parts": [
+                                {
+                                    "title": "Part one",
+                                    "summary": "Add the rule engine handler.",
+                                    "acceptance": ["handler unit test passes"],
+                                    "scope": {"allow": ["backend/**"]},
+                                    "execution": {"task_timeout_ms": 480000},
+                                },
+                                {
+                                    "title": "Part two",
+                                    "summary": "Wire the handler into the night phase.",
+                                },
+                            ],
+                        },
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", f"把 {code} 拆成两张小工单")
+    )
+
+    action = result["actions"][0]
+    assert "error" not in action
+    assert action["count"] == 2
+    assert (
+        conn.execute("SELECT status FROM tickets WHERE id = ?", (parent,)).fetchone()[
+            "status"
+        ]
+        == "split"
+    )
+    children = conn.execute(
+        "SELECT * FROM tickets WHERE parent_ticket_id = ? ORDER BY created_at, rowid",
+        (parent,),
+    ).fetchall()
+    assert [row["title"] for row in children] == ["Part one", "Part two"]
+    assert all(row["status"] == "staged" for row in children)
+    assert all(row["source"] == "chat" for row in children)
+    first = children[0]
+    assert json.loads(first["acceptance"]) == ["handler unit test passes"]
+    assert json.loads(first["scope"]) == {"allow": ["backend/**"], "deny": []}
+    assert json.loads(first["execution"]) == {"task_timeout_ms": 480000}
+    assert action["children"] == ", ".join(row["code"] for row in children)
+    assert "Actions taken:" in result["reply"] and "split_ticket" in result["reply"]
+    keys = conn.execute(
+        "SELECT th.thread_key FROM threads AS th JOIN tickets AS t ON t.thread_id = th.id"
+        " WHERE t.parent_ticket_id = ? ORDER BY th.thread_key",
+        (parent,),
+    ).fetchall()
+    assert [row["thread_key"] for row in keys] == [
+        "thread-split-1#part-1",
+        "thread-split-1#part-2",
+    ]
+    bundle = context.build_ticket_context(conn, str(parent))
+    brief = next(item for item in bundle["slices"] if item["kind"] == "brief")
+    assert "Split into: " + children[0]["code"] in brief["text"]
+    child_bundle = context.build_ticket_context(conn, str(children[0]["id"]))
+    child_brief = next(item for item in child_bundle["slices"] if item["kind"] == "brief")
+    assert f"Part of: {code}" in child_brief["text"]
+
+
+def test_chat_split_can_reference_a_ticket_created_in_the_same_turn(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Creating and splitting.",
+                "actions": [
+                    {
+                        "tool": "create_ticket",
+                        "title": "Blood moon",
+                        "summary": "Big feature.",
+                        "thread_key": "bm",
+                    },
+                    {
+                        "tool": "split_ticket",
+                        "ticket": "bm",
+                        "parts": [
+                            {"title": "Handler", "summary": "Add the handler."},
+                            {"title": "Wiring", "summary": "Wire it in."},
+                        ],
+                    },
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create and split it"))
+
+    assert [item["tool"] for item in result["actions"]] == ["create_ticket", "split_ticket"]
+    assert all("error" not in item for item in result["actions"])
+    parent = conn.execute("SELECT id FROM tickets WHERE title = 'Blood moon'").fetchone()[
+        "id"
+    ]
+    assert (
+        conn.execute("SELECT status FROM tickets WHERE id = ?", (parent,)).fetchone()[
+            "status"
+        ]
+        == "split"
+    )
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM tickets WHERE parent_ticket_id = ?", (parent,)
+        ).fetchone()[0]
+        == 2
+    )
+
+
+def test_chat_split_of_a_ticket_not_named_in_the_message_parks_for_confirmation(conn):
+    parent = make_ticket(conn, external_id="split-2")
+    code = ticket_code(conn, parent)
+    model = SequenceModel(
+        [
+            {
+                "reply": "Splitting.",
+                "actions": [
+                    {
+                        "tool": "split_ticket",
+                        "args": {
+                            "ticket": code,
+                            "parts": [{"title": "A"}, {"title": "B"}],
+                        },
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "拆分那张工单"))
+
+    assert result["actions"][0]["error"].startswith("not split")
+    assert (
+        conn.execute("SELECT status FROM tickets WHERE id = ?", (parent,)).fetchone()[
+            "status"
+        ]
+        == "staged"
+    )
+    assert (
+        conn.execute("SELECT COUNT(*) FROM tickets WHERE parent_ticket_id != ''").fetchone()[0]
+        == 0
+    )
+    hold = conn.execute(
+        "SELECT state, reason FROM routing_decisions WHERE replay_key = ?",
+        (f"split_ticket_confirm:{parent}",),
+    ).fetchone()
+    assert (hold["state"], hold["reason"]) == ("pending_human", "ticket_not_named")
+
+
+def test_chat_split_validates_parts_before_creating_anything(conn):
+    parent = make_ticket(conn, external_id="split-3")
+    code = ticket_code(conn, parent)
+    for parts, expected in [
+        ([{"title": "Only one"}], "parts must be a list of 2 to 8"),
+        ([{"title": "Okay"}, {"title": ""}], "part 2: title is required"),
+        (
+            [{"title": "Okay"}, {"title": "Bad", "execution": {"task_timeout_ms": 1}}],
+            "part 2: invalid execution",
+        ),
+    ]:
+        model = SequenceModel(
+            [
+                {
+                    "reply": "Splitting.",
+                    "actions": [
+                        {"tool": "split_ticket", "args": {"ticket": code, "parts": parts}}
+                    ],
+                },
+                {"reply": "unused", "actions": []},
+            ]
+        )
+        router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+        result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"拆分 {code}"))
+        assert result["actions"][0]["error"].startswith(expected)
+        assert (
+            conn.execute("SELECT status FROM tickets WHERE id = ?", (parent,)).fetchone()[
+                "status"
+            ]
+            == "staged"
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM tickets WHERE parent_ticket_id != ''"
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_chat_split_refuses_a_ticket_that_is_not_staged(conn):
+    ticket_id = make_ticket(conn, external_id="split-4")
+    code = ticket_code(conn, ticket_id)
+    store.transition_ticket(conn, ticket_id, ("staged",), "review")
+    model = SequenceModel(
+        [
+            {
+                "reply": "Splitting.",
+                "actions": [
+                    {
+                        "tool": "split_ticket",
+                        "args": {
+                            "ticket": code,
+                            "parts": [{"title": "A"}, {"title": "B"}],
+                        },
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"拆分 {code}"))
+
+    assert result["actions"][0]["error"].startswith("not_staged")
+
+
 def test_chat_reports_a_ticket_that_admission_did_not_create(conn):
     model = SequenceModel(
         [

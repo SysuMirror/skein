@@ -150,6 +150,14 @@ def set_ticket_execution(
     return normalized
 
 
+def set_ticket_parent(conn: sqlite3.Connection, ticket_id: str, parent_ticket_id: str) -> None:
+    """Link a ticket to the ticket it was split from."""
+    conn.execute(
+        "UPDATE tickets SET parent_ticket_id = ?, updated_at = ? WHERE id = ?",
+        (str(parent_ticket_id or ""), time.time(), ticket_id),
+    )
+
+
 def active_ticket_for_thread(
     conn: sqlite3.Connection, thread_id: str
 ) -> sqlite3.Row | None:

@@ -28,6 +28,7 @@ export const TICKET_STATUS_LABEL: Record<string, string> = {
   running: "正在做",
   review: "待验收",
   revising: "正在修改",
+  split: "已拆分",
   done: "已验收",
   rejected: "已驳回",
 };

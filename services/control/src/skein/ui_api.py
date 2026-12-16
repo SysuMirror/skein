@@ -322,6 +322,22 @@ def _read_ticket_detail(
     # The receipt and the reviewed candidate are two views of the same evidence selection.
     evidence = store.review_evidence(conn, ticket_id)
     receipt = _receipt_from_evidence(evidence, ticket.get("scope"))
+    split_parent = None
+    parent_id = str(ticket["parent_ticket_id"] or "")
+    if parent_id:
+        split_parent = _first(
+            conn,
+            "SELECT id, code, title, status FROM tickets WHERE id = ?",
+            (parent_id,),
+            "id, code, title, status",
+        )
+    split_children = _rows(
+        conn,
+        "SELECT id, code, title, status, created_at, updated_at FROM tickets"
+        " WHERE parent_ticket_id = ? ORDER BY created_at, id",
+        (ticket_id,),
+        "id, code, title, status, created_at, updated_at",
+    )
     subscription = store.active_subscription(conn, ticket_id)
     return {
         "ticket": ticket,
@@ -360,6 +376,7 @@ def _read_ticket_detail(
             ),
             "subscription": dict(subscription) if subscription is not None else None,
         },
+        "split": {"parent": split_parent, "children": split_children},
         "forum_status": incidents.forum_status(conn, ticket_id),
     }
 

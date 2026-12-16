@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Router ticket splitting: `split_ticket` turns one staged ticket that is too big into 2
+  to 8 smaller child tickets (each its own thread, staged, with optional acceptance, scope
+  and execution), marks the original `split`, and links parent and children in ticket
+  detail, the Context Bundle brief and the console.
 - Per-ticket budgets and wrap-up reminder: `execution.token_budget` stops an agent turn
   when its gateway-reported token usage exceeds the budget and the receipt reports
   `tokens_used`; `WORKER_WRAPUP=1` (default `0`) stops a turn at about 75% of its task

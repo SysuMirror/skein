@@ -23,6 +23,7 @@ export interface Ticket {
   public_status: string;
   acceptance?: string[];
   scope?: { allow?: string[]; deny?: string[] };
+  parent_ticket_id?: string;
   created_at: number;
   updated_at: number;
 }
@@ -194,6 +195,19 @@ export interface ThreadContext {
   triggers: TriggerRecord[];
 }
 
+export interface TicketSplitRef {
+  id: string;
+  code: string;
+  title: string;
+  status: string;
+  updated_at?: number;
+}
+
+export interface TicketSplit {
+  parent: TicketSplitRef | null;
+  children: TicketSplitRef[];
+}
+
 export interface TicketDetailResponse {
   ticket: Ticket;
   thread: ThreadRecord | null;
@@ -208,6 +222,7 @@ export interface TicketDetailResponse {
   control_verifications: ControlVerificationRecord[];
   receipt: Receipt | null;
   review: ReviewPolicy;
+  split?: TicketSplit;
 }
 
 export interface ThreadLink {
