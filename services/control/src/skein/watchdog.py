@@ -7,6 +7,7 @@ database.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 
@@ -16,6 +17,7 @@ def signals(
     dispatch_timeout_s: float = 3600,
     failure_lookback_s: float = 86400,
     now: float | None = None,
+    stall_s: float = 300.0,
 ) -> list[dict]:
     now = now if now is not None else time.time()
     found: list[dict] = []
@@ -33,6 +35,26 @@ def signals(
                 "ticket_id": row["ticket_id"],
                 "node_id": row["node_id"],
                 "age_s": int(now - row["updated_at"]),
+            }
+        )
+
+    # A dispatch that has been running for a while without a more recent attempt is not
+    # yet timed out, but it has stopped reporting progress: worth a person's look.
+    stall_cutoff = now - stall_s
+    for row in conn.execute(
+        "SELECT id, ticket_id, node_id, progress, updated_at FROM dispatches"
+        " WHERE state IN ('dispatched', 'created', 'pending') AND updated_at < ?"
+        " AND updated_at >= ?",
+        (stall_cutoff, cutoff),
+    ):
+        found.append(
+            {
+                "kind": "dispatch_stalled",
+                "id": row["id"],
+                "ticket_id": row["ticket_id"],
+                "node_id": row["node_id"],
+                "age_s": int(now - row["updated_at"]),
+                "detail": _progress_detail(row["progress"]),
             }
         )
 
@@ -69,3 +91,15 @@ def signals(
         )
 
     return found
+
+
+def _progress_detail(raw: object) -> str:
+    """The last reported step and message, for the stalled-dispatch signal."""
+    try:
+        progress = json.loads(str(raw or "{}"))
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(progress, dict):
+        return ""
+    parts = [str(progress.get(key) or "").strip() for key in ("step", "message")]
+    return " · ".join(part for part in parts if part)[:160]

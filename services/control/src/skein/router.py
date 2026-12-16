@@ -693,11 +693,18 @@ class Router:
     def _pending_reply(self, rows: list[dict]) -> str:
         if not rows:
             return "No decisions are waiting for a person."
-        lines = [
-            f"{row['action']} on {row.get('ticket_id') or row.get('session_id') or '-'}"
-            f" ({row['reason'] or row['validation_error'] or 'needs review'})"
-            for row in rows[:10]
-        ]
+        lines = []
+        for row in rows[:10]:
+            args = row.get("args") if isinstance(row.get("args"), dict) else {}
+            ref = str(args.get("ticket") or row.get("ticket_id") or row.get("session_id") or "-")
+            line = (
+                f"{row['action']} on {ref}"
+                f" ({row['reason'] or row['validation_error'] or 'needs review'})"
+            )
+            last_error = str(args.get("last_error") or "").strip()
+            if last_error:
+                line += f": last error: {last_error[:160]}"
+            lines.append(line)
         more = f" … and {len(rows) - 10} more" if len(rows) > 10 else ""
         return "Waiting for a person:\n" + "\n".join(lines) + more
 
@@ -1260,18 +1267,39 @@ class Router:
         ]
         for row in held:
             ticket_id = str(row["id"])
-            routing.record_decision(
+            last_failed = self._conn.execute(
+                "SELECT id, detail FROM dispatches WHERE ticket_id = ? AND state = 'failed'"
+                " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                (ticket_id,),
+            ).fetchone()
+            args = {
+                "ticket": str(row["code"]),
+                "failures": self._failed_dispatches(ticket_id),
+                "last_error": (
+                    str(last_failed["detail"] or "")[:300] if last_failed is not None else ""
+                ),
+                "last_dispatch_id": str(last_failed["id"]) if last_failed is not None else "",
+            }
+            replay_key = f"dispatch_blocked:{ticket_id}"
+            recorded = routing.record_decision(
                 self._conn,
                 action="dispatch",
                 scope="tick",
-                args={"ticket": str(row["code"]), "failures": MAX_AUTO_RETRIES},
+                args=args,
                 state="pending_human",
-                replay_key=f"dispatch_blocked:{ticket_id}",
+                replay_key=replay_key,
                 ticket_id=ticket_id,
                 reason="repeated_dispatch_failures",
                 refs=[ticket_id],
                 mode=self._mode,
             )
+            if recorded["duplicate"]:
+                # Keep the held card current: a later manual retry may have failed since.
+                self._conn.execute(
+                    "UPDATE routing_decisions SET args = ?"
+                    " WHERE replay_key = ? AND state = 'pending_human'",
+                    (json.dumps(args, ensure_ascii=False), replay_key),
+                )
         self._release_resolved_holds()
         rows: list[sqlite3.Row] = []
         for row in self._conn.execute(

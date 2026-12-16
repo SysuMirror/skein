@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -52,3 +53,22 @@ def test_offline_node_with_work_is_reported(conn):
     scheduler.set_status(conn, "n1", "offline")
     kinds = [item["kind"] for item in watchdog.signals(conn)]
     assert "node_offline_with_work" in kinds
+
+
+def test_a_dispatch_without_progress_is_reported_as_stalled(conn):
+    conn, ticket_id = conn
+    add_dispatch(conn, ticket_id, age_s=600)
+    conn.execute(
+        "UPDATE dispatches SET progress = ?, worker_id = 'w1' WHERE id = 'd1'",
+        (json.dumps({"step": "tool", "message": "Opening modal.tsx"}),),
+    )
+    stalled = [item for item in watchdog.signals(conn) if item["kind"] == "dispatch_stalled"]
+    assert len(stalled) == 1
+    assert stalled[0]["ticket_id"] == ticket_id
+    assert stalled[0]["age_s"] >= 599
+    assert "Opening modal.tsx" in stalled[0]["detail"]
+    # A timed-out dispatch is reported once as a timeout, not also as stalled.
+    conn.execute("UPDATE dispatches SET updated_at = updated_at - 7200 WHERE id = 'd1'")
+    kinds = [item["kind"] for item in watchdog.signals(conn)]
+    assert "dispatch_timeout" in kinds
+    assert "dispatch_stalled" not in kinds

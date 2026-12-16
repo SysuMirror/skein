@@ -249,7 +249,9 @@ export interface InboxCardDecision {
   scope: string;
   reason: string;
   ticket_id: string;
+  ticket_code?: string;
   session_id: string;
+  args?: Record<string, unknown>;
   created_at: number;
 }
 

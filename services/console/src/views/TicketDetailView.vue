@@ -31,7 +31,7 @@ import RepoTargetPicker from "../components/RepoTargetPicker.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { useLiveStore } from "../live";
 import { useConsoleStore } from "../store";
-import { formatShort } from "../time";
+import { formatElapsed, formatShort } from "../time";
 
 interface DispatchResult {
   ok: boolean;
@@ -205,9 +205,9 @@ const activeWorker = computed<WorkerRecord | null>(() => {
   }
   return workers[0] ?? null;
 });
-const progressInfo = computed<{ message: string; pct: number | null }>(() => {
+const progressInfo = computed<{ message: string; pct: number | null; at: number | null }>(() => {
   const raw = latestDispatch.value?.progress;
-  if (!raw || typeof raw !== "object") return { message: "", pct: null };
+  if (!raw || typeof raw !== "object") return { message: "", pct: null, at: null };
   const record = raw as Record<string, unknown>;
   const parts: string[] = [];
   if (typeof record.step === "string" && record.step) parts.push(record.step);
@@ -216,8 +216,19 @@ const progressInfo = computed<{ message: string; pct: number | null }>(() => {
     typeof record.pct === "number" && Number.isFinite(record.pct)
       ? Math.max(0, Math.min(100, Math.round(record.pct)))
       : null;
-  return { message: parts.join(" · "), pct };
+  const at = typeof record.at === "number" && Number.isFinite(record.at) ? record.at : null;
+  return { message: parts.join(" · "), pct, at };
 });
+// A running dispatch whose last progress report is this old is worth a second look.
+const STALL_AFTER_S = 300;
+const now = ref(Date.now() / 1000);
+const stalledFor = computed(() => {
+  const current = latestDispatch.value;
+  if (!current || !["pending", "created", "dispatched"].includes(current.state)) return 0;
+  const last = progressInfo.value.at ?? current.updated_at;
+  return Math.max(0, now.value - last);
+});
+const progressStalled = computed(() => stalledFor.value >= STALL_AFTER_S);
 const execTurns = ref<WorkerTurn[]>([]);
 let turnsWorker = "";
 
@@ -483,6 +494,7 @@ watch(
 
 onMounted(() => {
   poll = window.setInterval(() => {
+    now.value = Date.now() / 1000;
     // A retained or replacement worker can replace the candidate while the ticket stays
     // in review/revising; without SSE, also track an in-flight dispatch.
     if (
@@ -863,6 +875,10 @@ function back() {
             <div v-if="progressInfo.message" class="rail-row">
               <span>进度</span>
               <span class="rail-row__value">{{ progressInfo.message }}</span>
+            </div>
+            <div v-if="progressStalled" class="rail-row">
+              <span>提示</span>
+              <span class="rail-row__value rail-stalled">已 {{ formatElapsed(stalledFor) }} 无新进展，可能卡住了</span>
             </div>
             <div
               v-if="progressInfo.pct != null"
@@ -1294,6 +1310,8 @@ function back() {
 }
 
 .rail-row__value { white-space: normal; }
+
+.rail-stalled { color: var(--warn); }
 
 .exec__bar {
   height: 5px;

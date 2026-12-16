@@ -23,7 +23,12 @@ export function dedupeStuck(signals: Signal[]): Signal[] {
   const seen = new Set<string>();
   return signals
     .filter((item) =>
-      ["dispatch_timeout", "dispatch_failed", "node_offline_with_work"].includes(item.kind),
+      [
+        "dispatch_timeout",
+        "dispatch_stalled",
+        "dispatch_failed",
+        "node_offline_with_work",
+      ].includes(item.kind),
     )
     .filter((item) => {
       const key = `${item.ticket_id ?? ""}:${item.id}`;

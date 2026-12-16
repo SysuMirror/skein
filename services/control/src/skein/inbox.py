@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from skein import store
+from skein import db, store
 
 INBOX_GROUPS = ("review", "decision", "blocked", "disclosure")
 
@@ -85,9 +85,11 @@ def _decision_group(conn: sqlite3.Connection, limit: int) -> dict[str, object]:
         conn, "SELECT COUNT(*) FROM routing_decisions WHERE state = 'pending_human'"
     )
     rows = conn.execute(
-        "SELECT id, action, scope, reason, ticket_id, session_id, created_at"
-        " FROM routing_decisions WHERE state = 'pending_human'"
-        " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        "SELECT d.id, d.action, d.scope, d.reason, d.ticket_id, d.session_id, d.created_at,"
+        " d.args, t.code AS ticket_code"
+        " FROM routing_decisions AS d LEFT JOIN tickets AS t ON t.id = d.ticket_id"
+        " WHERE d.state = 'pending_human'"
+        " ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?",
         (limit,),
     ).fetchall()
     cards: list[dict[str, object]] = [
@@ -97,7 +99,9 @@ def _decision_group(conn: sqlite3.Connection, limit: int) -> dict[str, object]:
             "scope": str(row["scope"] or ""),
             "reason": str(row["reason"] or ""),
             "ticket_id": str(row["ticket_id"] or ""),
+            "ticket_code": str(row["ticket_code"] or ""),
             "session_id": str(row["session_id"] or ""),
+            "args": db.json_object(row["args"]),
             "created_at": float(row["created_at"]),
         }
         for row in rows

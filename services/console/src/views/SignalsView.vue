@@ -24,6 +24,7 @@ interface SignalGroup {
 
 const GROUP_ORDER = [
   "dispatch_timeout",
+  "dispatch_stalled",
   "dispatch_failed",
   "node_offline_with_work",
 ] as const;
@@ -90,7 +91,7 @@ function kindOf(signal: Signal): string {
 }
 
 function toneOf(kind: string): "bad" | "warn" | "muted" {
-  if (kind === "dispatch_timeout") return "warn";
+  if (kind === "dispatch_timeout" || kind === "dispatch_stalled") return "warn";
   if (kind === "dispatch_failed" || kind === "node_offline_with_work") {
     return "bad";
   }
@@ -101,6 +102,8 @@ function titleOf(kind: string): string {
   switch (kind) {
     case "dispatch_timeout":
       return "派单超时";
+    case "dispatch_stalled":
+      return "执行长时间无进展";
     case "dispatch_failed":
       return "派工失败";
     case "node_offline_with_work":
@@ -117,6 +120,13 @@ function fieldsOf(signal: Signal): SignalField[] {
         field("工单", signal.ticket_id, true, false, ticketLink(signal.ticket_id)),
         field("节点", signal.node_id, true, false, nodeLink(signal.node_id)),
         field("已等待", formatMinutes(signal.age_s), true),
+      ];
+    case "dispatch_stalled":
+      return [
+        field("工单", signal.ticket_id, true, false, ticketLink(signal.ticket_id)),
+        field("节点", signal.node_id, true, false, nodeLink(signal.node_id)),
+        field("无进展", formatMinutes(signal.age_s), true),
+        field("最后进度", signal.detail, false, true),
       ];
     case "dispatch_failed":
       return [

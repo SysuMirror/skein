@@ -342,6 +342,7 @@ def test_review_without_candidate_keeps_blank_head(conn):
 
 def test_decision_card_fields(conn):
     ticket_id = _review_ticket(conn, 1, updated_at=1.0)
+    code = store.ticket_ref(conn, ticket_id)["code"]
     decision_id = _decision(
         conn,
         action="ask_human",
@@ -360,13 +361,36 @@ def test_decision_card_fields(conn):
             "scope": "repo",
             "reason": "two targets",
             "ticket_id": ticket_id,
+            "ticket_code": code,
             "session_id": "sess-9",
+            "args": {},
             "created_at": 8.5,
         }
     ]
     assert type(group["cards"][0]["created_at"]) is float
     assert type(group["cards"][0]["id"]) is str
     assert type(group["cards"][0]["ticket_id"]) is str
+
+
+def test_decision_card_carries_the_hold_reason_details(conn):
+    ticket_id = _review_ticket(conn, 2, status="staged", updated_at=1.0)
+    code = store.ticket_ref(conn, ticket_id)["code"]
+    args = {
+        "ticket": code,
+        "failures": 3,
+        "last_error": "API Error: gateway down",
+        "last_dispatch_id": "d-1",
+    }
+    conn.execute(
+        "INSERT INTO routing_decisions"
+        " (id, action, scope, ticket_id, reason, state, args, created_at)"
+        " VALUES ('hold-1', 'dispatch', 'tick', ?, 'repeated_dispatch_failures',"
+        " 'pending_human', ?, 2.0)",
+        (ticket_id, json.dumps(args, ensure_ascii=False)),
+    )
+    card = inbox.build(conn)["decision"]["cards"][0]
+    assert card["ticket_code"] == code
+    assert card["args"] == args
 
 
 def test_decision_orders_newest_created_at_first(conn):

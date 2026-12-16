@@ -805,6 +805,15 @@ def test_rules_tick_holds_a_ticket_after_repeated_failures(conn):
     assert hub.dispatched == []
     hold = _hold(conn, ticket_id)
     assert hold is not None and hold["state"] == "pending_human"
+    args = json.loads(
+        conn.execute(
+            "SELECT args FROM routing_decisions WHERE replay_key = ?",
+            (f"dispatch_blocked:{ticket_id}",),
+        ).fetchone()["args"]
+    )
+    assert args["failures"] == 3
+    assert args["last_error"] == "API Error: gateway down"
+    assert args["last_dispatch_id"].startswith("d-")
 
     # A second tick neither dispatches nor writes a second decision.
     asyncio.run(router.tick())
@@ -817,6 +826,20 @@ def test_rules_tick_holds_a_ticket_after_repeated_failures(conn):
     conn.execute("UPDATE tickets SET status = 'done' WHERE id = ?", (ticket_id,))
     asyncio.run(router.tick())
     assert _hold(conn, ticket_id)["state"] != "pending_human"
+
+
+def test_pending_reply_shows_the_ticket_code_and_last_failure(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    for _ in range(3):
+        _failed_dispatch(conn, ticket_id, age_s=600)
+    router = Router(conn, FakeHub(), mode="rules")
+    asyncio.run(router.tick())
+
+    reply = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/pending"))["reply"]
+
+    assert f"dispatch on {code} (repeated_dispatch_failures)" in reply
+    assert "last error: API Error: gateway down" in reply
 
 
 def test_model_tick_cannot_dispatch_a_held_ticket(conn):

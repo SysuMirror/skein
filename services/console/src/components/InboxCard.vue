@@ -22,12 +22,16 @@ const ACTION_LABEL: Record<string, string> = {
 const SCOPE_LABEL: Record<string, string> = {
   tick: "巡检",
   chat: "对话",
+  command: "命令",
 };
 
 const REASON_LABEL: Record<string, string> = {
   no_repo_target: "没有在线仓库可以派工",
   multiple_repo_targets: "有多个仓库，需要人来选",
   model_unavailable: "模型不可用",
+  repeated_dispatch_failures: "连续派工失败，已暂停自动派工",
+  ticket_not_named: "提到了未点名的工单，等待确认",
+  below_min_confidence: "模型把握不足，等待确认",
 };
 
 const BLOCKED_KIND: Record<string, string> = {
@@ -60,6 +64,8 @@ interface DecisionModel {
   action: string;
   scope: string;
   reason: string;
+  code: string;
+  detail: string;
   to: string;
   stamp: string;
 }
@@ -157,11 +163,25 @@ const cardView = computed<CardModel>(() => {
   }
   if (props.group === "decision") {
     const scope = text(card, "scope").trim();
+    const args =
+      card.args && typeof card.args === "object" && !Array.isArray(card.args)
+        ? (card.args as Record<string, unknown>)
+        : {};
+    const failures = num(args, "failures");
+    const lastError = text(args, "last_error").trim();
+    const detail = [
+      failures ? `已失败 ${failures} 次` : "",
+      lastError ? `上次错误：${preview(lastError)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
     return {
       kind: "decision",
       action: named(ACTION_LABEL, text(card, "action")),
       scope: scope ? (SCOPE_LABEL[scope] ?? scope) : "",
       reason: named(REASON_LABEL, text(card, "reason")),
+      code: text(card, "ticket_code").trim(),
+      detail,
       to: ticketTo(text(card, "ticket_id")) || "/agent",
       stamp: stampFrom(card, ["created_at"]),
     };
@@ -242,8 +262,10 @@ const cardView = computed<CardModel>(() => {
         class="inbox-card__block"
       >
         <span class="inbox-card__action">{{ cardView.action }}</span>
+        <span v-if="cardView.code" class="mono">{{ cardView.code }}</span>
         <span v-if="cardView.scope" class="muted">{{ cardView.scope }}</span>
         <span class="inbox-card__reason">{{ cardView.reason }}</span>
+        <span v-if="cardView.detail" class="inbox-card__reason">{{ cardView.detail }}</span>
       </router-link>
 
       <template v-else-if="cardView.kind === 'blocked'">
