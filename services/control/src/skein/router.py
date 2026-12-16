@@ -41,7 +41,7 @@ Reply with one JSON object:
 {"reply": "short answer for the person", "actions": [{"tool": "create_ticket|dispatch|cancel|inspect", "args": {...}}]}
 Use an empty actions list when no action is needed.
 Tools:
-- create_ticket {"title": "...", "summary": "...", "thread_key": "..."}
+- create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "thread_key": "..."}
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
 - inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
@@ -650,6 +650,7 @@ class Router:
                     return {"tool": name, "error": "title is required"}
                 summary = str(args.get("summary") or "")
                 thread_key = str(args.get("thread_key") or "").strip() or f"chat:{db.new_id()[:8]}"
+                acceptance = store.clean_acceptance(args.get("acceptance"))
                 result = triggers.ingest(
                     self._conn,
                     triggers.TriggerIn(
@@ -670,6 +671,10 @@ class Router:
                         "error": f"ticket_not_created ({result.reason or result.state})",
                         "trigger_id": result.trigger_id,
                     }
+                if acceptance:
+                    store.set_ticket_acceptance(
+                        self._conn, str(result.ticket_id), acceptance
+                    )
                 created_ticket = store.ticket_ref(self._conn, str(result.ticket_id))
                 return {
                     "tool": name,

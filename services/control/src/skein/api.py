@@ -904,7 +904,9 @@ def create_app(
             params.append(body.reproduction)
         if body.acceptance is not None:
             assignments.append("acceptance = ?")
-            params.append(json.dumps(list(body.acceptance), ensure_ascii=False))
+            params.append(
+                json.dumps(store.clean_acceptance(body.acceptance), ensure_ascii=False)
+            )
         assignments.append("updated_at = ?")
         params.append(time.time())
         params.append(ticket_id)

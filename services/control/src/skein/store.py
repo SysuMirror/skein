@@ -94,6 +94,38 @@ def create_ticket(
     return ticket_id
 
 
+ACCEPTANCE_MAX_ITEMS = 20
+ACCEPTANCE_ITEM_CHARS = 500
+
+
+def clean_acceptance(items: object) -> list[str]:
+    """Trimmed, bounded acceptance criteria from a model or an API list."""
+    if not isinstance(items, (list, tuple)):
+        return []
+    cleaned: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()[:ACCEPTANCE_ITEM_CHARS]
+        if text:
+            cleaned.append(text)
+        if len(cleaned) >= ACCEPTANCE_MAX_ITEMS:
+            break
+    return cleaned
+
+
+def set_ticket_acceptance(
+    conn: sqlite3.Connection, ticket_id: str, items: object
+) -> list[str]:
+    """Replace a ticket's structured acceptance criteria; returns what was stored."""
+    cleaned = clean_acceptance(items)
+    conn.execute(
+        "UPDATE tickets SET acceptance = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(cleaned, ensure_ascii=False), time.time(), ticket_id),
+    )
+    return cleaned
+
+
 def active_ticket_for_thread(
     conn: sqlite3.Connection, thread_id: str
 ) -> sqlite3.Row | None:
