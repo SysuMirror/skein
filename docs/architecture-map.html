@@ -107,8 +107,8 @@
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v10</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 829 passed</span>
-      <span class="chip"><b>node</b> 66 passed</span>
+      <span class="chip"><b>control</b> 903 passed · 6 skipped</span>
+      <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
   <div class="controls">
@@ -155,7 +155,7 @@
     {label: 'Router 与上下文', x: 620, y: 40, w: 290, h: 420},
     {label: '工单与验收 · Work', x: 620, y: 500, w: 290, h: 310},
     {label: '交付、验证与 PR', x: 970, y: 40, w: 285, h: 530},
-    {label: '执行面 · Node agent', x: 1315, y: 40, w: 285, h: 560},
+    {label: '执行面 · Node agent', x: 1315, y: 40, w: 285, h: 640},
     {label: '外部系统 · External', x: 1660, y: 40, w: 255, h: 400},
     {label: '人的界面与可观测性', x: 300, y: 875, w: 615, h: 140},
     {label: '服务与恢复', x: 970, y: 875, w: 945, h: 140},
@@ -189,19 +189,19 @@
     outbox: {label: 'Outbox 回调 / 回复', sub: '签名 · 重试 · delivery', x: 318, y: 415, w: 224, h: 56,
       mod: 'notify.py · replies.py', desc: '状态变更与 outbox 行同事务提交；签名回调与 GitHub/connector 原线程回复，带重试与去重标记。'},
     auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · human-only', x: 318, y: 735, w: 224, h: 60,
-      mod: 'auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人。'},
+      mod: 'auth_middleware.py · auth_providers/ · access.py · schemas.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
       mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
-    context: {label: 'Context Bundle · 新', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
-      mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/delivery/service/incident/link/routing/discussion），脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
+    context: {label: 'Context Bundle', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
+      mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/repo/delivery/service/incident/link/routing/discussion），brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线；脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
       mod: 'routing.py', desc: '每次模型/规则选择落账：重放键、引用校验、置信度、pending_human 与结果摘要。'},
     llm: {label: '模型客户端', sub: 'OpenAI-compatible · 降级', x: 640, y: 335, w: 250, h: 56,
       mod: 'llm.py', desc: '单一 OpenAI 兼容客户端；无网关/模型失败时降级为规则与确定性路径，并记录错误状态。'},
 
     ticket: {label: 'Ticket · 候选', sub: 'candidate 绑定 head_sha', x: 640, y: 555, w: 250, h: 56,
-      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖，越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单。'},
+      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖，越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单；跟进触发记录 outcome（changed/unchanged）与结果说明。'},
     decisions: {label: '授权决策账本', sub: 'authorization_decisions · 同事务', x: 640, y: 635, w: 250, h: 56,
       mod: 'store.py · db.py', desc: '每次 approval / rejection / request_changes / 跟进接受拒绝以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
     review: {label: '人审硬闸 · review', sub: 'ticket.review → 入账 → release', x: 640, y: 715, w: 250, h: 56,
@@ -219,9 +219,9 @@
       mod: 'repair.py · channel.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；补齐 PR 重试。'},
 
     nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
-      mod: 'services/node-agent/node-agent.mjs', desc: '节点主动拨入 /api/agent/channel；注册/心跳/派工/steer/cancel/release；BASELINE_COMMAND 时注册后探测仓库基线；本地保存执行租约、outbox 与恢复元数据。'},
+      mod: 'services/node-agent/node-agent.mjs', desc: '节点主动拨入 /api/agent/channel；注册/心跳/派工/steer/cancel/release；BASELINE_COMMAND 时注册后探测仓库基线，baseline.probe 可重探；本地保存执行租约、outbox 与恢复元数据。'},
     worker: {label: 'Worker 工作区', sub: '严格工具可选 · 默认 git 身份', x: 1333, y: 175, w: 249, h: 56,
-      mod: 'node-agent.mjs · worker-env.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤与 scope 路径规则；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令；按工单可覆盖验证命令、超时/严格工具与 token 预算，WORKER_WRAPUP=1 时接近预算终点先提醒收尾提交。'},
+      mod: 'node-agent.mjs · worker-env.mjs · budget.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤与 scope 路径规则；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令；按工单可覆盖验证命令、超时/严格工具与 token 预算（按消息 id 合并 CLI transcript 完整 usage 与流式 usage 计数），WORKER_WRAPUP=1 时接近预算终点先提醒收尾提交并续接同一会话。'},
     coding: {label: '编码 Agent · Claude Code', sub: '工具白名单 · 无控制面令牌', x: 1333, y: 255, w: 249, h: 56,
       mod: 'node-agent.mjs · worker-env.mjs', desc: '按工单在 worktree 中改代码、提交修复分支；不持有节点/控制面令牌，模型网关凭据来自环境变量白名单。'},
     verifycmd: {label: 'VERIFY_COMMAND', sub: '退出码 · 日志 · head_sha', x: 1333, y: 335, w: 249, h: 56,
@@ -230,6 +230,8 @@
       mod: 'result-evidence.mjs · channel.py · node-agent.mjs', desc: 'PUSH_BRANCH=1 时推送精确 head_sha 到修复分支；控制面要求独立验证与门禁同时开启。agent 超时后节点杀掉整棵进程树并如实报告；WORKER_SALVAGE_ON_TIMEOUT=1 时先对 worktree 原样跑验证，通过才提交并交人审。'},
     sandbox: {label: 'systemd-run 沙箱 · 可选', sub: '默认关 · 容器边界', x: 1333, y: 495, w: 249, h: 56,
       mod: 'sandbox.mjs', desc: 'L1 进程沙箱（资源限制/只读文件系统/能力收紧），默认关闭；多数容器环境以专用容器本身作为 L0 边界。'},
+    baseline: {label: '仓库基线 probeBaseline', sub: '临时 worktree · 超时记 timeout', x: 1333, y: 575, w: 249, h: 56,
+      mod: 'baseline.mjs · channel.py', desc: 'BASELINE_COMMAND 配置后在节点注册与 baseline.probe 时，于仓库 HEAD 的临时 worktree 依次跑 VERIFY_COMMAND 和全量 BASELINE_COMMAND（受 BASELINE_TIMEOUT_MS 限制），挂起记为 timeout；结果上报控制面写入 repo_baselines，进入 Context Bundle、工单回执和重新体检按钮。'},
 
     idp: {label: '身份系统', sub: 'SSO · headers · plugin', x: 1678, y: 95, w: 219, h: 56,
       mod: 'auth_providers/http.py · headers.py', desc: '外部身份提供方：session 校验 HTTP API、可信反代头或 module 插件；Skein 不保存密码。'},
@@ -305,6 +307,7 @@
     {from: 'verification', to: 'ticket', via: [[922, 203], [922, 594.2]], fromSide: 'left', toSide: 'right', toAt: 0.7, label: '验证结果'},
     {from: 'dispatch', to: 'nodeagent', label: 'worker.create'},
     {from: 'nodeagent', to: 'worker', fromSide: 'bottom', toSide: 'top'},
+    {from: 'nodeagent', to: 'baseline', via: [[1305, 123], [1305, 603]], fromSide: 'left', toSide: 'left', label: '注册 / baseline.probe'},
     {from: 'worker', to: 'coding', fromSide: 'bottom', toSide: 'top'},
     {from: 'coding', to: 'verifycmd', fromSide: 'bottom', toSide: 'top'},
     {from: 'worker', to: 'push', via: [[1592, 203], [1592, 443]], toSide: 'right'},

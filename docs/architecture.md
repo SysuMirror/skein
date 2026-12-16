@@ -50,7 +50,7 @@ flowchart TB
     incidents[Services · incidents<br/>recovery executor]
     outbox[Outbox<br/>signed callbacks + replies]
     inbox[Inbox · read API · SSE]
-    dom[("Domain store (SQLite v8)<br/>threads · tickets · workers · dispatches<br/>candidates · decisions · incidents · outbox")]
+    dom[("Domain store (SQLite v10)<br/>threads · tickets · workers · dispatches<br/>candidates · decisions · incidents · outbox · repo baselines")]
   end
   subgraph node [Node · dials out]
     na[node-agent]
@@ -96,9 +96,10 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | --- | --- |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
 | `api.py` | HTTP surface and app wiring |
+| `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422; canonical trigger field names and aliases |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |
-| `db.py` | SQLite (WAL), schema v8, idempotent in-place upgrades, transactions, audit rows |
+| `db.py` | SQLite (WAL), schema v10, idempotent in-place upgrades, transactions, audit rows |
 | `connectors.py`, `connectors_api.py` | Connector credentials and management endpoints |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters |
@@ -107,6 +108,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `routing.py` | Router decision ledger, idempotent chat turns, deterministic commands |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
+| `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools |
 | `router.py` | Router chat and the proactive dispatcher (rules or model) |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
@@ -120,7 +122,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `pr_review.py` | External PR register, diff/CI read, human verdicts and the optional public comment |
 | `notify.py`, `replies.py` | Durable connector callbacks and in-place thread replies (outbox, retries, markers) |
 | `ui_api.py` | Console read API, snapshots and SSE |
-| `inbox.py` | Operator inbox（「待我处理」）read model: review / decision / blocked / disclosure |
+| `inbox.py` | Operator inbox（「待我处理」）read model: review / changes / decision / blocked / disclosure |
 | `summary.py` | Control-plane overview for the console and troubleshooting |
 | `watchdog.py`, `watchdog_agent.py` | Signals computed from existing rows; optional external loop (HTTP only) |
 | `services.py` | Service catalogue (name, owner, environment, deploy ref, repo target, health check, dependencies) |
@@ -233,7 +235,7 @@ node → control plane
   progress        {ticket_id, worker_id, step, message, pct}
   result          {ticket_id, worker_id, result{ok, repo_target, branch, base_commit, base_sha,
                    commits, diffstat, changed_files, pushed, push_error, summary, session_id,
-                   head_sha, verification}}
+                   head_sha, tokens_used, verification}}
   steer_accepted  {worker_id, trigger_id}
   steer_applied   {worker_id, trigger_id, result{...}}  (the control plane records outcome
                    changed/unchanged by comparing head_sha with the previous head)
@@ -244,7 +246,7 @@ control plane → node
   node.registered {node_id}
   worker.create   {worker_id, dispatch_id, repo_target, repo, resume?}
   dispatch        {worker_id, dispatch_id, ticket{id, code, title, summary, source, thread_id,
-                   repo_target, reproduction, baseline, scope, acceptance, resume?}}
+                   repo_target, reproduction, baseline, scope, execution, acceptance, resume?}}
   worker.steer    {worker_id, trigger_id, text}
   worker.release  {worker_id, reason}
   baseline.probe  {repo_target}
@@ -267,7 +269,7 @@ Conventions:
 
 | Source | Content | Where |
 | --- | --- | --- |
-| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews | SQLite (one file) |
+| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews, repo_baselines | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
 | Code | fix branches | the code-hosting platform; Skein reads state and opens PRs, never merges |
 
@@ -283,7 +285,7 @@ partial unique indexes. v7 added `outbox.updated_at` so the disclosure inbox ord
 change. v8 added the service catalogue, incidents, runbooks, recovery actions/attempts,
 external PR reviews and the ticket fields `service_id`, `reproduction` and `acceptance`.
 v9 added the ticket field `scope` (allow/deny path rules) and the trigger columns `outcome`
-and `outcome_note`. v10 added `tickets.execution` (per-ticket verify command, timeouts and
+and `outcome_note`. v10 added `tickets.execution` (per-ticket verify command, timeouts, token budget and
 strict tool policy), `tickets.parent_ticket_id` (split parent) and `repo_baselines`. Three
 invariants are
 database constraints rather than conventions — **one active write binding per Thread**,
@@ -320,10 +322,10 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 - `model`: the model drives the proactive tick and the chat. The tick asks the model once
   what to do with the staged tickets, throttled to one call per 30 seconds per Router,
   and only `dispatch` and `cancel` are offered there. Both ticks enforce the per-source
-  daily cap and the global active cap. Chat can choose `create_ticket`, `dispatch`,
-  `cancel` or `inspect`; when `inspect` runs, its result is fed back to the model once so
-  the answer can use it. The control plane re-checks every action and enforces
-  permissions.
+  daily cap and the global active cap. Chat can choose `create_ticket`, `split_ticket`,
+  `dispatch`, `cancel` or `inspect`; when `inspect` runs, its result is fed back to the
+  model once so the answer can use it. The control plane re-checks every action and
+  enforces permissions.
 - `inspect` returns the ticket together with a bounded Context Bundle (see below).
 - The proactive loop does not redispatch a ticket at once after a failed dispatch
   (`RETRY_BACKOFF_S`) and stops after `MAX_AUTO_RETRIES` failures, leaving one
