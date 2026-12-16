@@ -16,7 +16,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from skein import llm_trace, store, triggers
 from skein.access import (
@@ -60,8 +60,12 @@ def rate_headers(limit: int, retry_after: float) -> dict[str, str]:
 
 
 class TriggerCreateIn(BaseModel):
+    # A trigger's body is ``text`` everywhere else in Skein; a connector that sends it
+    # under that name must not have its message silently dropped.
+    model_config = ConfigDict(populate_by_name=True)
+
     title: str = Field(default="", max_length=200)
-    description: str = Field(default="", max_length=20_000)
+    description: str = Field(default="", max_length=20_000, alias="text")
     source: str = Field(min_length=1, max_length=64)
     external_id: str = Field(min_length=1, max_length=256)
     thread_key: str = Field(default="", max_length=256)

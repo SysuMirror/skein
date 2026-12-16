@@ -19,6 +19,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 |---|---|---|
 | Connector credentials (`/api/v1`) | Implemented | `services/control/src/skein/connectors.py`; `tests/test_public_api.py` |
 | Signed GitHub ingress (`/api/v1/github/webhook`) | Implemented | HMAC before parsing, repo allowlist, evidence-only for untrusted authors, echo/bot filtering; `github_webhook.py`, `triggers.py`; `tests/test_github_webhook.py`, `tests/test_github_webhook_api.py` |
+| Trigger body accepted as `text` | Implemented | The public trigger API takes the body as `description` or `text`; a connector that used the wrong name had its follow-up text silently replaced by the title (`public_api.py`; `tests/test_public_api.py`) |
 | Trigger submission (`POST /api/v1/triggers`) | Implemented | `services/control/src/skein/triggers.py`, `public_api.py`; `tests/test_triggers.py`, `test_public_api.py` |
 | Deterministic admission before a model | Implemented | `services/control/src/skein/admission.py`; `tests/test_admission.py` |
 | Threads and follow-ups | Implemented | `triggers.py`; `tests/test_triggers.py` |

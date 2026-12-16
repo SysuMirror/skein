@@ -42,7 +42,7 @@ control-plane management API. Those are separate credentials and permissions.
 | Field | Required | Meaning |
 |---|---|---|
 | `title` | no | 1–200 characters; if empty, the first line of the description is used |
-| `description` | no | up to 20 000 characters; the ticket body |
+| `description` | no | up to 20 000 characters; the ticket body (`text` is accepted as an alias) |
 | `source` | yes | the source label, lowercase slug; it must equal the connector's declared source (or `*`) |
 | `external_id` | yes | the event's id in that source; `(source, external_id)` is the idempotency key |
 | `thread_key` | no | the conversation key; defaults to `external_id`. A follow-up uses the same key with a new `external_id`. |

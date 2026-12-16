@@ -57,6 +57,19 @@ def test_create_trigger_creates_a_ticket(rig):
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
 
 
+def test_a_trigger_body_sent_as_text_is_not_dropped(rig):
+    client, conn, key = rig
+    body = trigger(external_id="event-text")
+    del body["description"]
+    body["text"] = "The witch must not poison a player she saved."
+
+    response = client.post("/api/v1/triggers", json=body, headers=headers(key))
+
+    assert response.status_code == 201, response.text
+    ticket = conn.execute("SELECT summary FROM tickets").fetchone()
+    assert ticket["summary"] == "The witch must not poison a player she saved."
+
+
 def test_body_limit_rejects_an_oversized_trigger_before_parsing(rig):
     client, _, key = rig
     response = client.post(
