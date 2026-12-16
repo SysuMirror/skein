@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Ticket Context Bundle (`GET /internal/tickets/{id}/context`, `context.py`): a bounded,
+  sourced, secret-redacted projection of a ticket's brief, decisions, delivery, service and
+  incidents, links, routing decisions and discussion, also returned by the Router's
+  `inspect` tool.
 - Signed GitHub ingress (`POST /api/v1/github/webhook`): HMAC-verified events become
   durable triggers with author trust, echo filtering and lazy thread binding; the public
   API refuses the reserved `source=github`, and only the machine token may submit it for

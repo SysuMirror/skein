@@ -14,7 +14,7 @@ import sqlite3
 import time
 from typing import Any
 
-from skein import db, routing, store, triggers
+from skein import context, db, routing, store, triggers
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
 
@@ -43,7 +43,7 @@ Tools:
 - create_ticket {"title": "...", "summary": "...", "thread_key": "..."}
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
-- inspect {"ticket": "SK-... or id"}
+- inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
 """
 
 MODEL_TICK_INTERVAL = 30.0
@@ -531,7 +531,13 @@ class Router:
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
                 if ticket is None:
                     return {"tool": name, "error": "ticket_not_found"}
-                return {"tool": name, "ticket": dict(ticket)}
+                return {
+                    "tool": name,
+                    "ticket": dict(ticket),
+                    "context": context.build_ticket_context(
+                        self._conn, str(ticket["id"]), max_items=12, max_chars=2500
+                    ),
+                }
             return {"tool": name, "error": f"unknown tool: {name}"}
         except Exception as exc:  # noqa: BLE001
             return {"tool": name, "error": f"{type(exc).__name__}: {exc}"}

@@ -19,9 +19,11 @@ code. A forum, a chat, an issue tracker, a CI job and a monitoring alert are all
 connector is the adapter that normalizes one into a trigger. The core does not know which
 source it is talking to.
 
-The code keeps three compatibility names: **assistant** for a connector credential,
-**platform** for a repository target, and **origin** for a source label. They are names, not
-separate concepts.
+Two durable records carry continuity across tickets and channels: **thread bindings**
+(which work record owns a Thread, and whether it may write) and the **decision ledgers**
+(`authorization_decisions` for human decisions, `routing_decisions` for Router choices).
+A **context bundle** is a bounded, sourced, read-only projection of those records for one
+ticket.
 
 ## Overview
 
@@ -237,9 +239,29 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   `cancel` or `inspect`; when `inspect` runs, its result is fed back to the model once so
   the answer can use it. The control plane re-checks every action and enforces
   permissions.
+- `inspect` returns the ticket together with a bounded Context Bundle (see below).
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.
+
+
+## Context bundles
+
+`context.build_ticket_context` assembles a read-only bundle for one ticket from the durable
+records, without copying transcripts or keeping a second conversation store:
+
+- priority-ordered slices: `brief` (ticket summary, reproduction, acceptance), `decision`
+  (latest authorization decisions), `delivery` (current candidate, dispatch, PR and both
+  verification states), `service`, `incident`, `link` (thread links), `routing` (routing
+  decisions) and `discussion` (recent triggers on the Thread);
+- every slice carries `kind`, `id`, `source`, `version`, `audience: "internal"`, `text` and
+  `refs`;
+- secret-shaped strings are redacted and a fixed item/character budget (`max_items`,
+  `max_chars`) caps the bundle; `truncated` and per-kind counts say what was left out;
+- it is served by `GET /internal/tickets/{id}/context` (`read`) and included in the Router's
+  `inspect` tool result. The bundle is a projection, not the Conversation/memory model
+  proposed in [super-agent/README.md](super-agent/README.md): there is no persisted memory,
+  cross-task retrieval or embedding store.
 
 ## Worker lifecycle and receipt
 
@@ -290,6 +312,7 @@ the domain database. When enabled, it turns a new signal into a trigger through
 - Not using a model to decide whether a message is worth answering in the default path.
 - Not syncing credentials, dependency directories or whole workspaces.
 - Not binding the core to one identity provider, one code host or one deployment.
+- Not a Conversation / memory graph: context bundles are an on-demand read projection.
 
 ## Prototyped, not implemented
 

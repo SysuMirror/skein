@@ -1,0 +1,453 @@
+"""Context bundles: bounded, sourced, read-only context from durable records.
+
+Skein does not keep a second copy of the conversation. A context bundle is assembled on
+demand for one ticket from the authoritative tables (ticket brief, authorization and
+routing decisions, current candidate and delivery evidence, linked service and incidents,
+thread links, recent discussion). Every slice names its source and revision, secret-shaped
+strings are redacted, and a fixed item/character budget keeps the result bounded. The
+bundle is internal-audience only: the Router and the console read the same projection
+instead of scraping raw rows.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Any
+
+from skein import db, store
+
+BUNDLE_VERSION = 1
+DEFAULT_MAX_ITEMS = 24
+DEFAULT_MAX_CHARS = 6000
+MAX_ITEMS_LIMIT = 100
+MAX_CHARS_LIMIT = 50_000
+AUDIENCE = "internal"
+
+_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bskein_ct_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bsnt_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bwhsec_[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/-]{16,}"),
+)
+
+
+def redact(text: object) -> str:
+    """Replace secret-shaped substrings with ``[redacted]``."""
+    value = str(text or "")
+    for pattern in _SECRET_PATTERNS:
+        value = pattern.sub("[redacted]", value)
+    return value
+
+
+def _clip(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    if limit == 1:
+        return "…"
+    return text[: limit - 1] + "…"
+
+
+def _line(text: object, limit: int) -> str:
+    return _clip(" ".join(redact(text).split()), limit)
+
+
+def _slice(
+    kind: str,
+    slice_id: object,
+    source: str,
+    version: object,
+    text: str,
+    refs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "id": str(slice_id),
+        "source": source,
+        "version": version,
+        "audience": AUDIENCE,
+        "text": text,
+        "refs": refs or {},
+    }
+
+
+def _brief(ticket: sqlite3.Row) -> list[dict[str, Any]]:
+    parts = [f"{ticket['code']} [{ticket['status']}] {ticket['title']}"]
+    summary = str(ticket["summary"] or "").strip()
+    if summary:
+        parts.append("Summary: " + _line(summary, 900))
+    reproduction = str(ticket["reproduction"] or "").strip()
+    if reproduction:
+        parts.append("Reproduction: " + _line(reproduction, 500))
+    acceptance = [
+        _line(item, 200) for item in db.json_list(ticket["acceptance"]) if str(item).strip()
+    ]
+    if acceptance:
+        parts.append("Acceptance: " + "; ".join(item for item in acceptance if item))
+    return [
+        _slice(
+            "brief",
+            f"ticket:{ticket['id']}",
+            "tickets",
+            float(ticket["updated_at"] or 0),
+            "\n".join(parts),
+            {
+                "ticket_id": str(ticket["id"]),
+                "thread_id": str(ticket["thread_id"]),
+                "service_id": str(ticket["service_id"] or ""),
+            },
+        )
+    ]
+
+
+def _decisions(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, Any]]:
+    out = []
+    for row in store.decisions_for_work(conn, "ticket", ticket_id, limit=5):
+        actor = str(row.get("actor") or row.get("actor_kind") or "unknown")
+        head = str(row.get("head_sha") or "")
+        text = (
+            f"{row.get('decision')} by {actor} (v{row.get('version')}, {row.get('kind')})"
+            f" at {head[:12] or '-'}"
+        )
+        reason = str(row.get("reason") or "").strip()
+        if reason:
+            text += " — " + _line(reason, 200)
+        out.append(
+            _slice(
+                "decision",
+                row["id"],
+                "authorization_decisions",
+                int(row.get("version") or 0),
+                text,
+                {
+                    "decision_id": str(row["id"]),
+                    "candidate_id": str(row.get("candidate_id") or ""),
+                    "dispatch_id": str(row.get("dispatch_id") or ""),
+                    "head_sha": head,
+                },
+            )
+        )
+    return out
+
+
+def _delivery(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, Any]]:
+    evidence = store.review_evidence(conn, ticket_id)
+    candidate = evidence["candidate"]
+    dispatch = evidence["dispatch"]
+    if candidate is None and dispatch is None:
+        return []
+    parts = []
+    refs: dict[str, Any] = {"head_sha": str(evidence["head_sha"] or "")}
+    slice_id = ""
+    version = 0.0
+    if candidate is not None:
+        head = str(candidate["head_sha"] or "")
+        slice_id = str(candidate["id"])
+        version = float(candidate["updated_at"] or 0)
+        parts.append(
+            f"candidate {candidate['id']} head={head[:12]}"
+            f" branch={candidate['branch'] or '-'} state={candidate['state']}"
+        )
+        refs.update(
+            {
+                "candidate_id": str(candidate["id"]),
+                "dispatch_id": str(candidate["dispatch_id"]),
+                "head_sha": head,
+                "branch": str(candidate["branch"] or ""),
+            }
+        )
+    if dispatch is not None:
+        if not slice_id:
+            slice_id = str(dispatch["id"])
+            version = float(dispatch["updated_at"] or 0)
+        parts.append(
+            f"dispatch {dispatch['id']} node={dispatch['node_id']}"
+            f" target={dispatch['repo_target']} state={dispatch['state']}"
+            f" pushed={'yes' if int(dispatch['pushed'] or 0) else 'no'}"
+        )
+        refs["dispatch_id"] = str(dispatch["id"])
+        if dispatch["pr_url"]:
+            parts.append(f"draft PR {dispatch['pr_url']} base={dispatch['pr_base'] or '-'}")
+            refs["pr_url"] = str(dispatch["pr_url"])
+    parts.append(f"node verification={evidence['state']}")
+    parts.append(f"control verification={evidence['control_state']}")
+    return [
+        _slice(
+            "delivery",
+            slice_id,
+            "candidates",
+            version,
+            "; ".join(parts),
+            refs,
+        )
+    ]
+
+
+def _service_and_incidents(
+    conn: sqlite3.Connection, service_id: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not service_id:
+        return [], []
+    service = conn.execute("SELECT * FROM services WHERE id = ?", (service_id,)).fetchone()
+    if service is None:
+        return [], []
+    service_slices = [
+        _slice(
+            "service",
+            service["id"],
+            "services",
+            float(service["updated_at"] or 0),
+            (
+                f"Service {service['name']} owner={service['owner'] or '-'}"
+                f" environment={service['environment'] or '-'}"
+                f" repo_target={service['repo_target'] or '-'}"
+                f" health_check={_line(service['health_check'], 120) or '-'}"
+            ),
+            {"service_id": str(service["id"]), "name": str(service["name"])},
+        )
+    ]
+    incidents = conn.execute(
+        "SELECT * FROM incidents WHERE service_id = ?"
+        " ORDER BY CASE WHEN state IN ('open','recovering','escalated') THEN 0 ELSE 1 END,"
+        " updated_at DESC, id LIMIT 3",
+        (service_id,),
+    ).fetchall()
+    incident_slices = []
+    for incident in incidents:
+        text = (
+            f"Incident {incident['id']} [{incident['state']}]"
+            f" {_line(incident['title'], 160) or '(untitled)'}"
+            f" environment={incident['environment'] or '-'}"
+        )
+        incident_slices.append(
+            _slice(
+                "incident",
+                incident["id"],
+                "incidents",
+                float(incident["updated_at"] or 0),
+                text,
+                {
+                    "incident_id": str(incident["id"]),
+                    "service_id": str(incident["service_id"]),
+                    "state": str(incident["state"]),
+                    "ticket_id": str(incident["ticket_id"] or ""),
+                },
+            )
+        )
+    return service_slices, incident_slices
+
+
+def _links(conn: sqlite3.Connection, thread_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM thread_links WHERE thread_id = ? ORDER BY created_at, id LIMIT 10",
+        (thread_id,),
+    ).fetchall()
+    return [
+        _slice(
+            "link",
+            row["id"],
+            "thread_links",
+            float(row["updated_at"] or 0),
+            _line(
+                f"{row['kind']} {row['repo']}#{row['number']} {row['url']}".strip(), 200
+            ),
+            {
+                "thread_id": str(row["thread_id"]),
+                "source": str(row["source"]),
+                "repo": str(row["repo"]),
+                "kind": str(row["kind"]),
+                "number": int(row["number"]),
+                "url": str(row["url"]),
+            },
+        )
+        for row in rows
+    ]
+
+
+def _routing(
+    conn: sqlite3.Connection, ticket_id: str, origin_trigger_id: str = ""
+) -> list[dict[str, Any]]:
+    clauses = ["ticket_id = ?"]
+    params: list[Any] = [ticket_id]
+    if origin_trigger_id:
+        clauses.append("trigger_id = ?")
+        params.append(origin_trigger_id)
+    rows = conn.execute(
+        "SELECT id, action, state, reason, validation_error, actor, created_at,"
+        " ticket_id, dispatch_id, trigger_id FROM routing_decisions"
+        f" WHERE {' OR '.join(clauses)} ORDER BY created_at DESC, rowid DESC LIMIT 5",
+        params,
+    ).fetchall()
+    out = []
+    for row in rows:
+        note = str(row["reason"] or row["validation_error"] or "").strip()
+        text = f"{row['action']} → {row['state']}"
+        if row["actor"]:
+            text += f" by {_line(row['actor'], 60)}"
+        if note:
+            text += " — " + _line(note, 160)
+        out.append(
+            _slice(
+                "routing",
+                row["id"],
+                "routing_decisions",
+                float(row["created_at"] or 0),
+                text,
+                {
+                    "decision_id": str(row["id"]),
+                    "ticket_id": str(row["ticket_id"] or ""),
+                    "dispatch_id": str(row["dispatch_id"] or ""),
+                    "trigger_id": str(row["trigger_id"] or ""),
+                },
+            )
+        )
+    return out
+
+
+def _discussion(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM triggers WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC"
+        " LIMIT 20",
+        (str(ticket["thread_id"]),),
+    ).fetchall()
+    origin = str(ticket["origin_trigger_id"] or "")
+    ordered = list(rows)
+    if origin:
+        ordered.sort(key=lambda row: 0 if str(row["id"]) == origin else 1)
+    out = []
+    for row in ordered:
+        body = str(row["text"] or "").strip() or "(no text)"
+        text = (
+            f"[{row['source']}/{row['state']}]"
+            f" {_line(row['actor'], 60) or 'unknown'}: {_line(body, 400)}"
+        )
+        if row["source_url"]:
+            text += f" ({row['source_url']})"
+        out.append(
+            _slice(
+                "discussion",
+                row["id"],
+                "triggers",
+                float(row["updated_at"] or 0),
+                text,
+                {
+                    "trigger_id": str(row["id"]),
+                    "source": str(row["source"]),
+                    "external_id": str(row["external_id"]),
+                    "thread_id": str(row["thread_id"]),
+                    "state": str(row["state"]),
+                    "source_url": str(row["source_url"] or ""),
+                },
+            )
+        )
+    return out
+
+
+def build_ticket_context(
+    conn: sqlite3.Connection,
+    ticket_ref: str,
+    *,
+    max_items: int = DEFAULT_MAX_ITEMS,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> dict[str, Any] | None:
+    """Build the bounded context bundle for one ticket (id or ``SK-`` code)."""
+    ticket = store.ticket_ref(conn, ticket_ref)
+    if ticket is None:
+        return None
+    ticket_id = str(ticket["id"])
+    thread = conn.execute(
+        "SELECT * FROM threads WHERE id = ?", (str(ticket["thread_id"]),)
+    ).fetchone()
+    max_items = max(1, min(int(max_items or DEFAULT_MAX_ITEMS), MAX_ITEMS_LIMIT))
+    max_chars = max(1, min(int(max_chars or DEFAULT_MAX_CHARS), MAX_CHARS_LIMIT))
+
+    service_slices, incident_slices = _service_and_incidents(
+        conn, str(ticket["service_id"] or "")
+    )
+    groups: list[tuple[str, list[dict[str, Any]]]] = [
+        ("brief", _brief(ticket)),
+        ("decision", _decisions(conn, ticket_id)),
+        ("delivery", _delivery(conn, ticket_id)),
+        ("service", service_slices),
+        ("incident", incident_slices),
+        ("link", _links(conn, str(ticket["thread_id"]))),
+        ("routing", _routing(conn, ticket_id, str(ticket["origin_trigger_id"] or ""))),
+        ("discussion", _discussion(conn, ticket)),
+    ]
+    by_kind = {kind: len(items) for kind, items in groups}
+    prepared = sum(by_kind.values())
+
+    slices: list[dict[str, Any]] = []
+    included_by_kind: dict[str, int] = {kind: 0 for kind in by_kind}
+    remaining_items = max_items
+    remaining_chars = max_chars
+    truncated = False
+    for kind, items in groups:
+        for item in items:
+            if remaining_items <= 0 or remaining_chars <= 0:
+                truncated = True
+                continue
+            text = item["text"]
+            if len(text) > remaining_chars:
+                item = {**item, "text": _clip(text, remaining_chars)}
+                truncated = True
+            slices.append(item)
+            included_by_kind[kind] += 1
+            remaining_items -= 1
+            remaining_chars -= len(item["text"])
+    if len(slices) < prepared:
+        truncated = True
+
+    return {
+        "bundle_version": BUNDLE_VERSION,
+        "audience": AUDIENCE,
+        "ticket": {
+            "id": ticket_id,
+            "code": str(ticket["code"]),
+            "title": redact(ticket["title"]),
+            "status": str(ticket["status"]),
+            "thread_id": str(ticket["thread_id"]),
+            "service_id": str(ticket["service_id"] or ""),
+        },
+        "thread": (
+            {
+                "id": str(thread["id"]),
+                "source": str(thread["source"]),
+                "thread_key": str(thread["thread_key"]),
+            }
+            if thread is not None
+            else None
+        ),
+        "slices": slices,
+        "counts": {
+            "available": prepared,
+            "included": len(slices),
+            "by_kind": by_kind,
+            "included_by_kind": included_by_kind,
+        },
+        "budget": {"max_items": max_items, "max_chars": max_chars},
+        "truncated": truncated,
+    }
+
+
+def render_text(bundle: dict[str, Any]) -> str:
+    """A compact plain-text rendering for prompts and logs."""
+    ticket = bundle.get("ticket") or {}
+    lines = [
+        (
+            f"Context bundle v{bundle.get('bundle_version')} for"
+            f" {ticket.get('code')} [{ticket.get('status')}]"
+        )
+    ]
+    for item in bundle.get("slices", []):
+        lines.append(f"- [{item.get('kind')}] {item.get('text')}")
+    if bundle.get("truncated"):
+        lines.append("(truncated by budget)")
+    return "\n".join(lines)

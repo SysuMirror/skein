@@ -12,6 +12,7 @@ connectors and configuration.
 | `store.py` | Threads, tickets, ticket transitions with a state guard |
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through |
 | `router.py` | The human-facing Router: chat and the rules-first dispatcher |
+| `context.py` | Bounded, sourced, redacted Context Bundle for a ticket |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `channel.py` | Node channel: registration, durable dispatch, progress/result, steering, release |
 | `scheduler.py` | Node registry, repo targets, capacity, dispatch state |
@@ -60,6 +61,7 @@ connectors and configuration.
 | PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction` and `acceptance`. 404 missing ticket, 422 empty body or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
+| GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, decisions, delivery, service/incident, links, routing, discussion |
 | GET | `/internal/inbox` | `read` | The「待我处理」read model: review / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`) |
 | POST | `/internal/tickets/{id}/followup` | `ticket.operate` | Turn an operator note into a console-source trigger on the ticket's thread and steer the worker; idempotent per `client_id` |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
@@ -123,6 +125,8 @@ message saying so. The rules for adding a version are in
   backend yet.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
+- **Context bundles** are a read projection over durable rows; there is no Conversation or
+  long-term memory store yet.
 - **Multi-repo ChangeSets** are not implemented; one ticket is one repository.
 - **Worker isolation** defaults to the node/container boundary; the `systemd-run` sandbox is
   opt-in.

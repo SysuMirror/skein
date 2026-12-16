@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
-from skein import db, inbox, incidents, store, watchdog
+from skein import context, db, inbox, incidents, store, watchdog
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
@@ -481,6 +481,22 @@ def create_ui_router(
             require_verification=require_verification,
             require_control_verification=require_control_verification,
         )
+
+    @router.get("/internal/tickets/{ticket_id}/context")
+    def get_ticket_context(
+        ticket_id: str,
+        max_items: int = context.DEFAULT_MAX_ITEMS,
+        max_chars: int = context.DEFAULT_MAX_CHARS,
+    ) -> dict:
+        bundle = context.build_ticket_context(
+            conn,
+            ticket_id,
+            max_items=max(1, _cap(max_items, context.MAX_ITEMS_LIMIT)),
+            max_chars=max(1, _cap(max_chars, context.MAX_CHARS_LIMIT)),
+        )
+        if bundle is None:
+            raise HTTPException(status_code=404, detail="ticket not found")
+        return bundle
 
     @router.get("/internal/triggers")
     def list_triggers(

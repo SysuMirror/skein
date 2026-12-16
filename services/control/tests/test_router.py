@@ -315,6 +315,7 @@ def test_chat_feeds_inspect_results_back_to_the_model(conn):
     assert followup_messages[-1]["role"] == "user"
     assert "Tool results:" in followup_messages[-1]["content"]
     assert code in followup_messages[-1]["content"]
+    assert '"kind": "brief"' in followup_messages[-1]["content"]
     row = conn.execute(
         "SELECT prompt_tokens, completion_tokens FROM router_turns"
     ).fetchone()
