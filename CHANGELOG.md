@@ -77,6 +77,10 @@ All notable changes to this project are documented here. The format follows
 - Database schema version 7 (thread links, bindings, authorization and routing ledgers,
   resume state in v6; `outbox.updated_at` in v7); databases from 0.1.0 are rejected,
   v3–v6 upgrade in place.
+- Router chat dispatches or cancels only a ticket the person named or one created in the same
+  turn; a failed action is reported as failed instead of with the model's success prose, a
+  successful one appends the record of what ran, and a status question about a named ticket
+  is answered from the Context Bundle without relying on the model.
 - Console time formatting shares one `formatElapsed` helper; transaction and JSON-column
   helpers live in `skein.db`.
 

@@ -295,6 +295,14 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 - The proactive loop does not redispatch a ticket at once after a failed dispatch
   (`RETRY_BACKOFF_S`) and stops after `MAX_AUTO_RETRIES` failures, leaving one
   `pending_human` decision that clears when the ticket leaves `staged`.
+- In a conversation, `dispatch` and `cancel` act only on a ticket the person named (by
+  code) or one created earlier in the same turn; any other choice is parked as a
+  `pending_human` decision with the confirming command in the reply. A failed action
+  replaces the model's prose with a deterministic outcome, and a successful one appends
+  the record of what ran, so the reply never claims a ticket that was not the one acted on.
+- Tool arguments are accepted nested or flat, a ticket code in the message is always
+  inspected, and an empty model answer is retried once before a status answer is built
+  from the Context Bundle.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.

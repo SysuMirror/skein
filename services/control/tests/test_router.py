@@ -180,7 +180,7 @@ def test_model_chat_can_dispatch_an_existing_ticket(conn):
     )
     hub = FakeHub()
     router = Router(conn, hub, model_client=model, model="test", mode="model")
-    asyncio.run(router.chat(Principal(sub="u1"), "primary", "dispatch it"))
+    asyncio.run(router.chat(Principal(sub="u1"), "primary", f"dispatch {code}"))
     assert hub.dispatched == [(ticket_id, "app")]
 
 
@@ -832,3 +832,189 @@ def test_model_tick_cannot_dispatch_a_held_ticket(conn):
     assert asyncio.run(router.tick()) == []
     assert hub.dispatched == []
     assert _hold(conn, ticket_id)["state"] == "pending_human"
+
+
+def test_chat_accepts_flat_action_arguments(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {
+                "reply": "On it.",
+                "actions": [
+                    {"tool": "create_ticket", "title": "Flat args", "summary": "created"},
+                    {"tool": "dispatch", "ticket": code, "repo_target": "app"},
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"create one, then dispatch {code}"))
+
+    assert hub.dispatched == [(ticket_id, "app")]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM tickets WHERE title = 'Flat args'"
+    ).fetchone()[0] == 1
+    assert all("error" not in item for item in result["actions"])
+
+
+def test_chat_reports_failed_actions_instead_of_the_models_success_story(conn):
+    model = FakeModel(
+        {
+            "reply": "Done! Created and dispatched.",
+            "actions": [{"tool": "create_ticket", "args": {}}],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create one"))
+
+    assert hub.dispatched == []
+    assert result["reply"].startswith("Not every action completed:")
+    assert "title is required" in result["reply"]
+    assert "Done!" not in result["reply"]
+
+
+def test_chat_answers_a_status_question_without_relying_on_the_model(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = SequenceModel([{"reply": "", "actions": []}, {"reply": "", "actions": []}])
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", f"{code} 现在什么状态？")
+    )
+
+    assert result["tools"] == ["inspect"]
+    assert code in result["reply"]
+    assert "Status: staged" in result["reply"]
+    assert result["actions"][0]["context"]["slices"][0]["kind"] == "brief"
+
+
+class PlainTextModel:
+    async def complete(self, model, messages):
+        return ChatResult("The build is still running; nothing failed.", 10, 5)
+
+
+def test_chat_keeps_a_plain_text_answer(conn):
+    model = PlainTextModel()
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "all good?"))
+
+    assert result["reply"] == "The build is still running; nothing failed."
+
+
+def test_chat_can_dispatch_a_ticket_it_created_in_the_same_turn(conn):
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {
+                "reply": "Creating and dispatching.",
+                "actions": [
+                    {
+                        "tool": "create_ticket",
+                        "title": "Blood moon",
+                        "summary": "On every third night the wolves may kill one extra player.",
+                        "thread_key": "bm",
+                    },
+                    {"tool": "dispatch", "ticket": "bm", "repo_target": "app"},
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "add the rule and dispatch"))
+
+    assert len(hub.dispatched) == 1
+    assert [item["tool"] for item in result["actions"]] == ["create_ticket", "dispatch"]
+    assert all("error" not in item for item in result["actions"])
+
+
+def test_chat_reports_a_ticket_that_admission_did_not_create(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Created it.",
+                "actions": [{"tool": "create_ticket", "title": "Too thin", "summary": "s"}],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create one"))
+
+    assert result["actions"][0].get("error", "").startswith("ticket_not_created")
+    assert result["reply"].startswith("Not every action completed:")
+
+
+def test_chat_retries_once_when_the_model_returns_no_answer(conn):
+    class EmptyThenAnswer:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, model, messages):
+            self.calls += 1
+            if self.calls == 1:
+                return ChatResult("", 10, 90)
+            return ChatResult('{"reply": "Here is the answer.", "actions": []}', 10, 20)
+
+    model = EmptyThenAnswer()
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "please answer"))
+
+    assert model.calls == 2
+    assert result["reply"] == "Here is the answer."
+    row = conn.execute("SELECT prompt_tokens, completion_tokens FROM router_turns").fetchone()
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (20, 110)
+
+
+def test_chat_does_not_dispatch_a_ticket_the_person_did_not_name(conn):
+    named = make_ticket(conn, external_id="named-1")
+    other = make_ticket(conn, external_id="other-1")
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (other,)).fetchone()["code"]
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {"reply": "Dispatching.", "actions": [{"tool": "dispatch", "args": {"ticket": code}}]},
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "派一下那张工单"))
+
+    assert hub.dispatched == []
+    assert "not dispatched" in result["actions"][0]["error"]
+    hold = conn.execute(
+        "SELECT state, reason FROM routing_decisions WHERE replay_key = ?",
+        (f"dispatch_confirm:{other}",),
+    ).fetchone()
+    assert (hold["state"], hold["reason"]) == ("pending_human", "ticket_not_named")
+    assert named  # the other staged ticket was never touched
+
+
+def test_chat_dispatches_a_ticket_the_person_named_and_records_the_actions(conn):
+    ticket_id = make_ticket(conn, external_id="named-2")
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {"reply": "On it.", "actions": [{"tool": "dispatch", "args": {"ticket": code}}]},
+            {"reply": "It is running now.", "actions": []},
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"把 {code} 派出去"))
+
+    assert [item[0] for item in hub.dispatched] == [ticket_id]
+    assert result["reply"].startswith("It is running now.")
+    assert "Actions taken:" in result["reply"]
+    assert "[done] dispatch" in result["reply"]

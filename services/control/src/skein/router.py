@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import time
 from typing import Any
@@ -57,6 +58,71 @@ This is a proactive tick, not a chat turn. No person is waiting for a reply, so 
 "reply" field is only an internal note. Only the dispatch and cancel tools are allowed
 here; do not create tickets.
 """
+
+
+NO_REPLY = "I do not have a reply."
+_TICKET_CODE = re.compile(r"\bSK-[A-Z0-9]{4,16}\b", re.IGNORECASE)
+
+
+def _mentioned_tickets(message: str) -> list[str]:
+    seen: list[str] = []
+    for code in _TICKET_CODE.findall(message or ""):
+        code = code.upper()
+        if code not in seen:
+            seen.append(code)
+    return seen[:4]
+
+
+def inspect_reply(items: list[dict]) -> str:
+    """A status answer built from inspect results, for when the model gives none."""
+    lines = []
+    for item in items:
+        ticket = item.get("ticket") or {}
+        bundle = item.get("context") or {}
+        line = (
+            f"{ticket.get('code')} — {ticket.get('title')}."
+            f" Status: {ticket.get('status')}."
+        )
+        for piece in bundle.get("slices", []):
+            if piece.get("kind") == "delivery":
+                line += " " + str(piece.get("text") or "")[:300]
+                break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def tool_call(action: dict) -> tuple[str, dict]:
+    """The name and arguments of a model-chosen action.
+
+    Not every model nests the arguments under ``args``; a flat object is accepted too,
+    so a tool call is executed as the model meant it instead of failing on its shape.
+    """
+    name = str(action.get("tool") or action.get("name") or "")
+    args = action.get("args") if isinstance(action.get("args"), dict) else None
+    if args is None:
+        args = {
+            key: value
+            for key, value in action.items()
+            if key not in ("tool", "name", "args", "confidence")
+        }
+    return name, args
+
+
+def outcome_reply(executed: list[dict], header: str = "Not every action completed:") -> str:
+    """A deterministic report of the actions that ran and the ones that failed."""
+    lines = []
+    for item in executed:
+        name = str(item.get("tool") or "unknown")
+        if item.get("error"):
+            lines.append(f"[failed] {name}: {item['error']}")
+            continue
+        detail = ", ".join(
+            f"{key}={value}"
+            for key, value in item.items()
+            if key not in ("tool", "error") and not isinstance(value, (dict, list))
+        )
+        lines.append(f"[done] {name}" + (f" ({detail})" if detail else ""))
+    return header + "\n" + "\n".join(lines)
 
 
 class Router:
@@ -188,33 +254,68 @@ class Router:
         ]
         try:
             result = await self._model_client.complete(self._model, messages)
+            prompt_tokens = result.prompt_tokens
+            completion_tokens = result.completion_tokens
+            if not str(result.content or "").strip():
+                # A reasoning model can spend its whole budget thinking and return no
+                # answer; one retry is cheaper than leaving the person without one.
+                result = await self._model_client.complete(self._model, messages)
+                prompt_tokens += result.prompt_tokens
+                completion_tokens += result.completion_tokens
             parsed = parse_json_object(result.content) or {}
-            reply = str(parsed.get("reply") or "").strip() or "I do not have a reply."
+            raw_reply = str(result.content or "").strip()
+            reply = str(parsed.get("reply") or "").strip()
+            if not reply:
+                # Not every model answers in the JSON envelope; plain prose is still an answer.
+                reply = raw_reply if raw_reply and not raw_reply.startswith("{") else NO_REPLY
             actions = parsed.get("actions")
             actions = actions if isinstance(actions, list) else []
             executed: list[dict] = []
             decisions: list[dict] = []
+            created: dict[str, str] = {}
             for action in actions[:4]:
                 if not isinstance(action, dict):
                     continue
                 item, decision = await self._recorded_execute(
-                    action, principal, turn_id, session_id, message
+                    action, principal, turn_id, session_id, message, created=created
                 )
                 executed.append(item)
                 if decision is not None:
                     decisions.append(decision)
-            prompt_tokens = result.prompt_tokens
-            completion_tokens = result.completion_tokens
-            if any(item.get("error") for item in executed):
-                reply += "\n\nSome actions failed: " + "; ".join(
-                    str(item.get("error")) for item in executed if item.get("error")
+                if item.get("tool") == "create_ticket" and item.get("ticket_id"):
+                    created[str(item.get("thread_key") or "")] = str(item["ticket_id"])
+                    created[str(item["ticket_id"])] = str(item["ticket_id"])
+            # A ticket named in the message is inspected even when the model did not
+            # choose to, so a status question never depends on the model's tool choice.
+            inspected = {
+                str((item.get("ticket") or {}).get("code") or "").upper()
+                for item in executed
+                if item.get("tool") == "inspect" and not item.get("error")
+            }
+            for code in _mentioned_tickets(message):
+                if code in inspected:
+                    continue
+                item, decision = await self._recorded_execute(
+                    {"tool": "inspect", "args": {"ticket": code}},
+                    principal,
+                    turn_id,
+                    session_id,
+                    message,
                 )
+                executed.append(item)
+                if decision is not None:
+                    decisions.append(decision)
+            # A failed action must not be reported as done: the model's prose is dropped
+            # and the turn answers with what actually happened.
+            failed = any(item.get("error") for item in executed)
+            if failed:
+                reply = outcome_reply(executed)
             inspect_results = [
                 item
                 for item in executed
                 if item.get("tool") == "inspect" and not item.get("error")
             ]
-            if inspect_results:
+            if inspect_results and not failed:
                 # One follow-up so the model can answer from what inspect found.
                 # Actions from the follow-up are not executed.
                 try:
@@ -238,6 +339,16 @@ class Router:
                         reply = followup_reply
                 except ModelError:
                     log.warning("router inspect follow-up failed; keeping the first reply")
+            if inspect_results and not failed and reply == NO_REPLY:
+                reply = inspect_reply(inspect_results)
+            # The model writes its prose before the actions run, so it can cite a ticket
+            # that was not the one acted on. The record of what changed is appended verbatim.
+            if not failed and any(
+                item.get("tool") in ("create_ticket", "dispatch", "cancel")
+                and not item.get("error")
+                for item in executed
+            ):
+                reply = reply.rstrip() + "\n\n" + outcome_reply(executed, header="Actions taken:")
             self._save(session_id, "assistant", reply)
             routing.resolve_pending(
                 self._conn,
@@ -305,14 +416,14 @@ class Router:
         *,
         batch: set[str] | None = None,
         scope: str = "chat",
+        created: dict[str, str] | None = None,
     ) -> tuple[dict, dict | None]:
         """Record, validate, execute — one ledger row per model-chosen action.
 
         Unknown or stale references and low-confidence choices never execute: they
         are recorded as ``rejected`` / ``pending_human`` decisions instead.
         """
-        name = str(action.get("tool") or action.get("name") or "")
-        args = action.get("args") if isinstance(action.get("args"), dict) else {}
+        name, args = tool_call(action)
         ref = str(args.get("ticket") or "").strip()
         confidence = 0.0
         try:
@@ -320,6 +431,14 @@ class Router:
         except (TypeError, ValueError):
             confidence = 0.0
         ticket = store.ticket_ref(self._conn, ref) if ref else None
+        # A model names a ticket it created earlier in this turn by the thread key it
+        # chose; it cannot know the code the control plane assigned yet.
+        if ticket is None and ref and created and created.get(ref):
+            ticket = store.ticket_ref(self._conn, created[ref])
+            if ticket is not None:
+                args = {**args, "ticket": str(ticket["code"])}
+                action = {**action, "args": args}
+                ref = str(ticket["code"])
         common: dict = {
             "scope": scope,
             "session_id": session_id if scope == "chat" else "",
@@ -368,6 +487,37 @@ class Router:
             )
             return (
                 {"tool": name, "error": "parked for a person: low confidence", "args": args},
+                None if recorded["duplicate"] else recorded["decision"],
+            )
+        # In a conversation the model may name any staged ticket it has seen. Acting on
+        # one the person did not name (and this turn did not create) would start work
+        # nobody asked for, so that choice waits for an explicit confirmation.
+        if (
+            scope == "chat"
+            and name in ("dispatch", "cancel")
+            and ticket is not None
+            and not (
+                str(ticket["code"]).upper() in _mentioned_tickets(input_text)
+                or str(ticket["id"]) in (created or {}).values()
+            )
+        ):
+            recorded = routing.record_decision(
+                self._conn,
+                action=name,
+                state="pending_human",
+                replay_key=f"{name}_confirm:{ticket['id']}",
+                reason="ticket_not_named",
+                **common,
+            )
+            return (
+                {
+                    "tool": name,
+                    "error": (
+                        f"not {name}ed: this ticket was not named in the message;"
+                        f" confirm with /{name} {ticket['code']}"
+                    ),
+                    "args": args,
+                },
                 None if recorded["duplicate"] else recorded["decision"],
             )
         recorded = routing.record_decision(
@@ -492,8 +642,7 @@ class Router:
         return str(row["content"]) if row is not None else "(recorded turn has no reply)"
 
     async def _execute(self, action: dict, principal: Any) -> dict:
-        name = str(action.get("tool") or action.get("name") or "")
-        args = action.get("args") if isinstance(action.get("args"), dict) else {}
+        name, args = tool_call(action)
         try:
             if name == "create_ticket":
                 title = str(args.get("title") or "").strip()
@@ -513,7 +662,22 @@ class Router:
                         mentioned=True,
                     ),
                 )
-                return {"tool": name, "trigger_id": result.trigger_id, "ticket_id": result.ticket_id}
+                if not result.ticket_id:
+                    # Admission can record the trigger without creating a ticket; that
+                    # is not a success the person should be told about as one.
+                    return {
+                        "tool": name,
+                        "error": f"ticket_not_created ({result.reason or result.state})",
+                        "trigger_id": result.trigger_id,
+                    }
+                created_ticket = store.ticket_ref(self._conn, str(result.ticket_id))
+                return {
+                    "tool": name,
+                    "trigger_id": result.trigger_id,
+                    "ticket_id": result.ticket_id,
+                    "ticket_code": str(created_ticket["code"]) if created_ticket else "",
+                    "thread_key": thread_key,
+                }
             if name == "dispatch":
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
                 if ticket is None:
@@ -816,8 +980,7 @@ class Router:
             executed: list[dict] = []
             dispatched: list[dict] = []
             for action in candidates:
-                name = str(action.get("tool") or action.get("name") or "")
-                args = action.get("args") if isinstance(action.get("args"), dict) else {}
+                name, args = tool_call(action)
                 ref = str(args.get("ticket") or "")
                 if name == "dispatch":
                     ticket = store.ticket_ref(self._conn, ref)
