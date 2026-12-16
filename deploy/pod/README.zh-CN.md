@@ -8,7 +8,8 @@
 - 能出网：到控制面（WebSocket）、到代码托管（拉/推分支）、到模型网关
 - Node 22+、`git`、一个编码 Agent（默认 Claude Code）
 - 要服务的代码仓库各一份本地克隆，且**有推送权限**（worker 把修复推成分支，控制面再开 PR）
-- 控制面的共享令牌（`SKEIN_TOKEN`，节点用它注册和上报 transcript）
+- 按节点签发的令牌（`NODE_TOKEN`，用 `skein node issue --node-id <id>` 签发；节点用它
+  注册和上报 transcript）——**不是**控制面的主令牌。
 
 ## 一次性准备
 
@@ -37,8 +38,21 @@ git -C ~/repos/<平台> push --dry-run origin HEAD:refs/heads/_pushcheck   # 验
 
 ### 2. 编码 Agent 的模型网关
 
-`~/.claude/settings.json` 里放模型网关配置（`env` 下的 `ANTHROPIC_BASE_URL` /
-`ANTHROPIC_AUTH_TOKEN` 等）。worker 每单一个独立 HOME，这份配置会被拷进去。
+模型网关统一走**环境变量**：把网关变量写进 `~/node-agent.env`（见下一节）。worker 只继承
+`services/node-agent/worker-env.mjs` 的白名单，白名单会转发节点进程里的这些网关变量；
+每个 worker 有独立 HOME，不依赖 `~/.claude/settings.json`，也不会复制它。
+
+Claude Code（默认编码 Agent）用：
+
+```ini
+ANTHROPIC_BASE_URL=https://llm.example.com
+ANTHROPIC_AUTH_TOKEN=<网关令牌>
+ANTHROPIC_MODEL=<模型>              # 可选
+ANTHROPIC_SMALL_FAST_MODEL=<模型>   # 可选
+```
+
+`OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` 以及通用的
+`WORKER_MODEL_BASE` / `WORKER_MODEL_KEY` / `WORKER_MODEL` 也按同样方式转发。
 
 ### 3. 写 `~/node-agent.env`（权限 600）
 
@@ -51,6 +65,10 @@ REPO_TARGETS=my-service,another-service
 REPO_MAP='{"my-service":"/home/me/repos/my-service","another-service":"/home/me/repos/another-service"}'
 MAX_WORKERS=2                 # 并发上限（不是会话数；空闲会话不占进程）
 CLAUDE_BIN=/home/me/.local/node/bin/claude
+# 模型网关（经环境变量白名单转发给 worker）
+ANTHROPIC_BASE_URL=https://llm.example.com
+ANTHROPIC_AUTH_TOKEN=<网关令牌>
+ANTHROPIC_MODEL=<模型>
 SKEIN_CONTROL_URL=https://skein.example.com
 ```
 
@@ -94,7 +112,7 @@ supervisorctl -c ~/deploy/supervisord.conf tail skein-node-agent   # 看日志
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes
 ```
 
-应看到你的 `NODE_ID`、`status=online`、`platforms` 与 `PLATFORMS` 一致。
+应看到你的 `NODE_ID`、`status=online`、`platforms` 与 `REPO_TARGETS` 一致。
 
 ## 容器重启或重建后
 
@@ -113,8 +131,9 @@ curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes
 
 ## 隔离边界
 
-每单一个独立 HOME（`~/repos/home-<workerId>`）和独立 git worktree（`wt-<workerId>`），
-单子结束或取消后自动清理；修复分支留在共享仓库里，供开 PR 用。
+每单一个独立 HOME（`~/repos/home-<workerId>`）和独立 git worktree（`wt-<workerId>`）。
+控制面默认把 worker 保留到验收结束（`SKEIN_WORKER_RETAIN=1`），取消或关闭保留时释放；
+修复分支留在共享仓库里，供开 PR 用。
 
 很多容器环境不允许 `unshare`/`bubblewrap`，这时 `SANDBOX_ENABLED` 开不起来，
 隔离边界就是**容器本身**——只在一个可信的、专用的容器里跑节点，
@@ -124,8 +143,9 @@ curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes
 ## 权限边界
 
 worker 不继承控制面令牌：`SKEIN_TOKEN`、`AGENT_TOKEN`、`CONTROLLER_URL`、
-`SKEIN_CONTROL_URL` 在拉起 worker 时被剔除（`services/node-agent/worker-env.mjs`）。
-worker 只看得到工单、仓库与自己 HOME 下的模型配置；不能调控制面的 `/internal/*`。
+`SKEIN_CONTROL_URL` 不在白名单里（`services/node-agent/worker-env.mjs`）。
+worker 只看得到工单、仓库，以及从节点环境转发来的模型网关变量；不能调控制面的
+`/internal/*`。
 
 worker 用 deploy key 推分支——所以**给节点的 key 只需要目标仓库的写权限**，
 不要放一个能访问全部仓库的个人账号私钥。

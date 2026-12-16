@@ -53,16 +53,16 @@ if [ ! -d "$REPO_DIR/.git" ]; then
 fi
 git -C "$REPO_DIR" pull --ff-only
 
-echo "== Agent 网关配置 =="
-if [ ! -f "$HOME/.claude/settings.json" ]; then
-  echo "缺 $HOME/.claude/settings.json（env: ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL）。"
-  echo "这是编码 Agent 用的模型网关配置，按你的模型供应商填好再继续。"
-  exit 1
-fi
+echo "== 模型网关配置 =="
+echo "  编码 Agent 的模型网关走环境变量，不读写 ~/.claude/settings.json。"
+echo "  worker 只继承白名单里的变量（services/node-agent/worker-env.mjs）：在 ~/node-agent.env 里写"
+echo "    ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_MODEL（Claude Code）"
+echo "    或 WORKER_MODEL_BASE / WORKER_MODEL_KEY / WORKER_MODEL（通用网关）"
+echo "  （OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL 同样会被转发）"
 
 echo
 echo "== 完成。接下来："
-echo "  1) 把要服务的代码仓库克隆到 ~/repos/（每个平台一个目录）"
+echo "  1) 把要服务的代码仓库克隆到 ~/repos/（每个目标一个目录）"
 echo "  2) 给每个仓库配好可推送的 deploy key（worker 要推修复分支）"
-echo "  3) 照 deploy/pod/README.md 写 ~/node-agent.env"
+echo "  3) 照 deploy/pod/README.md 写 ~/node-agent.env（含上面的模型网关变量）"
 echo "  4) bash install-supervisor.sh   （让 node-agent 常驻；临时调试可用 start-node-agent.sh）"

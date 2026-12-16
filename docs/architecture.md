@@ -141,6 +141,8 @@ inbound port and can sit behind NAT. On the node:
 
 - one worker per dispatch: its own `git worktree` (`wt-<workerId>`) and its own HOME
   (`home-<workerId>`), created with a strict environment allowlist;
+- model-gateway credentials are environment variables forwarded by that allowlist; no
+  `settings.json` is copied;
 - a worker is a coding-agent session that edits code, commits to a fix branch and pushes it;
 - the node runs `VERIFY_COMMAND` after the agent commits and returns the command, exit code,
   log tail and head SHA; the control plane stores the receipt;

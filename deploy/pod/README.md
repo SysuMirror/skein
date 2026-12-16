@@ -11,8 +11,8 @@ ticket locally.
 - Node 22+, `git`, a coding agent (Claude Code by default).
 - One local clone per repository it serves, with **push permission** (the worker pushes a
   fix branch; the control plane opens the PR).
-- The control plane's master token (`SKEIN_TOKEN`; the node registers and uploads
-  transcripts with it).
+- The per-node token (`NODE_TOKEN`, issued with `skein node issue --node-id <id>`; the node
+  registers and uploads transcripts with it — **not** the control plane's master token).
 
 ## One-time preparation
 
@@ -43,9 +43,23 @@ clone out on `develop`.
 
 ### 2. The coding agent's model gateway
 
-Put the gateway configuration in `~/.claude/settings.json` (under `env`: `ANTHROPIC_BASE_URL`,
-`ANTHROPIC_AUTH_TOKEN`, the model variables). Each ticket gets its own HOME, and this file is
-copied into it.
+Configuration is by **environment variables**: put the gateway variables in
+`~/node-agent.env` (below). Workers get a strict allowlist from
+`services/node-agent/worker-env.mjs`, and that allowlist forwards the gateway variables from
+the node process — so a worker needs no file in its HOME and `~/.claude/settings.json` is
+not copied.
+
+For Claude Code (the default agent):
+
+```ini
+ANTHROPIC_BASE_URL=https://llm.example.com
+ANTHROPIC_AUTH_TOKEN=<gateway token>
+ANTHROPIC_MODEL=<model>              # optional
+ANTHROPIC_SMALL_FAST_MODEL=<model>   # optional
+```
+
+`OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` and the generic
+`WORKER_MODEL_BASE` / `WORKER_MODEL_KEY` / `WORKER_MODEL` names are forwarded the same way.
 
 ### 3. Write `~/node-agent.env` (mode 600)
 
@@ -59,6 +73,10 @@ REPO_TARGETS=my-service,another-service
 REPO_MAP='{"my-service":"/home/me/repos/my-service","another-service":"/home/me/repos/another-service"}'
 MAX_WORKERS=2                 # concurrency cap (not session count: idle sessions hold no process)
 CLAUDE_BIN=/home/me/.local/node/bin/claude
+# Model gateway (forwarded to workers through the environment allowlist)
+ANTHROPIC_BASE_URL=https://llm.example.com
+ANTHROPIC_AUTH_TOKEN=<gateway token>
+ANTHROPIC_MODEL=<model>
 ```
 
 Notes:
@@ -105,7 +123,7 @@ After editing `~/node-agent.env`:
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes
 ```
 
-You should see your `NODE_ID`, `status=online` and the platforms matching `PLATFORMS`.
+You should see your `NODE_ID`, `status=online` and the platforms matching `REPO_TARGETS`.
 
 ## After a container restart or rebuild
 
@@ -127,9 +145,10 @@ If the console shows the node offline (运行 → 节点), check this first.
 
 ## Isolation boundary
 
-Each ticket gets its own HOME (`~/repos/home-<workerId>`) and its own git worktree
-(`wt-<workerId>`), both cleaned up when the ticket ends or is cancelled; the fix branch stays
-in the shared clone so the PR can use it.
+Each worker gets its own HOME (`~/repos/home-<workerId>`) and its own git worktree
+(`wt-<workerId>`). The control plane retains them through review by default
+(`SKEIN_WORKER_RETAIN=1`) and releases them on cancel or when retention is off; the fix
+branch stays in the shared clone so the PR can use it.
 
 Many container environments forbid `unshare`/`bubblewrap`, so `SANDBOX_ENABLED` cannot be
 used there and the isolation boundary is **the container itself** — run a node in a
@@ -140,9 +159,10 @@ namespaces can set `SANDBOX_ENABLED=1` for stronger isolation (see
 ## Permission boundary
 
 Workers do not inherit the control plane's token: `SKEIN_TOKEN`, `AGENT_TOKEN`,
-`CONTROLLER_URL` and `SKEIN_CONTROL_URL` are stripped when a worker is started
+`CONTROLLER_URL` and `SKEIN_CONTROL_URL` are not in the allowlist
 (`services/node-agent/worker-env.mjs`). A worker sees the ticket, the repository and the
-model configuration in its own HOME; it cannot call the control plane's `/internal/*`.
+model-gateway variables forwarded from the node environment; it cannot call the control
+plane's `/internal/*`.
 
 Workers push with the deploy key — so **a node's keys need write access to the target
 repositories only**. Never put a personal account key that can reach every repository on a

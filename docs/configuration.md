@@ -210,13 +210,36 @@ Definitions, the small-sample mark and the worked example are in
 ## Node agent
 
 The node has its own file:
-[`deploy/pod/node-agent.env.example`](../deploy/pod/node-agent.env.example). It uses
-`NODE_TOKEN`, `REPO_TARGETS`, `REPO_MAP`, `MAX_WORKERS`, `CLAUDE_BIN`, `PUSH_BRANCH`,
-`VERIFY_COMMAND`, `SANDBOX_ENABLED`, `WORKER_ALLOWED_TOOLS`, `IS_SANDBOX` and
-`WORKER_FULL_BYPASS`. `PLATFORMS` is not a node key. The node's `NODE_TOKEN` must be one of
+[`deploy/pod/node-agent.env.example`](../deploy/pod/node-agent.env.example). It reads these
+environment variables; `PLATFORMS` is not a node key. The node's `NODE_TOKEN` must be one of
 the per-node tokens on the control plane; its node id is encoded in the token and cannot be
 changed by editing the node env.
 
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `NODE_TOKEN` | required | Per-node `snt_…` token (`skein node issue --node-id <id>`); not the control-plane master token |
+| `SKEIN_CONTROL_URL` / `CONTROLLER_URL` | empty | Control plane base URL; the channel URL is derived from `SKEIN_CONTROL_URL` unless `CONTROLLER_URL` is given |
+| `NODE_ID` / `NODE_NAME` | `n-<hostname>` / node id | Stable identity reported at registration |
+| `REPO_TARGETS` | empty | Comma-separated repository targets this node serves |
+| `REPO_MAP` | `{}` | JSON map of repo target → local clone path |
+| `MAX_WORKERS` | `2` | Concurrent workers on this node |
+| `CLAUDE_BIN` | `claude` | Coding-agent executable |
+| `PUSH_BRANCH` | `0` | `1` lets the worker push its fix branch; refused unless the control plane has the independent verifier and review gate |
+| `VERIFY_COMMAND` | empty | Command run in the worker worktree after the agent commits; its exit code and log tail become the receipt |
+| `SANDBOX_ENABLED` | `0` | `1` runs each worker under a `systemd-run` sandbox (Linux; see [sandbox.md](sandbox.md)) |
+| `WORKER_ALLOWED_TOOLS` | built-in list | Replacement allowed-tools list for the coding agent. Keep it to the verification command: a blanket test or shell pattern lets the worker run far beyond the ticket |
+| `IS_SANDBOX` / `POD_NAME` | unset | Marks the node as running inside a container |
+| `WORKER_FULL_BYPASS` | `0` | `1` lets the in-container agent skip permission prompts (only when `IS_SANDBOX`/`POD_NAME` is set) |
+| `HEARTBEAT_INTERVAL_MS` | `15000` | Heartbeat interval in milliseconds (minimum 50) |
+| `NODE_STATE_DIR` | `services/data` | Where `node-state.json`, `pending-frames.json` and the transcript queue live |
+| `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL` | unset | Claude Code model-gateway variables, forwarded to each worker through `worker-env.mjs` |
+| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | unset | OpenAI-compatible gateway variables, forwarded the same way |
+| `WORKER_MODEL_BASE` / `WORKER_MODEL_KEY` / `WORKER_MODEL` | unset | Generic worker-gateway variables, forwarded the same way |
+
+Model-gateway configuration is environment-based: workers receive an explicit allowlist
+(`services/node-agent/worker-env.mjs`), so gateway variables must be in the node's
+environment (e.g. `~/node-agent.env`). A worker's HOME is fresh and does not receive
+`~/.claude/settings.json`.
 `PUSH_BRANCH=1` is a capability the control plane verifies at registration. If the
 control's `SKEIN_VERIFIER` is off or `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is not
 enabled, the control answers `push_requires_independent_verification` and the node exits

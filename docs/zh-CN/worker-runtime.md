@@ -9,9 +9,9 @@
 | --- | --- |
 | 谁改代码 | worker（节点上的编码 Agent）；人只验收 |
 | 代码在哪改 | 节点上仓库克隆里的一个独立 worktree（`wt-<workerId>`）；修复分支推回代码托管 |
-| 会话模型 | **一单一会话**：每次派工新建 worker，结束或取消后清理 worktree 与 HOME |
+| 会话模型 | **一次派工一个 worker**：派工时新建；默认保留到验收结束（`SKEIN_WORKER_RETAIN=1`），取消或关闭保留时释放 |
 | 默认隔离 | **节点/容器本身**。进程级沙箱（`systemd-run`）已实现但默认关闭，需要宿主一次性准备 |
-| 凭据 | worker 拿不到控制面的令牌与地址；它能用的是节点上配好的模型网关配置和 deploy key |
+| 凭据 | worker 拿不到控制面的令牌与地址；它能用的是节点的 deploy key 和经白名单转发的模型网关环境变量 |
 | 红线 | 不代替人合入；卡死的 worker 必须能被真正终止 |
 
 ## 1. 一个 worker 的一生
@@ -21,7 +21,7 @@
   │
   ├─ 节点按 platform 找到本地仓库（REPO_MAP），没有 → worker.create_failed
   ├─ git worktree add --detach  wt-<workerId>        （与其它 worker 互不干扰）
-  ├─ 建独立 HOME  home-<workerId>（拷入模型网关配置）
+  ├─ 建独立 HOME  home-<workerId>（模型网关环境变量经白名单转发）
   ├─ 起编码 Agent 做一次初始化，拿到 session_id     → worker.created
   │
 控制面：dispatch {worker_id, ticket}
@@ -30,7 +30,7 @@
   ├─ 结束：收集分支 / 提交 / diffstat；PUSH_BRANCH=1 时推送修复分支  → result
   │  （控制面必须已启用独立复核与门禁，否则拒绝该节点注册）
   │
-  └─ 清理：git worktree remove + 删 HOME（分支留在共享仓库里，供开 PR）
+  └─ 释放：git worktree remove + 删 HOME（分支留在共享仓库里，供开 PR）
 ```
 
 取消（控制面发 `cancel`）时：向 worker 的**整个进程组**发 SIGTERM，10 秒未退再 SIGKILL，
@@ -65,7 +65,7 @@ L1 实际加了什么（`sandbox.mjs`）：
 1. **网络白名单没有接进 node-agent**：[sandbox.md](sandbox.md) 里的 nft 规则要手工在宿主上配，
    node-agent 不负责。不配的话 worker 能访问节点能访问的一切网络。
 2. **没有 L2**：仓库不完全可信时，当前没有更强的隔离档位可选。
-3. **凭据不是 secretless**：worker 继承节点的 deploy key 和模型网关配置——它能推分支、能花额度。
+3. **凭据不是 secretless**：worker 继承节点的 deploy key 和经白名单转发的模型网关环境变量——它能推分支、能花额度。
    这是按「仓库可信」的前提做的取舍；不要把高权限的私钥放到节点上。
 4. 沙箱默认关：忘了开就等于只有 L0。
 
@@ -127,7 +127,7 @@ Claude Code 内置 sandboxing；devcontainer 方案。
 | 项 | 目标 | 现状 |
 | --- | --- | --- |
 | 仓库写权限 | 每仓库一把 deploy key，最好只允许推 `fix/*` 分支 | 每仓库一把 deploy key（已做到）；未限制分支 |
-| 模型网关 | 按 worker 发短期 key，限额 | 节点上一份长期配置，所有 worker 共用 |
+| 模型网关 | 按 worker 发短期 key，限额 | 节点上一份长期环境变量配置，转发给所有 worker |
 | 控制面密钥 | 不进 worker | 已做到（`worker-env.mjs` 剔除） |
 | 出网 | 只走宿主代理，白名单：代码托管、模型网关、控制面 | 无限制 |
 | 日志 | 不记录 token / secret / 密码 | — |

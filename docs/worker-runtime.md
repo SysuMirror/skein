@@ -10,9 +10,9 @@
 | --- | --- |
 | Who edits code | the worker (a coding agent on a node); a person only accepts |
 | Where | a dedicated git worktree (`wt-<workerId>`) inside the node's clone; the fix branch is pushed to the code host |
-| Session model | **one worker per ticket**: created for the dispatch, worktree and HOME removed after |
+| Session model | **one worker per dispatch**: created for the dispatch and retained through review by default (`SKEIN_WORKER_RETAIN=1`); released on cancel or when retention is off |
 | Default isolation | **the node/container itself**. A process sandbox (`systemd-run`) exists but is off by default and needs one-time host preparation |
-| Credentials | a worker never sees the control plane's token or URL; it can use the model-gateway configuration and deploy key that are on the node |
+| Credentials | a worker never sees the control plane's token or URL; it can use the deploy key on the node and the model-gateway environment variables forwarded by the allowlist |
 | Red line | never merge for a person; a stuck worker must actually be killable |
 
 ## A worker's life
@@ -22,7 +22,7 @@ control plane: worker.create {worker_id, platform, repo}
   │
   ├─ node resolves the platform to a local clone (REPO_MAP); missing → worker.create_failed
   ├─ git worktree add --detach  wt-<workerId>        (independent of other workers)
-  ├─ create an independent HOME  home-<workerId> (model-gateway settings copied in)
+  ├─ create an independent HOME  home-<workerId> (model-gateway env vars forwarded by the allowlist)
   ├─ start the coding agent once to get a session_id → worker.created
   │
 control plane: dispatch {worker_id, ticket}
@@ -31,7 +31,7 @@ control plane: dispatch {worker_id, ticket}
   ├─ at the end: collect branch / commits / diffstat; with PUSH_BRANCH=1 push the branch → result
   │  (the control rejects a pushing node unless its own verification and review gate are live)
   │
-  └─ cleanup: git worktree remove + delete the HOME (the branch stays in the shared clone for the PR)
+  └─ release: git worktree remove + delete the HOME (the branch stays in the shared clone for the PR)
 ```
 
 On cancel the control plane sends `cancel`; the node sends SIGTERM to the worker's **whole
@@ -68,7 +68,8 @@ other      UMask=0077  LockPersonality  ProtectKernel{Tunables,Modules}  Protect
    [sandbox.md](sandbox.md) are configured by the host, not by the agent. Without them a
    worker reaches everything the node can reach.
 2. **No L2**: there is no stronger level for repositories you do not fully trust.
-3. **Not secretless**: a worker inherits the node's deploy key and model-gateway settings —
+3. **Not secretless**: a worker inherits the node's deploy key and the model-gateway
+   environment variables forwarded to it —
    it can push branches and spend budget. That is a trade-off made for "the repository is
    trusted"; do not put high-privilege private keys on a node.
 4. The sandbox is off by default; forgetting to enable it means L0 only.
@@ -131,8 +132,8 @@ container); ② and ③ are the gaps above.
 | Item | Target | Today |
 | --- | --- | --- |
 | Repository write access | one deploy key per repository, ideally restricted to `fix/*` | one deploy key per repository (done); branches not restricted |
-| Model gateway | short-lived per-worker keys with quotas | one long-lived configuration on the node, shared by workers |
-| Control-plane keys | never in a worker | done (`worker-env.mjs` strips them) |
+| Model gateway | short-lived per-worker keys with quotas | one long-lived env configuration on the node, forwarded to every worker |
+| Control-plane keys | never in a worker | done (`worker-env.mjs` allowlist omits them) |
 | Egress | host proxy only, allow-listed: code host, model gateway, control plane | unrestricted |
 | Logs | never log tokens/secrets/passwords | — |
 

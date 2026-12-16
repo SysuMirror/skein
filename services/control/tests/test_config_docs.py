@@ -45,3 +45,41 @@ def test_the_env_example_documents_no_unknown_keys():
 
 def test_test_only_switches_never_leak_into_runtime_config():
     assert "SKEIN_E2E_SLOW_GIT" not in _config_keys()
+
+
+def _mentions(text: str, key: str) -> bool:
+    return re.search(rf"\b{re.escape(key)}\b", text) is not None
+
+
+def _node_docs() -> tuple[str, str]:
+    docs = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    example = (ROOT / "deploy" / "pod" / "node-agent.env.example").read_text(
+        encoding="utf-8"
+    )
+    return docs, example
+
+
+def test_every_node_env_key_is_documented():
+    source = (
+        ROOT / "services" / "node-agent" / "node-agent.mjs"
+    ).read_text(encoding="utf-8")
+    keys = set(re.findall(r"\benv\.([A-Z][A-Z0-9_]+)", source))
+    assert len(keys) >= 10
+    docs, example = _node_docs()
+    missing_docs = sorted(key for key in keys if not _mentions(docs, key))
+    missing_example = sorted(key for key in keys if not _mentions(example, key))
+    assert missing_docs == [], f"node env key missing from docs/configuration.md: {missing_docs}"
+    assert missing_example == [], f"node env key missing from node-agent.env.example: {missing_example}"
+
+
+def test_worker_model_gateway_env_keys_are_documented():
+    source = (
+        ROOT / "services" / "node-agent" / "worker-env.mjs"
+    ).read_text(encoding="utf-8")
+    keys = set(re.findall(r"'((?:ANTHROPIC|OPENAI|WORKER_MODEL)_[A-Z0-9_]+)'", source))
+    assert len(keys) >= 10
+    docs, example = _node_docs()
+    missing_docs = sorted(key for key in keys if not _mentions(docs, key))
+    missing_example = sorted(key for key in keys if not _mentions(example, key))
+    assert missing_docs == [], f"gateway env key missing from docs/configuration.md: {missing_docs}"
+    assert missing_example == [], f"gateway env key missing from node-agent.env.example: {missing_example}"
