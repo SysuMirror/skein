@@ -47,6 +47,10 @@ Tools:
 """
 
 MODEL_TICK_INTERVAL = 30.0
+# A failed dispatch is not retried at once, and not forever: after the backoff the
+# proactive loop may try again, up to MAX_AUTO_RETRIES failed dispatches per ticket.
+RETRY_BACKOFF_S = 300.0
+MAX_AUTO_RETRIES = 3
 
 PROACTIVE_INSTRUCTION = """\
 This is a proactive tick, not a chat turn. No person is waiting for a reply, so the
@@ -713,19 +717,8 @@ class Router:
             ):
                 self._block(source, "source_daily_cap")
                 blocked_sources.append(source)
-        sql = (
-            "SELECT id, code, source FROM tickets"
-            " WHERE status = 'staged' AND source != 'watchdog'"
-        )
-        params: list[object] = []
-        if blocked_sources:
-            marks = ",".join("?" for _ in blocked_sources)
-            sql += f" AND source NOT IN ({marks})"
-            params.extend(blocked_sources)
-        sql += " ORDER BY created_at LIMIT ?"
-        params.append(self._max_batch)
         self._ensure_session("primary")
-        rows = self._conn.execute(sql, tuple(params)).fetchall()
+        rows = self._auto_dispatch_candidates(blocked_sources)
         dispatched: list[dict] = []
         for row in rows:
             if self._max_active and active >= self._max_active:
@@ -772,19 +765,15 @@ class Router:
             ):
                 self._block(source, "source_daily_cap")
                 blocked_sources.append(source)
-        sql = (
-            "SELECT id, code, title, source FROM tickets"
-            " WHERE status = 'staged' AND source != 'watchdog'"
-        )
-        params: list[object] = []
-        if blocked_sources:
-            marks = ",".join("?" for _ in blocked_sources)
-            sql += f" AND source NOT IN ({marks})"
-            params.extend(blocked_sources)
-        sql += " ORDER BY created_at LIMIT ?"
-        params.append(self._max_batch)
-        rows = self._conn.execute(sql, tuple(params)).fetchall()
-        staged = [dict(row) for row in rows]
+        staged = [
+            {
+                "id": str(row["id"]),
+                "code": str(row["code"]),
+                "title": str(row["title"]),
+                "source": str(row["source"]),
+            }
+            for row in self._auto_dispatch_candidates(blocked_sources)
+        ]
         if not staged:
             return []
         messages = [
@@ -996,6 +985,83 @@ class Router:
         if swept:
             log.warning("swept %d stale router turn(s) to failed", len(swept))
         return swept
+
+    def _auto_dispatch_candidates(self, blocked_sources: list[str]) -> list[sqlite3.Row]:
+        """Staged tickets the proactive loop may dispatch, oldest first.
+
+        A ticket whose latest dispatch failed inside ``RETRY_BACKOFF_S`` waits for a later
+        tick. After ``MAX_AUTO_RETRIES`` failed dispatches it is held for a person, and the
+        hold is one deduplicated pending decision that clears once the ticket leaves
+        ``staged``.
+        """
+        now = time.time()
+        failures = {
+            str(row["ticket_id"]): float(row["last"] or 0)
+            for row in self._conn.execute(
+                "SELECT ticket_id, COUNT(*) AS fails, MAX(updated_at) AS last"
+                " FROM dispatches WHERE state = 'failed' GROUP BY ticket_id"
+            )
+        }
+        held = [
+            row
+            for row in self._conn.execute(
+                "SELECT id, code, title, source FROM tickets WHERE status = 'staged'"
+            ).fetchall()
+            if failures.get(str(row["id"])) is not None
+            and self._failed_dispatches(str(row["id"])) >= MAX_AUTO_RETRIES
+        ]
+        for row in held:
+            ticket_id = str(row["id"])
+            routing.record_decision(
+                self._conn,
+                action="dispatch",
+                scope="tick",
+                args={"ticket": str(row["code"]), "failures": MAX_AUTO_RETRIES},
+                state="pending_human",
+                replay_key=f"dispatch_blocked:{ticket_id}",
+                ticket_id=ticket_id,
+                reason="repeated_dispatch_failures",
+                refs=[ticket_id],
+                mode=self._mode,
+            )
+        self._release_resolved_holds()
+        rows: list[sqlite3.Row] = []
+        for row in self._conn.execute(
+            "SELECT id, code, title, source, status FROM tickets"
+            " WHERE status = 'staged' AND source != 'watchdog'"
+            " ORDER BY created_at"
+        ).fetchall():
+            ticket_id = str(row["id"])
+            if ticket_id in {str(item["id"]) for item in held}:
+                continue
+            if str(row["source"]) in blocked_sources:
+                continue
+            last_failure = failures.get(ticket_id)
+            if last_failure is not None and now - last_failure < RETRY_BACKOFF_S:
+                continue
+            rows.append(row)
+            if len(rows) >= self._max_batch:
+                break
+        return rows
+
+    def _failed_dispatches(self, ticket_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM dispatches WHERE ticket_id = ? AND state = 'failed'",
+            (ticket_id,),
+        ).fetchone()
+        return int(row[0])
+
+    def _release_resolved_holds(self) -> None:
+        rows = self._conn.execute(
+            "SELECT replay_key, ticket_id FROM routing_decisions"
+            " WHERE state = 'pending_human' AND replay_key LIKE 'dispatch_blocked:%'"
+        ).fetchall()
+        for row in rows:
+            ticket = store.ticket_ref(self._conn, str(row["ticket_id"]))
+            if ticket is None or str(ticket["status"]) != "staged":
+                routing.resolve_pending(
+                    self._conn, replay_key=str(row["replay_key"]), note="ticket left staged"
+                )
 
     def _state_context(self) -> dict:
         statuses = {

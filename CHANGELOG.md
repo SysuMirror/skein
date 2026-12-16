@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   `USERPROFILE` for the worker and cleanup of the agent's orphaned shells.
 - `SKEIN_LLM_MAX_TOKENS` and `SKEIN_LLM_EXTRA_BODY` shape the Router's model requests, and
   the reply parser tolerates fenced, tool-call-wrapped and multi-object answers.
+- The proactive Router loop backs off after a failed dispatch and holds a ticket after
+  repeated failures instead of dispatching it again on every tick.
 - Signed GitHub ingress (`POST /api/v1/github/webhook`): HMAC-verified events become
   durable triggers with author trust, echo filtering and lazy thread binding; the public
   API refuses the reserved `source=github`, and only the machine token may submit it for

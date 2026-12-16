@@ -761,3 +761,74 @@ def test_state_reports_degradation_and_pending_work(conn):
     assert ready.state()["degraded_reason"] == ""
     assert Router(conn, FakeHub(), mode="rules").state()["effective_mode"] == "rules"
     assert Router(conn, FakeHub(), mode="off").state()["effective_mode"] == "off"
+
+
+def _failed_dispatch(conn, ticket_id, *, age_s=0.0):
+    now = time.time() - age_s
+    conn.execute(
+        "INSERT INTO dispatches"
+        " (id, ticket_id, node_id, worker_id, repo_target, state, detail, created_at, updated_at)"
+        " VALUES (?, ?, 'n1', ?, 'app', 'failed', 'API Error: gateway down', ?, ?)",
+        ("d-" + db.new_id()[:8], ticket_id, "w-" + db.new_id()[:8], now, now),
+    )
+
+
+def _hold(conn, ticket_id):
+    return conn.execute(
+        "SELECT state FROM routing_decisions WHERE replay_key = ?",
+        (f"dispatch_blocked:{ticket_id}",),
+    ).fetchone()
+
+
+def test_rules_tick_backs_off_after_a_failed_dispatch(conn):
+    ticket_id = make_ticket(conn)
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=None, mode="rules")
+    _failed_dispatch(conn, ticket_id)
+
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+
+    conn.execute("UPDATE dispatches SET updated_at = updated_at - 301 WHERE ticket_id = ?", (ticket_id,))
+    assert asyncio.run(router.tick())
+    assert [item[0] for item in hub.dispatched] == [ticket_id]
+
+
+def test_rules_tick_holds_a_ticket_after_repeated_failures(conn):
+    ticket_id = make_ticket(conn)
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=None, mode="rules")
+    for _ in range(3):
+        _failed_dispatch(conn, ticket_id, age_s=600)
+
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    hold = _hold(conn, ticket_id)
+    assert hold is not None and hold["state"] == "pending_human"
+
+    # A second tick neither dispatches nor writes a second decision.
+    asyncio.run(router.tick())
+    assert hub.dispatched == []
+    assert conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE replay_key = ?",
+        (f"dispatch_blocked:{ticket_id}",),
+    ).fetchone()[0] == 1
+
+    conn.execute("UPDATE tickets SET status = 'done' WHERE id = ?", (ticket_id,))
+    asyncio.run(router.tick())
+    assert _hold(conn, ticket_id)["state"] != "pending_human"
+
+
+def test_model_tick_cannot_dispatch_a_held_ticket(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    for _ in range(3):
+        _failed_dispatch(conn, ticket_id, age_s=600)
+    hub = FakeHub()
+    model = FakeModel({"reply": "dispatch it", "actions": [{"tool": "dispatch", "args": {"ticket": code}}]})
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    assert _hold(conn, ticket_id)["state"] == "pending_human"

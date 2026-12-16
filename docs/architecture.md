@@ -292,6 +292,9 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   the answer can use it. The control plane re-checks every action and enforces
   permissions.
 - `inspect` returns the ticket together with a bounded Context Bundle (see below).
+- The proactive loop does not redispatch a ticket at once after a failed dispatch
+  (`RETRY_BACKOFF_S`) and stops after `MAX_AUTO_RETRIES` failures, leaving one
+  `pending_human` decision that clears when the ticket leaves `staged`.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.
