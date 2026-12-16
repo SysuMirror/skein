@@ -228,6 +228,53 @@ def test_followup_without_a_socket_is_retryable(rig):
     assert len(steer_frames(ws)) == 1
 
 
+def test_manual_dispatch_takes_the_target_from_a_body_or_query(rig):
+    subscribed_worker(rig.client, rig.conn)
+    admin = signed_in("u1", "admin")
+    first = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "body-1",
+            "title": "One",
+            "text": "Fix one.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    in_body = rig.client.post(
+        f"/internal/tickets/{first['ticket_id']}/dispatch",
+        json={"repo_target": "app"},
+        headers=admin,
+    ).json()
+    assert in_body["ok"] is True, in_body
+    # A live ticket reports already_dispatched even without a target in the request.
+    again = rig.client.post(
+        f"/internal/tickets/{first['ticket_id']}/dispatch", headers=admin
+    ).json()
+    assert (again["ok"], again["reason"]) == (False, "already_dispatched")
+    # An unknown ticket is not hidden by a missing target either.
+    missing = rig.client.post("/internal/tickets/no-such-ticket/dispatch", headers=admin).json()
+    assert (missing["ok"], missing["reason"]) == (False, "ticket_not_found")
+    # The query parameter still works.
+    second = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "body-2",
+            "title": "Two",
+            "text": "Fix two.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    in_query = rig.client.post(
+        f"/internal/tickets/{second['ticket_id']}/dispatch?repo_target=app",
+        headers=admin,
+    ).json()
+    assert in_query["ok"] is True, in_query
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",

@@ -338,10 +338,6 @@ class ChannelHub:
     # ---------------- dispatch ----------------
 
     async def dispatch_ticket(self, ticket_id: str, repo_target: str | None = None) -> dict:
-        target = (repo_target or "").strip()
-        targets = self.available_repo_targets()
-        if not target:
-            return {"ok": False, "reason": "repo_target_required", "repo_targets": targets}
         ticket = store.ticket_ref(self._conn, ticket_id)
         if ticket is None:
             return {"ok": False, "reason": "ticket_not_found", "ticket_id": ticket_id}
@@ -355,6 +351,15 @@ class ChannelHub:
             }
         if str(ticket["status"]) != "staged":
             return {"ok": False, "reason": "not_staged", "status": ticket["status"]}
+        # The target is checked after the ticket itself: a missing parameter must not
+        # hide that the ticket is unknown, already being worked on or past staging.
+        target = (repo_target or "").strip()
+        if not target:
+            return {
+                "ok": False,
+                "reason": "repo_target_required",
+                "repo_targets": self.available_repo_targets(),
+            }
         node_id = scheduler.pick_node(self._conn, target)
         if node_id is None:
             return {"ok": False, "reason": "no_node", "repo_target": target}

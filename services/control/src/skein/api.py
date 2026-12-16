@@ -105,6 +105,12 @@ class FollowupIn(BaseModel):
     client_id: str
 
 
+class DispatchIn(BaseModel):
+    """Optional JSON body for a manual dispatch; the query parameter still works."""
+
+    repo_target: str = ""
+
+
 class LLMCallIn(BaseModel):
     session_id: str = ""
     actor: str = ""
@@ -1138,9 +1144,13 @@ def create_app(
 
     @app.post("/internal/tickets/{ticket_id}/dispatch")
     async def dispatch_ticket(
-        ticket_id: str, repo_target: str | None = None, _: Principal = operate
+        ticket_id: str,
+        body: DispatchIn | None = None,
+        repo_target: str | None = None,
+        _: Principal = operate,
     ) -> dict:
-        result = await hub.dispatch_ticket(ticket_id, repo_target)
+        target = (body.repo_target if body is not None else "") or (repo_target or "")
+        result = await hub.dispatch_ticket(ticket_id, target)
         if result.get("ok"):
             notifier.ticket_status(ticket_id, "working")
         return result
@@ -1238,6 +1248,7 @@ def create_app(
 
 
 __all__ = [
+    "DispatchIn",
     "InternalTriggerIn",
     "LLMCallIn",
     "ReviewIn",
