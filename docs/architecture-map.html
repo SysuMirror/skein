@@ -105,7 +105,7 @@
     <div class="chips">
       <span class="chip"><b>更新</b> 2026-12-16</span>
       <span class="chip"><b>分支</b> develop</span>
-      <span class="chip"><b>Schema</b> v8</span>
+      <span class="chip"><b>Schema</b> v9</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
       <span class="chip"><b>control</b> 829 passed</span>
       <span class="chip"><b>node</b> 66 passed</span>
@@ -159,14 +159,14 @@
     {label: '外部系统 · External', x: 1660, y: 40, w: 255, h: 400},
     {label: '人的界面与可观测性', x: 300, y: 875, w: 615, h: 140},
     {label: '服务与恢复', x: 970, y: 875, w: 945, h: 140},
-    {label: '状态层 · SQLite v8（单写者）', x: 300, y: 1050, w: 1615, h: 250}
+    {label: '状态层 · SQLite v9（单写者）', x: 300, y: 1050, w: 1615, h: 250}
   ];
 
   var NODES = {
     console: {label: 'Console 控制台', sub: 'Router 对话 · 跟进 · 验收', x: 38, y: 95, w: 194, h: 56,
       mod: 'services/console/src/', desc: 'Vue 3 + naive-ui 单页应用：收件箱、Router 会话、工单评审工作区、运行面板；经 SSE 接收快照。'},
     github: {label: 'GitHub Webhook', sub: 'HMAC · 白名单 · echo', x: 38, y: 175, w: 194, h: 56,
-      mod: 'github_webhook.py · /api/v1/github/webhook', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论与事件；不可信作者仅作证据，固定仓库白名单。'},
+      mod: 'github_webhook.py · /api/v1/github/webhook', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论与事件；评论建票标题取评论首行需求，issue/PR 标题留作正文上下文；不可信作者仅作证据，固定仓库白名单。'},
     forum: {label: 'Forum Connector', sub: '轮询 · 回调回复', x: 38, y: 255, w: 194, h: 56,
       mod: 'services/connectors/forum/', desc: '独立进程轮询论坛帖子并经公开 API 提交 trigger；收到 outbox 回调后带 delivery marker 贴回原讨论。'},
     publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等', x: 38, y: 335, w: 194, h: 56,
@@ -192,7 +192,7 @@
       mod: 'auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；主动派工有退避与失败封顶；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance 与 scope；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle · 新', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
       mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/delivery/service/incident/link/routing/discussion），脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
@@ -201,11 +201,11 @@
       mod: 'llm.py', desc: '单一 OpenAI 兼容客户端；无网关/模型失败时降级为规则与确定性路径，并记录错误状态。'},
 
     ticket: {label: 'Ticket · 候选', sub: 'candidate 绑定 head_sha', x: 640, y: 555, w: 250, h: 56,
-      mod: 'store.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha。'},
+      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance 与 scope（allow/deny 路径规则），越界由控制面按 changed_files 判定。'},
     decisions: {label: '授权决策账本', sub: 'authorization_decisions · 同事务', x: 640, y: 635, w: 250, h: 56,
-      mod: 'store.py · db.py', desc: '每次 approval/rejection 以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
+      mod: 'store.py · db.py', desc: '每次 approval / rejection / request_changes / 跟进接受拒绝以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
     review: {label: '人审硬闸 · review', sub: 'ticket.review → 入账 → release', x: 640, y: 715, w: 250, h: 56,
-      mod: 'api.py · access.py', desc: '只有已登录人可 approve/reject；审批前检查验证/交付/候选一致性，成功后释放 worker 与写订阅。'},
+      mod: 'api.py · store.py · access.py', desc: '只有已登录人可 approve / reject / request_changes；approve 检查验证、交付、候选一致性与范围规则（scope_violation / scope_unverified），成功后释放 worker 与写订阅；request_changes 记入账本、置工单为 revising，并把意见交给保留的 worker 或从候选续办。'},
 
     dispatch: {label: 'Durable Dispatch', sub: '先落库再发送 · resume', x: 988, y: 95, w: 249, h: 56,
       mod: 'channel.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按容量选址、跨节点 resume 携带候选 head 与决策上下文。'},
@@ -221,7 +221,7 @@
     nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
       mod: 'services/node-agent/node-agent.mjs', desc: '节点主动拨入 /api/agent/channel；注册/心跳/派工/steer/cancel/release；本地保存执行租约、outbox 与恢复元数据。'},
     worker: {label: 'Worker 工作区', sub: '严格工具可选 · 默认 git 身份', x: 1333, y: 175, w: 249, h: 56,
-      mod: 'node-agent.mjs · worker-env.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令。'},
+      mod: 'node-agent.mjs · worker-env.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤与 scope 路径规则；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令。'},
     coding: {label: '编码 Agent · Claude Code', sub: '工具白名单 · 无控制面令牌', x: 1333, y: 255, w: 249, h: 56,
       mod: 'node-agent.mjs · worker-env.mjs', desc: '按工单在 worktree 中改代码、提交修复分支；不持有节点/控制面令牌，模型网关凭据来自环境变量白名单。'},
     verifycmd: {label: 'VERIFY_COMMAND', sub: '退出码 · 日志 · head_sha', x: 1333, y: 335, w: 249, h: 56,
@@ -240,8 +240,8 @@
     deploy: {label: '部署系统', sub: '恢复适配器命令 / 插件', x: 1678, y: 335, w: 219, h: 56,
       mod: 'recovery.py · SKEIN_RECOVERY_ADAPTER', desc: '现有部署/运维动作执行者；恢复执行器持有配置动作的权限，为其传入目标与动作名。'},
 
-    inbox: {label: 'Operator Inbox', sub: '四组卡片 · 稳定时间戳', x: 315, y: 925, w: 180, h: 54,
-      mod: 'inbox.py · /internal/inbox', desc: 'review / decision / blocked / disclosure 四组待办，完整计数与上限；卡片时间戳稳定，SSE 不抖动。'},
+    inbox: {label: 'Operator Inbox', sub: '五组卡片 · 稳定时间戳', x: 315, y: 925, w: 180, h: 54,
+      mod: 'inbox.py · /internal/inbox', desc: 'review / changes / decision / blocked / disclosure 五组待办，完整计数与上限；决策卡片带工单号、失败次数与上次错误；卡片时间戳稳定，SSE 不抖动。'},
     consoleapi: {label: 'Console Read API · SSE', sub: 'dossier · snapshot', x: 512, y: 925, w: 180, h: 54,
       mod: 'ui_api.py', desc: '只读查询与 /internal/stream 快照；ticket dossier 汇总线程链接、绑定、决策时间线、回执与候选。'},
     observe: {label: '指标 · 审计 · 日志', sub: 'Prometheus · pilot · audit', x: 709, y: 925, w: 180, h: 54,
@@ -256,8 +256,8 @@
     recovery: {label: '恢复执行器', sub: 'observe / execute · reconcile', x: 1675, y: 925, w: 215, h: 54,
       mod: 'recovery.py · recovery_api.py', desc: '默认 off；observe 只记录资格、execute 仅测试演练；单目标单未决动作、幂等键、unknown 对账、观察窗口与升级。'},
 
-    state: {label: 'SQLite v8 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
-      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/triggers/tickets/candidates/workers/dispatches/verifications/router/outbox/audit；v6 账本；v8 services/incidents/runbooks/recovery/external_prs。支持 v3–v7 原地升级与备份。'},
+    state: {label: 'SQLite v9 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
+      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/triggers/tickets/candidates/workers/dispatches/verifications/router/outbox/audit；v6 账本；v8 services/incidents/runbooks/recovery/external_prs；v9 工单 scope 与 trigger outcome 列。支持 v3–v8 原地升级与备份。'},
     blob: {label: 'Blob 转录', sub: 'sha256 内容寻址', x: 1330, y: 1120, w: 270, h: 130, kind: 'db',
       mod: 'session_store.py', desc: 'transcript 大字节按 sha256 分片存放，行表只存索引；同 turn 同哈希幂等。'},
 

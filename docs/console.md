@@ -10,15 +10,15 @@
 
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
-| `/inbox` (`/today` redirects here) | Today | `/internal/stream` | Live formation (nodes on two wings, the human review gate at the apex), a situation line, counters, the review/staged/stuck lanes, activity, fleet health and the review ledger |
+| `/inbox` (`/today` redirects here) | Today | `/internal/stream` | Live formation (nodes on two wings, the human review gate at the apex), a situation line, counters, the review/staged/stuck lanes, the「待我处理」inbox (review / changes / decision / blocked / disclosure), activity, fleet health and the review ledger |
 | `/agent`, `/agent/:session` | Agent | `/internal/router/chat`, `/internal/router/thread/{session}`, `/internal/router/sessions`, `/internal/router/state` | One page per Router conversation; `/agent` starts a new one, the sidebar lists recent sessions; a right rail shows auto-dispatch state, budgets and pause/resume |
-| `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; the ticket page dispatches, cancels, accepts/rejects, and holds the receipt, triggers, workers and verifications |
+| `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; the ticket page dispatches, cancels, accepts / rejects / requests changes, records accept-or-reject verdicts on follow-ups, and holds the receipt (with the scope check), triggers, workers and verifications |
 | `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / workers) and the recent-dispatch table |
 | `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, repository targets, capabilities, capacity, last heartbeat |
 | `/workers`, `/workers/:id` | Operations · workers | `/internal/workers`, `/internal/workers/{id}` | Worker list; current dispatch; transcript turns uploaded by the node |
 | `/events` | Operations · triggers | `/internal/triggers`, `/internal/threads/{id}` | Every trigger with its admission verdict; open the Thread to see all tickets and triggers |
 | `/calls` | Operations · sessions | `/internal/llm/sessions`, `/internal/llm/calls` | Each model call: prompt, response, tokens, latency |
-| `/signals` | Operations · signals | `/internal/signals` | Dispatch failures, timeouts and offline nodes that still hold work |
+| `/signals` | Operations · signals | `/internal/signals` | Dispatch failures, stalled and timed-out dispatches, and offline nodes that still hold work |
 | `/connectors` | Operations · connectors | `/internal/connectors` | Issue, rotate, revoke credentials; set callbacks |
 | `/external-prs` | External PRs | `/internal/external-prs` | Review verdicts for external pull requests; shown when `SKEIN_PR_REVIEW=read` |
 | `/about` | About | — | What this is |
@@ -32,7 +32,17 @@ Interaction conventions:
   the same head and whether the two disagree; approval is refused unless the required
   evidence passed. While a follow-up is being built the ticket is `revising`: approval is
   disabled, rejection still uses the last ready candidate. An unpushed branch is stated
-  plainly; there is no shared test environment.
+  plainly; there is no shared test environment. With scope rules on the ticket, the receipt
+  lists the rules and marks out-of-scope files (or an unverifiable report) and approval is
+  refused (`scope_violation` / `scope_unverified`).
+- **Request changes** is a review outcome next to approve and reject: the reviewer writes
+  what to change, the ticket moves to `revising` (its card appears in the inbox「修改」
+  column) and the comment reaches the retained worker or resumes from the candidate.
+- **Follow-ups carry an outcome**: a completed follow-up shows 有新改动 or 未产生新提交 with
+  the worker's note, and a reviewer can mark one completed follow-up as accepted or not
+  accepted; the verdict is kept in the decision ledger.
+- **Stalled work is visible**: the ticket page warns when a running dispatch has not
+  reported progress for five minutes, and the signals view lists `dispatch_stalled`.
 - **Recent dispatches** (operations overview) lists time, ticket, repository target, node,
   state and detail, with failed rows highlighted — a failed dispatch has to be visible without
   asking.
@@ -41,8 +51,8 @@ Interaction conventions:
   reported instead of silently doing nothing.
 - **Filing a ticket** writes a trigger with source `manual` through the same admission path as
   every other source. The `(source, external_id)` pair is the idempotency key.
-- **Review is a person's decision.** A machine token cannot approve or reject, and nothing is
-  merged automatically.
+- **Review is a person's decision.** A machine token cannot approve, request changes or
+  reject, nor record a follow-up verdict, and nothing is merged automatically.
 - Deep links work for tickets, workers and nodes.
 
 ## What each role sees
@@ -54,7 +64,7 @@ The console hides what a role cannot do; the server enforces it regardless.
 | Read everything | ✓ | ✓ | ✓ |
 | File a manual ticket | ✓ | ✓ | ✓ |
 | Dispatch / cancel | | ✓ | ✓ |
-| Approve / reject a delivery | | ✓ | ✓ |
+| Approve / reject / request changes a delivery | | ✓ | ✓ |
 | Agent (Router chat) | | ✓ | ✓ |
 | Connectors page | | ✓ | ✓ |
 | Node tokens (`skein node`) | | ✓ | ✓ |

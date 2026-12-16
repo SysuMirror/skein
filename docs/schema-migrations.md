@@ -15,8 +15,8 @@ served half-migrated.
 | v5 | `schema_migrations`, the additive-step framework, and the `dispatches` draft-PR retry columns (`pr_error`, `pr_retry_count`, `pr_next_attempt_at`) plus `idx_dispatches_pr_pending` | frozen upgrade source |
 | v6 | `thread_links`, `thread_bindings`, `authorization_decisions`, `routing_decisions`; additive columns on `triggers`, `tickets`, `dispatches`, `audit`, `router_turns`; the single-writer and single-ready-candidate partial unique indexes; cleanup and backfill of legacy rows | frozen upgrade source |
 | v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | frozen upgrade source |
-| v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, and `tickets.service_id` / `reproduction` / `acceptance` | current |
-| v9 | reserved | one owner (see below) |
+| v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, and `tickets.service_id` / `reproduction` / `acceptance` | frozen upgrade source |
+| v9 | `tickets.scope` (ticket scope rules) and `triggers.outcome` / `outcome_note` (per-follow-up result) | current |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps
 (`_apply_v5_dispatch_pr_retry`, `_apply_v6_bindings_and_ledgers`, …). This page describes
@@ -36,12 +36,13 @@ definition ran first.
 - **Fresh database** (`user_version = 0`): `SCHEMA` runs as the latest baseline. Tables are
   declared with every current column already in place, and the version steps are recorded
   in `schema_migrations` without executing any `ALTER` — the columns exist.
-- **Existing database** (`user_version` 3, 4, 5, 6 or 7): every step is replayed in order.
+- **Existing database** (`user_version` 3 to 8): every step is replayed in order.
   Objects are created `IF NOT EXISTS`, columns are added after an existence check, then
   cleanup and backfill run, then indexes are created.
 
 Both paths must converge on the same schema. `test_migrations.py` migrates a fresh database
-and the frozen v3/v4/v5 fixtures and compares the table set, every column definition (name,
+and the frozen fixtures (the last two releases, v4/v5, and the previous release v8) and
+compares the table set, every column definition (name,
 type, NOT NULL flag, default) and every index definition; column *order* differs by
 construction (an `ALTER` appends), so the comparison deliberately ignores it.
 

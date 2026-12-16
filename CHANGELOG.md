@@ -8,6 +8,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Ticket scope rules: a ticket's `scope` (`allow` / `deny` repo-relative path patterns) is
+  set by `PATCH /internal/tickets/{id}` or the Router's `create_ticket`, travels in the
+  worker prompt and the dispatch, and is evaluated on the control plane against the node's
+  reported `changed_files`; the receipt, Context Bundle and console mark violations, and
+  approval of a restricted ticket fails with `scope_violation` or `scope_unverified`.
+- A first-class `request_changes` review outcome: the signed-in reviewer posts a required
+  comment, the verdict lands in the authorization ledger against the current candidate
+  head, the ticket moves to `revising` with a card in the inbox `changes` group, and the
+  comment is delivered as a steer to the retained worker or as a resume from the
+  candidate; approval waits for a new candidate.
+- Per-follow-up outcomes and verdicts: a completed steer records `changed` or `unchanged`
+  (by candidate head) with the worker's note, shown in the context bundle and timeline; a
+  reviewer can accept or reject one completed follow-up
+  (`POST /internal/tickets/{id}/followups/{trigger_id}/verdict`), appended to the ledger.
+- `/dispatch all [repo_target]` dispatches every staged ticket in one explicit command,
+  and a successful dispatch or cancel clears the parked confirmation and repeated-failure
+  hold for that ticket.
+- `dispatch_stalled` watchdog signal for a running dispatch with no progress for five
+  minutes, surfaced in the signals view, the home stuck count and the ticket page.
 - Ticket Context Bundle (`GET /internal/tickets/{id}/context`, `context.py`): a bounded,
   sourced, secret-redacted projection of a ticket's brief, decisions, delivery, service and
   incidents, links, routing decisions and discussion, also returned by the Router's
@@ -72,6 +91,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Receipt evidence is cumulative from the ticket baseline: the node keeps the first
+  candidate's base across follow-ups and resumes and reports `commits`, `diffstat`,
+  `base_commit` and `changed_files` relative to it, so a follow-up receipt shows the whole
+  candidate instead of only its last turn.
+- A GitHub comment ticket takes its title from the first meaningful line of the comment
+  (Markdown markers stripped); the issue or PR title stays as the first line of the body.
+- `POST /internal/tickets/{id}/dispatch` accepts `repo_target` in a JSON body as well as
+  the query string, and reports `already_dispatched`, `not_staged` or `ticket_not_found`
+  before `repo_target_required`.
+- The Router's `create_ticket` takes a bounded `acceptance` list (shared with the console
+  PATCH route) and an optional `scope`; the inbox has five groups (review / changes /
+  decision / blocked / disclosure), and decision cards carry the ticket code plus hold
+  details (failure count, last error).
 - The master token is now a machine credential only; it is no longer a console login.
 - Roles come from the external identity response (direct role, admin flags, or groups).
 - Database schema version 7 (thread links, bindings, authorization and routing ledgers,

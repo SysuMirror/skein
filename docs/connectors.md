@@ -233,6 +233,10 @@ cannot forge GitHub events:
   `<!-- skein-delivery:` reply marker are dropped.
 - A connector key cannot submit `source='github'` to `/api/v1/triggers` (422); the
   internal API with the machine token can, for testing and compensation.
+- A comment event (`issue_comment`, `pull_request_review_comment`, or a submitted review with
+  a body) is titled with the first meaningful line of the comment (Markdown markers
+  stripped); the issue or PR title stays as the first line of the body for context. An empty
+  comment keeps the issue or PR title as the title.
 
 The supported events are `issues.opened/reopened/edited`,
 `issue_comment.created/edited` (comments on PRs included),

@@ -106,6 +106,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `admission.py` | Deterministic admission policies (`kv` data, no model call) |
 | `routing.py` | Router decision ledger, idempotent chat turns, deterministic commands |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
+| `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `router.py` | Router chat and the proactive dispatcher (rules or model) |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
@@ -145,8 +146,9 @@ inbound port and can sit behind NAT. On the node:
   `settings.json` is copied;
 - on Windows the worker also gets its HOME as `USERPROFILE`, and every worker gets a
   default git identity, so the agent uses the worker's own profile and can commit;
-- the worker prompt carries the ticket's acceptance criteria and reproduction, the exact
-  verification command, and a scope rule: run that command, commit, stop;
+- the worker prompt carries the ticket's acceptance criteria, reproduction, its scope rules
+  (allowed and forbidden path patterns), the exact verification command, and a scope rule:
+  run that command, commit, stop;
 - `WORKER_STRICT_TOOLS=1` narrows the agent's tools to reading, editing, git and the
   verification command, run through a wrapper that ignores arguments (an allowed command
   cannot be extended by appending to it);
@@ -157,6 +159,9 @@ inbound port and can sit behind NAT. On the node:
 - a worker is a coding-agent session that edits code, commits to a fix branch and pushes it;
 - the node runs `VERIFY_COMMAND` after the agent commits and returns the command, exit code,
   log tail and head SHA; the control plane stores the receipt;
+- evidence is cumulative from the ticket baseline (the first candidate's base, kept across
+  follow-ups and resumes): the node reports `commits`, `diffstat`, `base_commit` and
+  `changed_files` relative to it, so a follow-up receipt shows the whole candidate;
 - `pushed` is true only when `git push` exits 0; a failure is returned as `push_error` and the
   control plane does not open a PR;
 - a worker is retained through review by default so a follow-up on the same Thread reaches
@@ -186,11 +191,16 @@ connector POST /api/v1/triggers  (or signed GitHub webhook / Console follow-up /
   → process + no active ticket: create a ticket and bind the Thread
   → a person or the Router dispatches the ticket to a repo target
   → node creates a worker, runs the agent, pushes the fix branch, runs VERIFY_COMMAND
-  → control plane stores the candidate, verification receipt and draft PR
-  → a person reviews; review appends an authorization decision and releases the worker
+  → control plane stores the candidate, verification receipt, scope check and draft PR
+  → a person reviews: approve / reject / request_changes (the comment steers the worker or
+    resumes from the candidate); review appends an authorization decision and releases the
+    worker
 ```
 
-The human gate is hard: `ticket.review` is signed-in only, and Skein never merges.
+The human gate is hard: `ticket.review` is signed-in only, and Skein never merges. A
+restricted ticket `scope` is checked on the control plane from the reported changed files;
+out-of-scope changes are marked on the receipt and block approval (`scope_violation`,
+or `scope_unverified` when the node reported no file list).
 
 ## Node channel protocol
 
@@ -206,17 +216,20 @@ node → control plane
   ack             {ticket_id, worker_id}
   nack            {ticket_id, worker_id, reason}
   progress        {ticket_id, worker_id, step, message, pct}
-  result          {ticket_id, worker_id, result{ok, repo_target, branch, base_commit, commits,
-                   diffstat, pushed, push_error, summary, session_id, head_sha, verification}}
+  result          {ticket_id, worker_id, result{ok, repo_target, branch, base_commit, base_sha,
+                   commits, diffstat, changed_files, pushed, push_error, summary, session_id,
+                   head_sha, verification}}
   steer_accepted  {worker_id, trigger_id}
-  steer_applied   {worker_id, trigger_id, result{...}}
+  steer_applied   {worker_id, trigger_id, result{...}}  (the control plane records outcome
+                   changed/unchanged by comparing head_sha with the previous head)
   worker.out_of_scope {worker_id, trigger_id, reason}
   worker.released {worker_id}
 
 control plane → node
   node.registered {node_id}
   worker.create   {worker_id, dispatch_id, repo_target, repo, resume?}
-  dispatch        {worker_id, dispatch_id, ticket{id, code, title, summary, source, thread_id, repo_target, resume?}}
+  dispatch        {worker_id, dispatch_id, ticket{id, code, title, summary, source, thread_id,
+                   repo_target, reproduction, baseline, scope, acceptance, resume?}}
   worker.steer    {worker_id, trigger_id, text}
   worker.release  {worker_id, reason}
   cancel          {ticket_id, worker_id}
@@ -245,14 +258,16 @@ Conventions:
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
 
-The schema is versioned and currently **v8**. v6 added the four ledgers `thread_links`
+The schema is versioned and currently **v9**. v6 added the four ledgers `thread_links`
 (canonical issue/PR references for a Thread), `thread_bindings` (which work record owns a
 Thread, and whether it may write), `authorization_decisions` (versioned human approval
-history, appended live by every review) and `routing_decisions` (replayable Router
-decisions); it also added single-writer and single-ready-candidate partial unique indexes.
-v7 added `outbox.updated_at` so the disclosure inbox orders by last change. v8 added the
-service catalogue, incidents, runbooks, recovery actions/attempts, external PR reviews and
-the ticket fields `service_id`, `reproduction` and `acceptance`. Three invariants are
+history, appended live by every review and follow-up verdict) and `routing_decisions`
+(replayable Router decisions); it also added single-writer and single-ready-candidate
+partial unique indexes. v7 added `outbox.updated_at` so the disclosure inbox orders by last
+change. v8 added the service catalogue, incidents, runbooks, recovery actions/attempts,
+external PR reviews and the ticket fields `service_id`, `reproduction` and `acceptance`.
+v9 added the ticket field `scope` (allow/deny path rules) and the trigger columns `outcome`
+and `outcome_note`. Three invariants are
 database constraints rather than conventions — **one active write binding per Thread**,
 **one active write subscription per Thread and per Ticket**, and **one ready candidate per
 Ticket** — enforced by partial unique indexes. See [schema-migrations.md](schema-migrations.md).
@@ -294,23 +309,32 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 - `inspect` returns the ticket together with a bounded Context Bundle (see below).
 - The proactive loop does not redispatch a ticket at once after a failed dispatch
   (`RETRY_BACKOFF_S`) and stops after `MAX_AUTO_RETRIES` failures, leaving one
-  `pending_human` decision that clears when the ticket leaves `staged`.
+  `pending_human` decision that clears when the ticket leaves `staged`; the decision keeps
+  the failure count, the last failed dispatch and its error, and the inbox card and
+  `/pending` reply show them.
 - In a conversation, `dispatch` and `cancel` act only on a ticket the person named (by
   code) or one created earlier in the same turn; any other choice is parked as a
   `pending_human` decision with the confirming command in the reply. A failed action
   replaces the model's prose with a deterministic outcome, and a successful one appends
   the record of what ran, so the reply never claims a ticket that was not the one acted on.
+  `/dispatch all [repo_target]` is the explicit batch outlet: it dispatches every staged
+  ticket (still bounded by the active cap), and a successful dispatch or cancel clears the
+  parked confirmation and any failure hold for that ticket.
 - Tool arguments are accepted nested or flat, a ticket code in the message is always
   inspected, and an empty model answer is retried once before a status answer is built
   from the Context Bundle.
+- `create_ticket` takes a bounded `acceptance` list and an optional `scope` (`allow` /
+  `deny` repo-relative path patterns); a malformed scope is rejected before any ticket is
+  created.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.
 
-Deterministic slash commands (`/status`, `/pending`, `/ticket`, `/dispatch`, `/cancel`,
-`/help`) resolve before any model call in every mode. Every model or rules choice lands in
-`routing_decisions` with replay dedup, confidence and validation errors; a low-confidence
-model action parks as `pending_human` and appears in the operator inbox.
+Deterministic slash commands (`/status`, `/pending`, `/ticket`, `/dispatch <code>`,
+`/dispatch all`, `/cancel`, `/help`) resolve before any model call in every mode. Every
+model or rules choice lands in `routing_decisions` with replay dedup, confidence and
+validation errors; a low-confidence model action parks as `pending_human` and appears in
+the operator inbox.
 
 ## Context bundles
 
@@ -341,11 +365,19 @@ records, without copying transcripts or keeping a second conversation store:
    a later result on the same ticket supersedes it instead of overwriting its head.
 6. A follow-up with no live worker becomes a `resume` dispatch: the new worker checks out the
    current candidate's `head_sha` before running. The ticket is `revising` until the new
-   candidate lands, so the old head cannot be approved meanwhile.
+   candidate lands, so the old head cannot be approved meanwhile. A completed follow-up
+   trigger records `outcome` `changed` or `unchanged` (candidate head comparison) plus the
+   worker's `outcome_note`; a signed-in reviewer can accept or reject one completed
+   follow-up, recorded in the authorization ledger.
 7. The control plane moves the ticket to `review`, stores the node's verification and opens a
    draft PR when the push succeeded. With an independent verifier configured, it also
    schedules its own check of the same head. Review names the current `candidate_id`; a stale
-   confirmation is a conflict, not an approval.
+   confirmation is a conflict, not an approval. Review is `approve`, `reject` or
+   `request_changes`: the last requires a comment, records the verdict against that head,
+   moves the ticket to `revising`, shows an inbox `changes` card, and delivers the comment
+   as a steer to the retained worker (or a resume from the candidate). Approval of a
+   restricted ticket is refused with `scope_violation` unless the reported changed files
+   stay inside its `scope`.
 8. Review (or cancel) sends `worker.release` and releases the Thread subscription.
 
 The write slot moves in the transaction that activates a worker: `worker.created` releases
@@ -356,8 +388,10 @@ releases the failed worker's subscription. A Thread never has two live writers, 
 subscription cannot deliver a follow-up to a worker that has moved on.
 
 The node receipt is the `verifications` row plus the dispatch result for the current
-candidate: command, exit code, log tail, head SHA, branch, commits and diffstat. The control
-plane records it from the node's report; it does not make the report independently true.
+candidate: command, exit code, log tail, head SHA, branch, commits, diffstat and
+`changed_files`, all relative to the ticket baseline when the node can resolve it. The
+control plane records it from the node's report; it does not make the report independently
+true.
 
 With `SKEIN_VERIFIER=local`, a second row in `control_verifications` records the control
 plane's own run of `SKEIN_VERIFIER_COMMAND` against the same `head_sha`, in a disposable

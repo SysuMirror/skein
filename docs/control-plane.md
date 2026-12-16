@@ -8,8 +8,9 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), schema v8, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
+| `db.py` | SQLite (WAL), schema v9, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
+| `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through/resume |
 | `admission.py` | Deterministic admission policies (data in `kv`, no model call) |
 | `routing.py` | Router decision ledger, deterministic commands, idempotent chat turns |
@@ -66,14 +67,15 @@ connectors and configuration.
 | POST | `/internal/triggers` | `trigger.ingest` | Trusted automation submits a trigger |
 | GET/POST | `/internal/admission/policies` | `read` / `trigger.ingest` | Read the source admission policies; replace them whole |
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
-| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction` and `acceptance`. 404 missing ticket, 422 empty body or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
-| POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target |
+| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance` and `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns). 404 missing ticket, 422 empty body, a malformed scope or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
+| POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target (`repo_target` in the query string or a JSON body); an unknown ticket, a live dispatch or a ticket past staging is reported before a missing target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
 | GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, decisions, delivery, service/incident, links, routing, discussion |
-| GET | `/internal/inbox` | `read` | The「待我处理」read model: review / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`) |
+| GET | `/internal/inbox` | `read` | The「待我处理」read model: review / changes / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); decision cards carry the ticket code and hold `args` |
 | POST | `/internal/tickets/{id}/followup` | `ticket.operate` | Turn an operator note into a console-source trigger on the ticket's thread and steer the worker; idempotent per `client_id` |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
-| POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject |
+| POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject / request_changes; `request_changes` requires `comment` and moves the ticket to `revising` |
+| POST | `/internal/tickets/{id}/followups/{trigger_id}/verdict` | `ticket.review` (signed-in) | Accept or reject one completed follow-up (`decision`: `accepted`\|`rejected`, optional `note`), appended to the decision ledger. 404 unknown follow-up, 409 `followup_not_applied` |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router; chat takes an optional `client_message_id` for idempotent replay |
 | GET | `/internal/router/sessions` | `read` | Recent Router conversations (title from the first user message, message count, last update) for the console sidebar |
 | GET | `/internal/routing/decisions` | `router.chat` (signed-in) | Routing decision ledger; `?state=pending_human` is the pending drill-down (the queue itself is `/internal/inbox`) |
@@ -103,7 +105,10 @@ Ticket detail reads the candidate, receipt, verification history and pending fol
 database snapshot. On approval or rejection, clients can send the displayed `dispatch_id` and
 `head_sha`. If a supplied value has changed, the server returns HTTP 409 with `review_changed`.
 Clients that send only `decision` act on the current ticket. Rejection is available even while
-a follow-up is in flight or verification is missing or failed.
+a follow-up is in flight or verification is missing or failed; `request_changes` records the
+verdict on the current head and its comment steers the retained worker (or resumes from the
+candidate), and approval of a restricted ticket is refused with `scope_violation` or
+`scope_unverified` unless the reported changed files stay inside the ticket's scope.
 
 ## Data
 
@@ -115,13 +120,14 @@ a follow-up is in flight or verification is missing or failed.
 `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`,
 `recovery_actions`, `recovery_attempts`, `external_prs` and `pr_reviews`.
 
-The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v8). A database from v3–v7 is
+The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v9). A database from v3–v8 is
 upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
 `control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
 columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
 indexes and the cleanup/backfill that makes legacy rows satisfy them, v7 added
-`outbox.updated_at`, and v8 added the P2 tables and the ticket fields `service_id`,
-`reproduction` and `acceptance`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
+`outbox.updated_at`, v8 added the P2 tables and the ticket fields `service_id`,
+`reproduction` and `acceptance`, and v9 added `tickets.scope` plus `triggers.outcome` and
+`outcome_note`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
 `<db>.pre-v<N>-<ts>.bak` is written first. Unknown older versions (v1–v2) and databases from
 a newer release are rejected at startup with a message saying so. The rules for adding a
 version are in [schema-migrations.md](schema-migrations.md).
@@ -134,6 +140,10 @@ version are in [schema-migrations.md](schema-migrations.md).
   a disposable worktree and stores a separate `control_verifications` row; this is an
   honesty check on the control host, not a sandbox, and there is no per-PR environment
   backend yet.
+- **Scope rules** are path patterns, checked on the control plane from the `changed_files`
+  the node reports against the ticket baseline; they flag out-of-scope changes and block
+  approval, not a sandbox around the worker, and there are no per-ticket verify commands or
+  time budgets yet.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
 - **Context bundles** are a read projection over durable rows; there is no Conversation or
