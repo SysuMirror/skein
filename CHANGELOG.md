@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Repository baseline probe: with `BASELINE_COMMAND` set, a node advertises a `baseline`
+  capability and probes each repo target's current HEAD in a scratch worktree at
+  registration (and on request): `VERIFY_COMMAND` and the full-test command run under
+  `BASELINE_TIMEOUT_MS`, and the verify/full states (a hang is recorded as `timeout`)
+  land in `repo_baselines`, the Context Bundle, the ticket page and
+  `GET /internal/repos/baselines`; `POST /internal/repos/{target}/probe` re-runs it.
 - Router ticket splitting: `split_ticket` turns one staged ticket that is too big into 2
   to 8 smaller child tickets (each its own thread, staged, with optional acceptance, scope
   and execution), marks the original `split`, and links parent and children in ticket

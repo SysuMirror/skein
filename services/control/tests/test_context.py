@@ -208,6 +208,23 @@ def test_unknown_ticket_has_no_bundle(conn):
     assert context.build_ticket_context(conn, "missing") is None
 
 
+def test_bundle_includes_the_repo_baseline(conn):
+    _seed_full(conn)
+    conn.execute(
+        "INSERT INTO repo_baselines (repo_target, node_id, base_commit, verify_state,"
+        " verify_duration_ms, full_state, full_command, full_duration_ms, probed_at,"
+        " created_at, updated_at)"
+        " VALUES ('app', 'n1', 'abc1234', 'passed', 1200, 'timeout', 'pytest -q',"
+        " 300000, 1, 1, 1)"
+    )
+    bundle = context.build_ticket_context(conn, "tk1")
+    repo = next(item for item in bundle["slices"] if item["kind"] == "repo")
+    assert repo["source"] == "repo_baselines"
+    assert "verify=passed" in repo["text"]
+    assert "full=timeout" in repo["text"]
+    assert "full_command=pytest -q" in repo["text"]
+
+
 def test_context_route_returns_the_bundle_and_requires_read(tmp_path):
     rig = make_app(tmp_path)
     ids = seed(rig.conn)

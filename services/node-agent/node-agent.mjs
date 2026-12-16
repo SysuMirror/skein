@@ -22,6 +22,7 @@ import { resolveExecution, usageTokens, workerProcessEnvironment, workerTools } 
 import { runVerification as verifyCommand } from './verify.mjs';
 import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
 import { runWithBudget } from './budget.mjs';
+import { probeBaseline } from './baseline.mjs';
 
 const env = process.env;
 const CONTROL_URL = (env.SKEIN_CONTROL_URL || '').replace(/\/+$/, '');
@@ -48,6 +49,8 @@ function timeoutMs(name, fallback) {
 }
 const TASK_TIMEOUT_MS = timeoutMs('WORKER_TASK_TIMEOUT_MS', 20 * 60_000);
 const VERIFY_TIMEOUT_MS = timeoutMs('WORKER_VERIFY_TIMEOUT_MS', 10 * 60_000);
+const BASELINE_COMMAND = env.BASELINE_COMMAND || '';
+const BASELINE_TIMEOUT_MS = timeoutMs('BASELINE_TIMEOUT_MS', 5 * 60_000);
 // Keep a finished, verified change when the agent runs out of time instead of losing it.
 const SALVAGE_ON_TIMEOUT = env.WORKER_SALVAGE_ON_TIMEOUT === '1';
 // Opt-in: near the end of a task budget, stop the agent and resume its session with a
@@ -150,6 +153,7 @@ const verifications = new Map(); // worker_id -> live verification promise (abor
 const releasing = new Map(); // worker_id -> in-flight release promise
 const abandonedTurns = new WeakSet(); // worker objects marked abandoned before their trees are removed
 const cancelled = new Set(); // ticket_id
+const baselineRunning = new Set(); // repo targets being probed
 let shuttingDown = false;
 let ws = null;
 let backoff = 1000;
@@ -1036,6 +1040,45 @@ async function completeRelease(workerId, worker, pending, reason) {
   if (worker && state.workers[workerId] === worker) cleanupWorker(workerId);
 }
 
+async function reportBaseline(repoTarget) {
+  if (!BASELINE_COMMAND || baselineRunning.has(repoTarget)) return;
+  const repo = REPO_MAP[repoTarget] || '';
+  if (!repo || !existsSync(repo)) {
+    const message = 'repository not configured';
+    const skipped = (command) =>
+      command
+        ? { state: 'error', command, exit_code: null, log_tail: message, duration_ms: 0 }
+        : { state: 'skipped', command: '', exit_code: null, log_tail: '', duration_ms: 0 };
+    send({
+      t: 'baseline',
+      repo_target: repoTarget,
+      base_commit: '',
+      verify: skipped(VERIFY_COMMAND),
+      full: skipped(BASELINE_COMMAND),
+    });
+    return;
+  }
+  baselineRunning.add(repoTarget);
+  try {
+    const payload = await probeBaseline({
+      repo,
+      repoTarget,
+      verifyCommand: VERIFY_COMMAND,
+      baselineCommand: BASELINE_COMMAND,
+      env,
+      verifyTimeoutMs: VERIFY_TIMEOUT_MS,
+      baselineTimeoutMs: BASELINE_TIMEOUT_MS,
+      runGit: (args) => runGit(repo, args, { timeout: 120_000 }),
+      runVerify: verifyCommand,
+    });
+    send(payload);
+  } catch (error) {
+    console.log(`[node] baseline probe failed for ${repoTarget}: ${error.message}`);
+  } finally {
+    baselineRunning.delete(repoTarget);
+  }
+}
+
 function connect() {
   ws = new WebSocket(CONTROLLER_URL);
   ws.on('open', () => {
@@ -1047,7 +1090,9 @@ function connect() {
       name: env.NODE_NAME || NODE_ID,
       host: hostname(),
       repo_targets: REPO_TARGETS,
-      capabilities: ['steer', 'reuse', 'verify'],
+      capabilities: BASELINE_COMMAND
+        ? ['steer', 'reuse', 'verify', 'baseline']
+        : ['steer', 'reuse', 'verify'],
       push_branch: PUSH_BRANCH,
       max_workers: MAX_WORKERS,
       workers: Object.entries(state.workers).map(([id, worker]) => ({
@@ -1080,6 +1125,12 @@ function connect() {
       console.log(`[node] ${NODE_ID} registered (${REPO_TARGETS.join(',') || 'no repo targets'})`);
       flushPending();
       for (const workerId of steerQueues.keys()) maybeProcessSteers(workerId);
+      if (BASELINE_COMMAND) {
+        for (const target of REPO_TARGETS) void reportBaseline(target);
+      }
+    } else if (message.t === 'baseline.probe') {
+      const target = String(message.repo_target || '');
+      if (BASELINE_COMMAND && REPO_TARGETS.includes(target)) void reportBaseline(target);
     } else if (message.t === 'result.ack') {
       pendingFrames.ack(`result:${message.dispatch_id}`);
     } else if (message.t === 'steer.ack') {

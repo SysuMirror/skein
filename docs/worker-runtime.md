@@ -35,6 +35,11 @@ control plane: dispatch {worker_id, ticket}  (ticket carries acceptance, scope, 
   └─ release: git worktree remove + delete the HOME (the branch stays in the shared clone for the PR)
 ```
 
+With `BASELINE_COMMAND` set, the node probes each repo target's current HEAD in a scratch
+worktree at registration: `VERIFY_COMMAND` runs once and the full-test command runs under
+`BASELINE_TIMEOUT_MS`, so a hanging full suite is recorded as a timeout before any ticket
+is dispatched.
+
 With `WORKER_WRAPUP=1`, a turn that reaches about 75% of its task timeout is stopped and
 the same agent session is resumed once with a short "commit what you have and stop"
 prompt inside the remaining time. A ticket `execution.token_budget` stops a turn when the

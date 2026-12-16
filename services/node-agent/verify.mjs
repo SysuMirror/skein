@@ -90,6 +90,7 @@ export function runVerification({
         exit_code: null,
         log_tail: '',
         head_sha: safeHead(readHead),
+        timed_out: false,
         started_at: started / 1000,
         finished_at: finished / 1000,
       });
@@ -147,6 +148,7 @@ export function runVerification({
         exit_code: status,
         log_tail: `${stdout.text}${stderr.text}`.slice(-tailChars),
         head_sha: safeHead(readHead),
+        timed_out: timedOut,
         started_at: started / 1000,
         finished_at: Date.now() / 1000,
       });

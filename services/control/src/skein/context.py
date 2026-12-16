@@ -405,6 +405,37 @@ def _discussion(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str,
     return out
 
 
+def _repos(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM repo_baselines ORDER BY repo_target LIMIT 5"
+    ).fetchall()
+    out = []
+    for row in rows:
+        text = (
+            f"repo {row['repo_target']} baseline {(row['base_commit'] or '-')[:12]}"
+            f" verify={row['verify_state']} ({int(row['verify_duration_ms'] or 0)}ms)"
+            f" full={row['full_state']} ({int(row['full_duration_ms'] or 0)}ms)"
+        )
+        if row["full_command"]:
+            text += " full_command=" + _line(row["full_command"], 120)
+        out.append(
+            _slice(
+                "repo",
+                row["repo_target"],
+                "repo_baselines",
+                float(row["probed_at"] or 0),
+                text,
+                {
+                    "repo_target": str(row["repo_target"]),
+                    "base_commit": str(row["base_commit"] or ""),
+                    "verify_state": str(row["verify_state"] or ""),
+                    "full_state": str(row["full_state"] or ""),
+                },
+            )
+        )
+    return out
+
+
 def build_ticket_context(
     conn: sqlite3.Connection,
     ticket_ref: str,
@@ -428,6 +459,7 @@ def build_ticket_context(
     )
     groups: list[tuple[str, list[dict[str, Any]]]] = [
         ("brief", _brief(conn, ticket)),
+        ("repo", _repos(conn)),
         ("decision", _decisions(conn, ticket_id)),
         ("delivery", _delivery(conn, ticket_id, ticket["scope"])),
         ("service", service_slices),

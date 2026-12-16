@@ -53,6 +53,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Router chat (offline state report) | Implemented | `router.py`; `tests/test_router.py` |
 | Rules-first proactive dispatch | Implemented (`SKEIN_ROUTER=rules`) | `router.py`; `tests/test_router.py` |
 | Watchdog facts over HTTP | Implemented | `watchdog.py`, `watchdog_agent.py`; `tests/test_watchdog.py` |
+| Repository baseline probe | Implemented | With `BASELINE_COMMAND` set, the node advertises a `baseline` capability and probes each repo target's current HEAD in a scratch worktree at registration (and on `baseline.probe`): `VERIFY_COMMAND` and the full-test command run under `BASELINE_TIMEOUT_MS`, and the states and durations land in `repo_baselines`, the Context Bundle `repo` slice, the ticket page and `GET /internal/repos/baselines`; `POST /internal/repos/{target}/probe` asks for a re-probe (`baseline.mjs`, `channel.py`, `context.py`, `ui_api.py`; `services/node-agent/test/baseline.test.mjs`, `tests/test_channel.py`, `tests/test_api.py`, `tests/test_context.py`) |
 | Stalled dispatch signal | Implemented | `dispatch_stalled` fires for a running dispatch with no progress for five minutes (before the one-hour `dispatch_timeout`, which it never duplicates); the console signals view, home stuck count and ticket page surface it (`watchdog.py`; `tests/test_watchdog.py`) |
 
 ## Authentication and access

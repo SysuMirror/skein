@@ -9,6 +9,7 @@ import {
   fetchTicket,
   fetchWorker,
   followupVerdict,
+  probeRepoBaseline,
   request,
   reviewTicket,
   type Dispatch,
@@ -73,6 +74,7 @@ const loading = ref(true);
 const error = ref<string | null>(null);
 const actionError = ref<string | null>(null);
 const acting = ref<"approve" | "reject" | "request_changes" | "dispatch" | "cancel" | null>(null);
+const baselineBusy = ref<string | null>(null);
 const requestingChanges = ref(false);
 const changeComment = ref("");
 const picker = ref<{ targets: string[] } | null>(null);
@@ -307,6 +309,37 @@ const followupVerdicts = computed(() => {
   }
   return map;
 });
+function baselineStateLabel(state: string): string {
+  const labels: Record<string, string> = {
+    passed: "通过",
+    failed: "失败",
+    timeout: "超时",
+    error: "出错",
+    skipped: "未配置",
+  };
+  return labels[state] ?? state ?? "—";
+}
+
+function formatMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+}
+
+async function reprobe(target: string) {
+  if (baselineBusy.value) return;
+  baselineBusy.value = target;
+  actionError.value = null;
+  try {
+    const result = await probeRepoBaseline(target);
+    if (result.ok) message.success("已请节点重新体检，稍后刷新查看结果");
+    else message.warning("当前没有能体检这个仓库的在线节点");
+  } catch (err) {
+    actionError.value = err instanceof Error && err.message ? err.message : "请求体检失败";
+  } finally {
+    baselineBusy.value = null;
+  }
+}
+
 async function setFollowupVerdict(triggerId: string, decision: "accepted" | "rejected") {
   if (!ticket.value || verdictBusy.value) return;
   verdictBusy.value = triggerId;
@@ -1124,6 +1157,37 @@ function back() {
                   class="link rail-list__main"
                 >{{ sourceLabel(link.source) }} · {{ link.repo }} #{{ link.number }} ↗</a>
                 <span v-else class="rail-list__main">{{ sourceLabel(link.source) }} · {{ link.repo }} #{{ link.number }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="detail.repo_baselines?.length" class="rail-card">
+            <header class="rail-card__head">
+              <h4>仓库基线</h4>
+              <span class="muted">{{ detail.repo_baselines.length }}</span>
+            </header>
+            <ul class="rail-list">
+              <li v-for="item in detail.repo_baselines" :key="item.repo_target">
+                <span class="rail-list__main mono">
+                  {{ item.repo_target }} · {{ (item.base_commit || "—").slice(0, 10) }}
+                </span>
+                <span class="rail-list__meta">
+                  验证 {{ baselineStateLabel(item.verify_state) }} · 全量
+                  {{ baselineStateLabel(item.full_state) }} {{ formatMs(item.full_duration_ms) }}
+                </span>
+                <span class="rail-list__note">
+                  体检于 {{ formatShort(item.probed_at, "无") }}
+                  <template v-if="item.full_command"> · {{ item.full_command }}</template>
+                </span>
+                <button
+                  v-if="canOperate"
+                  type="button"
+                  class="ghost ghost--sm"
+                  :disabled="baselineBusy === item.repo_target"
+                  @click="reprobe(item.repo_target)"
+                >
+                  {{ baselineBusy === item.repo_target ? "请求中" : "重新体检" }}
+                </button>
               </li>
             </ul>
           </section>

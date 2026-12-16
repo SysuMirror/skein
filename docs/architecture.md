@@ -173,6 +173,11 @@ inbound port and can sit behind NAT. On the node:
 - a worker is retained through review by default so a follow-up on the same Thread reaches
   the same worker; `SKEIN_WORKER_RETAIN=0` releases it on result;
 - cancelling and releasing kill the whole process group (SIGTERM, SIGKILL 10 seconds later);
+- with `BASELINE_COMMAND` set the node advertises a `baseline` capability and, at
+  registration and on `baseline.probe`, runs `VERIFY_COMMAND` and the full-test
+  `BASELINE_COMMAND` at the repository's current HEAD in a scratch worktree (the full
+  command under `BASELINE_TIMEOUT_MS`); the control stores the states and durations in
+  `repo_baselines`;
 - the worker never sees the node token or the control-plane master token;
 - the optional `systemd-run` sandbox is off by default; the node/container boundary is the
   default isolation level.
@@ -217,6 +222,8 @@ distinguished by `t`. No business frame is accepted before `node.register`.
 node → control plane
   node.register   {node_id, token, name, host, repo_targets[], capabilities[], max_workers, workers[]}
   node.heartbeat  every 15 seconds
+  baseline        {repo_target, base_commit, verify{state, command, exit_code, log_tail,
+                   duration_ms}, full{...}}
   worker.created  {worker_id, dispatch_id, session_id}
   worker.create_failed {worker_id, reason}
   ack             {ticket_id, worker_id}
@@ -238,6 +245,7 @@ control plane → node
                    repo_target, reproduction, baseline, scope, acceptance, resume?}}
   worker.steer    {worker_id, trigger_id, text}
   worker.release  {worker_id, reason}
+  baseline.probe  {repo_target}
   cancel          {ticket_id, worker_id}
   error           {reason}
 ```
@@ -353,7 +361,9 @@ the operator inbox.
 `context.build_ticket_context` assembles a read-only bundle for one ticket from the durable
 records, without copying transcripts or keeping a second conversation store:
 
-- priority-ordered slices: `brief` (ticket summary, reproduction, acceptance), `decision`
+- priority-ordered slices: `brief` (ticket summary, reproduction, acceptance, scope and
+  execution overrides, split relations), `repo` (repository baseline from
+  `repo_baselines`), `decision`
   (latest authorization decisions), `delivery` (current candidate, dispatch, PR and both
   verification states), `service`, `incident`, `link` (thread links), `routing` (routing
   decisions) and `discussion` (recent triggers on the Thread);

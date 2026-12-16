@@ -195,6 +195,23 @@ export interface ThreadContext {
   triggers: TriggerRecord[];
 }
 
+export interface RepoBaseline {
+  repo_target: string;
+  node_id: string;
+  base_commit: string;
+  verify_state: string;
+  verify_command: string;
+  verify_exit_code: number | null;
+  verify_log_tail: string;
+  verify_duration_ms: number;
+  full_state: string;
+  full_command: string;
+  full_exit_code: number | null;
+  full_log_tail: string;
+  full_duration_ms: number;
+  probed_at: number;
+}
+
 export interface TicketSplitRef {
   id: string;
   code: string;
@@ -223,6 +240,7 @@ export interface TicketDetailResponse {
   receipt: Receipt | null;
   review: ReviewPolicy;
   split?: TicketSplit;
+  repo_baselines?: RepoBaseline[];
 }
 
 export interface ThreadLink {
@@ -331,6 +349,14 @@ export interface Inbox {
 
 export function fetchInbox(): Promise<Inbox> {
   return request<Inbox>("/internal/inbox");
+}
+
+export function probeRepoBaseline(
+  repoTarget: string,
+): Promise<{ ok: boolean; reason?: string; node_id?: string }> {
+  return request(`/internal/repos/${encodeURIComponent(repoTarget)}/probe`, {
+    method: "POST",
+  });
 }
 
 export function followupVerdict(

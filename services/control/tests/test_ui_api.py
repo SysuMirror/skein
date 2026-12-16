@@ -35,6 +35,17 @@ def test_ticket_detail_includes_thread_triggers_workers_and_receipt(rig):
     assert detail["receipt"]["command"] == "python -m pytest -q"
 
 
+def test_ticket_detail_lists_repo_baselines(rig):
+    rig.conn.execute(
+        "INSERT INTO repo_baselines (repo_target, node_id, base_commit, verify_state,"
+        " full_state, probed_at, created_at, updated_at)"
+        " VALUES ('app', 'n1', 'abc1234', 'passed', 'timeout', 5, 5, 5)"
+    )
+    detail = rig.client.get(f"/internal/tickets/{_ticket_id(rig)}", headers=machine()).json()
+    assert detail["repo_baselines"][0]["repo_target"] == "app"
+    assert detail["repo_baselines"][0]["full_state"] == "timeout"
+
+
 def test_ticket_detail_shows_split_parent_and_children(rig):
     parent = _ticket_id(rig)
     thread_id = store.ensure_thread(rig.conn, "community", "thread-child")

@@ -63,6 +63,11 @@ _LINK_FIELDS = (
 _BINDING_FIELDS = (
     "thread_id, work_kind, work_id, mode, state, created_at, released_at"
 )
+_BASELINE_FIELDS = (
+    "repo_target, node_id, base_commit, verify_state, verify_command, verify_exit_code,"
+    " verify_log_tail, verify_duration_ms, full_state, full_command, full_exit_code,"
+    " full_log_tail, full_duration_ms, probed_at"
+)
 
 _JSON_FIELDS = frozenset(
     {
@@ -126,6 +131,15 @@ def ticket_rows(
     sql += " ORDER BY updated_at DESC LIMIT ?"
     params.append(_cap(limit, 500))
     return _rows(conn, sql, tuple(params), _TICKET_FIELDS)
+
+
+def repo_baseline_rows(conn: sqlite3.Connection) -> list[dict]:
+    return _rows(
+        conn,
+        f"SELECT {_BASELINE_FIELDS} FROM repo_baselines ORDER BY repo_target",
+        (),
+        _BASELINE_FIELDS,
+    )
 
 
 def trigger_rows(
@@ -377,6 +391,7 @@ def _read_ticket_detail(
             "subscription": dict(subscription) if subscription is not None else None,
         },
         "split": {"parent": split_parent, "children": split_children},
+        "repo_baselines": repo_baseline_rows(conn),
         "forum_status": incidents.forum_status(conn, ticket_id),
     }
 

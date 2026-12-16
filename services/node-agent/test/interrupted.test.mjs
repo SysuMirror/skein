@@ -118,7 +118,7 @@ function startFakeControlPlane(t) {
   });
 }
 
-function spawnNodeAgent(t, { url, stateDir, verifyCommand = '', agentMarker, pushBranch = '0' }) {
+function spawnNodeAgent(t, { url, stateDir, verifyCommand = '', agentMarker, pushBranch = '0', extraEnv = {} }) {
   const child = spawn(process.execPath, [AGENT_PATH], {
     env: {
       ...process.env,
@@ -131,6 +131,7 @@ function spawnNodeAgent(t, { url, stateDir, verifyCommand = '', agentMarker, pus
       VERIFY_COMMAND: verifyCommand,
       SANDBOX_ENABLED: '0',
       CLAUDE_BIN: agentMarker || join(stateDir, 'missing-claude-bin'),
+      ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -521,6 +522,30 @@ test('worker.create with resume checks out the candidate head', async (t) => {
   const created = await server.waitFor((f) => f.t === 'worker.created' && f.worker_id === 'w6');
   assert.ok(created);
   assert.equal(git(ws.worktree, 'rev-parse', 'HEAD'), headSha);
+});
+
+test('a node with BASELINE_COMMAND probes its repo targets at registration', async (t) => {
+  const ws = makeWorkspace(t, 'w-base');
+  const server = await startFakeControlPlane(t);
+  spawnNodeAgent(t, {
+    url: server.url,
+    stateDir: ws.stateDir,
+    verifyCommand: nodeCommand('process.exit(0)'),
+    extraEnv: {
+      REPO_MAP: JSON.stringify({ demo: ws.repo }),
+      BASELINE_COMMAND: nodeCommand('process.exit(3)'),
+      BASELINE_TIMEOUT_MS: '20000',
+    },
+  });
+  const reg = await server.waitFor((f) => f.t === 'node.register');
+  assert.ok(reg.capabilities.includes('baseline'));
+  server.send({ t: 'node.registered', node_id: 'n-test' });
+  const frame = await server.waitFor((f) => f.t === 'baseline', 20_000);
+  assert.equal(frame.repo_target, 'demo');
+  assert.equal(frame.base_commit, git(ws.repo, 'rev-parse', 'HEAD'));
+  assert.equal(frame.verify.state, 'passed');
+  assert.equal(frame.full.state, 'failed');
+  assert.equal(frame.full.exit_code, 3);
 });
 
 test('a push-enabled node exits when the control rejects the capability', async (t) => {

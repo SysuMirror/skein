@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -33,6 +34,7 @@ from skein.verifier import VerificationResult, Verifier
 log = logging.getLogger("skein.channel")
 
 STEER_ACCEPTED_REASON = "steer_accepted"
+_BASELINE_STATES = frozenset({"passed", "failed", "timeout", "error", "skipped"})
 
 # Every frame below names one worker; an empty id would bypass the node/worker binding.
 _WORKER_FRAMES = frozenset(
@@ -64,6 +66,26 @@ class TriggerDelivery:
     reason: str
     direct: bool = False
     retryable: bool = False
+
+
+def _baseline_part(raw: object) -> tuple[str, str, int | None, str, int]:
+    data = raw if isinstance(raw, dict) else {}
+    state = str(data.get("state") or "skipped")
+    if state not in _BASELINE_STATES:
+        state = "error"
+    exit_code = data.get("exit_code")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        exit_code = None
+    duration = data.get("duration_ms")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+        duration = 0
+    return (
+        state,
+        str(data.get("command") or "")[:500],
+        exit_code,
+        str(data.get("log_tail") or "")[-2000:],
+        max(0, int(duration)),
+    )
 
 
 class ChannelHub:
@@ -324,6 +346,8 @@ class ChannelHub:
             self._on_nack(msg, worker)
         elif kind in ("steer_accepted", "steer_applied"):
             await self._on_steer(msg, kind)
+        elif kind == "baseline":
+            self._on_baseline(msg, node_id)
         elif kind == "worker.out_of_scope":
             self._on_out_of_scope(msg, worker)
         elif kind == "worker.released":
@@ -336,6 +360,103 @@ class ChannelHub:
             "SELECT * FROM workers WHERE id = ? AND node_id = ?",
             (worker_id, node_id),
         ).fetchone()
+
+    def _on_baseline(self, msg: dict, node_id: str) -> None:
+        """Store one repository baseline report from a node that serves the target."""
+        target = str(msg.get("repo_target") or "").strip()[:64]
+        node = self._conn.execute(
+            "SELECT repo_targets FROM nodes WHERE id = ?", (node_id,)
+        ).fetchone()
+        targets = set(db.json_list(node["repo_targets"])) if node is not None else set()
+        if not target or target not in targets:
+            db.record_audit(
+                self._conn,
+                "node",
+                "channel.reject",
+                {"node_id": node_id, "t": "baseline", "repo_target": target},
+            )
+            return
+        base_commit = str(msg.get("base_commit") or "")
+        if re.fullmatch(r"[0-9a-fA-F]{4,64}", base_commit) is None:
+            base_commit = ""
+        v_state, v_command, v_exit, v_log, v_ms = _baseline_part(msg.get("verify"))
+        f_state, f_command, f_exit, f_log, f_ms = _baseline_part(msg.get("full"))
+        now = time.time()
+        self._conn.execute(
+            "INSERT INTO repo_baselines"
+            " (repo_target, node_id, base_commit, verify_state, verify_command,"
+            "  verify_exit_code, verify_log_tail, verify_duration_ms, full_state,"
+            "  full_command, full_exit_code, full_log_tail, full_duration_ms, probed_at,"
+            "  created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(repo_target) DO UPDATE SET"
+            "  node_id = excluded.node_id, base_commit = excluded.base_commit,"
+            "  verify_state = excluded.verify_state,"
+            "  verify_command = excluded.verify_command,"
+            "  verify_exit_code = excluded.verify_exit_code,"
+            "  verify_log_tail = excluded.verify_log_tail,"
+            "  verify_duration_ms = excluded.verify_duration_ms,"
+            "  full_state = excluded.full_state, full_command = excluded.full_command,"
+            "  full_exit_code = excluded.full_exit_code,"
+            "  full_log_tail = excluded.full_log_tail,"
+            "  full_duration_ms = excluded.full_duration_ms,"
+            "  probed_at = excluded.probed_at, updated_at = excluded.updated_at",
+            (
+                target,
+                node_id,
+                base_commit,
+                v_state,
+                v_command,
+                v_exit,
+                v_log,
+                v_ms,
+                f_state,
+                f_command,
+                f_exit,
+                f_log,
+                f_ms,
+                now,
+                now,
+                now,
+            ),
+        )
+        db.record_audit(
+            self._conn,
+            "node",
+            "baseline.report",
+            {
+                "repo_target": target,
+                "node_id": node_id,
+                "base_commit": base_commit,
+                "verify_state": v_state,
+                "full_state": f_state,
+            },
+        )
+
+    async def request_baseline_probe(self, repo_target: str) -> dict:
+        """Ask one connected node that advertises the capability to re-probe a target."""
+        target = (repo_target or "").strip()
+        if not target or len(target) > 64:
+            return {"ok": False, "reason": "repo_target_required"}
+        node_id = ""
+        for row in scheduler.online(self._conn):
+            if "baseline" not in db.json_list(row["capabilities"]):
+                continue
+            targets = db.json_list(row["repo_targets"])
+            if targets and "*" not in targets and target not in targets:
+                continue
+            if str(row["id"]) in self._sockets:
+                node_id = str(row["id"])
+                break
+        if not node_id:
+            return {"ok": False, "reason": "no_node", "repo_target": target}
+        try:
+            await self._sockets[node_id].send_json(
+                {"t": "baseline.probe", "repo_target": target}
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": "send_failed", "detail": str(exc)}
+        return {"ok": True, "node_id": node_id, "repo_target": target}
 
     # ---------------- dispatch ----------------
 

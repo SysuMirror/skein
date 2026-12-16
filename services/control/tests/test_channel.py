@@ -1208,6 +1208,88 @@ def test_a_followup_that_changed_nothing_keeps_the_delivery_marked_pushed(rig):
     assert json.loads(dispatch["result"])["pushed"] is False
 
 
+def test_a_baseline_report_is_stored_and_bad_reports_are_ignored(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    asyncio.run(
+        hub._handle(
+            {
+                "t": "baseline",
+                "repo_target": "app",
+                "base_commit": "a" * 40,
+                "verify": {
+                    "state": "passed",
+                    "command": "pytest -q tests/test_ui.py",
+                    "exit_code": 0,
+                    "log_tail": "ok",
+                    "duration_ms": 1234,
+                },
+                "full": {
+                    "state": "timeout",
+                    "command": "pytest -q",
+                    "exit_code": None,
+                    "log_tail": "hung",
+                    "duration_ms": 300_000,
+                },
+            },
+            "n1",
+            ws,
+        )
+    )
+    row = conn.execute(
+        "SELECT * FROM repo_baselines WHERE repo_target = 'app'"
+    ).fetchone()
+    assert (row["node_id"], row["verify_state"], row["full_state"]) == (
+        "n1",
+        "passed",
+        "timeout",
+    )
+    assert row["base_commit"] == "a" * 40
+    assert row["full_duration_ms"] == 300_000
+    # A target the node does not serve is rejected.
+    asyncio.run(
+        hub._handle(
+            {"t": "baseline", "repo_target": "other", "verify": {}, "full": {}},
+            "n1",
+            ws,
+        )
+    )
+    assert conn.execute("SELECT COUNT(*) FROM repo_baselines").fetchone()[0] == 1
+    # A bad commit or state is sanitized instead of stored as-is.
+    asyncio.run(
+        hub._handle(
+            {
+                "t": "baseline",
+                "repo_target": "app",
+                "base_commit": "--help",
+                "verify": {"state": "weird"},
+                "full": "not-an-object",
+            },
+            "n1",
+            ws,
+        )
+    )
+    row = conn.execute(
+        "SELECT * FROM repo_baselines WHERE repo_target = 'app'"
+    ).fetchone()
+    assert (row["base_commit"], row["verify_state"], row["full_state"]) == (
+        "",
+        "error",
+        "skipped",
+    )
+
+
+def test_a_node_with_the_baseline_capability_can_be_asked_to_probe(rig):
+    _, hub = rig
+    ws = FakeWS()
+    register(hub, ws, capabilities=("steer", "baseline"))
+    result = asyncio.run(hub.request_baseline_probe("app"))
+    assert result == {"ok": True, "node_id": "n1", "repo_target": "app"}
+    assert ws.sent[-1] == {"t": "baseline.probe", "repo_target": "app"}
+    assert asyncio.run(hub.request_baseline_probe("missing"))["reason"] == "no_node"
+
+
 def test_a_steer_records_whether_it_changed_the_candidate(rig):
     conn, hub = rig
     ws = FakeWS()

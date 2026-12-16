@@ -12,7 +12,7 @@ export function statusTone(status: string): StatusTone {
   ) {
     return "ok";
   }
-  if (["warn", "warning", "review", "revising", "pending", "staged", "running", "assigned"].includes(value)) {
+  if (["warn", "warning", "review", "revising", "pending", "staged", "running", "assigned", "timeout"].includes(value)) {
     return "warn";
   }
   if (["bad", "offline", "rejected", "failed", "error", "unauthorized"].includes(value)) {
@@ -36,6 +36,8 @@ export const TICKET_STATUS_LABEL: Record<string, string> = {
 export const STATUS_LABEL: Record<string, string> = {
   ...TICKET_STATUS_LABEL,
   pending: "排队",
+  timeout: "超时",
+  skipped: "未配置",
   created: "已创建",
   dispatched: "已派发",
   failed: "失败",

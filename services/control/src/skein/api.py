@@ -83,7 +83,7 @@ from skein.router import Router
 from skein.services import get_service
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
-from skein.ui_api import create_ui_router, ticket_detail, ticket_rows
+from skein.ui_api import create_ui_router, repo_baseline_rows, ticket_detail, ticket_rows
 from skein.verifier import Verifier
 
 log = logging.getLogger("skein.api")
@@ -851,6 +851,14 @@ def create_app(
     @app.get("/internal/signals", dependencies=[require(READ)])
     def list_signals() -> dict:
         return {"signals": watchdog.signals(conn)}
+
+    @app.get("/internal/repos/baselines", dependencies=[require(READ)])
+    def list_repo_baselines() -> dict:
+        return {"baselines": repo_baseline_rows(conn)}
+
+    @app.post("/internal/repos/{repo_target}/probe")
+    async def probe_repo_baseline(repo_target: str, _: Principal = operate) -> dict:
+        return await hub.request_baseline_probe(repo_target)
 
     @app.get("/internal/tickets", dependencies=[require(READ)])
     def list_tickets(status: str | None = None, limit: int = 100) -> dict:

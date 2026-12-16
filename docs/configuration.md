@@ -255,6 +255,8 @@ commit and stop once it passes.
 | `WORKER_STRICT_TOOLS` | `0` | `1` allows only reading, editing, git and `VERIFY_COMMAND` through a wrapper that ignores arguments (an allowed command cannot be extended by appending to it); the worker cannot start the whole test suite, an install or an arbitrary script |
 | `WORKER_SALVAGE_ON_TIMEOUT` | `0` | `1` keeps a change the agent left uncommitted when it ran out of time: the node runs `VERIFY_COMMAND` on the worktree as it was left and commits it only when that passes; the receipt says the agent did not finish |
 | `WORKER_WRAPUP` | `0` | `1` turns on the wrap-up reminder: near the end of the task time budget (budgets of at least 3 minutes), the node stops the agent and resumes its session once with a short "commit what you have and stop" prompt inside the remaining time |
+| `BASELINE_COMMAND` | empty | Optional full-test command for the repository baseline probe. When set, the node probes each repo target's current HEAD in a scratch worktree at registration (and when asked): `VERIFY_COMMAND` runs once and `BASELINE_COMMAND` runs to record whether the whole suite finishes; empty disables probing |
+| `BASELINE_TIMEOUT_MS` | `300000` | How long `BASELINE_COMMAND` may run during the baseline probe before it is recorded as `timeout` |
 
 `PUSH_BRANCH=1` is a capability the control plane verifies at registration. If the
 control's `SKEIN_VERIFIER` is off or `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is not

@@ -71,7 +71,9 @@ connectors and configuration.
 | PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance`, `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns) and `execution` (`verify_command`, `task_timeout_ms`, `verify_timeout_ms` within the node ceiling, `token_budget`, `strict_tools`). 404 missing ticket, 422 empty body, a malformed scope/execution or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target (`repo_target` in the query string or a JSON body); an unknown ticket, a live dispatch or a ticket past staging is reported before a missing target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
-| GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, decisions, delivery, service/incident, links, routing, discussion |
+| GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, repository baseline, decisions, delivery, service/incident, links, routing, discussion |
+| GET | `/internal/repos/baselines` | `read` | Latest repository baseline probe per repo target: base commit, verify state, full-test state and duration, probe time |
+| POST | `/internal/repos/{repo_target}/probe` | `ticket.operate` | Ask a connected node with the `baseline` capability to re-probe that target; the node reports a `baseline` frame |
 | GET | `/internal/inbox` | `read` | The「待我处理」read model: review / changes / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); decision cards carry the ticket code and hold `args` |
 | POST | `/internal/tickets/{id}/followup` | `ticket.operate` | Turn an operator note into a console-source trigger on the ticket's thread and steer the worker; idempotent per `client_id` |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |

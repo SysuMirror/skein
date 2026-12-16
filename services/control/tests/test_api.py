@@ -439,6 +439,27 @@ def test_ticket_patch_sets_execution_overrides_and_rejects_a_bad_shape(rig):
     }
 
 
+def test_repo_baseline_routes(rig):
+    rig.conn.execute(
+        "INSERT INTO repo_baselines (repo_target, node_id, base_commit, probed_at,"
+        " created_at, updated_at) VALUES ('app', 'n1', 'abc1234', 1, 1, 1)"
+    )
+    listed = rig.client.get("/internal/repos/baselines", headers=machine())
+    assert listed.status_code == 200
+    assert [row["repo_target"] for row in listed.json()["baselines"]] == ["app"]
+    assert rig.client.get("/internal/repos/baselines").status_code == 401
+    assert (
+        rig.client.post("/internal/repos/app/probe", headers=machine()).json()["reason"]
+        == "no_node"
+    )
+    assert (
+        rig.client.post(
+            "/internal/repos/app/probe", headers=signed_in("u2", "member")
+        ).status_code
+        == 403
+    )
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",
