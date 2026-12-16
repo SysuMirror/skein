@@ -674,8 +674,9 @@ class Router:
             actions.append(item)
             if decision is not None:
                 decisions.append(decision)
-            if item.get("error"):
-                problems.append(f"{code}: {item['error']}")
+            if item.get("error") or item.get("ok") is False:
+                reason = item.get("error") or item.get("reason") or "failed"
+                problems.append(f"{code}: {reason}")
             else:
                 dispatched.append(code)
         reply = f"dispatch all: {len(dispatched)} dispatched to {target}"

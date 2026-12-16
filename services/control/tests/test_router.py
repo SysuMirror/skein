@@ -1434,6 +1434,33 @@ def test_dispatch_all_clears_parked_confirmations_and_dispatches_every_staged_ti
     assert "ticket acted on" in parked["result"]
 
 
+def test_dispatch_all_reports_a_ticket_the_node_could_not_take(conn):
+    first = make_ticket(conn, external_id="all-5")
+    second = make_ticket(conn, external_id="all-6")
+    codes = {
+        row["id"]: row["code"]
+        for row in conn.execute("SELECT id, code FROM tickets WHERE id IN (?, ?)", (first, second))
+    }
+
+    class OneSlot(FakeHub):
+        async def dispatch_ticket(self, ticket_id, repo_target):
+            self.dispatched.append((ticket_id, repo_target))
+            if len(self.dispatched) > 1:
+                return {"ok": False, "reason": "no_node", "repo_target": repo_target}
+            return {"ok": True, "dispatch_id": "d-1", "worker_id": "w-1"}
+
+    hub = OneSlot()
+    router = Router(conn, hub, mode="off")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/dispatch all"))
+
+    assert result["reply"] == (
+        f"dispatch all: 1 dispatched to app ({codes[first]}). "
+        f"Not dispatched: {codes[second]}: no_node."
+    )
+    assert [action.get("ok") for action in result["actions"]] == [True, False]
+
+
 def test_dispatch_all_asks_for_a_target_when_several_repositories_are_online(conn):
     class TwoTargets(FakeHub):
         def available_repo_targets(self):

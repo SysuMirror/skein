@@ -153,6 +153,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `/dispatch all` lists a ticket whose dispatch was refused (for example `no_node` because
+  the node is at capacity) under "Not dispatched" instead of counting it as dispatched.
 - The worker's per-ticket token budget now counts each API message's completed usage from
   the CLI transcript (merged with the partial streaming usage by message id) instead of
   summing the stream-json `assistant` events, which carry only partial `message_start`
