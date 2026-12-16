@@ -995,6 +995,22 @@ def test_a_retained_followup_updates_the_authoritative_result(rig):
     assert any(item.get("t") == "steer.ack" for item in ws.sent)
 
 
+def test_a_followup_that_changed_nothing_keeps_the_delivery_marked_pushed(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    hub._pr = FakePR()
+    _, first, trigger_id = retained_followup(conn, hub, ws)
+
+    apply_steer(
+        hub, first["worker_id"], trigger_id, {**steer_result("abc1234"), "pushed": False}
+    )
+
+    dispatch = dispatch_row(conn, first["dispatch_id"])
+    assert dispatch["pushed"] == 1
+    assert json.loads(dispatch["result"])["pushed"] is False
+
+
 def test_a_replayed_followup_changes_nothing_and_calls_no_pr(rig):
     conn, hub = rig
     ws = FakeWS()

@@ -1776,13 +1776,21 @@ class ChannelHub:
     def _update_dispatch_result(
         self, dispatch: sqlite3.Row, result: dict, now: float
     ) -> None:
+        # A follow-up that changed nothing reports pushed=False for its own turn, yet the
+        # head it names is the one already on the origin: the delivery stays pushed.
+        head_sha = str(result.get("head_sha") or "")
+        pushed = bool(result.get("pushed")) or (
+            int(dispatch["pushed"] or 0) == 1
+            and bool(head_sha)
+            and head_sha == str(dispatch["head_sha"] or "")
+        )
         self._conn.execute(
             "UPDATE dispatches SET result = ?, head_sha = ?, pushed = ?, push_error = ?,"
             " updated_at = ? WHERE id = ? AND state = ?",
             (
                 json.dumps(result, ensure_ascii=False),
-                str(result.get("head_sha") or ""),
-                1 if result.get("pushed") else 0,
+                head_sha,
+                1 if pushed else 0,
                 str(result.get("push_error") or ""),
                 now,
                 dispatch["id"],

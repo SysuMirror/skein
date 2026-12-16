@@ -82,6 +82,7 @@ All notable changes to this project are documented here. The format follows
   successful one appends the record of what ran, and a status question about a named ticket
   is answered from the Context Bundle without relying on the model.
 - The public trigger API accepts the body as `text` as well as `description`.
+- A follow-up that changed nothing no longer marks an already-pushed delivery as unpushed.
 - Console time formatting shares one `formatElapsed` helper; transaction and JSON-column
   helpers live in `skein.db`.
 
