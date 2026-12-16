@@ -64,6 +64,33 @@ export function workerEnvironment(base) {
   return out;
 }
 
+// Effective per-ticket execution settings. A ticket may override the verification
+// command and tighten timeouts or the tool policy, but the node's configured values are
+// ceilings: a requested timeout is clamped down to them and the node's strict switch can
+// never be loosened.
+export function resolveExecution(
+  raw,
+  { verifyCommand = '', taskTimeoutMs = 0, verifyTimeoutMs = 0, strictTools = false } = {},
+) {
+  const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const command =
+    typeof data.verify_command === 'string' && data.verify_command.trim()
+      ? data.verify_command.trim()
+      : String(verifyCommand || '');
+  const pick = (value, ceiling) => {
+    const number = Number(value);
+    const cap = Number(ceiling) > 0 ? Math.floor(Number(ceiling)) : 0;
+    if (!Number.isFinite(number) || number <= 0) return cap;
+    return cap > 0 ? Math.min(cap, Math.floor(number)) : Math.floor(number);
+  };
+  return {
+    verify_command: command,
+    task_timeout_ms: pick(data.task_timeout_ms, taskTimeoutMs),
+    verify_timeout_ms: pick(data.verify_timeout_ms, verifyTimeoutMs),
+    strict_tools: Boolean(strictTools) || data.strict_tools === true,
+  };
+}
+
 // Windows tools resolve the profile directory from USERPROFILE, not HOME; without it the
 // agent falls back to the node user's real profile and its credentials, not the worker HOME.
 export function workerProcessEnvironment(base, home, platform = process.platform) {

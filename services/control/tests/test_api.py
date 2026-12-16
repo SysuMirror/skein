@@ -394,6 +394,51 @@ def test_followup_verdict_is_a_human_review_decision(rig):
     )
 
 
+def test_ticket_patch_sets_execution_overrides_and_rejects_a_bad_shape(rig):
+    created = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "exec-patch",
+            "title": "Fix it",
+            "text": "Fix it.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    ticket_id = created["ticket_id"]
+    admin = signed_in("u1", "admin")
+    bad = rig.client.patch(
+        f"/internal/tickets/{ticket_id}",
+        json={"execution": {"task_timeout_ms": 5}},
+        headers=admin,
+    )
+    assert bad.status_code == 422
+    unknown = rig.client.patch(
+        f"/internal/tickets/{ticket_id}",
+        json={"execution": {"verify": "pytest"}},
+        headers=admin,
+    )
+    assert unknown.status_code == 422
+    saved = rig.client.patch(
+        f"/internal/tickets/{ticket_id}",
+        json={
+            "execution": {
+                "verify_command": "python -m pytest -q tests/test_ui.py",
+                "task_timeout_ms": 480000,
+                "strict_tools": True,
+            }
+        },
+        headers=admin,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ticket"]["execution"] == {
+        "verify_command": "python -m pytest -q tests/test_ui.py",
+        "task_timeout_ms": 480000,
+        "strict_tools": True,
+    }
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",
@@ -564,7 +609,7 @@ def test_approval_requires_independent_verification_when_configured(tmp_path):
 class _PassVerifier:
     name = "fake"
 
-    def verify(self, *, repo_target, head_sha):
+    def verify(self, *, repo_target, head_sha, command=""):
         return VerificationResult(state="passed", head_sha=head_sha)
 
 

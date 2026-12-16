@@ -41,6 +41,9 @@ from skein import (
     watchdog,
 )
 from skein import (
+    execution as change_execution,
+)
+from skein import (
     recovery as recovery_exec,
 )
 from skein import (
@@ -186,6 +189,7 @@ class TicketPatchIn(BaseModel):
     reproduction: str | None = None
     acceptance: list[str] | None = None
     scope: dict | None = None
+    execution: dict | None = None
 
 
 def create_app(
@@ -892,6 +896,7 @@ def create_app(
             and body.reproduction is None
             and body.acceptance is None
             and body.scope is None
+            and body.execution is None
         ):
             raise HTTPException(status_code=422, detail="nothing_to_update")
         found = conn.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
@@ -902,6 +907,14 @@ def create_app(
             try:
                 stored_scope = json.dumps(
                     change_scope.normalize(body.scope), ensure_ascii=False
+                )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        stored_execution = ""
+        if body.execution is not None:
+            try:
+                stored_execution = json.dumps(
+                    change_execution.normalize(body.execution), ensure_ascii=False
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -929,6 +942,9 @@ def create_app(
         if body.scope is not None:
             assignments.append("scope = ?")
             params.append(stored_scope)
+        if body.execution is not None:
+            assignments.append("execution = ?")
+            params.append(stored_execution)
         assignments.append("updated_at = ?")
         params.append(time.time())
         params.append(ticket_id)

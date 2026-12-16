@@ -47,8 +47,14 @@ class Verifier(Protocol):
 
     name: str
 
-    def verify(self, *, repo_target: str, head_sha: str) -> VerificationResult:
-        """Check ``head_sha`` in ``repo_target`` and return the observed result."""
+    def verify(
+        self, *, repo_target: str, head_sha: str, command: str = ""
+    ) -> VerificationResult:
+        """Check ``head_sha`` in ``repo_target`` and return the observed result.
+
+        ``command`` is a per-ticket override; empty means the verifier's own configured
+        command.
+        """
 
 
 def _tail(text: str) -> str:
@@ -118,9 +124,11 @@ class LocalVerifier:
         self._timeout_s = max(1.0, float(timeout_s))
         self._fetch = bool(fetch)
 
-    def verify(self, *, repo_target: str, head_sha: str) -> VerificationResult:
+    def verify(
+        self, *, repo_target: str, head_sha: str, command: str = ""
+    ) -> VerificationResult:
         started = time.time()
-        command = self._command
+        command = command.strip() or self._command
         if not command:
             return self._error(started, "command_not_configured", head_sha=head_sha)
         if not head_sha:

@@ -147,8 +147,9 @@ inbound port and can sit behind NAT. On the node:
 - on Windows the worker also gets its HOME as `USERPROFILE`, and every worker gets a
   default git identity, so the agent uses the worker's own profile and can commit;
 - the worker prompt carries the ticket's acceptance criteria, reproduction, its scope rules
-  (allowed and forbidden path patterns), the exact verification command, and a scope rule:
-  run that command, commit, stop;
+  (allowed and forbidden path patterns), any per-ticket execution overrides (verify
+  command, task timeout, strict tools) and the exact verification command, and a scope
+  rule: run that command, commit, stop;
 - `WORKER_STRICT_TOOLS=1` narrows the agent's tools to reading, editing, git and the
   verification command, run through a wrapper that ignores arguments (an allowed command
   cannot be extended by appending to it);
@@ -258,7 +259,7 @@ Conventions:
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
 
-The schema is versioned and currently **v9**. v6 added the four ledgers `thread_links`
+The schema is versioned and currently **v10**. v6 added the four ledgers `thread_links`
 (canonical issue/PR references for a Thread), `thread_bindings` (which work record owns a
 Thread, and whether it may write), `authorization_decisions` (versioned human approval
 history, appended live by every review and follow-up verdict) and `routing_decisions`
@@ -267,7 +268,9 @@ partial unique indexes. v7 added `outbox.updated_at` so the disclosure inbox ord
 change. v8 added the service catalogue, incidents, runbooks, recovery actions/attempts,
 external PR reviews and the ticket fields `service_id`, `reproduction` and `acceptance`.
 v9 added the ticket field `scope` (allow/deny path rules) and the trigger columns `outcome`
-and `outcome_note`. Three invariants are
+and `outcome_note`. v10 added `tickets.execution` (per-ticket verify command, timeouts and
+strict tool policy), `tickets.parent_ticket_id` (split parent) and `repo_baselines`. Three
+invariants are
 database constraints rather than conventions — **one active write binding per Thread**,
 **one active write subscription per Thread and per Ticket**, and **one ready candidate per
 Ticket** — enforced by partial unique indexes. See [schema-migrations.md](schema-migrations.md).
@@ -394,7 +397,8 @@ control plane records it from the node's report; it does not make the report ind
 true.
 
 With `SKEIN_VERIFIER=local`, a second row in `control_verifications` records the control
-plane's own run of `SKEIN_VERIFIER_COMMAND` against the same `head_sha`, in a disposable
+plane's own run of `SKEIN_VERIFIER_COMMAND` (or the ticket's `execution.verify_command`
+when set, so both checks run the same command) against the same `head_sha`, in a disposable
 worktree of the control-side clone and with a scrubbed environment. The two rows are never
 merged: a node pass and a control failure is a `verification.mismatch` audit record, and
 approval is refused while `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is on. The local

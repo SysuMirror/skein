@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -325,6 +325,8 @@ CREATE TABLE IF NOT EXISTS tickets (
     reproduction TEXT NOT NULL DEFAULT '',
     acceptance  TEXT NOT NULL DEFAULT '[]',
     scope       TEXT NOT NULL DEFAULT '{}',
+    execution   TEXT NOT NULL DEFAULT '{}',
+    parent_ticket_id TEXT NOT NULL DEFAULT '',
     UNIQUE (source, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status);
@@ -958,6 +960,71 @@ def _apply_v9_scope_and_followup(conn: sqlite3.Connection) -> None:
     )
 
 
+# v10 tables are part of the fresh baseline and are also created by the v10 step with the
+# same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
+V10_NEW_TABLES = """
+CREATE TABLE IF NOT EXISTS repo_baselines (
+    repo_target        TEXT PRIMARY KEY,
+    node_id            TEXT NOT NULL DEFAULT '',
+    base_commit        TEXT NOT NULL DEFAULT '',
+    verify_state       TEXT NOT NULL DEFAULT 'skipped',
+    verify_command     TEXT NOT NULL DEFAULT '',
+    verify_exit_code   INTEGER,
+    verify_log_tail    TEXT NOT NULL DEFAULT '',
+    verify_duration_ms INTEGER NOT NULL DEFAULT 0,
+    full_state         TEXT NOT NULL DEFAULT 'skipped',
+    full_command       TEXT NOT NULL DEFAULT '',
+    full_exit_code     INTEGER,
+    full_log_tail      TEXT NOT NULL DEFAULT '',
+    full_duration_ms   INTEGER NOT NULL DEFAULT 0,
+    probed_at          REAL NOT NULL,
+    created_at         REAL NOT NULL,
+    updated_at         REAL NOT NULL
+);
+"""
+
+_V10_COLUMNS = (
+    (
+        "tickets",
+        (
+            (
+                "execution",
+                "ALTER TABLE tickets ADD COLUMN execution TEXT NOT NULL DEFAULT '{}'",
+            ),
+            (
+                "parent_ticket_id",
+                "ALTER TABLE tickets ADD COLUMN parent_ticket_id TEXT NOT NULL DEFAULT ''",
+            ),
+        ),
+    ),
+)
+
+V10_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets (parent_ticket_id);
+"""
+
+
+def _apply_v10_execution_and_baselines(conn: sqlite3.Connection) -> None:
+    """v10: per-ticket execution overrides, split parents and repository baselines."""
+    if _step_applied(conn, "v10.execution_and_baselines"):
+        return
+    for statement in _statements(V10_NEW_TABLES):
+        conn.execute(statement)
+    for table, columns in _V10_COLUMNS:
+        # PRAGMA rows are positional: the step also runs through plain sqlite3 handles.
+        existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        for column, ddl in columns:
+            if column not in existing:
+                conn.execute(ddl)
+    for statement in _statements(V10_INDEXES):
+        conn.execute(statement)
+    _record_step(
+        conn,
+        "v10.execution_and_baselines",
+        "ticket execution overrides, split parent and repo_baselines table",
+    )
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -1204,7 +1271,7 @@ def _v6_backfill_authorization_decisions(conn: sqlite3.Connection) -> int:
 def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
     """Create or upgrade the database to the current schema version.
 
-    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3 to 8 are
+    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3 to 9 are
     upgraded in place: every statement is ``IF NOT EXISTS``/additive and each logical
     change is an idempotent step recorded in ``schema_migrations``. A database written by
     a newer release is rejected — restoring the pre-upgrade backup is the rollback path.
@@ -1220,13 +1287,13 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
             "database schema is from a newer release; restore a backup made before the"
             " upgrade or run the newer control plane"
         )
-    if current not in (0, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
+    if current not in (0, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup and current in (3, 4, 5, 6, 7, 8):
+    if backup and current in (3, 4, 5, 6, 7, 8, 9):
         _backup_before_upgrade(conn, current)
     with transaction(conn):
         for statement in _statements(SCHEMA):
@@ -1237,6 +1304,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v7_outbox_updated(conn)
         _apply_v8_p2_tables(conn)
         _apply_v9_scope_and_followup(conn)
+        _apply_v10_execution_and_baselines(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

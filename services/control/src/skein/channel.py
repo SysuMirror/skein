@@ -23,6 +23,7 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from skein import db, scheduler, store, triggers
+from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.forge import PullRequestService
 from skein.node_tokens import NodeTokenStore
@@ -717,6 +718,7 @@ class ChannelHub:
                     "reproduction": ticket["reproduction"] or "",
                     "baseline": baseline,
                     "scope": change_scope.load(ticket["scope"]),
+                    "execution": change_execution.load(ticket["execution"]),
                     "acceptance": [
                         item for item in db.json_list(ticket["acceptance"]) if str(item).strip()
                     ],
@@ -1259,7 +1261,7 @@ class ChannelHub:
         if verifier is None:
             return
         row = self._conn.execute(
-            "SELECT d.repo_target, d.head_sha, d.state, t.status"
+            "SELECT d.repo_target, d.head_sha, d.state, t.status, t.execution"
             " FROM dispatches AS d JOIN tickets AS t ON t.id = d.ticket_id"
             " WHERE d.id = ? AND d.ticket_id = ?",
             (dispatch_id, ticket_id),
@@ -1323,6 +1325,7 @@ class ChannelHub:
             log.exception("could not record a control verification for %s", dispatch_id)
             return
         self._control_inflight.add(key)
+        command = str(change_execution.load(row["execution"]).get("verify_command") or "")
         threading.Thread(
             target=self._run_control_verification,
             args=(
@@ -1332,6 +1335,7 @@ class ChannelHub:
                 repo_target,
                 head_sha,
                 node_state,
+                command,
             ),
             name=f"skein-verify-{dispatch_id[:8]}",
             daemon=True,
@@ -1345,6 +1349,7 @@ class ChannelHub:
         repo_target: str,
         head_sha: str,
         node_state: str,
+        command: str = "",
     ) -> None:
         started = time.time()
         verifier = self._verifier
@@ -1358,7 +1363,9 @@ class ChannelHub:
                     finished_at=time.time(),
                 )
             else:
-                result = verifier.verify(repo_target=repo_target, head_sha=head_sha)
+                result = verifier.verify(
+                    repo_target=repo_target, head_sha=head_sha, command=command
+                )
         except Exception as exc:  # a backend bug must not kill the review path
             log.exception("control verification crashed for %s", head_sha)
             result = VerificationResult(

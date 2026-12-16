@@ -368,6 +368,7 @@ function ticketPrompt(ticket, branch) {
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
 ${acceptanceBlock}${reproductionBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+Time budget: about 20 minutes; commit and stop once the change is verified.
 Verification: from the worktree root run exactly this and make sure it passes:
 (none configured)
 Once it passes, commit and stop. Do not run other test files, and do not start tests in

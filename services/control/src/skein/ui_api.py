@@ -27,7 +27,7 @@ from skein.summary import summary as build_summary
 _TICKET_FIELDS = (
     "id, code, thread_id, title, summary, source, external_id, requester, status,"
     " public_status, current_candidate_id, service_id, reproduction, acceptance, scope,"
-    " created_at, updated_at"
+    " execution, parent_ticket_id, created_at, updated_at"
 )
 _TRIGGER_FIELDS = (
     "id, source, external_id, connector_id, thread_id, actor, text, mentioned, state,"
@@ -65,7 +65,16 @@ _BINDING_FIELDS = (
 )
 
 _JSON_FIELDS = frozenset(
-    {"progress", "result", "payload", "repo_targets", "capabilities", "acceptance", "scope"}
+    {
+        "progress",
+        "result",
+        "payload",
+        "repo_targets",
+        "capabilities",
+        "acceptance",
+        "scope",
+        "execution",
+    }
 )
 
 _STREAM_INTERVAL = 2.0

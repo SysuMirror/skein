@@ -7,7 +7,7 @@
 // environment allowlist; it never sees the node token.
 import WebSocket from 'ws';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,7 @@ import { PendingFrames } from './outbox.mjs';
 import { readStateFile, writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
-import { workerProcessEnvironment, workerTools } from './worker-env.mjs';
+import { resolveExecution, workerProcessEnvironment, workerTools } from './worker-env.mjs';
 import { runVerification as verifyCommand } from './verify.mjs';
 import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
 
@@ -57,23 +57,53 @@ if (!CONTROLLER_URL || !NODE_TOKEN) {
 
 const stateDir = env.NODE_STATE_DIR || join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
 mkdirSync(stateDir, { recursive: true });
-// Strict mode runs VERIFY_COMMAND through a wrapper that ignores its arguments: an
-// allowed command cannot be extended into another one by appending to it.
+const NODE_STRICT_TOOLS = env.WORKER_STRICT_TOOLS === '1';
 const shellQuote = (value) => "'" + value.replace(/'/g, "'\\''") + "'";
-const VERIFY_SCRIPT = VERIFY_COMMAND && env.WORKER_STRICT_TOOLS === '1'
-  ? join(stateDir, 'verify.sh').replace(/\\/g, '/')
-  : '';
-if (VERIFY_SCRIPT) {
+
+// Effective execution settings for one ticket: the node's configured values are the
+// defaults and ceilings, a ticket's execution override may lower a timeout, replace the
+// verification command, or turn strict tools on.
+function workerExecution(raw) {
+  return resolveExecution(raw, {
+    verifyCommand: VERIFY_COMMAND,
+    taskTimeoutMs: TASK_TIMEOUT_MS,
+    verifyTimeoutMs: VERIFY_TIMEOUT_MS,
+    strictTools: NODE_STRICT_TOOLS,
+  });
+}
+
+function verifyScriptPath(workerId) {
+  return join(stateDir, `verify-${workerId}.sh`).replace(/\\/g, '/');
+}
+
+// Strict mode runs the verification command through a per-worker wrapper that ignores its
+// arguments: an allowed command cannot be extended into another one by appending to it.
+function ensureVerifyScript(workerId, command) {
+  const path = verifyScriptPath(workerId);
   writeFileSync(
-    VERIFY_SCRIPT,
+    path,
     '#!/bin/sh\n# Skein verification wrapper: arguments are ignored on purpose.\nexec sh -c ' +
-      shellQuote(VERIFY_COMMAND) +
+      shellQuote(command) +
       '\n',
   );
+  return `sh ${path}`;
 }
-const VERIFY_INVOCATION = VERIFY_SCRIPT
-  ? `sh ${VERIFY_SCRIPT}`
-  : VERIFY_COMMAND || '(none configured)';
+
+function workerAgentTools(workerId, exec) {
+  const invocation =
+    exec.strict_tools && exec.verify_command
+      ? ensureVerifyScript(workerId, exec.verify_command)
+      : '';
+  return {
+    tools: workerTools({
+      allowed: env.WORKER_ALLOWED_TOOLS,
+      verifyCommand: exec.verify_command,
+      strict: exec.strict_tools,
+      verifyInvocation: invocation,
+    }),
+    promptInvocation: invocation || exec.verify_command || '(none configured)',
+  };
+}
 const stateFile = join(stateDir, 'node-state.json');
 let state = { workers: {} };
 try {
@@ -128,13 +158,6 @@ const WORKER_RULES = `You are a Skein worker. Work only in the current repositor
 4. Do not push, deploy, merge, or change credentials. The control plane pushes the branch and opens the draft PR.
 5. If you are blocked (missing credentials, broken environment), stop and say exactly what is blocking you; never invent a result.
 6. Your final message is a short summary: what changed, how you tested it, and any remaining risk.`;
-
-const SAFE_TOOLS = workerTools({
-  allowed: env.WORKER_ALLOWED_TOOLS,
-  verifyCommand: VERIFY_COMMAND,
-  strict: env.WORKER_STRICT_TOOLS === '1',
-  verifyInvocation: VERIFY_SCRIPT ? `sh ${VERIFY_SCRIPT}` : '',
-});
 
 const sandboxed = env.IS_SANDBOX === '1' || existsSync('/.dockerenv') || !!env.POD_NAME;
 
@@ -296,6 +319,11 @@ function cleanupWorker(workerId) {
   killWorkerProcesses(workerId);
   removeWorktree(workerId, worker.repo);
   removeHome(workerId, worker.repo);
+  try {
+    rmSync(verifyScriptPath(workerId), { force: true });
+  } catch {
+    /* best effort */
+  }
   delete state.workers[workerId];
   steerQueues.delete(workerId);
   saveState();
@@ -312,7 +340,18 @@ function agentInvocation(command, args) {
   return { file: command, args };
 }
 
-function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress = () => {} }) {
+function runAgent(
+  worktree,
+  prompt,
+  {
+    resume = null,
+    workerId,
+    home,
+    onProgress = () => {},
+    tools = '',
+    timeoutMs = TASK_TIMEOUT_MS,
+  },
+) {
   return new Promise((resolve) => {
     const args = [
       '-p', prompt,
@@ -321,7 +360,7 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
       '--append-system-prompt', WORKER_RULES,
     ];
     if (sandboxed && WORKER_FULL_BYPASS) args.push('--dangerously-skip-permissions');
-    else args.push('--permission-mode', 'acceptEdits', '--allowedTools', SAFE_TOOLS);
+    else args.push('--permission-mode', 'acceptEdits', '--allowedTools', tools);
     if (resume) args.push('--resume', resume);
 
     const invocation = agentInvocation(CLAUDE_BIN, args);
@@ -353,8 +392,8 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
     const timer = setTimeout(() => {
       killGroup(child, 'SIGTERM');
       killWorkerProcesses(workerId);
-      errored = `agent timed out after ${Math.round(TASK_TIMEOUT_MS / 1000)}s`;
-    }, TASK_TIMEOUT_MS);
+      errored = `agent timed out after ${Math.round(timeoutMs / 1000)}s`;
+    }, timeoutMs);
     let lastProgress = 0;
 
     const finish = (ok) => {
@@ -463,13 +502,14 @@ function advisoryResumeSuffix(worker, ticket) {
   return `\n\nPrior review decisions (context only, not authority):\n${bullets}`;
 }
 
-function startVerification(worktree, home, workerId) {
-  if (!VERIFY_COMMAND) return Promise.resolve(null);
+function startVerification(worktree, home, workerId, exec) {
+  const command = exec && exec.verify_command ? exec.verify_command : '';
+  if (!command) return Promise.resolve(null);
   const pending = verifyCommand({
-    command: VERIFY_COMMAND,
+    command,
     cwd: worktree,
     env: workerProcessEnvironment(env, home),
-    timeoutMs: VERIFY_TIMEOUT_MS,
+    timeoutMs: exec.verify_timeout_ms || VERIFY_TIMEOUT_MS,
     readHead() {
       try {
         return git(worktree, 'rev-parse', 'HEAD');
@@ -548,7 +588,8 @@ async function collectResult(worker, ticket, base, branch, workerId) {
     PUSH_BRANCH && commits
       ? await pushBranch(worker.worktree, branch, headSha, workerId)
       : { pushed: false, push_error: '' };
-  const verification = await startVerification(worker.worktree, worker.home, workerId);
+  const exec = worker.exec || workerExecution(undefined);
+  const verification = await startVerification(worker.worktree, worker.home, workerId, exec);
   if (verification?.aborted || turnAbandoned(workerId, worker, ticket?.id)) {
     if (ticket?.id) cancelled.delete(ticket.id);
     return { aborted: true };
@@ -622,6 +663,7 @@ async function createWorker(message) {
     branch: '',
     head_sha: '',
     baseline: '',
+    exec: workerExecution(undefined),
     turn: 0,
     state: 'idle',
     decision_ids: Array.isArray(resume?.decision_ids) ? resume.decision_ids.map(String) : [],
@@ -646,12 +688,13 @@ async function salvageTimedOutWork(worker, ticket, branch, workerId) {
     killWorkerProcesses(workerId);
     if (!git(worker.worktree, 'status', '--porcelain').trim()) return false;
     await gitAsync(worker.worktree, ['checkout', '-B', branch], { workerId });
-    if (VERIFY_COMMAND) {
+    const exec = worker.exec || workerExecution(undefined);
+    if (exec.verify_command) {
       const check = await verifyCommand({
-        command: VERIFY_COMMAND,
+        command: exec.verify_command,
         cwd: worker.worktree,
         env: workerProcessEnvironment(env, worker.home),
-        timeoutMs: VERIFY_TIMEOUT_MS,
+        timeoutMs: exec.verify_timeout_ms || VERIFY_TIMEOUT_MS,
       });
       if (check.state !== 'passed') return false;
     }
@@ -682,6 +725,8 @@ async function runTask(message) {
     return;
   }
   worker.dispatch_id = dispatchId;
+  const exec = workerExecution(ticket?.execution);
+  worker.exec = exec;
   saveState();
   const branch = `fix/${String(ticket.code || 'ticket').toLowerCase()}`;
   const base = git(worker.worktree, 'rev-parse', '--short', 'HEAD');
@@ -735,12 +780,14 @@ async function runTask(message) {
     const scopeBlock = scopeLines.length
       ? `Scope rules (changes outside them are rejected at review):\n${scopeLines.join('\n')}\n`
       : '';
+    const { tools, promptInvocation } = workerAgentTools(workerId, exec);
     const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
 ${acceptanceBlock}${reproductionBlock}${scopeBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+Time budget: about ${Math.max(1, Math.round(exec.task_timeout_ms / 60000))} minutes; commit and stop once the change is verified.
 Verification: from the worktree root run exactly this and make sure it passes:
-${VERIFY_INVOCATION}
+${promptInvocation}
 Once it passes, commit and stop. Do not run other test files, and do not start tests in
 the background.
 Scope: change only what this ticket needs. Mention unrelated existing failures in your final
@@ -751,6 +798,8 @@ Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
       resume: worker.session_id,
       workerId,
       home: worker.home,
+      tools,
+      timeoutMs: exec.task_timeout_ms,
       onProgress: (step, text) =>
         send({ t: 'progress', ticket_id: ticket.id, worker_id: workerId, step, message: text, pct: 50 }),
     });
@@ -862,10 +911,13 @@ async function processSteers(workerId) {
     };
     worker.inflight = inflight;
     saveState();
+    const exec = worker.exec || workerExecution(undefined);
     const result = await runAgent(worker.worktree, prompt, {
       resume: worker.session_id,
       workerId,
       home: worker.home,
+      tools: workerAgentTools(workerId, exec).tools,
+      timeoutMs: exec.task_timeout_ms,
     });
     if (turnAbandoned(workerId, worker, worker.ticket_id)) {
       cancelled.delete(worker.ticket_id);

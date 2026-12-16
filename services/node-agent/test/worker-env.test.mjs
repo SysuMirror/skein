@@ -83,3 +83,53 @@ test('verification patterns skip segments with pipes or redirects', async () => 
     ['Bash(python -c "x":*)'],
   );
 });
+
+test('execution overrides can lower timeouts and change the verification command', async () => {
+  const { resolveExecution } = await import('../worker-env.mjs');
+  const defaults = {
+    verifyCommand: 'pytest -q',
+    taskTimeoutMs: 1_200_000,
+    verifyTimeoutMs: 600_000,
+    strictTools: false,
+  };
+  assert.deepEqual(resolveExecution(undefined, defaults), {
+    verify_command: 'pytest -q',
+    task_timeout_ms: 1_200_000,
+    verify_timeout_ms: 600_000,
+    strict_tools: false,
+  });
+  assert.deepEqual(
+    resolveExecution(
+      {
+        verify_command: 'python -m pytest -q tests/test_ui.py',
+        task_timeout_ms: 480_000,
+        verify_timeout_ms: 120_000,
+        strict_tools: true,
+      },
+      defaults,
+    ),
+    {
+      verify_command: 'python -m pytest -q tests/test_ui.py',
+      task_timeout_ms: 480_000,
+      verify_timeout_ms: 120_000,
+      strict_tools: true,
+    },
+  );
+});
+
+test('a ticket cannot raise a timeout or loosen the node strict switch', async () => {
+  const { resolveExecution } = await import('../worker-env.mjs');
+  const strictNode = {
+    verifyCommand: 'pytest -q',
+    taskTimeoutMs: 300_000,
+    verifyTimeoutMs: 60_000,
+    strictTools: true,
+  };
+  const resolved = resolveExecution(
+    { task_timeout_ms: 9_000_000, verify_timeout_ms: 9_000_000, strict_tools: false },
+    strictNode,
+  );
+  assert.equal(resolved.task_timeout_ms, 300_000);
+  assert.equal(resolved.verify_timeout_ms, 60_000);
+  assert.equal(resolved.strict_tools, true);
+});

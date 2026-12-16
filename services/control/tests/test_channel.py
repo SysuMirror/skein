@@ -177,9 +177,11 @@ class FakeVerifier:
     def __init__(self, result):
         self.result = result
         self.calls = []
+        self.commands = []
 
-    def verify(self, *, repo_target, head_sha):
+    def verify(self, *, repo_target, head_sha, command=""):
         self.calls.append((repo_target, head_sha))
+        self.commands.append(command)
         return self.result
 
 
@@ -686,6 +688,89 @@ def test_the_baseline_carries_from_the_first_candidate_to_a_resume_dispatch(rig)
     )
     frames = [item for item in ws.sent if item["t"] == "dispatch"]
     assert frames[-1]["ticket"]["baseline"] == "a" * 40
+
+
+def test_execution_overrides_travel_with_the_dispatch_and_control_verification(rig):
+    conn, _ = rig
+    calls = []
+
+    class RecordingVerifier:
+        name = "fake"
+
+        def verify(self, *, repo_target, head_sha, command=""):
+            calls.append((repo_target, head_sha, command))
+            return VerificationResult(
+                state="passed", head_sha=head_sha, command=command or "configured-check"
+            )
+
+    hub = hub_with_verifier(rig, RecordingVerifier())
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id = make_ticket(conn, external_id="exec-1")
+    store.set_ticket_execution(
+        conn,
+        ticket_id,
+        {
+            "verify_command": "python -m pytest -q tests/test_ui.py",
+            "task_timeout_ms": 480_000,
+            "verify_timeout_ms": 120_000,
+            "strict_tools": True,
+        },
+    )
+    result = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": result["worker_id"],
+                "dispatch_id": result["dispatch_id"],
+                "session_id": "session-1",
+            },
+            "n1",
+            worker_row(conn, result["worker_id"]),
+            ws,
+        )
+    )
+    frame = next(item for item in ws.sent if item["t"] == "dispatch")
+    assert frame["ticket"]["execution"] == {
+        "verify_command": "python -m pytest -q tests/test_ui.py",
+        "task_timeout_ms": 480_000,
+        "verify_timeout_ms": 120_000,
+        "strict_tools": True,
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    wait_for_control(conn, ticket_id)
+    assert calls == [("app", "abc1234", "python -m pytest -q tests/test_ui.py")]
+    row = conn.execute(
+        "SELECT command FROM control_verifications WHERE ticket_id = ?"
+        " ORDER BY created_at DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    assert row["command"] == "python -m pytest -q tests/test_ui.py"
+    assert (
+        store.apply_review(
+            conn,
+            ticket_id,
+            "approve",
+            require_verification=True,
+            require_control_verification=True,
+        )
+        == ""
+    )
+
+
+def test_a_ticket_without_execution_overrides_sends_an_empty_object(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    dispatched(conn, hub, ws, external_id="exec-2")
+    frame = next(item for item in ws.sent if item["t"] == "dispatch")
+    assert frame["ticket"]["execution"] == {}
 
 
 def test_scope_rules_travel_with_the_dispatch_and_gate_approval(rig):

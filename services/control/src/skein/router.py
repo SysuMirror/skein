@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from skein import context, db, routing, store, triggers
+from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
@@ -42,7 +43,7 @@ Reply with one JSON object:
 {"reply": "short answer for the person", "actions": [{"tool": "create_ticket|dispatch|cancel|inspect", "args": {...}}]}
 Use an empty actions list when no action is needed.
 Tools:
-- create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; both lists are optional)
+- create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; execution overrides the node's verify command, timeouts and strict tool mode for this ticket; all of them are optional)
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
 - inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
@@ -746,6 +747,13 @@ class Router:
                         rules = change_scope.normalize(raw_scope)
                     except (TypeError, ValueError) as exc:
                         return {"tool": name, "error": f"invalid scope: {exc}"}
+                raw_execution = args.get("execution")
+                overrides: dict | None = None
+                if raw_execution not in (None, {}, ""):
+                    try:
+                        overrides = change_execution.normalize(raw_execution)
+                    except (TypeError, ValueError) as exc:
+                        return {"tool": name, "error": f"invalid execution: {exc}"}
                 result = triggers.ingest(
                     self._conn,
                     triggers.TriggerIn(
@@ -772,6 +780,10 @@ class Router:
                     )
                 if rules is not None and change_scope.restricted(rules):
                     store.set_ticket_scope(self._conn, str(result.ticket_id), rules)
+                if overrides:
+                    store.set_ticket_execution(
+                        self._conn, str(result.ticket_id), overrides
+                    )
                 created_ticket = store.ticket_ref(self._conn, str(result.ticket_id))
                 return {
                     "tool": name,

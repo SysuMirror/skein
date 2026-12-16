@@ -1048,6 +1048,68 @@ def test_chat_create_ticket_rejects_a_malformed_scope_without_creating(conn):
     assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
 
 
+def test_chat_create_ticket_stores_execution_overrides(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Created it.",
+                "actions": [
+                    {
+                        "tool": "create_ticket",
+                        "title": "Slow feature",
+                        "summary": "A feature with a tighter budget.",
+                        "execution": {
+                            "verify_command": "python -m pytest -q tests/test_feature.py",
+                            "task_timeout_ms": 480000,
+                            "strict_tools": True,
+                        },
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create it"))
+
+    ticket = conn.execute("SELECT id, execution FROM tickets").fetchone()
+    assert json.loads(ticket["execution"]) == {
+        "verify_command": "python -m pytest -q tests/test_feature.py",
+        "task_timeout_ms": 480000,
+        "strict_tools": True,
+    }
+    bundle = context.build_ticket_context(conn, str(ticket["id"]))
+    brief = next(item for item in bundle["slices"] if item["kind"] == "brief")
+    assert "Execution: verify: python -m pytest -q tests/test_feature.py" in brief["text"]
+    assert "error" not in result["actions"][0]
+
+
+def test_chat_create_ticket_rejects_malformed_execution_without_creating(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Created it.",
+                "actions": [
+                    {
+                        "tool": "create_ticket",
+                        "title": "Bad execution",
+                        "summary": "Should not be created.",
+                        "execution": {"task_timeout_ms": 1},
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create it"))
+
+    assert result["actions"][0]["error"].startswith("invalid execution")
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+
+
 def test_chat_reports_a_ticket_that_admission_did_not_create(conn):
     model = SequenceModel(
         [

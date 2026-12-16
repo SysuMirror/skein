@@ -17,6 +17,7 @@ import sqlite3
 from typing import Any
 
 from skein import db, store
+from skein import execution as change_execution
 from skein import scope as change_scope
 
 BUNDLE_VERSION = 1
@@ -96,6 +97,9 @@ def _brief(ticket: sqlite3.Row) -> list[dict[str, Any]]:
     scope_text = change_scope.describe(ticket["scope"])
     if scope_text:
         parts.append("Scope: " + _line(scope_text, 300))
+    execution_text = change_execution.describe(ticket["execution"])
+    if execution_text:
+        parts.append("Execution: " + _line(execution_text, 300))
     return [
         _slice(
             "brief",

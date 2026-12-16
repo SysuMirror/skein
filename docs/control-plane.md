@@ -8,9 +8,10 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), schema v9, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
+| `db.py` | SQLite (WAL), schema v10, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
+| `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, strict tools |
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through/resume |
 | `admission.py` | Deterministic admission policies (data in `kv`, no model call) |
 | `routing.py` | Router decision ledger, deterministic commands, idempotent chat turns |
@@ -67,7 +68,7 @@ connectors and configuration.
 | POST | `/internal/triggers` | `trigger.ingest` | Trusted automation submits a trigger |
 | GET/POST | `/internal/admission/policies` | `read` / `trigger.ingest` | Read the source admission policies; replace them whole |
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
-| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance` and `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns). 404 missing ticket, 422 empty body, a malformed scope or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
+| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance`, `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns) and `execution` (`verify_command`, `task_timeout_ms`, `verify_timeout_ms` within the node ceiling, `strict_tools`). 404 missing ticket, 422 empty body, a malformed scope/execution or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target (`repo_target` in the query string or a JSON body); an unknown ticket, a live dispatch or a ticket past staging is reported before a missing target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
 | GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, decisions, delivery, service/incident, links, routing, discussion |
@@ -120,14 +121,15 @@ candidate), and approval of a restricted ticket is refused with `scope_violation
 `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`,
 `recovery_actions`, `recovery_attempts`, `external_prs` and `pr_reviews`.
 
-The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v9). A database from v3–v8 is
+The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v10). A database from v3–v9 is
 upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
 `control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
 columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
 indexes and the cleanup/backfill that makes legacy rows satisfy them, v7 added
 `outbox.updated_at`, v8 added the P2 tables and the ticket fields `service_id`,
-`reproduction` and `acceptance`, and v9 added `tickets.scope` plus `triggers.outcome` and
-`outcome_note`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
+`reproduction` and `acceptance`, v9 added `tickets.scope` plus `triggers.outcome` and
+`outcome_note`, and v10 added `tickets.execution`, `tickets.parent_ticket_id` and the
+`repo_baselines` table. With `SKEIN_MIGRATION_BACKUP=1` a consistent
 `<db>.pre-v<N>-<ts>.bak` is written first. Unknown older versions (v1–v2) and databases from
 a newer release are rejected at startup with a message saying so. The rules for adding a
 version are in [schema-migrations.md](schema-migrations.md).
@@ -142,8 +144,8 @@ version are in [schema-migrations.md](schema-migrations.md).
   backend yet.
 - **Scope rules** are path patterns, checked on the control plane from the `changed_files`
   the node reports against the ticket baseline; they flag out-of-scope changes and block
-  approval, not a sandbox around the worker, and there are no per-ticket verify commands or
-  time budgets yet.
+  approval, not a sandbox around the worker. Per-ticket `execution` overrides replace the
+  verify command and tighten timeouts and tools only within the node's configured ceilings.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
 - **Context bundles** are a read projection over durable rows; there is no Conversation or

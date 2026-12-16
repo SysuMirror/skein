@@ -1,0 +1,52 @@
+import pytest
+
+from skein import execution
+
+
+def test_an_empty_execution_object_means_no_overrides():
+    for raw in (None, {}, "{}", "not json", {"strict_tools": False}):
+        rules = execution.load(raw)
+        assert rules == {}
+        assert execution.describe(rules) == ""
+
+
+def test_valid_overrides_are_normalized_and_described():
+    rules = execution.normalize(
+        {
+            "verify_command": "  python -m pytest   -q tests/test_ui.py ",
+            "task_timeout_ms": 480_000,
+            "verify_timeout_ms": 120_000,
+            "strict_tools": True,
+        }
+    )
+    assert rules == {
+        "verify_command": "python -m pytest -q tests/test_ui.py",
+        "task_timeout_ms": 480_000,
+        "verify_timeout_ms": 120_000,
+        "strict_tools": True,
+    }
+    assert execution.describe(rules) == (
+        "verify: python -m pytest -q tests/test_ui.py; task timeout 480s;"
+        " verify timeout 120s; strict tools"
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        ["verify"],
+        {"verify": "pytest"},
+        {"verify_command": ["pytest"]},
+        {"task_timeout_ms": "480000"},
+        {"task_timeout_ms": True},
+        {"task_timeout_ms": 1_000},
+        {"task_timeout_ms": 10_000_000},
+        {"verify_timeout_ms": 1_000},
+        {"verify_timeout_ms": 5_000_000},
+        {"strict_tools": "yes"},
+        {"verify_command": "x" * (execution.VERIFY_COMMAND_CHARS + 1)},
+    ],
+)
+def test_bad_execution_shapes_are_rejected(raw):
+    with pytest.raises((TypeError, ValueError)):
+        execution.normalize(raw)

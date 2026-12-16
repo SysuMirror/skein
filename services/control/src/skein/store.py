@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 from skein import db
+from skein import execution as change_execution
 from skein import scope as change_scope
 
 ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
@@ -132,6 +133,18 @@ def set_ticket_scope(conn: sqlite3.Connection, ticket_id: str, rules: object) ->
     normalized = change_scope.normalize(rules)
     conn.execute(
         "UPDATE tickets SET scope = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(normalized, ensure_ascii=False), time.time(), ticket_id),
+    )
+    return normalized
+
+
+def set_ticket_execution(
+    conn: sqlite3.Connection, ticket_id: str, raw: object
+) -> dict:
+    """Replace a ticket's execution overrides; returns the normalized rules."""
+    normalized = change_execution.normalize(raw)
+    conn.execute(
+        "UPDATE tickets SET execution = ?, updated_at = ? WHERE id = ?",
         (json.dumps(normalized, ensure_ascii=False), time.time(), ticket_id),
     )
     return normalized

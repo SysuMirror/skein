@@ -25,7 +25,7 @@ control plane: worker.create {worker_id, platform, repo}
   ├─ create an independent HOME  home-<workerId> (model-gateway env vars forwarded by the allowlist)
   ├─ start the coding agent once to get a session_id → worker.created
   │
-control plane: dispatch {worker_id, ticket}  (ticket carries acceptance, scope, baseline)
+control plane: dispatch {worker_id, ticket}  (ticket carries acceptance, scope, execution, baseline)
   ├─ in the worktree: git checkout -b fix/… → edit → self-test → commit
   ├─ streams progress meanwhile
   ├─ at the end: collect branch / commits / diffstat / changed_files from the ticket

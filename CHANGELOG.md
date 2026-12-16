@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Per-ticket execution overrides: a ticket's `execution` object (`verify_command`,
+  `task_timeout_ms`, `verify_timeout_ms`, `strict_tools`) is set by
+  `PATCH /internal/tickets/{id}` or the Router's `create_ticket`, travels in the dispatch
+  and the worker prompt, replaces the node's verification command and the local control
+  verifier's command, and lowers timeouts or tightens tools within the node's configured
+  ceilings (schema v10).
 - Ticket scope rules: a ticket's `scope` (`allow` / `deny` repo-relative path patterns) is
   set by `PATCH /internal/tickets/{id}` or the Router's `create_ticket`, travels in the
   worker prompt and the dispatch, and is evaluated on the control plane against the node's
