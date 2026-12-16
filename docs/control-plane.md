@@ -152,8 +152,9 @@ version are in [schema-migrations.md](schema-migrations.md).
   the node reports against the ticket baseline; they flag out-of-scope changes and block
   approval, not a sandbox around the worker. Per-ticket `execution` overrides replace the
   verify command and tighten timeouts and tools only within the node's configured ceilings;
-  a token budget is enforced from whatever usage the coding agent reports, so it is best
-  effort when the agent reports no usage.
+  a token budget is enforced from whatever usage the coding agent reports (the node reads
+  completed per-message usage from the CLI transcript and merges it with the partial
+  streaming usage), so it is best effort when the agent reports no usage.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
 - **Context bundles** are a read projection over durable rows; there is no Conversation or

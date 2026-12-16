@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { runWithBudget, wrapUpPrompt, wrapUpWindowMs } from '../budget.mjs';
+import { UsageTracker, runWithBudget, wrapUpPrompt, wrapUpWindowMs } from '../budget.mjs';
 import { resolveExecution, usageTokens } from '../worker-env.mjs';
+
+function transcriptHome(sessionId) {
+  const home = mkdtempSync(join(tmpdir(), 'skein-usage-'));
+  const dir = join(home, '.claude', 'projects', 'project');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${sessionId}.jsonl`);
+  writeFileSync(path, '');
+  const line = (id, input, output) =>
+    JSON.stringify({ type: 'assistant', message: { id, usage: { input_tokens: input, output_tokens: output } } }) + '\n';
+  return { home, path, line };
+}
 
 const exec = { task_timeout_ms: 480_000, token_budget: 0, verify_command: 'pytest -q' };
 
@@ -144,4 +158,35 @@ test('no wrap-up when disabled, small, sessionless or already over the token bud
     assert.equal(result.ok, false, label);
     assert.equal(result.timedOut, true, label);
   }
+});
+
+test('usage tracker keeps the larger reading per message and counts repeated blocks once', () => {
+  const { home, path, line } = transcriptHome('s-1');
+  // The CLI writes one transcript row per content block, each with the same full usage.
+  writeFileSync(path, line('msg-a', 100, 20) + line('msg-a', 100, 20) + line('msg-b', 50, 10));
+  const tracker = new UsageTracker({ homeDir: home, sessionId: 's-1' });
+  // The stream-json assistant event carries only the partial message_start usage.
+  tracker.observe('msg-a', { input_tokens: 30, output_tokens: 0 });
+  tracker.observe('msg-b', { input_tokens: 15, output_tokens: 0 });
+  assert.equal(tracker.refresh(), 180);
+  // A new block event for the same message does not double count.
+  tracker.observe('msg-a', { input_tokens: 30, output_tokens: 0 });
+  assert.equal(tracker.refresh(), 180);
+  // Transcript growth is read incrementally and a partial trailing line waits for more.
+  const next = line('msg-c', 70, 5);
+  appendFileSync(path, next.slice(0, 12));
+  assert.equal(tracker.refresh(), 180);
+  appendFileSync(path, next.slice(12));
+  assert.equal(tracker.refresh(), 255);
+});
+
+test('a resumed turn does not count the usage already in the transcript', () => {
+  const { home, path, line } = transcriptHome('s-2');
+  writeFileSync(path, line('msg-old', 5000, 500));
+  const tracker = new UsageTracker({ homeDir: home, sessionId: 's-2', resume: true });
+  assert.equal(tracker.refresh(), 0);
+  appendFileSync(path, line('msg-new', 40, 10));
+  assert.equal(tracker.refresh(), 50);
+  tracker.observe('msg-new-2', { input_tokens: 7, output_tokens: 0 });
+  assert.equal(tracker.refresh(), 57);
 });

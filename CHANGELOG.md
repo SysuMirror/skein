@@ -151,6 +151,14 @@ All notable changes to this project are documented here. The format follows
 - The unwired runbook authoring module and the unused `artifacts` table; the `require_auth`
   config field, which nothing read at runtime.
 
+### Fixed
+
+- The worker's per-ticket token budget now counts each API message's completed usage from
+  the CLI transcript (merged with the partial streaming usage by message id) instead of
+  summing the stream-json `assistant` events, which carry only partial `message_start`
+  usage repeated per content block and let a turn overrun its budget unnoticed; a late
+  `result` event can no longer clear a timeout or budget stop.
+
 ## [0.1.0] - 2026-11-23
 
 First public release.

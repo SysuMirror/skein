@@ -119,3 +119,18 @@
 5. `WORKER_STRICT_TOOLS=1`，并让验证命令只覆盖快速、稳定的那部分测试。
 6. 网关若默认开启思考，用 `SKEIN_LLM_EXTRA_BODY` 关掉，并把 `SKEIN_LLM_MAX_TOKENS`
    调到能装下回答的大小。
+
+## 7. 第二轮实测（同日，新功能落地后）
+
+- **拆分到交付**：Router 把一张“骑士角色”需求拆成 3 个子工单（各自带验收标准、
+  路径范围和 `execution` 覆盖），父工单变为 `split`；三个子工单全部批准为 `done`。
+- **基线体检**：节点注册即得到 `verify=passed`、`full=timeout`（全量测试 120 秒超时），
+  结果进入 Context Bundle 的 `repo` 切片和工单回执；手动重探会刷新记录。
+- **预算与收尾**：180 秒总预算的子工单在 120 秒时收到收尾提示，60 秒内提交并通过验证；
+  30 秒的小预算轮次按预期中止。实测暴露并修掉了一个计量缺陷：流式 `assistant` 事件里的
+  usage 只是部分 `message_start` 值且按内容块重复，按它累加会严重低估真实用量；现在按
+  消息 id 合并 CLI transcript 的完整 usage 与流式 usage，续办轮次只计本轮。
+- **评审与范围**：`request_changes` 评论直接交给保留的 worker 完成修改（两次分别新增
+  提交并重新通过双边验证），`changes` 收件箱在等待修改时出现、新 head 后清空，跟进
+  记为 `changed` 并接受评审结论；把范围临时收窄后批准返回 `409 scope_violation`，恢复
+  后成功。

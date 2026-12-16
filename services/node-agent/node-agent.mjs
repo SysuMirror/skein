@@ -21,7 +21,7 @@ import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
 import { resolveExecution, usageTokens, workerProcessEnvironment, workerTools } from './worker-env.mjs';
 import { runVerification as verifyCommand } from './verify.mjs';
 import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
-import { runWithBudget } from './budget.mjs';
+import { UsageTracker, runWithBudget } from './budget.mjs';
 import { probeBaseline } from './baseline.mjs';
 
 const env = process.env;
@@ -400,27 +400,44 @@ function runAgent(
     let done = false;
     let timedOut = false;
     let stoppedForBudget = false;
-    let tokens = 0;
     let finalUsage = 0;
+    const tokenTrack = new UsageTracker({
+      homeDir: home,
+      sessionId: resume || '',
+      resume: Boolean(resume),
+    });
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child, 'SIGTERM');
       killWorkerProcesses(workerId);
       errored = `agent timed out after ${Math.round(timeoutMs / 1000)}s`;
     }, timeoutMs);
+    const checkTokenBudget = () => {
+      if (tokenBudget <= 0) return;
+      const tokens = tokenTrack.refresh();
+      if (tokens > tokenBudget && !done && !stoppedForBudget) {
+        stoppedForBudget = true;
+        errored = `agent stopped after exceeding the token budget (${tokens} > ${tokenBudget} tokens)`;
+        killGroup(child, 'SIGTERM');
+        killWorkerProcesses(workerId);
+      }
+    };
+    const usageTimer = setInterval(checkTokenBudget, 500);
     let lastProgress = 0;
 
     const finish = (ok) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearInterval(usageTimer);
       busy.delete(workerId);
+      const tracked = tokenTrack.refresh();
       // A failed turn reports why it failed, not the agent's last narration.
       resolve({
         ok,
         summary: ((ok ? finalText : errored || finalText) || '').slice(0, 4000),
         sessionId,
-        tokens: Math.max(tokens, finalUsage),
+        tokens: tracked > 0 ? tracked : finalUsage,
         timedOut: ok ? false : timedOut,
       });
     };
@@ -433,16 +450,15 @@ function runAgent(
       } catch {
         return;
       }
-      if (message.session_id) sessionId = message.session_id;
+      if (message.session_id) {
+        sessionId = message.session_id;
+        tokenTrack.setSession(sessionId);
+      }
       if (message.type === 'assistant') {
-        tokens += usageTokens(message.message?.usage ?? message.usage);
-        if (tokenBudget > 0 && tokens > tokenBudget && !done && !stoppedForBudget) {
-          stoppedForBudget = true;
-          errored = `agent stopped after exceeding the token budget (${tokens} > ${tokenBudget} tokens)`;
-          killGroup(child, 'SIGTERM');
-          killWorkerProcesses(workerId);
-        }
-        for (const content of message.message?.content ?? []) {
+        const assistant = message.message || {};
+        tokenTrack.observe(assistant.id, assistant.usage ?? message.usage);
+        checkTokenBudget();
+        for (const content of assistant.content ?? []) {
           if (content.type === 'text' && content.text) finalText = content.text;
           if (content.type === 'tool_use' && Date.now() - lastProgress > 2500) {
             lastProgress = Date.now();
@@ -457,7 +473,11 @@ function runAgent(
         }
       } else if (message.type === 'result') {
         if (message.usage) finalUsage = usageTokens(message.usage);
-        errored = message.subtype !== 'success' ? message.result || message.subtype : null;
+        // Once a timeout or token-budget stop has fired, a late result event from the
+        // dying process must not turn the turn back into a success.
+        if (!stoppedForBudget && !timedOut) {
+          errored = message.subtype !== 'success' ? message.result || message.subtype : null;
+        }
         if (message.result) finalText = message.result;
       }
     };

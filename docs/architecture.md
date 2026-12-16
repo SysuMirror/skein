@@ -155,9 +155,11 @@ inbound port and can sit behind NAT. On the node:
   cannot be extended by appending to it); a ticket's `execution.strict_tools` forces the
   same strict mode for that ticket only;
 - an agent turn stops when the gateway-reported token usage exceeds a ticket's
-  `execution.token_budget` (the receipt reports `tokens_used`); with `WORKER_WRAPUP=1` the
-  node stops a turn at about 75% of the task time budget and resumes the same session
-  once with a short "commit and stop" prompt inside the remaining time;
+  `execution.token_budget` (counted per API message from the CLI transcript, merged with
+  the partial streaming usage by message id; the receipt reports `tokens_used`); with
+  `WORKER_WRAPUP=1` the node stops a turn at about 75% of the task time budget and
+  resumes the same session once with a short "commit and stop" prompt inside the
+  remaining time;
 - when an agent exceeds `WORKER_TASK_TIMEOUT_MS`, its process tree is killed and the turn
   fails with that reason; with `WORKER_SALVAGE_ON_TIMEOUT=1` the node first runs
   `VERIFY_COMMAND` on the worktree as it was left and commits it only when that passes,

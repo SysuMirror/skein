@@ -44,6 +44,8 @@ With `WORKER_WRAPUP=1`, a turn that reaches about 75% of its task timeout is sto
 the same agent session is resumed once with a short "commit what you have and stop"
 prompt inside the remaining time. A ticket `execution.token_budget` stops a turn when the
 agent's gateway-reported token usage exceeds it, and the result reports `tokens_used`.
+Token usage is counted per API message from the CLI transcript (merged with the partial
+streaming usage by message id, so repeated content-block events are counted once).
 
 On cancel the control plane sends `cancel`; the node sends SIGTERM to the worker's **whole
 process group**, SIGKILL 10 seconds later, then cleans the worktree and the HOME. Killing
