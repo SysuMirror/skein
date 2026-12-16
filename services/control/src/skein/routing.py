@@ -366,6 +366,12 @@ def parse_command(message: str) -> dict[str, Any]:
         return {"kind": "ticket", "ref": args[0], "raw": raw}
     if command == "dispatch" and len(args) in {1, 2}:
         target = args[1] if len(args) == 2 else ""
+        if args[0].lower() == "all":
+            return {
+                "kind": "dispatch_all",
+                "repo_target": target,
+                "raw": raw,
+            }
         return {
             "kind": "dispatch",
             "ref": args[0],

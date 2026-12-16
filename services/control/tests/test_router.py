@@ -1036,6 +1036,67 @@ def test_chat_does_not_dispatch_a_ticket_the_person_did_not_name(conn):
     assert named  # the other staged ticket was never touched
 
 
+def test_dispatch_all_clears_parked_confirmations_and_dispatches_every_staged_ticket(conn):
+    first = make_ticket(conn, external_id="all-1")
+    second = make_ticket(conn, external_id="all-2")
+    in_review = make_ticket(conn, external_id="all-3")
+    store.transition_ticket(conn, in_review, ("staged",), "review")
+    conn.execute(
+        "INSERT INTO routing_decisions (id, action, state, replay_key, reason, ticket_id,"
+        " created_at) VALUES ('p-1', 'dispatch', 'pending_human', ?, 'ticket_not_named', ?, ?)",
+        (f"dispatch_confirm:{second}", second, time.time()),
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, mode="off")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/dispatch all"))
+
+    assert hub.dispatched == [(first, "app"), (second, "app")]
+    assert "2 dispatched" in result["reply"]
+    assert [item["tool"] for item in result["actions"]] == ["dispatch", "dispatch"]
+    parked = conn.execute(
+        "SELECT state, result FROM routing_decisions WHERE id = 'p-1'"
+    ).fetchone()
+    assert parked["state"] == "done"
+    assert "ticket acted on" in parked["result"]
+
+
+def test_dispatch_all_asks_for_a_target_when_several_repositories_are_online(conn):
+    class TwoTargets(FakeHub):
+        def available_repo_targets(self):
+            return ["app", "api"]
+
+    ticket_id = make_ticket(conn, external_id="all-4")
+    hub = TwoTargets()
+    router = Router(conn, hub, mode="off")
+
+    asked = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/dispatch all"))
+    assert hub.dispatched == []
+    assert "/dispatch all <repo_target>" in asked["reply"]
+
+    chose = asyncio.run(router.chat(Principal(sub="u1"), "primary", "/dispatch all api"))
+    assert hub.dispatched == [(ticket_id, "api")]
+    assert "1 dispatched" in chose["reply"]
+
+
+def test_naming_a_parked_ticket_in_a_command_resolves_its_confirmation(conn):
+    ticket_id = make_ticket(conn, external_id="named-3")
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    conn.execute(
+        "INSERT INTO routing_decisions (id, action, state, replay_key, reason, ticket_id,"
+        " created_at) VALUES ('p-2', 'dispatch', 'pending_human', ?, 'ticket_not_named', ?, ?)",
+        (f"dispatch_confirm:{ticket_id}", ticket_id, time.time()),
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, mode="off")
+
+    asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/dispatch {code}"))
+
+    assert hub.dispatched == [(ticket_id, "app")]
+    row = conn.execute("SELECT state FROM routing_decisions WHERE id = 'p-2'").fetchone()
+    assert row["state"] == "done"
+
+
 def test_chat_dispatches_a_ticket_the_person_named_and_records_the_actions(conn):
     ticket_id = make_ticket(conn, external_id="named-2")
     code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]

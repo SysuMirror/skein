@@ -26,8 +26,8 @@ BLOCKED_KEY = "router:blocked"
 
 COMMAND_HELP = (
     "Deterministic commands (no model call): /status, /pending, /ticket <code>,"
-    " /dispatch <code> [repo_target], /cancel <code>, /help. Anything else goes to"
-    " the model."
+    " /dispatch <code> [repo_target], /dispatch all [repo_target], /cancel <code>, /help."
+    " Anything else goes to the model."
 )
 
 SYSTEM = """You are Skein's Router, the only agent a person talks to.
@@ -417,6 +417,7 @@ class Router:
         batch: set[str] | None = None,
         scope: str = "chat",
         created: dict[str, str] | None = None,
+        confirmed: bool = False,
     ) -> tuple[dict, dict | None]:
         """Record, validate, execute — one ledger row per model-chosen action.
 
@@ -491,9 +492,11 @@ class Router:
             )
         # In a conversation the model may name any staged ticket it has seen. Acting on
         # one the person did not name (and this turn did not create) would start work
-        # nobody asked for, so that choice waits for an explicit confirmation.
+        # nobody asked for, so that choice waits for an explicit confirmation. An
+        # explicit command such as /dispatch all confirms every staged ticket itself.
         if (
-            scope == "chat"
+            not confirmed
+            and scope == "chat"
             and name in ("dispatch", "cancel")
             and ticket is not None
             and not (
@@ -532,6 +535,13 @@ class Router:
             result=item,
         )
         finished = routing.get_decision(self._conn, str(recorded["decision"]["id"]))
+        if not item.get("error") and ticket is not None and name in ("dispatch", "cancel"):
+            # The action a parked confirmation or a failure hold asked for has happened.
+            for key in (
+                f"{name}_confirm:{ticket['id']}",
+                f"dispatch_blocked:{ticket['id']}",
+            ):
+                routing.resolve_pending(self._conn, replay_key=key, note="ticket acted on")
         return item, finished if finished is not None else recorded["decision"]
 
     async def _command_turn(
@@ -560,6 +570,14 @@ class Router:
             reply = self._pending_reply(rows)
         elif kind == "ticket":
             reply = self._ticket_reply(str(command.get("ref") or ""))
+        elif kind == "dispatch_all":
+            reply, actions, decisions = await self._dispatch_all(
+                principal,
+                session_id,
+                turn_id,
+                message,
+                str(command.get("repo_target") or ""),
+            )
         elif kind in ("dispatch", "cancel"):
             ref = str(command.get("ref") or "")
             action = {
@@ -594,6 +612,68 @@ class Router:
             "decisions": decisions,
             "replayed": False,
         }
+
+    async def _dispatch_all(
+        self,
+        principal: Any,
+        session_id: str,
+        turn_id: str,
+        message: str,
+        repo_target: str,
+    ) -> tuple[str, list[dict], list[dict]]:
+        """The explicit outlet for ``/dispatch all``: every staged ticket, one command.
+
+        This is the person's own confirmation of the staged tickets a chat dispatch can
+        only park one by one, so the per-ticket guard does not apply. The active cap
+        still holds: a ticket over it is reported rather than dispatched.
+        """
+        target = repo_target.strip()
+        if not target:
+            targets = self._hub.available_repo_targets()
+            if len(targets) != 1:
+                return (
+                    (
+                        "/dispatch all needs a repository: /dispatch all <repo_target>."
+                        f" Online: {', '.join(targets) or 'none'}."
+                    ),
+                    [],
+                    [],
+                )
+            target = targets[0]
+        rows = self._conn.execute(
+            "SELECT id, code FROM tickets WHERE status = 'staged'"
+            " ORDER BY created_at, rowid"
+        ).fetchall()
+        if not rows:
+            return "No staged tickets to dispatch.", [], []
+        actions: list[dict] = []
+        decisions: list[dict] = []
+        dispatched: list[str] = []
+        problems: list[str] = []
+        for row in rows:
+            code = str(row["code"])
+            if self._max_active and self._active_dispatches() >= self._max_active:
+                problems.append(f"{code}: active_cap")
+                continue
+            action = {
+                "tool": "dispatch",
+                "args": {"ticket": code, "repo_target": target},
+            }
+            item, decision = await self._recorded_execute(
+                action, principal, turn_id, session_id, message, confirmed=True
+            )
+            actions.append(item)
+            if decision is not None:
+                decisions.append(decision)
+            if item.get("error"):
+                problems.append(f"{code}: {item['error']}")
+            else:
+                dispatched.append(code)
+        reply = f"dispatch all: {len(dispatched)} dispatched to {target}"
+        reply += f" ({', '.join(dispatched)})." if dispatched else "."
+        if problems:
+            reply += " Not dispatched: " + "; ".join(problems) + "."
+        return reply, actions, decisions
 
     def _action_summary(self, item: dict) -> str:
         if item.get("ok") is True or "cancelled" in item:

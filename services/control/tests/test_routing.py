@@ -809,6 +809,14 @@ def test_find_turn_missing_or_empty(conn, session_id, message_id):
                 "raw": "/DISPATCH   AbC   Repo",
             },
         ),
+        (
+            "/dispatch all",
+            {"kind": "dispatch_all", "repo_target": "", "raw": "/dispatch all"},
+        ),
+        (
+            "dispatch ALL repo",
+            {"kind": "dispatch_all", "repo_target": "repo", "raw": "dispatch ALL repo"},
+        ),
         ("ticket", {"kind": None, "raw": "ticket"}),
         ("ticket a b", {"kind": None, "raw": "ticket a b"}),
         ("dispatch", {"kind": None, "raw": "dispatch"}),
