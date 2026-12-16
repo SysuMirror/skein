@@ -70,6 +70,7 @@ export const TRIGGER_STATUS_LABEL: Record<string, string> = {
   delivering: "已交给执行",
   recorded: "已记录",
   ignored: "已忽略",
+  resume: "等待续办",
   done: "完成",
   failed: "失败",
 };

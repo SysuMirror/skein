@@ -59,6 +59,19 @@ interface ReviewModel {
   stamp: string;
 }
 
+interface ChangesModel {
+  kind: "changes";
+  code: string;
+  title: string;
+  to: string;
+  sha: string;
+  shaFull: string;
+  active: boolean;
+  requestedBy: string;
+  reason: string;
+  stamp: string;
+}
+
 interface DecisionModel {
   kind: "decision";
   action: string;
@@ -95,7 +108,13 @@ interface UnknownModel {
   stamp: string;
 }
 
-type CardModel = ReviewModel | DecisionModel | BlockedModel | DisclosureModel | UnknownModel;
+type CardModel =
+  | ReviewModel
+  | ChangesModel
+  | DecisionModel
+  | BlockedModel
+  | DisclosureModel
+  | UnknownModel;
 
 function text(card: Record<string, unknown>, key: string): string {
   const value = card[key];
@@ -158,6 +177,22 @@ const cardView = computed<CardModel>(() => {
       control: text(card, "control_verification_state"),
       prUrl: text(card, "pr_url").trim(),
       prLabel: code === "—" ? "打开拉取请求" : `打开 ${code} 的拉取请求`,
+      stamp: stampFrom(card, ["updated_at"]),
+    };
+  }
+  if (props.group === "changes") {
+    const code = text(card, "code").trim() || "—";
+    const full = text(card, "head_sha").trim();
+    return {
+      kind: "changes",
+      code,
+      title: text(card, "title").trim() || "—",
+      to: ticketTo(text(card, "ticket_id")),
+      sha: full ? full.slice(0, 10) : "—",
+      shaFull: full,
+      active: card.active === true,
+      requestedBy: text(card, "requested_by").trim(),
+      reason: preview(text(card, "reason")),
       stamp: stampFrom(card, ["updated_at"]),
     };
   }
@@ -254,6 +289,19 @@ const cardView = computed<CardModel>(() => {
             <path fill="none" stroke="currentColor" stroke-width="1.4" d="M14 2 7.5 8.5" />
           </svg>
         </a>
+      </template>
+
+      <template v-else-if="cardView.kind === 'changes'">
+        <router-link v-if="cardView.to" :to="cardView.to" class="inbox-card__link mono">
+          {{ cardView.code }}
+        </router-link>
+        <span v-else class="mono">{{ cardView.code }}</span>
+        <span class="inbox-card__title">{{ cardView.title }}</span>
+        <span class="inbox-card__sha mono" :title="cardView.shaFull || undefined">{{ cardView.sha }}</span>
+        <span class="muted">{{ cardView.active ? "修改中" : "等待修改" }}</span>
+        <span class="inbox-card__reason">
+          <template v-if="cardView.requestedBy">{{ cardView.requestedBy }}：</template>{{ cardView.reason }}
+        </span>
       </template>
 
       <router-link

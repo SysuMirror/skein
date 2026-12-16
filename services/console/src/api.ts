@@ -21,6 +21,8 @@ export interface Ticket {
   requester: string;
   status: string;
   public_status: string;
+  acceptance?: string[];
+  scope?: { allow?: string[]; deny?: string[] };
   created_at: number;
   updated_at: number;
 }
@@ -39,6 +41,8 @@ export interface TriggerRecord {
   ticket_id: string | null;
   worker_id: string | null;
   payload?: Record<string, unknown> | null;
+  outcome?: string;
+  outcome_note?: string;
   created_at: number;
   updated_at: number;
 }
@@ -100,6 +104,14 @@ export interface ControlVerificationRecord extends VerificationRecord {
   mismatch: number;
 }
 
+export interface ReceiptScope {
+  restricted: boolean;
+  ok: boolean;
+  violations: string[];
+  unverified: boolean;
+  files: number;
+}
+
 export interface Receipt {
   ticket_id: string;
   dispatch_id: string;
@@ -117,6 +129,8 @@ export interface Receipt {
   base_commit: string;
   commits: string;
   diffstat: string;
+  changed_files?: string[];
+  scope?: ReceiptScope;
   pushed: boolean;
   push_error: string;
   recovered?: boolean;
@@ -230,6 +244,7 @@ export interface AuthorizationDecision {
   reason: string;
   version: number;
   created_at: number;
+  source_trigger_id?: string | null;
 }
 
 export interface InboxCardReview {
@@ -240,6 +255,17 @@ export interface InboxCardReview {
   verification_state: string;
   control_verification_state: string;
   pr_url: string;
+  updated_at: number;
+}
+
+export interface InboxCardChanges {
+  ticket_id: string;
+  code: string;
+  title: string;
+  head_sha: string;
+  requested_by: string;
+  reason: string;
+  active: boolean;
   updated_at: number;
 }
 
@@ -281,6 +307,7 @@ export interface InboxGroup<T> {
 
 export interface Inbox {
   review: InboxGroup<InboxCardReview>;
+  changes: InboxGroup<InboxCardChanges>;
   decision: InboxGroup<InboxCardDecision>;
   blocked: InboxGroup<InboxCardBlocked>;
   disclosure: InboxGroup<InboxCardDisclosure>;
@@ -288,6 +315,18 @@ export interface Inbox {
 
 export function fetchInbox(): Promise<Inbox> {
   return request<Inbox>("/internal/inbox");
+}
+
+export function followupVerdict(
+  ticketId: string,
+  triggerId: string,
+  decision: "accepted" | "rejected",
+  note = "",
+): Promise<{ ticket_id: string; trigger_id: string; decision: string }> {
+  return request(
+    `/internal/tickets/${encodeURIComponent(ticketId)}/followups/${encodeURIComponent(triggerId)}/verdict`,
+    { method: "POST", body: JSON.stringify({ decision, note }) },
+  );
 }
 
 export function followupTicket(
@@ -514,19 +553,29 @@ export interface ReviewCandidateInput {
   headSha: string;
 }
 
+export interface ReviewFollowupResult {
+  ticket_id?: string;
+  state?: string;
+  reason?: string;
+  direct?: boolean;
+  retryable?: boolean;
+}
+
 export function reviewTicket(
   id: string,
-  decision: "approve" | "reject",
+  decision: "approve" | "reject" | "request_changes",
   candidate: ReviewCandidateInput,
-): Promise<{ ticket_id: string; status: string }> {
+  comment = "",
+): Promise<{ ticket_id: string; status: string; followup?: ReviewFollowupResult }> {
   // Send every field even when empty: an explicit empty candidate asserts that there was
   // no candidate at confirmation time, while an omitted field means an older client.
-  const body = {
+  const body: Record<string, string> = {
     decision,
     candidate_id: candidate.candidateId,
     dispatch_id: candidate.dispatchId,
     head_sha: candidate.headSha,
   };
+  if (decision === "request_changes") body.comment = comment;
   return request(`/internal/tickets/${encodeURIComponent(id)}/review`, {
     method: "POST",
     body: JSON.stringify(body),

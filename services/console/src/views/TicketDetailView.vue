@@ -8,6 +8,7 @@ import {
   fetchNodes,
   fetchTicket,
   fetchWorker,
+  followupVerdict,
   request,
   reviewTicket,
   type Dispatch,
@@ -55,6 +56,8 @@ const REVIEW_CONFLICTS: Record<string, string> = {
   delivery_required: "这次交付还没有成功推送到远端，不能验收；可以驳回或等恢复。",
   pr_required: "草稿 PR 还没有记录到，不能验收；稍后刷新再试。",
   followup_pending: "这张单还有后续正在交给执行，等它完成后再验收；现在可以驳回。",
+  scope_violation: "这次交付改动了工单范围之外的文件，不能验收；可以先要求修改，或更新工单范围后再验收。",
+  scope_unverified: "这张工单设有范围规则，但节点没有报告改动文件列表，无法校验范围，不能验收。",
 };
 
 const route = useRoute();
@@ -69,7 +72,9 @@ const repoTargets = ref<string[]>([]);
 const loading = ref(true);
 const error = ref<string | null>(null);
 const actionError = ref<string | null>(null);
-const acting = ref<"approve" | "reject" | "dispatch" | "cancel" | null>(null);
+const acting = ref<"approve" | "reject" | "request_changes" | "dispatch" | "cancel" | null>(null);
+const requestingChanges = ref(false);
+const changeComment = ref("");
 const picker = ref<{ targets: string[] } | null>(null);
 let alive = true;
 let loadSeq = 0;
@@ -134,13 +139,18 @@ const controlVerificationMissing = computed(() => {
     policy.control_verification_state !== "passed"
   );
 });
+const scopeBlocked = computed(() => {
+  const scope = delivery.value?.scope;
+  return !!scope && scope.restricted && !scope.ok;
+});
 const canApprove = computed(
   () =>
     mode.value === "review" &&
     review.value != null &&
     !followupPending.value &&
     !verificationMissing.value &&
-    !controlVerificationMissing.value,
+    !controlVerificationMissing.value &&
+    !scopeBlocked.value,
 );
 const decisionEyebrow = computed(() => {
   if (mode.value === "review") return canReview.value ? "这一步由你决定" : "等管理员验收";
@@ -153,6 +163,11 @@ const reviewHeadline = computed(() => {
   if (followupPending.value) return "有后续正在交给执行";
   if (verificationMissing.value) return "还不能验收：没有一次通过的检查";
   if (controlVerificationMissing.value) return "还不能验收：控制面的独立复核没有通过";
+  if (scopeBlocked.value) {
+    return delivery.value?.scope?.unverified
+      ? "还不能验收：范围无法校验"
+      : "还不能验收：改动超出了工单范围";
+  }
   return canReview.value ? "验收这次交付" : "这次交付可以验收";
 });
 const reviewCopy = computed(() => {
@@ -167,11 +182,26 @@ const reviewCopy = computed(() => {
       ? "控制面正在独立复核这次提交，等复核完成后再回来验收。"
       : "节点报告与控制面的独立复核不一致或缺失，不能验收；可以驳回。";
   }
+  if (scopeBlocked.value) {
+    return delivery.value?.scope?.unverified
+      ? "这张工单设有范围规则，但节点没有报告改动文件列表，无法校验是否越界；可以驳回。"
+      : "这次交付改动了工单范围之外的文件（见交付证据）；可以先「请求修改」让它撤回，或驳回。";
+  }
   return canReview.value
     ? "通过只代表你接受这次交付，不会合入代码；PR 仍是草稿。"
     : "验收由管理员完成；通过不会合入代码，PR 仍是草稿。";
 });
 const prUrl = computed(() => delivery.value?.pr_url ?? "");
+const scopeRules = computed(() => {
+  const rules = ticket.value?.scope;
+  if (!rules) return "";
+  const allow = (rules.allow ?? []).filter(Boolean);
+  const deny = (rules.deny ?? []).filter(Boolean);
+  const parts: string[] = [];
+  if (allow.length) parts.push(`只允许：${allow.join("、")}`);
+  if (deny.length) parts.push(`不得改动：${deny.join("、")}`);
+  return parts.join("；");
+});
 const prBase = computed(() => delivery.value?.pr_base ?? "");
 const prError = computed(() => delivery.value?.pr_error ?? "");
 const prRetryNote = computed(() => {
@@ -247,6 +277,9 @@ async function loadExecutionTurns(workerId: string) {
 const DECISION_LABELS: Record<string, string> = {
   approve: "验收通过",
   reject: "驳回",
+  request_changes: "请求修改",
+  accepted: "接受跟进",
+  rejected: "不接受跟进",
 };
 
 const BINDING_MODE_LABELS: Record<string, string> = {
@@ -264,6 +297,31 @@ function bindingModeLabel(value: string): string {
 
 const threadLinks = computed(() => detail.value?.links ?? []);
 const decisions = computed(() => detail.value?.decisions ?? []);
+const verdictBusy = ref<string | null>(null);
+// Latest accept/reject verdict per follow-up trigger, from the decision ledger.
+const followupVerdicts = computed(() => {
+  const map = new Map<string, string>();
+  for (const item of decisions.value) {
+    if (item.kind !== "followup" || !item.source_trigger_id) continue;
+    if (!map.has(item.source_trigger_id)) map.set(item.source_trigger_id, item.decision);
+  }
+  return map;
+});
+async function setFollowupVerdict(triggerId: string, decision: "accepted" | "rejected") {
+  if (!ticket.value || verdictBusy.value) return;
+  verdictBusy.value = triggerId;
+  actionError.value = null;
+  try {
+    await followupVerdict(ticket.value.id, triggerId, decision);
+    message.success(decision === "accepted" ? "已接受这条跟进" : "已标记为不接受");
+    await load();
+  } catch (err) {
+    actionError.value =
+      err instanceof Error && err.message ? err.message : "记录跟进结论失败";
+  } finally {
+    verdictBusy.value = null;
+  }
+}
 const threadContext = computed(() => detail.value?.thread_context ?? null);
 const threadTickets = computed(() => threadContext.value?.tickets ?? []);
 const canFollowup = computed(
@@ -416,17 +474,60 @@ function reject() {
   });
 }
 
-async function runReview(decision: "approve" | "reject", target: ReviewTarget) {
+function openRequestChanges() {
+  if (acting.value) return;
+  requestingChanges.value = true;
+  actionError.value = null;
+}
+
+function cancelRequestChanges() {
+  requestingChanges.value = false;
+  changeComment.value = "";
+}
+
+function submitRequestChanges() {
+  if (!ticket.value || acting.value) return;
+  const comment = changeComment.value.trim();
+  if (!comment) {
+    actionError.value = "先写清楚要怎么修改。";
+    return;
+  }
+  void runReview("request_changes", reviewTarget(), comment);
+}
+
+async function runReview(
+  decision: "approve" | "reject" | "request_changes",
+  target: ReviewTarget,
+  comment = "",
+) {
   if (!target.ticketId || acting.value) return;
   acting.value = decision;
   actionError.value = null;
   try {
-    await reviewTicket(target.ticketId, decision, {
-      candidateId: target.candidateId,
-      dispatchId: target.dispatchId,
-      headSha: target.headSha,
-    });
-    message.success(decision === "approve" ? "已验收，未合入" : "已驳回");
+    const result = await reviewTicket(
+      target.ticketId,
+      decision,
+      {
+        candidateId: target.candidateId,
+        dispatchId: target.dispatchId,
+        headSha: target.headSha,
+      },
+      comment,
+    );
+    if (decision === "approve") {
+      message.success("已验收，未合入");
+    } else if (decision === "reject") {
+      message.success("已驳回");
+    } else {
+      const followup = result.followup;
+      if (followup?.state === "not_delivered" || followup?.retryable) {
+        message.warning("已记录修改要求，但暂时没能交给执行；可稍后再补充要求。");
+      } else {
+        message.success("已请求修改，已交给执行");
+      }
+      requestingChanges.value = false;
+      changeComment.value = "";
+    }
     await load();
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
@@ -436,6 +537,10 @@ async function runReview(decision: "approve" | "reject", target: ReviewTarget) {
         await load();
         return;
       }
+    }
+    if (err instanceof ApiError && err.status === 422 && err.message === "comment_required") {
+      actionError.value = "先写清楚要怎么修改。";
+      return;
     }
     actionError.value = err instanceof Error && err.message ? err.message : "操作失败";
   } finally {
@@ -592,6 +697,9 @@ function back() {
             <button type="button" class="primary" :disabled="!canApprove || acting != null" @click="approve">
               {{ acting === "approve" ? "处理中" : "标为已验收" }}
             </button>
+            <button type="button" class="ghost" :disabled="acting != null" @click="openRequestChanges">
+              请求修改
+            </button>
             <button type="button" class="danger" :disabled="acting != null" @click="reject">驳回这张</button>
           </template>
           <template v-else-if="mode === 'revising' && canReview">
@@ -617,6 +725,31 @@ function back() {
         </div>
       </section>
 
+      <section v-if="requestingChanges && mode === 'review'" class="request-changes">
+        <label class="request-changes__label" for="request-changes-comment">要改什么</label>
+        <textarea
+          id="request-changes-comment"
+          v-model="changeComment"
+          class="request-changes__input"
+          rows="3"
+          placeholder="例如：把按钮抽成共用组件，补齐对应测试"
+          :disabled="acting != null"
+        ></textarea>
+        <div class="request-changes__actions">
+          <button
+            type="button"
+            class="primary"
+            :disabled="acting != null || !changeComment.trim()"
+            @click="submitRequestChanges"
+          >
+            {{ acting === "request_changes" ? "发送中" : "发送修改要求" }}
+          </button>
+          <button type="button" class="ghost" :disabled="acting != null" @click="cancelRequestChanges">
+            取消
+          </button>
+        </div>
+      </section>
+
       <div class="ticket-grid">
         <main class="ticket-main">
           <section class="block">
@@ -635,6 +768,25 @@ function back() {
                 <status-tag :status="deliveryStatus" :label="deliveryLabel" />
                 <span class="muted">{{ deliveryNote }}</span>
                 <span v-if="delivery.recovered" class="muted">· 节点重启后从已提交工作恢复</span>
+              </div>
+              <div v-if="delivery.scope && delivery.scope.restricted" class="evidence-line">
+                <status-tag
+                  :status="delivery.scope.ok ? 'passed' : 'failed'"
+                  :label="
+                    delivery.scope.unverified
+                      ? '范围无法校验'
+                      : delivery.scope.ok
+                        ? '改动在范围内'
+                        : '范围越界'
+                  "
+                />
+                <span v-if="delivery.scope.violations?.length" class="bad">
+                  越界文件：{{ delivery.scope.violations.join("、") }}
+                </span>
+                <span v-else-if="delivery.scope.unverified" class="bad">
+                  节点没有报告改动文件列表
+                </span>
+                <span v-else class="muted">共 {{ delivery.scope.files }} 个改动文件</span>
               </div>
               <dl class="evidence-grid">
                 <div>
@@ -672,6 +824,10 @@ function back() {
                   <dt>证据来源</dt>
                   <dd>{{ delivery.reported_by === "node" ? "节点上报" : delivery.control_reported_by ? "控制面复核" : "—" }}</dd>
                 </div>
+                <div v-if="scopeRules">
+                  <dt>范围规则</dt>
+                  <dd class="mono">{{ scopeRules }}</dd>
+                </div>
               </dl>
               <details v-if="delivery.commits || delivery.diffstat" class="evidence-more">
                 <summary>提交与变更</summary>
@@ -703,9 +859,40 @@ function back() {
                 <div class="timeline__meta">
                   <span>{{ sourceLabel(item.source) }}</span>
                   <status-tag :status="item.state" :label="triggerStatusLabel(item.state)" />
+                  <status-tag
+                    v-if="item.outcome"
+                    :status="item.outcome === 'changed' ? 'ok' : 'warn'"
+                    :label="item.outcome === 'changed' ? '有新改动' : '未产生新提交'"
+                  />
+                  <status-tag
+                    v-if="item.state === 'done' && followupVerdicts.get(item.id)"
+                    :status="followupVerdicts.get(item.id) === 'accepted' ? 'ok' : 'rejected'"
+                    :label="followupVerdicts.get(item.id) === 'accepted' ? '已接受' : '不接受'"
+                  />
                   <time class="mono">{{ formatShort(item.created_at, "无") }}</time>
                 </div>
                 <p>{{ item.text || "无正文" }}</p>
+                <p v-if="item.outcome_note" class="muted timeline__note">
+                  执行说明：{{ item.outcome_note }}
+                </p>
+                <div v-if="item.state === 'done' && canReview" class="timeline__actions">
+                  <button
+                    type="button"
+                    class="ghost ghost--sm"
+                    :disabled="verdictBusy === item.id"
+                    @click="setFollowupVerdict(item.id, 'accepted')"
+                  >
+                    接受
+                  </button>
+                  <button
+                    type="button"
+                    class="ghost ghost--sm"
+                    :disabled="verdictBusy === item.id"
+                    @click="setFollowupVerdict(item.id, 'rejected')"
+                  >
+                    不接受
+                  </button>
+                </div>
               </li>
             </ol>
           </section>
@@ -1116,7 +1303,63 @@ function back() {
 .danger:hover:not(:disabled) { background: var(--bad-soft); border-color: var(--bad); }
 
 .primary:disabled,
-.danger:disabled { opacity: 0.45; cursor: default; }
+.danger:disabled,
+.ghost:disabled { opacity: 0.45; cursor: default; }
+
+.ghost {
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
+  cursor: pointer;
+}
+
+.ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+.ghost--sm { padding: 2px 10px; font-size: 12px; }
+
+.timeline__note { margin: 4px 0 0; font-size: 12.5px; }
+
+.timeline__actions { display: flex; gap: 6px; margin-top: 6px; }
+
+.request-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+}
+
+.request-changes__label {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.request-changes__input {
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.6 var(--sans);
+  resize: vertical;
+}
+
+.request-changes__input:focus,
+.request-changes__input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.request-changes__actions {
+  display: flex;
+  gap: 8px;
+}
 
 /* 双栏：主评审区 + 上下文栏 */
 .ticket-grid {

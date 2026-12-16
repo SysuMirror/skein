@@ -28,6 +28,7 @@ import { useConsoleStore } from "../store";
 
 const INBOX_GROUPS = [
   { key: "review", label: "评审", empty: "没有等待评审的交付。" },
+  { key: "changes", label: "修改", empty: "没有在修改的工单。" },
   { key: "decision", label: "决定", empty: "没有等你拍板的选择。" },
   { key: "blocked", label: "阻塞", empty: "没有卡住的调度。" },
   { key: "disclosure", label: "披露", empty: "没有失败的对外回复。" },
@@ -531,7 +532,7 @@ onUnmounted(() => {
 
 .inbox-panel {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-elevated);
@@ -567,6 +568,10 @@ onUnmounted(() => {
 
 .inbox-col--review .inbox-col__dot {
   background: var(--accent);
+}
+
+.inbox-col--changes .inbox-col__dot {
+  background: var(--ok);
 }
 
 .inbox-col--decision .inbox-col__dot {
