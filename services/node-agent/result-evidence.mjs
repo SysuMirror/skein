@@ -8,6 +8,7 @@ export async function collectGitEvidence({ worktree, base, run, timeoutMs = 300_
   let commits = '';
   let diffstat = '';
   let headSha = '';
+  let files = [];
   try {
     commits = await run(worktree, ['log', '--oneline', `${base}..HEAD`], {
       timeout: timeoutMs,
@@ -16,9 +17,16 @@ export async function collectGitEvidence({ worktree, base, run, timeoutMs = 300_
       timeout: timeoutMs,
     });
     headSha = await run(worktree, ['rev-parse', 'HEAD'], { timeout: timeoutMs });
+    const names = await run(worktree, ['diff', '--name-only', `${base}..HEAD`], {
+      timeout: timeoutMs,
+    });
+    files = names
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
   } catch {
     /* a read that fails stops collection; reads before it keep their values,
        exactly as the synchronous version did */
   }
-  return { commits, diffstat, headSha };
+  return { commits, diffstat, headSha, files };
 }

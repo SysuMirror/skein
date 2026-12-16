@@ -508,12 +508,42 @@ async function pushBranch(worktree, branch, headSha, workerId) {
 }
 
 async function collectResult(worker, ticket, base, branch, workerId) {
-  const { commits, diffstat, headSha } = await collectGitEvidence({
+  // Evidence covers the whole candidate, from the ticket's baseline rather than only
+  // this turn: a follow-up receipt must show what the candidate changes in total.
+  // The baseline is the commit the first dispatch started from; a resume worker gets
+  // it from the control plane. Fall back to this turn's base when it is unknown here.
+  let evidenceBase = String(worker.baseline || '');
+  if (evidenceBase) {
+    try {
+      await gitAsync(worker.worktree, ['rev-parse', '--verify', `${evidenceBase}^{commit}`], {
+        workerId,
+        timeout: 30_000,
+      });
+    } catch {
+      evidenceBase = '';
+    }
+  }
+  const { commits, diffstat, headSha, files } = await collectGitEvidence({
     worktree: worker.worktree,
-    base,
+    base: evidenceBase || base,
     run: (worktree_, args, opts) =>
       gitAsync(worktree_, args, { workerId, timeout: opts.timeout }),
   });
+  let baseCommit = base;
+  let baseSha = base;
+  if (evidenceBase) {
+    try {
+      baseCommit = (
+        await gitAsync(worker.worktree, ['rev-parse', '--short', evidenceBase], {
+          workerId,
+          timeout: 30_000,
+        })
+      ).trim() || base;
+    } catch {
+      baseCommit = base;
+    }
+    baseSha = evidenceBase;
+  }
   const push =
     PUSH_BRANCH && commits
       ? await pushBranch(worker.worktree, branch, headSha, workerId)
@@ -532,9 +562,11 @@ async function collectResult(worker, ticket, base, branch, workerId) {
     ok: true,
     repo_target: worker.repo_target,
     branch,
-    base_commit: base,
+    base_commit: baseCommit,
+    base_sha: baseSha,
     commits,
     diffstat,
+    changed_files: files,
     pushed: push.pushed,
     push_error: push.push_error,
     session_id: worker.session_id,
@@ -589,6 +621,7 @@ async function createWorker(message) {
     home,
     branch: '',
     head_sha: '',
+    baseline: '',
     turn: 0,
     state: 'idle',
     decision_ids: Array.isArray(resume?.decision_ids) ? resume.decision_ids.map(String) : [],
@@ -652,6 +685,12 @@ async function runTask(message) {
   saveState();
   const branch = `fix/${String(ticket.code || 'ticket').toLowerCase()}`;
   const base = git(worker.worktree, 'rev-parse', '--short', 'HEAD');
+  if (!worker.baseline) {
+    // First dispatch of this worker: the ticket's baseline is where its work starts.
+    // A resume worker is told the ticket's baseline by the control plane instead.
+    worker.baseline = String(ticket.baseline || '') || git(worker.worktree, 'rev-parse', 'HEAD');
+    saveState();
+  }
   owned.add(workerId);
   let inflight = null;
   try {

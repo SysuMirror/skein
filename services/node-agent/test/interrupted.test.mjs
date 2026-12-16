@@ -378,6 +378,62 @@ test('interrupted steer with commit recovers via steerInbox.complete with recove
   assert.equal(persisted.steers.w4, undefined);
 });
 
+test('a follow-up result reports evidence from the ticket baseline, not just the last turn', async (t) => {
+  const ws = makeWorkspace(t, 'w8');
+  const baseline = git(ws.worktree, 'rev-parse', 'HEAD');
+  const firstSha = commitChange(ws.worktree, 'fix/t-8', 'a.txt', 'first\n', 'T-8 initial');
+  const secondSha = commitChange(ws.worktree, 'fix/t-8', 'b.txt', 'steer\n', 'T-8 steer');
+  const statePath = join(ws.stateDir, 'node-state.json');
+  writeStateFile(statePath, {
+    workers: {
+      w8: {
+        session_id: 's-8',
+        ticket_id: 't-8',
+        dispatch_id: 'd-8',
+        repo_target: 'demo',
+        repo: ws.repo,
+        worktree: ws.worktree,
+        home: ws.home,
+        branch: 'fix/t-8',
+        head_sha: firstSha,
+        baseline,
+        turn: 1,
+        state: 'idle',
+        inflight: {
+          kind: 'steer',
+          ticket_id: 't-8',
+          base: firstSha,
+          branch: 'fix/t-8',
+          trigger_ids: ['tr-8'],
+        },
+      },
+    },
+    steers: {
+      w8: [{ trigger_id: 'tr-8', text: 'also update b.txt' }],
+    },
+  });
+
+  const server = await startFakeControlPlane(t);
+  spawnNodeAgent(t, { url: server.url, stateDir: ws.stateDir });
+
+  await server.waitFor((f) => f.t === 'node.register');
+  server.send({ t: 'node.registered', node_id: 'n-test' });
+
+  const steerFrame = await server.waitFor((f) => f.t === 'steer_applied' && f.trigger_id === 'tr-8');
+  const result = steerFrame.result;
+  assert.equal(result.head_sha, secondSha);
+  assert.equal(result.base_sha, baseline);
+  assert.equal(result.base_commit, ws.base);
+  assert.match(result.commits, /T-8 initial/);
+  assert.match(result.commits, /T-8 steer/);
+  assert.match(result.diffstat, /a\.txt/);
+  assert.match(result.diffstat, /b\.txt/);
+  assert.deepEqual(result.changed_files, ['a.txt', 'b.txt']);
+
+  server.send({ t: 'steer.ack', worker_id: 'w8', trigger_id: 'tr-8' });
+  await waitUntil(() => new PendingFrames(join(ws.stateDir, 'pending-frames.json')).all().length === 0);
+});
+
 test('recovery reports busy and rejects concurrent dispatch while async verification runs', async (t) => {
   const ws = makeWorkspace(t, 'w5');
   const headSha = commitChange(ws.worktree, 'fix/t-5', 'fix.txt', 'verified\n', 'T-5 fix');

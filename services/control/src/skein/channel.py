@@ -694,6 +694,12 @@ class ChannelHub:
                 "head_sha": str(dispatch["resume_head_sha"]),
                 "branch": str(dispatch["resume_branch"] or ""),
             }
+        baseline_row = self._conn.execute(
+            "SELECT base_sha FROM candidates WHERE ticket_id = ?"
+            " ORDER BY created_at ASC, rowid ASC LIMIT 1",
+            (str(ticket["id"]),),
+        ).fetchone()
+        baseline = str(baseline_row["base_sha"] or "") if baseline_row is not None else ""
         await ws.send_json(
             {
                 "t": "dispatch",
@@ -708,6 +714,7 @@ class ChannelHub:
                     "thread_id": ticket["thread_id"],
                     "repo_target": dispatch["repo_target"],
                     "reproduction": ticket["reproduction"] or "",
+                    "baseline": baseline,
                     "acceptance": [
                         item for item in db.json_list(ticket["acceptance"]) if str(item).strip()
                     ],
@@ -972,7 +979,7 @@ class ChannelHub:
             dispatch_id=str(dispatch["id"]),
             worker_id=str(dispatch["worker_id"]),
             repo_target=str(dispatch["repo_target"]),
-            base_sha=str(result.get("base_commit") or ""),
+            base_sha=str(result.get("base_sha") or result.get("base_commit") or ""),
             head_sha=str(result.get("head_sha") or ""),
             branch=str(result.get("branch") or ""),
         )

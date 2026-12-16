@@ -44,6 +44,7 @@ test('collectGitEvidence reads commits, diffstat and the head sha', async (t) =>
   assert.match(evidence.commits, /SK-0001 fix the thing/);
   assert.match(evidence.diffstat, /fix\.txt/);
   assert.equal(evidence.headSha, git(repo, 'rev-parse', 'HEAD'));
+  assert.deepEqual(evidence.files, ['fix.txt']);
 });
 
 test('a failed read stops collection and keeps earlier values, like the sync version', async () => {
@@ -61,7 +62,7 @@ test('a failed read stops collection and keeps earlier values, like the sync ver
   });
   // The log read succeeded before the diff read failed, so its value survives;
   // the reads after the failure never happen.
-  assert.deepEqual(evidence, { commits: 'value', diffstat: '', headSha: '' });
+  assert.deepEqual(evidence, { commits: 'value', diffstat: '', headSha: '', files: [] });
   assert.deepEqual(seen.map((call) => call.args[0]), ['log', 'diff']);
   assert.deepEqual(seen[0].opts, { timeout: 1234 });
   assert.equal(seen[0].worktree, '/repo');

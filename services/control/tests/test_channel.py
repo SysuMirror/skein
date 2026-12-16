@@ -644,6 +644,50 @@ def test_a_ticket_without_extra_fields_dispatches_empty_context(rig):
     assert result["ok"]
 
 
+def test_the_baseline_carries_from_the_first_candidate_to_a_resume_dispatch(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, first = dispatched(conn, hub, ws, external_id="base-1")
+    first_frame = next(item for item in ws.sent if item["t"] == "dispatch")
+    assert first_frame["ticket"]["baseline"] == ""
+    result = {
+        **FIRST_RESULT,
+        "base_commit": "abc1234",
+        "base_sha": "a" * 40,
+        "head_sha": "b" * 40,
+        "changed_files": ["app/main.py"],
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": first["worker_id"], "result": result},
+            worker_row(conn, first["worker_id"]),
+        )
+    )
+    candidate = store.current_candidate(conn, ticket_id)
+    assert candidate["base_sha"] == "a" * 40
+
+    # A replacement worker starting from the candidate head still gets the ticket
+    # baseline, so its receipt covers the whole candidate rather than only its own turn.
+    resumed = asyncio.run(hub.resume_ticket(ticket_id))
+    assert resumed["ok"], resumed
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": resumed["worker_id"],
+                "dispatch_id": resumed["dispatch_id"],
+                "session_id": "session-2",
+            },
+            "n1",
+            worker_row(conn, resumed["worker_id"]),
+            ws,
+        )
+    )
+    frames = [item for item in ws.sent if item["t"] == "dispatch"]
+    assert frames[-1]["ticket"]["baseline"] == "a" * 40
+
+
 def test_result_moves_the_ticket_to_review_and_records_a_receipt(rig):
     conn, hub = rig
     ws = FakeWS()
