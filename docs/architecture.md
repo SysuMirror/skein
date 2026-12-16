@@ -30,20 +30,27 @@ ticket.
 ```mermaid
 flowchart TB
   subgraph ext [Outside]
-    src[Sources: forum / chat / issue / CI / monitoring]
+    src[Sources: forum / chat / GitHub / CI / monitoring]
     conn[Connectors]
     wd[Watchdog]
+    idp[Identity provider]
+    forge[Code host / Forge]
+    llm[Model gateway]
   end
   subgraph control [Control plane · one process]
+    auth[Auth middleware + access matrix]
     triggers[Trigger ingest<br/>dedup + admission]
-    threads[Threads]
-    tickets[Tickets]
-    router[Router<br/>rules or model]
+    bindings[Threads · links · bindings]
+    tickets[Tickets · candidates<br/>decision ledgers]
+    context[Context bundle<br/>bounded read projection]
+    router[Router<br/>off · rules · model]
     dispatch[Dispatch<br/>durable]
-    verify[Verification / receipt]
-    forge[Draft PRs]
-    outbox[Outbox<br/>signed connector callbacks]
-    dom[("Domain store (SQLite)<br/>triggers · threads · tickets · workers<br/>dispatches · subscriptions · verifications")]
+    verify[Verification<br/>node + control]
+    forge_p[PRs · external PR review]
+    incidents[Services · incidents<br/>recovery executor]
+    outbox[Outbox<br/>signed callbacks + replies]
+    inbox[Inbox · read API · SSE]
+    dom[("Domain store (SQLite v8)<br/>threads · tickets · workers · dispatches<br/>candidates · decisions · incidents · outbox")]
   end
   subgraph node [Node · dials out]
     na[node-agent]
@@ -53,56 +60,79 @@ flowchart TB
   sess[("Transcript store<br/>index rows + content-addressed blobs")]
 
   src --> conn --> triggers
-  triggers --> threads
-  triggers --> tickets
+  idp --> auth --> inbox
+  wd -->|HTTP| triggers
+  triggers --> bindings --> tickets
   triggers -->|active Thread| na
+  tickets --> context
+  router --> context
   router --> tickets
   tickets --> dispatch
   dispatch <-->|WebSocket| na
   na --> wt --> agent
-  agent -->|branch| git[(Code hosting)]
-  git --> forge
+  agent -->|branch| forge
+  forge --> forge_p
   agent --> verify
   verify --> outbox
-  forge --> outbox
+  forge_p --> outbox
   conn --> outbox
-  triggers <--> dom
+  incidents --> dom
   tickets <--> dom
   dispatch <--> dom
   router <--> dom
-  wd -->|HTTP| triggers
+  context <--> dom
   na -->|per-turn transcript| sess
+  llm --- router
 ```
 
 ## Three parts
 
 ### Control plane (`services/control`)
 
-A single Python process and the **intended** only writer (SQLite in WAL mode). The Watchdog is
-a separate process and no longer opens the database; it only calls the HTTP API.
+A single Python process and the **only** writer of the domain database (SQLite in WAL
+mode). The Watchdog is a separate process and only calls the HTTP API.
 
 | Module | Responsibility |
 | --- | --- |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
 | `api.py` | HTTP surface and app wiring |
-| `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins |
-| `connectors.py`, `connectors_api.py` | Connector credentials; management endpoints |
-| `notify.py` | Connector status callbacks: the ticket change and its outbox row commit together; the drain posts signed bodies and retries with backoff |
-| `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
-| `triggers.py` | The single ingest path: dedup, Thread, deterministic admission, ticket/direct-through |
-| `store.py` | Threads, tickets, guarded transitions |
-| `router.py` | Router chat and the proactive dispatcher (rules or model) |
-| `llm.py` | One OpenAI-compatible model client |
-| `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release |
-| `scheduler.py` | Node registry, repo targets, capacity |
-| `forge.py` | Draft PRs through a pluggable code-hosting client |
-| `ui_api.py` | Console read API, snapshots and SSE |
-| `watchdog.py` / `watchdog_agent.py` | Facts and the optional external control loop (HTTP-only) |
-| `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
-| `llm_trace.py` | Model-call records |
-| `metrics.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, log ring, same-site guard |
+| `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |
-| `__main__.py`, `cli.py` | `python -m skein [serve | user | connector | version]` |
+| `db.py` | SQLite (WAL), schema v8, idempotent in-place upgrades, transactions, audit rows |
+| `connectors.py`, `connectors_api.py` | Connector credentials and management endpoints |
+| `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
+| `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters |
+| `triggers.py` | The single ingest path: dedup, Thread resolution, admission, ticket/direct-through/resume |
+| `admission.py` | Deterministic admission policies (`kv` data, no model call) |
+| `routing.py` | Router decision ledger, idempotent chat turns, deterministic commands |
+| `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
+| `router.py` | Router chat and the proactive dispatcher (rules or model) |
+| `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) |
+| `llm.py` | One OpenAI-compatible model client and JSON parsing |
+| `llm_trace.py` | Model-call records |
+| `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
+| `scheduler.py` | Node registry, repo targets, capacity, dispatch placement |
+| `repair.py` | Converges orphaned dispatches back to `staged` and frees worker slots |
+| `verifier.py` | Independent verification of a candidate head on the control host |
+| `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
+| `forge.py` | Draft PRs and forge HTTP client through a pluggable code-hosting adapter |
+| `pr_review.py` | External PR register, diff/CI read, human verdicts and the optional public comment |
+| `notify.py`, `replies.py` | Durable connector callbacks and in-place thread replies (outbox, retries, markers) |
+| `ui_api.py` | Console read API, snapshots and SSE |
+| `inbox.py` | Operator inbox（「待我处理」）read model: review / decision / blocked / disclosure |
+| `summary.py` | Control-plane overview for the console and troubleshooting |
+| `watchdog.py`, `watchdog_agent.py` | Signals computed from existing rows; optional external loop (HTTP only) |
+| `services.py` | Service catalogue (name, owner, environment, deploy ref, repo target, health check, dependencies) |
+| `incidents.py`, `incidents_api.py` | Incident merge, state machine, event dedup, root-cause ticket link, routes |
+| `recovery.py`, `recovery_api.py` | Bounded recovery executor: action authorization, attempts, observation window, reconcile, escalation |
+| `metrics.py` | Prometheus counts and the read-only pilot aggregate |
+| `ratelimit.py` | Sliding-window rate limits (public API, login) |
+| `logbuf.py`, `middlewares.py` | Log ring / JSON log format, no-buffering ASGI middleware |
+| `node_tokens.py`, `node_tokens_api.py` | Per-node revocable tokens bound to one node id |
+| `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
+
+There is no runbook authoring module or route; the recovery executor reads enabled
+`runbook_versions` rows that are seeded out of band (see "Recovery" below).
 
 ### Node agent (`services/node-agent`)
 
@@ -119,29 +149,32 @@ inbound port and can sit behind NAT. On the node:
 - a worker is retained through review by default so a follow-up on the same Thread reaches
   the same worker; `SKEIN_WORKER_RETAIN=0` releases it on result;
 - cancelling and releasing kill the whole process group (SIGTERM, SIGKILL 10 seconds later);
-- the worker never sees the node token or the control-plane master token.
+- the worker never sees the node token or the control-plane master token;
+- the optional `systemd-run` sandbox is off by default; the node/container boundary is the
+  default isolation level.
 
 ### Console (`services/console`)
 
-Vue 3 single-page app, served by the control plane at `/console/`. Three work surfaces:
-Today, Tickets, Operations — and a Router chat. Data arrives as SSE snapshots
-(`/internal/stream`) with polling as the fallback. The console is still Chinese-only; English
-is roadmap.
+Vue 3 single-page app, served by the control plane at `/console/`. Pages are documented in
+[console.md](console.md): the inbox, Router conversations (`/agent/:session`), Tickets and
+the ticket review workspace, Fleet, Nodes, Workers, Events, Calls, Signals, Connectors,
+External PRs and About. Data arrives as SSE snapshots (`/internal/stream`) with polling as
+the fallback. The console is still Chinese-only; English is roadmap.
 
 ## The trigger loop
 
 ```text
-connector POST /api/v1/triggers
-  → (source, external_id) dedup
+connector POST /api/v1/triggers  (or signed GitHub webhook / Console follow-up / manual ticket)
+  → (source, external_id) dedup, replay check
   → Thread resolution (source + thread_key)
   → deterministic admission: ignore / record / process
   → process + active worker subscription: deliver to that worker (no new ticket)
-  → process + active ticket: append the follow-up
-  → process + no active ticket: create a ticket
+  → process + active ticket: append the follow-up (or resume a new worker)
+  → process + no active ticket: create a ticket and bind the Thread
   → a person or the Router dispatches the ticket to a repo target
   → node creates a worker, runs the agent, pushes the fix branch, runs VERIFY_COMMAND
-  → control plane stores the result, verification and draft PR
-  → a person reviews; review releases the worker and its subscription
+  → control plane stores the candidate, verification receipt and draft PR
+  → a person reviews; review appends an authorization decision and releases the worker
 ```
 
 The human gate is hard: `ticket.review` is signed-in only, and Skein never merges.
@@ -192,23 +225,28 @@ Conventions:
 
 | Source | Content | Where |
 | --- | --- | --- |
-| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions | SQLite (one file) |
+| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
 | Code | fix branches | the code-hosting platform; Skein reads state and opens PRs, never merges |
 
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
 
-The v6 schema adds four ledgers beside these tables: `thread_links` (canonical issue/PR
-references for a Thread), `thread_bindings` (which work record owns a Thread, and whether it
-may write), `authorization_decisions` (versioned human approval history, appended live by
-every review) and `routing_decisions` (replayable Router decisions). Thread bindings are
-written by ingest, worker activation and PR creation, and can be inspected or corrected by
-hand through `/internal/bindings`; authorization decisions travel with a resume
-(ids plus display-only context lines). Three invariants are database constraints rather
-than conventions — **one active write binding per Thread**, **one active write subscription
-per Thread and per Ticket**, and **one ready candidate per Ticket** — enforced by partial
-unique indexes. See [schema-migrations.md](schema-migrations.md).
+The schema is versioned and currently **v8**. v6 added the four ledgers `thread_links`
+(canonical issue/PR references for a Thread), `thread_bindings` (which work record owns a
+Thread, and whether it may write), `authorization_decisions` (versioned human approval
+history, appended live by every review) and `routing_decisions` (replayable Router
+decisions); it also added single-writer and single-ready-candidate partial unique indexes.
+v7 added `outbox.updated_at` so the disclosure inbox orders by last change. v8 added the
+service catalogue, incidents, runbooks, recovery actions/attempts, external PR reviews and
+the ticket fields `service_id`, `reproduction` and `acceptance`. Three invariants are
+database constraints rather than conventions — **one active write binding per Thread**,
+**one active write subscription per Thread and per Ticket**, and **one ready candidate per
+Ticket** — enforced by partial unique indexes. See [schema-migrations.md](schema-migrations.md).
+
+Thread bindings are written by ingest, worker activation and PR creation, and can be
+inspected or corrected by hand through `/internal/bindings`; authorization decisions travel
+with a resume (ids plus display-only context lines).
 
 ## Admission before models
 
@@ -222,7 +260,8 @@ on the allow list      → PROCESS
 ```
 
 Model judgement is spent on "how to fix this", not "is this worth answering". The policy is
-data in `kv` (`admission:policies`), not prompt text.
+data in `kv` (`admission:policies`), not prompt text. `routing.assess` adds deterministic
+escalation reasons (secrets, control commands, scope changes) before model interpretation.
 
 ## Router
 
@@ -244,6 +283,10 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.
 
+Deterministic slash commands (`/status`, `/pending`, `/ticket`, `/dispatch`, `/cancel`,
+`/help`) resolve before any model call in every mode. Every model or rules choice lands in
+`routing_decisions` with replay dedup, confidence and validation errors; a low-confidence
+model action parks as `pending_human` and appears in the operator inbox.
 
 ## Context bundles
 
@@ -300,6 +343,33 @@ approval is refused while `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is on. The
 backend is an honesty and reproducibility check, not a sandbox; use a container or microVM
 backend before checking untrusted candidate code.
 
+## Services, incidents and recovery
+
+- **Service catalogue** (`services.py`): manual upsert by unique name with owner,
+  environment, deploy ref, repo target, health check and dependency list.
+- **Incidents** (`incidents.py`): an event joins the active incident for
+  `(service, environment, fingerprint)`; an empty fingerprint stays separate; the same
+  external id is idempotent; an external id claimed by another active incident of the same
+  service marks both `ambiguous`. States: `open → recovering → recovered`, active states may
+  escalate, any recorded state may close.
+- **Recovery** (`recovery.py`): off by default. `observe` records an authorized action and
+  never runs it; `execute` runs the configured adapter for test-environment drills only. One
+  unsettled action per target, an idempotency key replays the existing action, an attempt
+  left `executing` by a crash becomes `unknown` and requires reconcile, and a successful
+  execute action is `recovered` only after the observation window stays green. The command
+  adapter runs with an allowlist environment.
+- Runbook tables (`runbooks`, `runbook_versions`) are read by the executor; there is no
+  authoring API or command yet, so runbook rows are provisioned out of band.
+
+## External PR review
+
+A signed GitHub `pull_request` webhook records an `external_prs` row while
+`SKEIN_PR_REVIEW=read`, only for mapped repositories. Reading the diff/CI is HTTP-only
+through the forge client; nothing is cloned or executed. A new head marks existing reviews
+stale. A signed-in reviewer records a verdict for the current head; when both
+`SKEIN_PR_REVIEW_COMMENT=1` and `SKEIN_GITHUB_REPLY=1` are set, one public `thread.reply` is
+queued through the outbox.
+
 ## Watchdog
 
 The Watchdog is a separate process. It polls `GET /internal/signals` over HTTP and never opens
@@ -318,6 +388,9 @@ the domain database. When enabled, it turns a new signal into a trigger through
 
 - **Router batching and a semantic slow path** — the Router is rules-first and dispatches one
   ticket at a time.
+- **Runbook authoring** — tables and executor exist, no HTTP/CLI surface.
+- **Automatic recovery eligibility** — recovery actions are authorized by a signed-in person;
+  a probe-less observation window passes by default.
 - **Per-PR ephemeral verification** — the node runs one command; there is no preview backend.
 - **Multi-repo ChangeSets** — one ticket is one repository.
 - **Strong worker isolation** — the node/container is the default boundary; the

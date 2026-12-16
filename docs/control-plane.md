@@ -8,32 +8,40 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), versioned schema and in-place upgrades, audit rows. See [schema-migrations.md](schema-migrations.md). |
-| `store.py` | Threads, tickets, ticket transitions with a state guard |
-| `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through |
+| `db.py` | SQLite (WAL), schema v8, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
+| `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
+| `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through/resume |
+| `admission.py` | Deterministic admission policies (data in `kv`, no model call) |
+| `routing.py` | Router decision ledger, deterministic commands, idempotent chat turns |
 | `router.py` | The human-facing Router: chat and the rules-first dispatcher |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
-| `channel.py` | Node channel: registration, durable dispatch, progress/result, steering, release |
-| `scheduler.py` | Node registry, repo targets, capacity, dispatch state |
+| `llm_trace.py` | Model-call records |
+| `channel.py` | Node channel: registration, durable dispatch, progress/result, steering, release, resume |
+| `scheduler.py` | Node registry, repo targets, capacity, dispatch placement |
+| `repair.py` | Converges orphaned dispatches back to `staged` and frees worker slots |
+| `verifier.py` | Independent verification of a candidate head on the control host |
 | `connectors.py` | Connector credentials for the public API |
 | `connectors_api.py` | Management endpoints for connector credentials |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one middleware, HTTP session verifier, trusted headers, plugins |
 | `node_tokens.py`, `node_tokens_api.py` | Per-node, revocable tokens bound to one node id |
-| `repair.py` | Converges orphaned dispatches back to `staged` and frees worker slots |
 | `api.py` | HTTP surface and app wiring |
 | `ui_api.py` | Console read API, snapshots and SSE |
+| `inbox.py` | Operator inbox（「待我处理」）read model |
+| `summary.py` | Control-plane overview |
 | `forge.py` | Draft PRs through a pluggable code-hosting client |
+| `pr_review.py` | External PR register, diff/CI read and human verdicts |
 | `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters (see [connectors.md](connectors.md)) |
+| `notify.py`, `replies.py` | Durable callbacks and in-place replies through the outbox |
 | `watchdog.py` / `watchdog_agent.py` | Facts and the optional external control loop (HTTP only) |
-| `runbooks.py` | Versioned recovery runbooks: draft, enable, retire |
+| `services.py` | Service catalogue |
+| `incidents.py`, `incidents_api.py` | Incident records, merge/state machine and routes |
 | `recovery.py` | Recovery actions, the observation window, reconcile and escalation |
 | `recovery_api.py` | Recovery HTTP routes; unregistered while `SKEIN_RECOVERY=off` |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
-| `llm_trace.py` | Model-call records |
-| `metrics.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, log ring, same-site guard |
+| `metrics.py`, `ratelimit.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, pilot snapshot, rate limits, log ring, no-buffering middleware |
 | `config.py` | Every environment key, read in one place |
 | `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
 
@@ -100,20 +108,23 @@ a follow-up is in flight or verification is missing or failed.
 ## Data
 
 `triggers`, `threads`, `tickets`, `workers`, `dispatches`, `subscriptions`, `verifications`,
-`router_sessions`, `router_messages`, `router_turns`, `outbox`, `audit`, `kv`, `nodes`,
-`node_tokens`, `llm_calls`, `transcript_turns`, `connectors`, plus the v6 ledgers
-`thread_links`, `thread_bindings`, `authorization_decisions` and `routing_decisions`.
-`candidates` and `control_verifications` hold the review anchors.
+`control_verifications`, `candidates`, `router_sessions`, `router_messages`, `router_turns`,
+`outbox`, `audit`, `kv`, `nodes`, `node_tokens`, `llm_calls`, `transcript_turns`,
+`connectors`, the v6 ledgers `thread_links`, `thread_bindings`,
+`authorization_decisions` and `routing_decisions`, and the v8 tables `services`,
+`service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`,
+`recovery_actions`, `recovery_attempts`, `external_prs` and `pr_reviews`.
 
-The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v6). A database from v3, v4 or
-v5 is upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
+The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v8). A database from v3–v7 is
+upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
 `control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
-columns, and v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
-indexes, and the cleanup/backfill that makes legacy rows satisfy them. With
-`SKEIN_MIGRATION_BACKUP=1` a consistent `<db>.pre-v<N>-<ts>.bak` is written first. Unknown
-older versions (v1–v2) and databases from a newer release are rejected at startup with a
-message saying so. The rules for adding a version are in
-[schema-migrations.md](schema-migrations.md).
+columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
+indexes and the cleanup/backfill that makes legacy rows satisfy them, v7 added
+`outbox.updated_at`, and v8 added the P2 tables and the ticket fields `service_id`,
+`reproduction` and `acceptance`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
+`<db>.pre-v<N>-<ts>.bak` is written first. Unknown older versions (v1–v2) and databases from
+a newer release are rejected at startup with a message saying so. The rules for adding a
+version are in [schema-migrations.md](schema-migrations.md).
 
 ## Known limitations
 
@@ -127,16 +138,18 @@ message saying so. The rules for adding a version are in
   when exactly one repo target is online.
 - **Context bundles** are a read projection over durable rows; there is no Conversation or
   long-term memory store yet.
+- **Runbooks** have tables and an executor but no authoring API or command yet.
 - **Multi-repo ChangeSets** are not implemented; one ticket is one repository.
 - **Worker isolation** defaults to the node/container boundary; the `systemd-run` sandbox is
   opt-in.
-- **Connector callbacks** are best-effort; the read API is the source of truth.
+- **Connector callbacks and thread replies** go through the durable outbox with retries; the
+  read API remains the source of truth.
 - **No old-key compatibility**: a key that is not in `.env.example` is ignored.
 
 ## High availability and backup
 
-- `Restart=always` on the unit; nodes reconnect on their own; a restart loses nothing except
-  an in-flight Router turn, which is marked aborted and re-queued.
+- `Restart=always` on the unit; nodes reconnect on their own; a restart sweeps an in-flight
+  Router turn to failed so the session lock is released.
 - One replica. SQLite with WAL is fine at this scale (a team's ticket flow), but it is a
   single write point by design.
 - Backups: `deploy/scripts/backup-skein.sh` (SQLite online backup, keeps 7 days by default).
