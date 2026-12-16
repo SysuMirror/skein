@@ -190,8 +190,8 @@ def test_issue_comment_events(action: str):
     assert event.external_id == "issuecomment-42-2026-01-03T00:00:00Z"
     assert event.kind == "issue"
     assert event.thread_key == f"{REPO}#7"
-    assert event.title == "Widget breaks"
-    assert event.text == "Looks good."
+    assert event.title == "Looks good."
+    assert event.text == "Widget breaks\n\nLooks good."
     assert event.actor == "octocat"
     assert event.source_url == COMMENT_URL
     assert event.url == ISSUE_URL
@@ -234,8 +234,8 @@ def test_pull_request_review_comment():
     assert event.external_id == "prcomment-77-2026-04-05T01:02:03Z"
     assert event.kind == "pull_request"
     assert event.thread_key == f"{REPO}#7"
-    assert event.title == "Widget breaks"
-    assert event.text == "On line 4."
+    assert event.title == "On line 4."
+    assert event.text == "Widget breaks\n\nOn line 4."
     assert event.actor == "reviewer"
     assert event.source_url == REVIEW_COMMENT_URL
     assert event.url == PR_URL
@@ -264,6 +264,20 @@ def test_pull_request_review_comment_edited():
     assert event.kind == "pull_request"
 
 
+def test_issue_comment_title_is_the_request_not_the_issue_title():
+    payload = _comment_payload(
+        body="## Fix the dosing\n\n- the timer fires twice\n- see the logs"
+    )
+    event = normalize("issue_comment", "created", payload)
+    assert isinstance(event, WebhookEvent)
+    assert event.title == "Fix the dosing"
+    assert event.text == "Widget breaks\n\n## Fix the dosing\n\n- the timer fires twice\n- see the logs"
+    blank = normalize("issue_comment", "created", _comment_payload(body="   \n  "))
+    assert isinstance(blank, WebhookEvent)
+    assert blank.title == "Widget breaks"
+    assert blank.text == "   \n  "
+
+
 def test_pull_request_review_submitted_uses_body():
     payload = {
         "repository": _repository(),
@@ -283,7 +297,8 @@ def test_pull_request_review_submitted_uses_body():
     assert event.external_id == "prreview-9-2026-04-05T01:02:03Z"
     assert event.kind == "pull_request"
     assert event.thread_key == f"{REPO}#7"
-    assert event.text == "Ship it."
+    assert event.title == "Ship it."
+    assert event.text == "Widget breaks\n\nShip it."
     assert event.source_url == REVIEW_URL
     assert event.url == PR_URL
     assert event.channel_message_id == "9"

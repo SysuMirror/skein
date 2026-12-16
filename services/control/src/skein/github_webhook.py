@@ -39,6 +39,21 @@ _INLINE_REF = re.compile(
     r"\b(?:closes|closed|fixes|fixed|resolves|resolved):?[ \t]+#(\d+)\b",
     re.IGNORECASE,
 )
+_MARKUP_PREFIX = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
+
+
+def _comment_title(text: str) -> str:
+    """The first meaningful line of a comment, as the ticket title.
+
+    A comment on an issue or pull request is the request itself; the issue title is
+    context, not the demand. Leading Markdown markers are stripped and an empty body
+    returns '' so the caller keeps the issue or PR title.
+    """
+    for raw in (text or "").splitlines():
+        line = _MARKUP_PREFIX.sub("", raw.strip()).strip()
+        if line:
+            return " ".join(line.split())[:_TITLE_LIMIT]
+    return ""
 
 
 @dataclass(frozen=True)
@@ -224,25 +239,28 @@ def _from_issue_comment(payload: dict, repo: str, audience: str) -> _Extracted |
     source_url = _req_str(comment, "html_url")
     body = _text_body(comment)
     number = _req_int(issue, "number")
-    title = _req_str(issue, "title")
+    issue_title = _req_str(issue, "title")
     url = _req_str(issue, "html_url")
-    if author is None or _any_none(comment_id, updated_at, source_url, body, number, title, url):
+    if author is None or _any_none(
+        comment_id, updated_at, source_url, body, number, issue_title, url
+    ):
         return None
     assert comment_id is not None and number is not None
     assert updated_at is not None and source_url is not None and body is not None
-    assert title is not None and url is not None
+    assert issue_title is not None and url is not None
     actor, user_type, association = author
     ident = str(comment_id)
     kind = "pull_request" if issue.get("pull_request") else "issue"
+    demand = _comment_title(body)
     return _Extracted(
         external_id=f"issuecomment-{ident}-{updated_at}",
         kind=kind,
         repo=repo,
         number=number,
-        title=title,
+        title=demand or issue_title,
         actor=actor,
         user_type=user_type,
-        text=body,
+        text=f"{issue_title}\n\n{body}" if demand else body,
         audience=audience,
         source_url=source_url,
         channel_message_id=ident,
@@ -263,24 +281,27 @@ def _from_review_comment(payload: dict, repo: str, audience: str) -> _Extracted 
     source_url = _req_str(comment, "html_url")
     body = _text_body(comment)
     number = _req_int(pull_request, "number")
-    title = _req_str(pull_request, "title")
+    pr_title = _req_str(pull_request, "title")
     url = _req_str(pull_request, "html_url")
-    if author is None or _any_none(comment_id, updated_at, source_url, body, number, title, url):
+    if author is None or _any_none(
+        comment_id, updated_at, source_url, body, number, pr_title, url
+    ):
         return None
     assert comment_id is not None and number is not None
     assert updated_at is not None and source_url is not None and body is not None
-    assert title is not None and url is not None
+    assert pr_title is not None and url is not None
     actor, user_type, association = author
     ident = str(comment_id)
+    demand = _comment_title(body)
     return _Extracted(
         external_id=f"prcomment-{ident}-{updated_at}",
         kind="pull_request",
         repo=repo,
         number=number,
-        title=title,
+        title=demand or pr_title,
         actor=actor,
         user_type=user_type,
-        text=body,
+        text=f"{pr_title}\n\n{body}" if demand else body,
         audience=audience,
         source_url=source_url,
         channel_message_id=ident,
@@ -301,24 +322,28 @@ def _from_review(payload: dict, repo: str, audience: str) -> _Extracted | None:
     source_url = _req_str(review, "html_url")
     text = _review_text(review)
     number = _req_int(pull_request, "number")
-    title = _req_str(pull_request, "title")
+    pr_title = _req_str(pull_request, "title")
     url = _req_str(pull_request, "html_url")
-    if author is None or _any_none(review_id, submitted_at, source_url, text, number, title, url):
+    if author is None or _any_none(
+        review_id, submitted_at, source_url, text, number, pr_title, url
+    ):
         return None
     assert review_id is not None and number is not None
     assert submitted_at is not None and source_url is not None and text is not None
-    assert title is not None and url is not None
+    assert pr_title is not None and url is not None
     actor, user_type, association = author
     ident = str(review_id)
+    body = review.get("body") if isinstance(review.get("body"), str) else ""
+    demand = _comment_title(body)
     return _Extracted(
         external_id=f"prreview-{ident}-{submitted_at}",
         kind="pull_request",
         repo=repo,
         number=number,
-        title=title,
+        title=demand or pr_title,
         actor=actor,
         user_type=user_type,
-        text=text,
+        text=f"{pr_title}\n\n{text}" if demand else text,
         audience=audience,
         source_url=source_url,
         channel_message_id=ident,
