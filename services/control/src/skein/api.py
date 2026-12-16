@@ -101,6 +101,7 @@ class ReviewIn(BaseModel):
     dispatch_id: str | None = None
     head_sha: str | None = None
     decision_id: str = ""
+    comment: str = ""
 
 
 class FollowupIn(BaseModel):
@@ -1100,6 +1101,52 @@ def create_app(
     def console_inbox() -> dict:
         return inbox.build(conn, limit=console_inbox_limit)
 
+    async def _submit_followup(
+        ticket: sqlite3.Row, text: str, client_id: str, actor: str
+    ) -> dict:
+        """Ingest one console follow-up on the ticket's thread and deliver it.
+
+        The returned payload carries a ``retryable`` flag; each caller decides whether
+        a not-yet-deliverable trigger is an HTTP 503 or just a reported state.
+        """
+        thread = conn.execute(
+            "SELECT thread_key, source FROM threads WHERE id = ?",
+            (str(ticket["thread_id"]),),
+        ).fetchone()
+        if thread is None:
+            raise HTTPException(status_code=409, detail="thread_missing")
+        result = triggers.ingest(
+            conn,
+            triggers.TriggerIn(
+                source="console",
+                external_id=f"{ticket['id']}:{client_id}",
+                thread_key=str(thread["thread_key"]),
+                # Join the ticket's own thread (threads key on source + thread_key),
+                # so the follow-up rides the existing binding and worker.
+                thread_source=str(thread["source"]),
+                title=f"Follow-up on {ticket['code']}",
+                actor=actor,
+                text=text,
+                mentioned=True,
+                payload={"via": "console", "ticket_id": str(ticket["id"])},
+                # Pin the trigger to this ticket even without a thread binding.
+                work_kind="ticket",
+                work_id=str(ticket["id"]),
+            ),
+        )
+        if result.created and result.ticket_id:
+            notifier.queue_ticket_reply(result.ticket_id, "ticket.received")
+        delivery = await hub.deliver(result.trigger_id)
+        return {
+            "created": result.created,
+            "trigger_id": result.trigger_id,
+            "state": delivery.state,
+            "reason": delivery.reason,
+            "ticket_id": result.ticket_id,
+            "direct": delivery.direct,
+            "retryable": delivery.retryable,
+        }
+
     @app.post("/internal/tickets/{ticket_id}/followup")
     async def ticket_followup(
         ticket_id: str, body: FollowupIn, principal: Principal = operate
@@ -1113,48 +1160,15 @@ def create_app(
         client_id = body.client_id.strip()[:64]
         if not text or not client_id:
             raise HTTPException(status_code=422, detail="text_and_client_id_required")
-        thread = conn.execute(
-            "SELECT thread_key, source FROM threads WHERE id = ?", (str(ticket["thread_id"]),)
-        ).fetchone()
-        if thread is None:
-            raise HTTPException(status_code=409, detail="thread_missing")
         try:
-            result = triggers.ingest(
-                conn,
-                triggers.TriggerIn(
-                    source="console",
-                    external_id=f"{ticket['id']}:{client_id}",
-                    thread_key=str(thread["thread_key"]),
-                    # Join the ticket's own thread (threads key on source + thread_key),
-                    # so the follow-up rides the existing binding and worker.
-                    thread_source=str(thread["source"]),
-                    title=f"Follow-up on {ticket['code']}",
-                    actor=principal.label,
-                    text=text,
-                    mentioned=True,
-                    payload={"via": "console", "ticket_id": str(ticket["id"])},
-                    # Pin the trigger to this ticket even without a thread binding.
-                    work_kind="ticket",
-                    work_id=str(ticket["id"]),
-                ),
-            )
+            payload = await _submit_followup(ticket, text, client_id, principal.label)
         except triggers.TriggerConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if result.created and result.ticket_id:
-            notifier.queue_ticket_reply(result.ticket_id, "ticket.received")
-        delivery = await hub.deliver(result.trigger_id)
-        if delivery.retryable:
+        if payload.pop("retryable"):
             raise HTTPException(status_code=503, detail="steer_pending")
-        return {
-            "created": result.created,
-            "trigger_id": result.trigger_id,
-            "state": delivery.state,
-            "reason": delivery.reason,
-            "ticket_id": result.ticket_id,
-            "direct": delivery.direct,
-        }
+        return payload
 
     @app.websocket("/api/agent/channel")
     async def agent_channel(ws: WebSocket) -> None:
@@ -1177,8 +1191,15 @@ def create_app(
     async def review_ticket(
         ticket_id: str, body: ReviewIn, principal: Principal = review_permission
     ) -> dict:
-        if body.decision not in ("approve", "reject"):
-            raise HTTPException(status_code=400, detail="decision must be approve or reject")
+        if body.decision not in ("approve", "reject", "request_changes"):
+            raise HTTPException(
+                status_code=400,
+                detail="decision must be approve, reject or request_changes",
+            )
+        comment = body.comment.strip()[:4000]
+        if body.decision == "request_changes" and not comment:
+            raise HTTPException(status_code=422, detail="comment_required")
+        decision_id = body.decision_id.strip()[:64]
         conflict = store.apply_review(
             conn,
             ticket_id,
@@ -1193,10 +1214,38 @@ def create_app(
             ),
             dispatch_id=body.dispatch_id.strip() if body.dispatch_id is not None else None,
             head_sha=body.head_sha.strip() if body.head_sha is not None else None,
-            decision_id=body.decision_id.strip()[:64],
+            decision_id=decision_id,
+            reason=comment if body.decision == "request_changes" else "",
         )
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)
+        if body.decision == "request_changes":
+            # First-class change request: the verdict is recorded and the ticket moves to
+            # revising; the comment is delivered to the retained worker as a steer, or a
+            # new worker is resumed from the current candidate.
+            notifier.ticket_status(ticket_id, "revising")
+            notifier.queue_ticket_reply(ticket_id, "review.changes_requested")
+            followup: dict = {}
+            ticket = store.ticket_ref(conn, ticket_id)
+            if ticket is not None:
+                try:
+                    payload = await _submit_followup(
+                        ticket,
+                        comment,
+                        f"review-{decision_id or db.new_id()[:12]}",
+                        principal.label,
+                    )
+                    followup = {
+                        key: payload[key]
+                        for key in ("trigger_id", "state", "reason", "direct")
+                    }
+                    if payload.get("retryable"):
+                        followup["retryable"] = True
+                except HTTPException as exc:
+                    followup = {"state": "not_delivered", "reason": str(exc.detail)}
+                except (triggers.TriggerConflict, ValueError) as exc:
+                    followup = {"state": "not_delivered", "reason": str(exc)}
+            return {"ticket_id": ticket_id, "status": "revising", "followup": followup}
         status = "done" if body.decision == "approve" else "rejected"
         notifier.ticket_status(ticket_id, status)
         if body.decision == "approve":

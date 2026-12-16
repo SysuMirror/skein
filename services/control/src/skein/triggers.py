@@ -237,7 +237,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                     )
                     candidate = store.current_candidate(conn, ticket_id)
                     if (
-                        str(active["status"]) == "review"
+                        str(active["status"]) in ("review", "revising")
                         and candidate is not None
                         and str(candidate["head_sha"] or "")
                     ):

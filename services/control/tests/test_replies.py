@@ -94,6 +94,7 @@ def test_events_are_the_public_set() -> None:
         "pr.opened",
         "review.approved",
         "review.rejected",
+        "review.changes_requested",
         "release.confirmed",
     )
 

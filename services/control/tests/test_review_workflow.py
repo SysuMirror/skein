@@ -94,3 +94,125 @@ def test_retained_delivery_reaches_human_review(rigs, second_check, decision, ex
         assert reviewed.status_code == 200
         assert reviewed.json()["status"] == expected_status
         assert node.receive_json()["t"] == "worker.release"
+
+
+def test_request_changes_without_a_retained_worker_resumes_from_the_candidate(rigs):
+    rig = rigs(retain_workers=False)
+    reviewer = signed_in("reviewer", "admin")
+    first_head = "a" * 40
+    trigger = {"source": "community", "thread_key": "label", "mentioned": True}
+    with rig.client as client, client.websocket_connect("/api/agent/channel") as node:
+        node.send_json({
+            "t": "node.register", "node_id": NODE_ID, "token": NODE_TOKEN,
+            "repo_targets": ["app"], "capabilities": ["steer"],
+        })
+        assert node.receive_json()["t"] == "node.registered"
+        created = client.post(
+            "/internal/triggers",
+            headers=reviewer,
+            json={**trigger, "external_id": "first", "text": "Update the button label"},
+        )
+        assert created.status_code == 200
+        url = f"/internal/tickets/{created.json()['ticket_id']}"
+        assert client.post(f"{url}/dispatch?repo_target=app", headers=reviewer).json()["ok"]
+        worker = node.receive_json()
+        assert worker["t"] == "worker.create"
+        ids = {"worker_id": worker["worker_id"], "dispatch_id": worker["dispatch_id"]}
+        node.send_json({"t": "worker.created", **ids, "session_id": "same-session"})
+        assert node.receive_json()["t"] == "dispatch"
+        node.send_json({"t": "result", **ids, "result": node_result(first_head, "passed")})
+        assert node.receive_json()["t"] == "result.ack"
+        assert node.receive_json()["t"] == "worker.release"
+
+        detail = client.get(url, headers=reviewer).json()
+        candidate = detail["review"]["candidate"]
+        asked = client.post(
+            f"{url}/review",
+            headers=reviewer,
+            json={
+                "decision": "request_changes",
+                "comment": "Use the shared label component",
+                "dispatch_id": candidate["dispatch_id"],
+                "head_sha": candidate["head_sha"],
+                "candidate_id": candidate["candidate_id"],
+            },
+        )
+        assert asked.status_code == 200, asked.text
+        assert asked.json()["status"] == "revising"
+        assert asked.json()["followup"]["reason"] == "resume_dispatched"
+        resumed = node.receive_json()
+        assert resumed["t"] == "worker.create"
+        assert resumed["resume"]["head_sha"] == first_head
+        assert resumed["worker_id"] != ids["worker_id"]
+
+
+def test_request_changes_steers_the_retained_worker_and_returns_to_review(rigs):
+    rig = rigs()
+    reviewer = signed_in("reviewer", "admin")
+    first_head, second_head = "a" * 40, "b" * 40
+    trigger = {"source": "community", "thread_key": "label", "mentioned": True}
+    with rig.client as client, client.websocket_connect("/api/agent/channel") as node:
+        node.send_json({
+            "t": "node.register", "node_id": NODE_ID, "token": NODE_TOKEN,
+            "repo_targets": ["app"], "capabilities": ["steer"],
+        })
+        assert node.receive_json()["t"] == "node.registered"
+        created = client.post(
+            "/internal/triggers",
+            headers=reviewer,
+            json={**trigger, "external_id": "first", "text": "Update the button label"},
+        )
+        assert created.status_code == 200
+        url = f"/internal/tickets/{created.json()['ticket_id']}"
+        assert client.post(f"{url}/dispatch?repo_target=app", headers=reviewer).json()["ok"]
+        worker = node.receive_json()
+        assert worker["t"] == "worker.create"
+        ids = {"worker_id": worker["worker_id"], "dispatch_id": worker["dispatch_id"]}
+        node.send_json({"t": "worker.created", **ids, "session_id": "same-session"})
+        assert node.receive_json()["t"] == "dispatch"
+        node.send_json({"t": "result", **ids, "result": node_result(first_head, "passed")})
+        assert node.receive_json()["t"] == "result.ack"
+
+        detail = client.get(url, headers=reviewer).json()
+        candidate = detail["review"]["candidate"]
+        asked = client.post(
+            f"{url}/review",
+            headers=reviewer,
+            json={
+                "decision": "request_changes",
+                "comment": "Use the shared label component",
+                "dispatch_id": candidate["dispatch_id"],
+                "head_sha": candidate["head_sha"],
+                "candidate_id": candidate["candidate_id"],
+            },
+        )
+        assert asked.status_code == 200, asked.text
+        assert asked.json()["status"] == "revising"
+        assert asked.json()["followup"]["direct"] is True
+        steer = node.receive_json()
+        assert (steer["t"], steer["worker_id"]) == ("worker.steer", ids["worker_id"])
+        assert "shared label component" in steer["text"]
+        ack_fields = {**ids, "trigger_id": asked.json()["followup"]["trigger_id"]}
+        node.send_json({"t": "steer_accepted", **ack_fields})
+        node.send_json({
+            "t": "steer_applied", **ack_fields,
+            "result": node_result(second_head, "passed"),
+        })
+        assert node.receive_json()["t"] == "steer.ack"
+
+        latest = client.get(url, headers=reviewer).json()
+        assert latest["ticket"]["status"] == "review"
+        assert latest["receipt"]["head_sha"] == second_head
+        next_candidate = latest["review"]["candidate"]
+        approved = client.post(
+            f"{url}/review",
+            headers=reviewer,
+            json={
+                "decision": "approve",
+                "dispatch_id": next_candidate["dispatch_id"],
+                "head_sha": next_candidate["head_sha"],
+                "candidate_id": next_candidate["candidate_id"],
+            },
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "done"

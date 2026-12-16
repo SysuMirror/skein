@@ -645,15 +645,21 @@ def apply_review(
     head_sha: str | None = None,
     candidate_id: str | None = None,
     decision_id: str = "",
+    reason: str = "",
 ) -> str:
     """Enforce review policy, audit the decision and move the ticket in one transaction.
 
-    Returns an empty string on success, otherwise the conflict reason. ``dispatch_id``,
+    Returns an empty string on success, otherwise the conflict reason. Decisions are
+    ``approve`` (ticket → done), ``reject`` (ticket → rejected) and ``request_changes``
+    (ticket → revising: the delivery is not accepted and the comment in ``reason`` is the
+    change request; approving waits for a new candidate). ``dispatch_id``,
     ``head_sha`` and ``candidate_id`` are optional so older clients keep working; when
     present, even as an empty string, they must match the current candidate for either
     decision. A ticket in ``revising`` may be rejected against its last ready candidate, but
     approval waits until the new candidate lands. ``require_control_verification`` requires
-    the control plane's own observation of the same head, not only the node's report.
+    the control plane's own observation of the same head, not only the node's report. A
+    restricted ticket scope refuses approval unless the reported changed files stay within
+    it (``scope_violation`` / ``scope_unverified``).
 
     ``decision_id`` is an optional idempotency key: when a decision row with that id
     already exists the review is a replay and succeeds without touching anything. A
@@ -664,6 +670,8 @@ def apply_review(
     process connection is shared with background threads and a ``BEGIN IMMEDIATE`` on it can
     collide with their writes. In-memory databases keep using the caller's connection.
     """
+    if decision not in ("approve", "reject", "request_changes"):
+        raise ValueError(f"unknown review decision: {decision}")
     with db.write_connection(conn) as review_conn:
         review_conn.execute("BEGIN IMMEDIATE")
         try:
@@ -679,7 +687,7 @@ def apply_review(
                 review_conn.execute("ROLLBACK")
                 return "ticket_not_in_review"
             current_status = str(ticket["status"])
-            if current_status == "revising" and decision == "approve":
+            if current_status == "revising" and decision in ("approve", "request_changes"):
                 review_conn.execute("ROLLBACK")
                 return "followup_pending"
             evidence = review_evidence(review_conn, ticket_id)
@@ -738,10 +746,11 @@ def apply_review(
                     if not view["ok"]:
                         review_conn.execute("ROLLBACK")
                         return "scope_violation"
-            to_state = "done" if decision == "approve" else "rejected"
-            if not transition_ticket(
-                review_conn, ticket_id, ("review", "revising"), to_state
-            ):
+            to_state = {"approve": "done", "reject": "rejected"}.get(
+                decision, "revising"
+            )
+            from_states = ("review",) if decision == "request_changes" else ("review", "revising")
+            if not transition_ticket(review_conn, ticket_id, from_states, to_state):
                 review_conn.execute("ROLLBACK")
                 return "ticket_not_in_review"
             db.record_audit(
@@ -774,6 +783,7 @@ def apply_review(
                 dispatch_id=current_id,
                 head_sha=current_head,
                 scope="ticket.review",
+                reason=reason.strip()[:4000],
                 evidence={
                     "verification_state": evidence["state"],
                     "control_verification_state": evidence["control_state"],

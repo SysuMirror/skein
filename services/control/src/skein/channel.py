@@ -1644,10 +1644,10 @@ class ChannelHub:
         """Claim and apply one ``steer_applied`` frame without awaiting.
 
         A frame may only touch a delivering trigger owned by this worker and the single
-        eligible dispatch: in flight with an assigned/running ticket, or done with its
-        ticket in review. Replays, unknown ids and other workers' deliveries change
-        nothing; a late owned delivery becomes ``steer_late`` and a failed turn
-        ``steer_failed``.
+        eligible dispatch: in flight with an assigned/running/revising ticket, or done
+        with its ticket in review or revising. Replays, unknown ids and other workers'
+        deliveries change nothing; a late owned delivery becomes ``steer_late`` and a
+        failed turn ``steer_failed``.
         """
         now = time.time()
         self._conn.execute("BEGIN IMMEDIATE")
@@ -1693,6 +1693,11 @@ class ChannelHub:
             self._update_dispatch_result(dispatch, result, now)
             self._record_verification(dispatch, result)
             self._record_candidate(self._conn, dispatch, result)
+            # A requested change has landed (with or without a new commit): the ticket
+            # returns to review, where the new candidate head can be judged again.
+            store.transition_ticket(
+                self._conn, str(dispatch["ticket_id"]), ("revising",), "review"
+            )
             self._conn.execute(
                 "UPDATE workers SET branch = ?, head_sha = ?, last_seen = ?, updated_at = ?"
                 " WHERE id = ? AND state IN ('idle', 'busy')",
@@ -1751,8 +1756,8 @@ class ChannelHub:
             "  AND w.ticket_id = d.ticket_id AND w.thread_id = t.thread_id"
             "  AND ("
             "       (d.state IN ('pending', 'created', 'dispatched')"
-            "        AND t.status IN ('assigned', 'running'))"
-            "    OR (d.state = 'done' AND t.status = 'review')"
+            "        AND t.status IN ('assigned', 'running', 'revising'))"
+            "    OR (d.state = 'done' AND t.status IN ('review', 'revising'))"
             "  )"
             "  AND d.id = ("
             "       SELECT newer.id FROM dispatches AS newer"

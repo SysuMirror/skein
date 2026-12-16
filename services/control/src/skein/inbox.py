@@ -10,7 +10,7 @@ import sqlite3
 
 from skein import db, store
 
-INBOX_GROUPS = ("review", "decision", "blocked", "disclosure")
+INBOX_GROUPS = ("review", "changes", "decision", "blocked", "disclosure")
 
 _BRAKE_KEY = "router:blocked"
 _MIN_LIMIT = 1
@@ -26,6 +26,7 @@ def build(conn: sqlite3.Connection, *, limit: int = 50) -> dict:
     capped = _clamp_limit(limit)
     grouped = {
         "review": _review_group(conn, capped),
+        "changes": _changes_group(conn, capped),
         "decision": _decision_group(conn, capped),
         "blocked": _blocked_group(conn, capped),
         "disclosure": _disclosure_group(conn, capped),
@@ -78,6 +79,57 @@ def _review_group(conn: sqlite3.Connection, limit: int) -> dict[str, object]:
             }
         )
     return {"count": total, "cards": cards}
+
+
+def _changes_group(conn: sqlite3.Connection, limit: int) -> dict[str, object]:
+    """Tickets in ``revising``: changes requested or a follow-up is being worked on."""
+    total = _count(conn, "SELECT COUNT(*) FROM tickets WHERE status = 'revising'")
+    rows = conn.execute(
+        "SELECT id, code, title, updated_at FROM tickets WHERE status = 'revising'"
+        " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    cards: list[dict[str, object]] = []
+    for row in rows:
+        ticket_id = str(row["id"])
+        candidate = store.current_candidate(conn, ticket_id)
+        request = conn.execute(
+            "SELECT actor, reason FROM authorization_decisions"
+            " WHERE work_kind = 'ticket' AND work_id = ? AND decision = 'request_changes'"
+            " ORDER BY version DESC LIMIT 1",
+            (ticket_id,),
+        ).fetchone()
+        cards.append(
+            {
+                "ticket_id": ticket_id,
+                "code": str(row["code"] or ""),
+                "title": str(row["title"] or ""),
+                "head_sha": (
+                    str(candidate["head_sha"] or "") if candidate is not None else ""
+                ),
+                "requested_by": str(request["actor"] or "") if request is not None else "",
+                "reason": str(request["reason"] or "") if request is not None else "",
+                "active": _revision_active(conn, ticket_id),
+                "updated_at": float(row["updated_at"]),
+            }
+        )
+    return {"count": total, "cards": cards}
+
+
+def _revision_active(conn: sqlite3.Connection, ticket_id: str) -> bool:
+    """True while a worker or a resume dispatch is working on the requested change."""
+    dispatch = conn.execute(
+        "SELECT 1 FROM dispatches WHERE ticket_id = ?"
+        " AND state IN ('pending', 'created', 'dispatched') LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    if dispatch is not None:
+        return True
+    trigger = conn.execute(
+        "SELECT 1 FROM triggers WHERE ticket_id = ? AND state = 'delivering' LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    return trigger is not None
 
 
 def _decision_group(conn: sqlite3.Connection, limit: int) -> dict[str, object]:

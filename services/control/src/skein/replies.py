@@ -12,6 +12,7 @@ EVENTS = (
     "pr.opened",
     "review.approved",
     "review.rejected",
+    "review.changes_requested",
     "release.confirmed",
 )
 
@@ -86,6 +87,11 @@ def compose(
         return text
     if event == "review.rejected":
         text = f"{ticket} was rejected in review."
+        if verdict:
+            text += f" Verification: {verdict}."
+        return text
+    if event == "review.changes_requested":
+        text = f"{ticket} needs changes before it can be approved."
         if verdict:
             text += f" Verification: {verdict}."
         return text

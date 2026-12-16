@@ -302,6 +302,42 @@ def test_ticket_patch_sets_scope_rules_and_rejects_a_bad_shape(rig):
     )
     assert saved.status_code == 200, saved.text
     assert saved.json()["ticket"]["scope"] == {"allow": [], "deny": ["frontend"]}
+
+
+def test_request_changes_requires_a_comment_and_moves_the_ticket_to_revising(rig):
+    ticket_id = _ticket_in_review(rig, "event-changes")
+    _add_dispatch(rig, ticket_id, "d-chg", "sha-chg", created_at=1)
+    _add_verification(rig, ticket_id, "v-chg", "d-chg", "sha-chg", "passed", created_at=1)
+    missing = _review(rig, ticket_id, "request_changes")
+    assert missing.status_code == 422
+    assert missing.json()["detail"] == "comment_required"
+
+    asked = _review(
+        rig, ticket_id, "request_changes", comment="Use the shared component"
+    )
+    assert asked.status_code == 200, asked.text
+    body = asked.json()
+    assert body["status"] == "revising"
+    assert body["followup"]["trigger_id"]
+    row = rig.conn.execute(
+        "SELECT decision, reason, head_sha, actor FROM authorization_decisions"
+        " WHERE work_kind = 'ticket' AND work_id = ? ORDER BY version DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    assert (row["decision"], row["reason"], row["head_sha"], row["actor"]) == (
+        "request_changes",
+        "Use the shared component",
+        "sha-chg",
+        "u1",
+    )
+    # A revising ticket cannot be approved until a new candidate lands.
+    blocked = _review(rig, ticket_id, "approve")
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "followup_pending")
+    inbox = rig.client.get("/internal/inbox", headers=signed_in("u1", "admin")).json()
+    assert [card["ticket_id"] for card in inbox["changes"]["cards"]] == [ticket_id]
+    assert inbox["changes"]["cards"][0]["reason"] == "Use the shared component"
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",

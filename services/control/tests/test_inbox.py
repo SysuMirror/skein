@@ -208,10 +208,10 @@ def _assert_str_ids(card: dict) -> None:
 
 
 def test_inbox_groups_constant():
-    assert inbox.INBOX_GROUPS == ("review", "decision", "blocked", "disclosure")
+    assert inbox.INBOX_GROUPS == ("review", "changes", "decision", "blocked", "disclosure")
 
 
-def test_empty_database_returns_four_empty_groups(conn):
+def test_empty_database_returns_empty_groups(conn):
     payload = inbox.build(conn)
     assert tuple(payload) == inbox.INBOX_GROUPS
     for name in inbox.INBOX_GROUPS:
@@ -632,20 +632,58 @@ def test_disclosure_count_is_full_when_cards_trimmed(conn):
 
 def test_limit_applies_inside_each_group(conn):
     review_ids = [_review_ticket(conn, n, updated_at=float(n)) for n in (1, 2)]
+    change_ids = [
+        _review_ticket(conn, n, status="revising", updated_at=float(n))
+        for n in (3, 4)
+    ]
     decision_ids = [_decision(conn, created_at=float(n)) for n in (1, 2)]
     trigger_ids = [_trigger(conn, n, ticket_id="a", updated_at=float(n)) for n in (1, 2)]
     outbox_ids = [_outbox(conn, n, updated_at=float(n)) for n in (1, 2)]
     payload = inbox.build(conn, limit=1)
     assert payload["review"]["count"] == 2
+    assert payload["changes"]["count"] == 2
     assert payload["decision"]["count"] == 2
     assert payload["blocked"]["count"] == 2
     assert payload["disclosure"]["count"] == 2
     assert payload["review"]["cards"][0]["ticket_id"] == review_ids[-1]
+    assert payload["changes"]["cards"][0]["ticket_id"] == change_ids[-1]
     assert payload["decision"]["cards"][0]["id"] == decision_ids[-1]
     assert payload["blocked"]["cards"][0]["trigger_id"] == trigger_ids[-1]
     assert payload["disclosure"]["cards"][0]["id"] == outbox_ids[-1]
     for name in inbox.INBOX_GROUPS:
         assert len(payload[name]["cards"]) == 1
+
+
+def test_changes_card_fields_and_active_flag(conn):
+    ticket_id = _review_ticket(conn, 3, title="Revise the button", status="revising", updated_at=7.0)
+    dispatch_id = _dispatch(conn, ticket_id, head_sha="hhh", pr_url="")
+    _candidate(conn, ticket_id, dispatch_id, head_sha="hhh")
+    conn.execute(
+        "INSERT INTO authorization_decisions"
+        " (id, work_kind, work_id, kind, decision, actor, actor_kind, head_sha, reason,"
+        "  version, created_at)"
+        " VALUES ('ad-1', 'ticket', ?, 'review', 'request_changes', 'reviewer', 'human',"
+        "         'hhh', 'Please use the shared component', 1, 5.0)",
+        (ticket_id,),
+    )
+    group = inbox.build(conn)["changes"]
+    assert group["count"] == 1
+    card = group["cards"][0]
+    assert card == {
+        "ticket_id": ticket_id,
+        "code": store.ticket_ref(conn, ticket_id)["code"],
+        "title": "Revise the button",
+        "head_sha": "hhh",
+        "requested_by": "reviewer",
+        "reason": "Please use the shared component",
+        "active": False,
+        "updated_at": 7.0,
+    }
+    conn.execute(
+        "UPDATE dispatches SET state = 'dispatched' WHERE id = ?",
+        (dispatch_id,),
+    )
+    assert inbox.build(conn)["changes"]["cards"][0]["active"] is True
 
 
 def test_limit_zero_clamps_to_one(conn):
@@ -692,6 +730,7 @@ def test_default_limit_returns_at_most_50_cards(conn):
 
 def test_no_age_or_generated_at_anywhere(conn):
     ticket_id = _review_ticket(conn, 1, updated_at=3.0)
+    _review_ticket(conn, 2, status="revising", updated_at=3.5)
     dispatch_id = _dispatch(conn, ticket_id, head_sha="hhh", pr_url="https://example.test/p")
     _candidate(conn, ticket_id, dispatch_id, head_sha="hhh")
     _verification(conn, ticket_id, dispatch_id, head_sha="hhh", state="passed")
@@ -721,6 +760,7 @@ def test_build_does_not_invent_cards_for_empty_groups(conn):
     _review_ticket(conn, 1, updated_at=1.0)
     payload = inbox.build(conn)
     assert payload["review"]["count"] == 1
+    assert payload["changes"] == {"count": 0, "cards": []}
     assert payload["decision"] == {"count": 0, "cards": []}
     assert payload["blocked"] == {"count": 0, "cards": []}
     assert payload["disclosure"] == {"count": 0, "cards": []}

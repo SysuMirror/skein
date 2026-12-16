@@ -31,7 +31,7 @@ def test_snapshot_embeds_the_inbox_read_model(conn):
         (time.time(),),
     )
     snap = snapshot(conn)
-    assert set(snap["inbox"]) == {"review", "decision", "blocked", "disclosure"}
+    assert set(snap["inbox"]) == {"review", "changes", "decision", "blocked", "disclosure"}
     for group in snap["inbox"].values():
         assert set(group) == {"count", "cards"}
     # The seeded ticket now sits in review, so its card is there with stable fields only.
