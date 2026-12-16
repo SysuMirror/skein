@@ -10,13 +10,14 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from skein import access
 from skein.node_tokens import NodeTokenStore
+from skein.schemas import StrictModel
 
 
-class NodeTokenIn(BaseModel):
+class NodeTokenIn(StrictModel):
     node_id: str = Field(min_length=1, max_length=128)
 
 

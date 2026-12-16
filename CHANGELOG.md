@@ -112,6 +112,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Request bodies reject unknown fields with 422 instead of silently ignoring them. The
+  public trigger API's body field is `text` (`description` accepted as an alias) and its
+  author `requester` (`actor` accepted as an alias on both trigger APIs), and a manual
+  ticket records the signed-in person as its requester.
 - Receipt evidence is cumulative from the ticket baseline: the node keeps the first
   candidate's base across follow-ups and resumes and reports `commits`, `diffstat`,
   `base_commit` and `changed_files` relative to it, so a follow-up receipt shows the whole

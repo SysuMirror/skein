@@ -107,6 +107,10 @@ connectors and configuration.
 Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one
 database snapshot. On approval or rejection, clients can send the displayed `dispatch_id` and
 `head_sha`. If a supplied value has changed, the server returns HTTP 409 with `review_changed`.
+Every JSON request body rejects unknown fields with 422 instead of ignoring them. The
+trigger body is `text` (`description` is accepted as an alias) and its author is
+`requester` on the public API and `actor` on the internal API, each accepting the other
+name as an alias; a manual ticket records the signed-in person as its requester.
 Clients that send only `decision` act on the current ticket. Rejection is available even while
 a follow-up is in flight or verification is missing or failed; `request_changes` records the
 verdict on the current head and its comment steers the retained worker (or resumes from the

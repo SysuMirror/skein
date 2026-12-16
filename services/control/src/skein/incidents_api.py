@@ -11,12 +11,13 @@ from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from skein import access, incidents, services
+from skein.schemas import StrictModel
 
 
-class ServiceIn(BaseModel):
+class ServiceIn(StrictModel):
     name: str = ""
     owner: str = ""
     environment: str = ""
@@ -26,20 +27,20 @@ class ServiceIn(BaseModel):
     dependencies: list[str] | None = None
 
 
-class IncidentOpenIn(BaseModel):
+class IncidentOpenIn(StrictModel):
     service_id: str
     environment: str = ""
     fingerprint: str = ""
     title: str = ""
 
 
-class IncidentPatchIn(BaseModel):
+class IncidentPatchIn(StrictModel):
     state: str | None = None
     ticket_id: str | None = None
     note: str = ""
 
 
-class IncidentEventIn(BaseModel):
+class IncidentEventIn(StrictModel):
     kind: str = Field(min_length=1)
     source: str = Field(min_length=1)
     external_id: str = ""

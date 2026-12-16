@@ -16,7 +16,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 
 from skein import llm_trace, store, triggers
 from skein.access import (
@@ -26,6 +26,7 @@ from skein.access import (
 )
 from skein.connectors import Connector, ConnectorStore
 from skein.ratelimit import RateLimiter
+from skein.schemas import StrictModel
 
 PREFIX = "/api/v1"
 DEFAULT_LIST_LIMIT = 50
@@ -59,17 +60,24 @@ def rate_headers(limit: int, retry_after: float) -> dict[str, str]:
     }
 
 
-class TriggerCreateIn(BaseModel):
-    # A trigger's body is ``text`` everywhere else in Skein; a connector that sends it
-    # under that name must not have its message silently dropped.
-    model_config = ConfigDict(populate_by_name=True)
-
+class TriggerCreateIn(StrictModel):
     title: str = Field(default="", max_length=200)
-    description: str = Field(default="", max_length=20_000, alias="text")
+    # The trigger body is ``text`` everywhere in Skein; ``description`` stays accepted as
+    # an alias for existing connectors. Unknown fields are rejected with 422.
+    text: str = Field(
+        default="",
+        max_length=20_000,
+        validation_alias=AliasChoices("text", "description"),
+    )
     source: str = Field(min_length=1, max_length=64)
     external_id: str = Field(min_length=1, max_length=256)
     thread_key: str = Field(default="", max_length=256)
-    requester: str = Field(default="", max_length=128)
+    # ``requester`` is the person in the source system; ``actor`` is accepted as an alias.
+    requester: str = Field(
+        default="",
+        max_length=128,
+        validation_alias=AliasChoices("requester", "actor"),
+    )
     mentioned: bool = False
     severity: Literal["low", "normal", "high", "critical"] = "normal"
     category: str = Field(default="", max_length=32)
@@ -122,7 +130,7 @@ class TriggerCreateIn(BaseModel):
         return values
 
 
-class TraceIn(BaseModel):
+class TraceIn(StrictModel):
     session_id: str = Field(default="", max_length=128)
     source: str = Field(default="", max_length=32)
     model: str = Field(default="", max_length=128)
@@ -192,9 +200,9 @@ def install(
                 "source_mismatch",
                 f"this connector may only submit source {connector.source!r}",
             )
-        text = body.description.strip() or body.title.strip()
+        text = body.text.strip() or body.title.strip()
         if not text:
-            raise ApiError(422, "empty_trigger", "title or description is required")
+            raise ApiError(422, "empty_trigger", "title or text is required")
         payload = {
             "title": body.title,
             "severity": body.severity,

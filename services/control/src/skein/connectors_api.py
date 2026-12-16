@@ -10,20 +10,21 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from skein import access
 from skein.connectors import ConnectorStore
+from skein.schemas import StrictModel
 
 
-class ConnectorIn(BaseModel):
+class ConnectorIn(StrictModel):
     name: str = Field(min_length=1)
     purpose: str = ""
     source: str = "*"
     callback_url: str = ""
 
 
-class ConnectorPatch(BaseModel):
+class ConnectorPatch(StrictModel):
     purpose: str | None = None
     # Empty string clears the callback.
     callback_url: str | None = None

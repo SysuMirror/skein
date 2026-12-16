@@ -39,7 +39,7 @@ def post_to_trigger(post: dict) -> dict:
     body = _text(post.get("body"))
     return {
         "title": _text(post.get("title")),
-        "description": body,
+        "text": body,
         "source": "forum",
         "external_id": post_id,
         "thread_key": thread_id,

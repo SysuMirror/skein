@@ -11,12 +11,12 @@ from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
 from skein import access, recovery
+from skein.schemas import StrictModel
 
 
-class RecoveryIn(BaseModel):
+class RecoveryIn(StrictModel):
     runbook_id: str
     version: int
     action_kind: str
@@ -25,7 +25,7 @@ class RecoveryIn(BaseModel):
     idempotency_key: str
 
 
-class EscalateIn(BaseModel):
+class EscalateIn(StrictModel):
     reason: str = ""
 
 

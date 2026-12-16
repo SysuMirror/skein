@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, Field
 
 from skein import (
     __version__,
@@ -80,6 +80,7 @@ from skein.pr_review import create_pr_review_router, record_webhook_pull_request
 from skein.ratelimit import RateLimiter
 from skein.recovery_api import create_recovery_router
 from skein.router import Router
+from skein.schemas import StrictModel
 from skein.services import get_service
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
@@ -89,7 +90,7 @@ from skein.verifier import Verifier
 log = logging.getLogger("skein.api")
 
 
-class TurnIn(BaseModel):
+class TurnIn(StrictModel):
     worker_id: str
     ticket_id: str
     turn_index: int = Field(ge=0)
@@ -98,7 +99,7 @@ class TurnIn(BaseModel):
     branch: str | None = None
 
 
-class ReviewIn(BaseModel):
+class ReviewIn(StrictModel):
     decision: str
     candidate_id: str | None = None
     dispatch_id: str | None = None
@@ -107,23 +108,23 @@ class ReviewIn(BaseModel):
     comment: str = ""
 
 
-class FollowupIn(BaseModel):
+class FollowupIn(StrictModel):
     text: str
     client_id: str
 
 
-class FollowupVerdictIn(BaseModel):
+class FollowupVerdictIn(StrictModel):
     decision: str
     note: str = ""
 
 
-class DispatchIn(BaseModel):
+class DispatchIn(StrictModel):
     """Optional JSON body for a manual dispatch; the query parameter still works."""
 
     repo_target: str = ""
 
 
-class LLMCallIn(BaseModel):
+class LLMCallIn(StrictModel):
     session_id: str = ""
     actor: str = ""
     source: str = ""
@@ -137,17 +138,17 @@ class LLMCallIn(BaseModel):
     error: str = ""
 
 
-class RouterChatIn(BaseModel):
+class RouterChatIn(StrictModel):
     session_id: str = ""
     message: str
     client_message_id: str = ""
 
 
-class RouterStateIn(BaseModel):
+class RouterStateIn(StrictModel):
     paused: bool
 
 
-class BindingIn(BaseModel):
+class BindingIn(StrictModel):
     """Bind a Thread to a work record by hand (binding.manage)."""
 
     thread_id: str = Field(min_length=1, max_length=64)
@@ -156,14 +157,20 @@ class BindingIn(BaseModel):
     demote: bool = False
 
 
-class InternalTriggerIn(BaseModel):
+class InternalTriggerIn(StrictModel):
     source: str
     external_id: str
     thread_key: str = ""
     title: str = ""
-    text: str = ""
+    # The trigger body is ``text``; ``description`` and ``requester`` are accepted as
+    # aliases so the two trigger APIs share one vocabulary.
+    text: str = Field(
+        default="", validation_alias=AliasChoices("text", "description")
+    )
     mentioned: bool = False
-    actor: str = ""
+    actor: str = Field(
+        default="", validation_alias=AliasChoices("actor", "requester")
+    )
     # Ingress metadata (WP-2). The internal API also carries the fields the public
     # connector API must not set, for testing and compensation.
     event_type: str = ""
@@ -175,14 +182,14 @@ class InternalTriggerIn(BaseModel):
     work_id: str = ""
 
 
-class ManualTicketIn(BaseModel):
+class ManualTicketIn(StrictModel):
     """A person filing a ticket from the console; the source is always ``manual``."""
 
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(default="", max_length=20_000)
 
 
-class TicketPatchIn(BaseModel):
+class TicketPatchIn(StrictModel):
     """Fields a ticket can gain after it is filed. Omitted keys are left unchanged."""
 
     service_id: str | None = None
@@ -312,6 +319,7 @@ def create_app(
     signed_in = require(ROUTER_CHAT, human=True)
     review_permission = require(TICKET_REVIEW, human=True)
     operate = require(TICKET_OPERATE)
+    file_permission = require(TICKET_FILE)
     ingest_permission = require(TRIGGER_INGEST)
     binding_permission = require(BINDING_MANAGE)
     connector_manage = require(CONNECTOR_MANAGE)
@@ -864,8 +872,10 @@ def create_app(
     def list_tickets(status: str | None = None, limit: int = 100) -> dict:
         return {"tickets": ticket_rows(conn, status=status, limit=limit)}
 
-    @app.post("/internal/tickets", dependencies=[require(TICKET_FILE)])
-    async def create_manual_ticket(body: ManualTicketIn) -> dict:
+    @app.post("/internal/tickets")
+    async def create_manual_ticket(
+        body: ManualTicketIn, principal: Principal = file_permission
+    ) -> dict:
         suffix = db.new_id()
         try:
             result = triggers.ingest(
@@ -875,6 +885,7 @@ def create_app(
                     external_id=f"console-{suffix}",
                     thread_key=f"console-{suffix}",
                     title=body.title,
+                    actor=principal.label,
                     text=body.text,
                     mentioned=True,
                 ),

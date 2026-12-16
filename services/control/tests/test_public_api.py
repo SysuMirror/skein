@@ -70,6 +70,30 @@ def test_a_trigger_body_sent_as_text_is_not_dropped(rig):
     assert ticket["summary"] == "The witch must not poison a player she saved."
 
 
+def test_unknown_trigger_fields_are_rejected_with_422(rig):
+    client, conn, key = rig
+    body = trigger(external_id="event-unknown")
+    body["summary"] = "a misspelled field"
+    response = client.post("/api/v1/triggers", json=body, headers=headers(key))
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_request"
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+
+
+def test_canonical_text_and_requester_fields_and_the_actor_alias(rig):
+    client, conn, key = rig
+    body = trigger(external_id="event-canonical")
+    del body["description"]
+    del body["requester"]
+    body["text"] = "The seer sees who the wolves visited."
+    body["actor"] = "user:9"
+    response = client.post("/api/v1/triggers", json=body, headers=headers(key))
+    assert response.status_code == 201, response.text
+    ticket = conn.execute("SELECT summary, requester FROM tickets").fetchone()
+    assert ticket["summary"] == "The seer sees who the wolves visited."
+    assert ticket["requester"] == "user:9"
+
+
 def test_body_limit_rejects_an_oversized_trigger_before_parsing(rig):
     client, _, key = rig
     response = client.post(

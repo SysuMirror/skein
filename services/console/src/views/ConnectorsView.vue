@@ -38,7 +38,7 @@ const example = computed(() => {
   return `curl -s -X POST ${base}/api/v1/triggers \\
   -H "Authorization: Bearer $SKEIN_CONNECTOR_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"source":"${form.value.source || "webhook"}","external_id":"event:1001","thread_key":"event:1001","title":"A bug","description":"What happened","mentioned":true}'`;
+  -d '{"source":"${form.value.source || "webhook"}","external_id":"event:1001","thread_key":"event:1001","title":"A bug","text":"What happened","mentioned":true}'`;
 });
 
 function errorText(err: unknown): string {

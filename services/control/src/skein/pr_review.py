@@ -15,9 +15,10 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from skein import access, db, github_webhook
+from skein.schemas import StrictModel
 
 _VERDICTS = frozenset({"approve", "reject"})
 _NOTE_LIMIT = 4000
@@ -33,7 +34,7 @@ class ReviewError(Exception):
         self.detail = detail
 
 
-class ExternalReviewIn(BaseModel):
+class ExternalReviewIn(StrictModel):
     verdict: str
     note: str = ""
     # The head the operator looked at. Omitted means the PR's current head.

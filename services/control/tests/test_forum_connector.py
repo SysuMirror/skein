@@ -155,7 +155,7 @@ def test_post_to_trigger_maps_fields() -> None:
     assert body["thread_key"] == "t-7"
     assert body["requester"] == "alice"
     assert body["title"] == "登录按钮错位"
-    assert body["description"] == "手机上按钮超出屏幕"
+    assert body["text"] == "手机上按钮超出屏幕"
     assert body["links"] == ["https://forum.example.com/t/7#p-42"]
     assert body["source_url"] == "https://forum.example.com/t/7#p-42"
     assert body["channel_message_id"] == "p-42"

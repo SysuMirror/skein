@@ -41,17 +41,20 @@ control-plane management API. Those are separate credentials and permissions.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `title` | no | 1–200 characters; if empty, the first line of the description is used |
-| `description` | no | up to 20 000 characters; the ticket body (`text` is accepted as an alias) |
+| `title` | no | 1–200 characters; if empty, the first line of the text is used |
+| `text` | no | up to 20 000 characters; the ticket body (`description` is accepted as an alias) |
 | `source` | yes | the source label, lowercase slug; it must equal the connector's declared source (or `*`) |
 | `external_id` | yes | the event's id in that source; `(source, external_id)` is the idempotency key |
 | `thread_key` | no | the conversation key; defaults to `external_id`. A follow-up uses the same key with a new `external_id`. |
-| `requester` | no | the person in the source system's own identifiers; Skein does not authenticate them |
+| `requester` | no | the person in the source system's own identifiers (`actor` is accepted as an alias); Skein does not authenticate them |
 | `mentioned` | no | whether the agent was explicitly mentioned; a source policy may require it |
 | `severity` | no | `low`, `normal`, `high`, `critical` |
 | `category` | no | a short slug, e.g. `bug`, `feature` |
 | `labels` | no | up to 20 short strings |
 | `links` | no | up to 10 `http(s)` URLs: evidence, the original thread, logs |
+
+Unknown fields are rejected with `422 invalid_request` instead of being ignored, so a
+misspelled field name shows up at submission time rather than as a silent gap.
 
 Response:
 
@@ -152,7 +155,7 @@ curl -s -X POST "$SKEIN_URL/api/v1/triggers" \
   -H "Content-Type: application/json" \
   -d '{
         "title": "Sign-in button is off screen on phones",
-        "description": "Reported in the community thread; screenshot attached there.",
+        "text": "Reported in the community thread; screenshot attached there.",
         "source": "community",
         "external_id": "post:42",
         "thread_key": "post:42",

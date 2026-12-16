@@ -460,6 +460,66 @@ def test_repo_baseline_routes(rig):
     )
 
 
+def test_internal_trigger_accepts_the_shared_field_aliases_and_rejects_unknown(rig):
+    created = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "alias-1",
+            "title": "Alias",
+            "description": "Sent with the public API field names.",
+            "mentioned": True,
+            "requester": "user:7",
+        },
+        headers=machine(),
+    )
+    assert created.status_code == 200, created.text
+    ticket = rig.client.get(
+        f"/internal/tickets/{created.json()['ticket_id']}", headers=machine()
+    ).json()["ticket"]
+    assert ticket["summary"] == "Sent with the public API field names."
+    assert ticket["requester"] == "user:7"
+    unknown = rig.client.post(
+        "/internal/triggers",
+        json={"source": "community", "external_id": "alias-2", "text": "ok", "typo": 1},
+        headers=machine(),
+    )
+    assert unknown.status_code == 422
+
+
+def test_a_manual_ticket_records_the_signed_in_person_as_requester(rig):
+    manual = rig.client.post(
+        "/internal/tickets",
+        json={"title": "Manual", "text": "From the console."},
+        headers=signed_in("u2", "member"),
+    )
+    assert manual.status_code == 200, manual.text
+    ticket = rig.client.get(
+        f"/internal/tickets/{manual.json()['ticket_id']}", headers=machine()
+    ).json()["ticket"]
+    assert ticket["requester"] == "u2"
+
+
+def test_unknown_fields_on_ticket_patch_are_rejected(rig):
+    created = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "unknown-patch",
+            "title": "Fix",
+            "text": "Fix it.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    response = rig.client.patch(
+        f"/internal/tickets/{created['ticket_id']}",
+        json={"acceptance": ["a"], "unknown_field": 1},
+        headers=signed_in("u1", "admin"),
+    )
+    assert response.status_code == 422
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",
