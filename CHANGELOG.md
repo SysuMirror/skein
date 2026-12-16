@@ -153,6 +153,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A GitHub comment ticket title strips a leading `@mention` (and a mention-only
+  first line) along with Markdown markers, so the title is the demand, not
+  `@bot ## ...`.
 - `/dispatch all` lists a ticket whose dispatch was refused (for example `no_node` because
   the node is at capacity) under "Not dispatched" instead of counting it as dispatched.
 - The worker's per-ticket token budget now counts each API message's completed usage from

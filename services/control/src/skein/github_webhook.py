@@ -40,17 +40,24 @@ _INLINE_REF = re.compile(
     re.IGNORECASE,
 )
 _MARKUP_PREFIX = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
+_MENTION_PREFIX = re.compile(r"^(?:@[A-Za-z0-9][A-Za-z0-9_.-]*\s*)+")
 
 
 def _comment_title(text: str) -> str:
     """The first meaningful line of a comment, as the ticket title.
 
     A comment on an issue or pull request is the request itself; the issue title is
-    context, not the demand. Leading Markdown markers are stripped and an empty body
-    returns '' so the caller keeps the issue or PR title.
+    context, not the demand. Leading @mentions and Markdown markers are stripped and
+    an empty body returns '' so the caller keeps the issue or PR title.
     """
     for raw in (text or "").splitlines():
-        line = _MARKUP_PREFIX.sub("", raw.strip()).strip()
+        line = raw.strip()
+        while line:
+            cleaned = _MENTION_PREFIX.sub("", line).strip()
+            cleaned = _MARKUP_PREFIX.sub("", cleaned).strip()
+            if cleaned == line:
+                break
+            line = cleaned
         if line:
             return " ".join(line.split())[:_TITLE_LIMIT]
     return ""

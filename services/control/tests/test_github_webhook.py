@@ -276,6 +276,20 @@ def test_issue_comment_title_is_the_request_not_the_issue_title():
     assert isinstance(blank, WebhookEvent)
     assert blank.title == "Widget breaks"
     assert blank.text == "   \n  "
+    mentioned = normalize(
+        "issue_comment",
+        "created",
+        _comment_payload(body="@widget-bot ## Fix the dosing\n\n- timer fires twice"),
+    )
+    assert isinstance(mentioned, WebhookEvent)
+    assert mentioned.title == "Fix the dosing"
+    mention_only = normalize(
+        "issue_comment",
+        "created",
+        _comment_payload(body="@widget-bot\n### Fix the dosing"),
+    )
+    assert isinstance(mention_only, WebhookEvent)
+    assert mention_only.title == "Fix the dosing"
 
 
 def test_pull_request_review_submitted_uses_body():
