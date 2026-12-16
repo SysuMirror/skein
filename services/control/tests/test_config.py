@@ -218,13 +218,11 @@ def test_require_auth_accepts_a_real_provider():
             "SKEIN_AUTH_PROXY_SECRET": "proxy-secret",
         }
     )
-    assert cfg.require_auth is True
     assert cfg.auth_provider == "headers"
 
 
 def test_explicit_none_provider_is_development_only():
     cfg = Config.from_env({"SKEIN_AUTH_PROVIDER": "none"})
-    assert cfg.require_auth is False
     assert cfg.auth_provider == ""
     assert build_login(cfg) is None
 

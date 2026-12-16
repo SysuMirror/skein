@@ -377,30 +377,16 @@ def parse_command(message: str) -> dict[str, Any]:
     return kind
 
 
-def _loads_object(raw: str) -> dict[str, Any]:
-    value = json.loads(raw)
-    if not isinstance(value, dict):
-        return {}
-    return value
-
-
-def _loads_list(raw: str) -> list[Any]:
-    value = json.loads(raw)
-    if not isinstance(value, list):
-        return []
-    return value
-
-
 def _decision_from_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
-    data["args"] = _loads_object(data["args"])
-    data["refs"] = _loads_list(data["refs"])
-    data["result"] = _loads_object(data["result"])
+    data["args"] = db.json_object(data["args"])
+    data["refs"] = db.json_list(data["refs"])
+    data["result"] = db.json_object(data["result"])
     return data
 
 
 def _turn_from_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
-    data["trigger_ids"] = _loads_list(data["trigger_ids"])
-    data["tool_calls"] = _loads_list(data["tool_calls"])
+    data["trigger_ids"] = db.json_list(data["trigger_ids"])
+    data["tool_calls"] = db.json_list(data["tool_calls"])
     return data

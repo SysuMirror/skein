@@ -90,3 +90,84 @@ def signed_in(sub: str, role: str = "member", groups: str = "") -> dict[str, str
     if groups:
         headers["X-Forwarded-Groups"] = groups
     return headers
+
+
+def seed_runbook(
+    conn,
+    *,
+    service_id: str,
+    environment: str = "",
+    title: str = "runbook",
+    preconditions=None,
+    actions=None,
+    rollback=None,
+    observe_window_s: int = 300,
+    max_attempts: int = 3,
+    enable: bool = True,
+) -> tuple[str, int]:
+    """Insert one runbook version directly (there is no authoring API yet)."""
+    import time
+    import uuid
+
+    now = time.time()
+    runbook_id = "rb-" + uuid.uuid4().hex[:8]
+    conn.execute(
+        "INSERT INTO runbooks (id, service_id, environment, title, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (runbook_id, service_id, environment, title, now, now),
+    )
+    conn.execute(
+        "INSERT INTO runbook_versions"
+        " (runbook_id, version, state, preconditions, actions, rollback, escalation,"
+        "  approval, observe_window_s, max_attempts, created_at)"
+        " VALUES (?, 1, ?, ?, ?, ?, '', '', ?, ?, ?)",
+        (
+            runbook_id,
+            "enabled" if enable else "draft",
+            json.dumps(preconditions or []),
+            json.dumps(actions or []),
+            json.dumps(rollback or []),
+            observe_window_s,
+            max_attempts,
+            now,
+        ),
+    )
+    return runbook_id, 1
+
+
+def draft_runbook_version(
+    conn,
+    runbook_id: str,
+    *,
+    preconditions=None,
+    actions=None,
+    rollback=None,
+    observe_window_s: int = 300,
+    max_attempts: int = 3,
+) -> int:
+    """Append a draft version to an existing runbook; returns its version number."""
+    import time
+
+    version = int(
+        conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM runbook_versions WHERE runbook_id = ?",
+            (runbook_id,),
+        ).fetchone()[0]
+    )
+    conn.execute(
+        "INSERT INTO runbook_versions"
+        " (runbook_id, version, state, preconditions, actions, rollback, escalation,"
+        "  approval, observe_window_s, max_attempts, created_at)"
+        " VALUES (?, ?, 'draft', ?, ?, ?, '', '', ?, ?, ?)",
+        (
+            runbook_id,
+            version,
+            json.dumps(preconditions or []),
+            json.dumps(actions or []),
+            json.dumps(rollback or []),
+            observe_window_s,
+            max_attempts,
+            time.time(),
+        ),
+    )
+    return version

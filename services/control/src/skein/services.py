@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 from skein import db
 
@@ -29,35 +27,9 @@ _FIELDS = (
 )
 
 
-@contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
-
-
-def _load_list(value: object) -> list[str]:
-    if isinstance(value, list):
-        return [item for item in value if isinstance(item, str)]
-    if not isinstance(value, str) or not value:
-        return []
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, str)]
-
-
 def _row(row: sqlite3.Row) -> dict:
     service = {key: row[key] for key in _FIELDS}
-    service["dependencies"] = _load_list(row["dependencies"])
+    service["dependencies"] = [item for item in db.json_list(row["dependencies"]) if isinstance(item, str)]
     return service
 
 
@@ -181,7 +153,7 @@ def upsert_service(
     cleaned = _require_name(name)
     deps = _clean_dependencies(dependencies)
     now = time.time()
-    with _transaction(conn):
+    with db.transaction(conn):
         existing = _select_by_name(conn, cleaned)
         if existing is None:
             service_id = db.new_id()
@@ -246,7 +218,7 @@ def update_service(
     """Overlay non-empty fields onto one id. ``None`` when that id does not exist."""
     deps = _clean_dependencies(dependencies)
     now = time.time()
-    with _transaction(conn):
+    with db.transaction(conn):
         existing = _select_by_id(conn, service_id)
         if existing is None:
             return None

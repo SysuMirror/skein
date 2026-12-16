@@ -129,3 +129,11 @@ export function formatUnixFull(
     !(options?.allowNonPositive ?? false),
   );
 }
+
+/** 粗略耗时："不到 1 分钟" / "N 分钟" / "N 小时" / "N 天"。 */
+export function formatElapsed(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 60) return "不到 1 分钟";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
+  return `${Math.floor(seconds / 86400)} 天`;
+}

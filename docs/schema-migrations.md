@@ -15,7 +15,7 @@ served half-migrated.
 | v5 | `schema_migrations`, the additive-step framework, and the `dispatches` draft-PR retry columns (`pr_error`, `pr_retry_count`, `pr_next_attempt_at`) plus `idx_dispatches_pr_pending` | frozen upgrade source |
 | v6 | `thread_links`, `thread_bindings`, `authorization_decisions`, `routing_decisions`; additive columns on `triggers`, `tickets`, `dispatches`, `audit`, `router_turns`; the single-writer and single-ready-candidate partial unique indexes; cleanup and backfill of legacy rows | frozen upgrade source |
 | v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | frozen upgrade source |
-| v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, `artifacts`, and `tickets.service_id` / `reproduction` / `acceptance` | current |
+| v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, and `tickets.service_id` / `reproduction` / `acceptance` | current |
 | v9 | reserved | one owner (see below) |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps

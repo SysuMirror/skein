@@ -18,8 +18,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 from skein import db
 from skein.services import get_service
@@ -61,30 +59,6 @@ _INSERT_EVENT = (
 )
 
 
-@contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
-
-
-def _load_obj(value: object) -> dict:
-    if isinstance(value, dict):
-        return value
-    if not isinstance(value, str) or not value:
-        return {}
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def _incident_dict(row: sqlite3.Row) -> dict:
     return {key: row[key] for key in _INCIDENT_FIELDS}
 
@@ -96,7 +70,7 @@ def _event_dict(row: sqlite3.Row) -> dict:
         "kind": row["kind"],
         "source": row["source"],
         "external_id": row["external_id"],
-        "detail": _load_obj(row["detail"]),
+        "detail": db.json_object(row["detail"]),
         "created_at": row["created_at"],
     }
 
@@ -461,7 +435,7 @@ def record_event(
     occurred = now if occurred_at is None else float(occurred_at)
     body = dict(payload or {})
     label = title or kind
-    with _transaction(conn):
+    with db.transaction(conn):
         service_event_id = db.new_id()
         conn.execute(
             "INSERT INTO service_events"
@@ -506,7 +480,7 @@ def open_incident(
     if service is None:
         return {"ok": False, "reason": "service_not_found"}
     now = time.time()
-    with _transaction(conn):
+    with db.transaction(conn):
         incident_id, created = _open(
             conn,
             service_id=str(service["id"]),
@@ -557,7 +531,7 @@ def transition(
     ``open`` / ``recovering`` / ``escalated → escalated``; any non-closed state
     ``→ closed``.
     """
-    with _transaction(conn):
+    with db.transaction(conn):
         row = conn.execute(
             "SELECT state FROM incidents WHERE id = ?",
             (incident_id,),

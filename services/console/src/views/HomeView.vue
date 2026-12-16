@@ -23,6 +23,7 @@ import FormationMap from "../components/FormationMap.vue";
 import { dispatchStatusLabel, sourceLabel, ticketStatusLabel, triggerStatusLabel } from "../labels";
 import { activeDispatches, buildActivity, dedupeStuck, type HomeEvent } from "../home";
 import { useLiveStore, type Snapshot } from "../live";
+import { formatElapsed } from "../time";
 import { useConsoleStore } from "../store";
 
 const INBOX_GROUPS = [
@@ -139,7 +140,7 @@ const situation = computed(() => {
   const parts: string[] = [];
   if (reviewCount.value) {
     const who = canReview.value ? "等你验收" : "待验收";
-    const wait = maxReviewAge.value ? `（最久 ${formatAge(maxReviewAge.value)}）` : "";
+    const wait = maxReviewAge.value ? `（最久 ${formatElapsed(maxReviewAge.value)}）` : "";
     parts.push(`${reviewCount.value} 件${who}${wait}`);
   }
   if (revisingCount.value) parts.push(`${revisingCount.value} 件正在修改`);
@@ -155,17 +156,10 @@ const situation = computed(() => {
   return `此刻阵况：${parts.join(" · ")}`;
 });
 
-function formatAge(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 60) return "不到 1 分钟";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
-  return `${Math.floor(seconds / 86400)} 天`;
-}
-
 function ago(ts: number): string {
   const seconds = Math.max(0, now.value - ts);
   if (seconds < 60) return "刚刚";
-  return `${formatAge(seconds)}前`;
+  return `${formatElapsed(seconds)}前`;
 }
 
 function nodeName(id?: string): string {

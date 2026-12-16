@@ -1,7 +1,7 @@
 """Process entry point: ``python -m skein``.
 
 - no arguments / ``serve``: run the control plane;
-- ``user …`` / ``connector …``: management commands (see ``skein.cli``);
+- ``node …`` / ``connector …``: management commands (see ``skein.cli``);
 - ``version``: print the version.
 """
 

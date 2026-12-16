@@ -138,7 +138,6 @@ class Config:
     # internal API stay closed while machine credentials keep working. A deployment that
     # sets SKEIN_REQUIRE_AUTH=1 refuses to start without a configured provider; the
     # explicit value "none" is accepted only when that requirement is off.
-    require_auth: bool = False
     auth_provider: str = ""
     auth_login_url: str = ""
     auth_logout_url: str = ""
@@ -454,7 +453,6 @@ class Config:
             api_trace=_flag(source, "SKEIN_API_TRACE", False),
             api_docs=_flag(source, "SKEIN_API_DOCS", False),
             connectors=connectors,
-            require_auth=require_auth,
             auth_provider=provider,
             auth_login_url=source.get("SKEIN_AUTH_LOGIN_URL", base.auth_login_url),
             auth_logout_url=source.get("SKEIN_AUTH_LOGOUT_URL", base.auth_logout_url),

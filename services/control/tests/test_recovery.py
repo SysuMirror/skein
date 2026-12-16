@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from helpers import draft_runbook_version, seed_runbook
 
 from skein import db
 from skein.config import Config
@@ -22,7 +23,6 @@ from skein.recovery import (
     restart_sweep,
     sweep_attempts,
 )
-from skein.runbooks import create_runbook, enable_version, save_version
 
 EXECUTE = {"name": "restart-api", "kind": "execute", "command": "systemctl restart api"}
 OBSERVE = {"name": "probe", "kind": "observe", "command": "curl /health"}
@@ -89,18 +89,18 @@ def _incident(conn, incident_id="inc", service_id="svc", environment="prod"):
 def _runbook(conn, *, actions=None, rollback=None, window=300, attempts=3, environment="prod"):
     _service(conn)
     _incident(conn, environment=environment)
-    runbook_id = create_runbook(conn, service_id="svc", environment=environment, title="restart")
-    version = save_version(
+    return seed_runbook(
         conn,
-        runbook_id,
+        service_id="svc",
+        environment=environment,
+        title="restart",
         preconditions=["described"],
         actions=actions if actions is not None else [EXECUTE, OBSERVE],
         rollback=rollback if rollback is not None else [ROLLBACK],
         observe_window_s=window,
         max_attempts=attempts,
+        enable=True,
     )
-    assert enable_version(conn, runbook_id, version) == ""
-    return runbook_id, version
 
 
 def _authorize(conn, runbook_id, version, *, key="k1", kind="execute", name="restart-api", mode="execute", target="web"):
@@ -189,14 +189,10 @@ def test_invalid_inputs_are_named_reasons(conn):
     assert _authorize(conn, runbook_id, version, key="other-target", target="db")["reason"] == (
         "target_not_configured"
     )
-    save_version(
-        conn,
-        runbook_id,
-        preconditions=[],
-        actions=[EXECUTE],
-        rollback=[ROLLBACK],
+    draft = draft_runbook_version(
+        conn, runbook_id, preconditions=[], actions=[EXECUTE], rollback=[ROLLBACK]
     )
-    assert _authorize(conn, runbook_id, 2, key="draft-version")["reason"] == (
+    assert _authorize(conn, runbook_id, draft, key="draft-version")["reason"] == (
         "runbook_version_not_enabled"
     )
 

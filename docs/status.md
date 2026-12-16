@@ -97,7 +97,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 
 | Capability | Status | Notes |
 |---|---|---|
-| Versioned runbooks | Implemented | Drafts are append-only; one enabled version per runbook; enabling requires a named rollback action and retires the previous enabled version (`runbooks.py`; `tests/test_runbooks.py`) |
+| Runbook authoring | Roadmap | The v8 schema keeps `runbooks` / `runbook_versions` and the recovery executor reads enabled versions, but there is no authoring API or command yet; rows are provisioned out of band (`db.py`, `recovery.py`) |
 | Recovery executor | Implemented | `SKEIN_RECOVERY=off` (default) registers no routes and starts no loop. `observe` records eligibility and never runs. `execute` runs the configured adapter for test-environment drills. One unsettled action per target; an idempotency key replays the existing action (`recovery.py`; `tests/test_recovery.py`) |
 | Observation, reconcile, escalate | Implemented | A successful execute action is `recovered` only after the observation window stays green; a failure resets the window; a window that elapses still failing escalates. Restart moves `executing` to `unknown`, which must be reconciled before another attempt. `recovery.operate` is signed-in only |
 

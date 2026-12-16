@@ -844,12 +844,7 @@ def _observe_name(actions: list) -> str:
 
 
 def _loads(value: object) -> list:
-    try:
-        parsed = json.loads(value or "[]")
-    except (TypeError, json.JSONDecodeError):
-        return []
-    return parsed if isinstance(parsed, list) else []
-
+    return db.json_list(value)
 
 def _ok(action: dict | None) -> dict:
     return {"ok": True, "action": action}

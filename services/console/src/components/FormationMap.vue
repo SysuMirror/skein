@@ -3,6 +3,7 @@ import { computed } from "vue";
 import type { Dispatch, NodeRecord, Signal, Ticket, WorkerRecord } from "../api";
 import { NODE_STALE_S, dispatchStatusLabel } from "../labels";
 import { dedupeStuck } from "../home";
+import { formatElapsed } from "../time";
 
 const props = defineProps<{
   nodes: NodeRecord[];
@@ -205,13 +206,6 @@ const oldestReview = computed(() =>
     : 0,
 );
 
-function formatAge(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 60) return "不到 1 分钟";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
-  return `${Math.floor(seconds / 86400)} 天`;
-}
-
 function clip(text: string, length = 16): string {
   return text.length > length ? `${text.slice(0, length)}…` : text;
 }
@@ -394,7 +388,7 @@ function pips(slot: NodeSlot): number {
         在线 <b>{{ onlineCount }}/{{ nodes.length }}</b>
         · Worker <b>{{ busyCount }}/{{ capacity }}</b>
         · 在途 <b>{{ active.length }}</b>
-        · {{ oldestReview ? `最久等待 ${formatAge(oldestReview)}` : "验收闸空着" }}
+        · {{ oldestReview ? `最久等待 ${formatElapsed(oldestReview)}` : "验收闸空着" }}
         <template v-if="nodeOverflow"> · 另有 {{ nodeOverflow }} 台未显示</template>
       </span>
     </figcaption>

@@ -234,7 +234,6 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
         "idx_incidents_active_fingerprint",
         "idx_runbook_versions_one_enabled",
         "idx_recovery_one_unsettled_per_target",
-        "idx_artifacts_identity",
     } <= indexes
     assert {
         "services",
@@ -247,7 +246,6 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
         "recovery_attempts",
         "external_prs",
         "pr_reviews",
-        "artifacts",
     } <= tables
     assert {"service_id", "reproduction", "acceptance"} <= _columns(conn, "tickets")
     conn.close()
@@ -257,8 +255,7 @@ def test_deferred_architecture_tables_are_absent(tmp_path):
     """ADR-0003's conversation/memory/sandbox model is not part of the current schema."""
     conn = db.connect(tmp_path / "fresh-absent.db")
     db.migrate(conn)
-    # v8's `artifacts` table is the P2 evidence store. ADR-0003's conversation,
-    # memory and sandbox tables stay absent.
+    # ADR-0003's conversation, memory and sandbox tables stay absent.
     deferred = {
         "conversations",
         "conversation_messages",
@@ -343,7 +340,6 @@ def test_v7_database_gets_the_p2_tables(tmp_path):
     conn.execute("DELETE FROM schema_migrations WHERE name = 'v8.p2_tables'")
     conn.execute("PRAGMA foreign_keys = OFF")
     for table in (
-        "artifacts",
         "pr_reviews",
         "external_prs",
         "recovery_attempts",
@@ -388,7 +384,6 @@ def test_v7_database_gets_the_p2_tables(tmp_path):
         "recovery_attempts",
         "external_prs",
         "pr_reviews",
-        "artifacts",
     } <= _tables(conn)
     row = conn.execute(
         "SELECT service_id, reproduction, acceptance FROM tickets WHERE id = 'tk1'"

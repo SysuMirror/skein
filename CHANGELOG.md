@@ -64,12 +64,16 @@ All notable changes to this project are documented here. The format follows
 - Database schema version 7 (thread links, bindings, authorization and routing ledgers,
   resume state in v6; `outbox.updated_at` in v7); databases from 0.1.0 are rejected,
   v3–v6 upgrade in place.
+- Console time formatting shares one `formatElapsed` helper; transaction and JSON-column
+  helpers live in `skein.db`.
 
 ### Removed
 
 - Token login, local password accounts, user management CLI/API, scrypt password storage,
   Skein-issued login sessions, and the console login form.
 - The shared test-environment link (`SKEIN_TEST_ENVS`); verification is the worker receipt.
+- The unwired runbook authoring module and the unused `artifacts` table; the `require_auth`
+  config field, which nothing read at runtime.
 
 ## [0.1.0] - 2026-11-23
 

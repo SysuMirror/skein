@@ -261,18 +261,6 @@ CREATE TABLE IF NOT EXISTS pr_reviews (
     created_at     REAL NOT NULL,
     UNIQUE (external_pr_id, head_sha)
 );
-
-CREATE TABLE IF NOT EXISTS artifacts (
-    id         TEXT PRIMARY KEY,
-    kind       TEXT NOT NULL,
-    sha256     TEXT NOT NULL DEFAULT '',
-    url        TEXT NOT NULL DEFAULT '',
-    work_kind  TEXT NOT NULL DEFAULT '',
-    work_id    TEXT NOT NULL DEFAULT '',
-    created_at REAL NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_identity
-    ON artifacts (kind, sha256, work_kind, work_id) WHERE sha256 <> '';
 """
 
 SCHEMA = """
@@ -691,7 +679,8 @@ def _statements(ddl: str) -> list[str]:
 
 
 @contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Run one explicit ``BEGIN IMMEDIATE`` transaction on the caller's connection."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
@@ -702,6 +691,32 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
             conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
+
+
+def json_object(value: object) -> dict:
+    """Parse a JSON object column/value; invalid or non-object input becomes ``{}``."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def json_list(value: object) -> list:
+    """Parse a JSON list column/value; invalid or non-list input becomes ``[]``."""
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, str) or not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return []
+    return parsed if isinstance(parsed, list) else []
 
 
 def _backup_before_upgrade(conn: sqlite3.Connection, from_version: int) -> str:
@@ -901,7 +916,7 @@ def _apply_v8_p2_tables(conn: sqlite3.Connection) -> None:
     _record_step(
         conn,
         "v8.p2_tables",
-        "P2 tables (services/incidents/runbooks/recovery/external-prs/artifacts) + ticket columns",
+        "P2 tables (services/incidents/runbooks/recovery/external-prs) + ticket columns",
     )
 
 
@@ -1176,7 +1191,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         return SCHEMA_VERSION
     if backup and current in (3, 4, 5, 6, 7):
         _backup_before_upgrade(conn, current)
-    with _transaction(conn):
+    with transaction(conn):
         for statement in _statements(SCHEMA):
             conn.execute(statement)
         conn.execute(SCHEMA_MIGRATIONS_TABLE)

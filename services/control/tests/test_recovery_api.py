@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import time
 
-from helpers import machine, make_app, signed_in
-
-from skein.runbooks import create_runbook, enable_version, save_version
+from helpers import draft_runbook_version, machine, make_app, seed_runbook, signed_in
 
 EXECUTE = {"name": "restart-api", "kind": "execute", "command": "systemctl restart api"}
 ROLLBACK = {"name": "restore", "kind": "rollback", "command": "systemctl start api"}
@@ -42,17 +40,16 @@ def _seed(conn, *, enable=True):
         " VALUES ('inc', 'svc', 'prod', '', 'open', 'down', '', ?, ?)",
         (now, now),
     )
-    runbook_id = create_runbook(conn, service_id="svc", environment="prod", title="restart")
-    version = save_version(
+    return seed_runbook(
         conn,
-        runbook_id,
+        service_id="svc",
+        environment="prod",
+        title="restart",
         preconditions=["described"],
         actions=[EXECUTE],
         rollback=[ROLLBACK],
+        enable=enable,
     )
-    if enable:
-        assert enable_version(conn, runbook_id, version) == ""
-    return runbook_id, version
 
 
 def _body(runbook_id, version, **overrides):
@@ -159,7 +156,7 @@ def test_post_error_codes(tmp_path):
     assert busy.status_code == 409
     assert busy.json()["reason"] == "target_busy"
 
-    draft = save_version(
+    draft = draft_runbook_version(
         rig.conn, runbook_id, preconditions=[], actions=[EXECUTE], rollback=[ROLLBACK]
     )
     not_enabled = rig.client.post(
