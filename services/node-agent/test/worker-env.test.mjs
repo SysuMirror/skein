@@ -96,6 +96,7 @@ test('execution overrides can lower timeouts and change the verification command
     verify_command: 'pytest -q',
     task_timeout_ms: 1_200_000,
     verify_timeout_ms: 600_000,
+    token_budget: 0,
     strict_tools: false,
   });
   assert.deepEqual(
@@ -112,6 +113,7 @@ test('execution overrides can lower timeouts and change the verification command
       verify_command: 'python -m pytest -q tests/test_ui.py',
       task_timeout_ms: 480_000,
       verify_timeout_ms: 120_000,
+      token_budget: 0,
       strict_tools: true,
     },
   );

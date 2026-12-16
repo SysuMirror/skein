@@ -1,4 +1,4 @@
-"""Per-ticket execution overrides: verify command, timeouts, strict tool policy.
+"""Per-ticket execution overrides: verify command, timeouts, token budget, strict tools.
 
 A ticket's ``execution`` column holds a JSON object overriding node-level worker settings for
 that one ticket. Empty fields fall back to the node's defaults; the node clamps a requested
@@ -16,8 +16,16 @@ TASK_TIMEOUT_MIN_MS = 30_000
 TASK_TIMEOUT_MAX_MS = 3_600_000
 VERIFY_TIMEOUT_MIN_MS = 10_000
 VERIFY_TIMEOUT_MAX_MS = 1_800_000
+TOKEN_BUDGET_MIN = 10_000
+TOKEN_BUDGET_MAX = 100_000_000
 
-FIELDS = ("verify_command", "task_timeout_ms", "verify_timeout_ms", "strict_tools")
+FIELDS = (
+    "verify_command",
+    "task_timeout_ms",
+    "verify_timeout_ms",
+    "token_budget",
+    "strict_tools",
+)
 _TIMEOUT_BOUNDS = {
     "task_timeout_ms": (TASK_TIMEOUT_MIN_MS, TASK_TIMEOUT_MAX_MS),
     "verify_timeout_ms": (VERIFY_TIMEOUT_MIN_MS, VERIFY_TIMEOUT_MAX_MS),
@@ -54,6 +62,15 @@ def normalize(raw: object) -> dict[str, Any]:
         if not low <= value <= high:
             raise ValueError(f"execution.{key} must be between {low} and {high} ms")
         rules[key] = value
+    if raw.get("token_budget") is not None:
+        value = raw["token_budget"]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError("execution.token_budget must be an integer")
+        if not TOKEN_BUDGET_MIN <= value <= TOKEN_BUDGET_MAX:
+            raise ValueError(
+                f"execution.token_budget must be between {TOKEN_BUDGET_MIN} and {TOKEN_BUDGET_MAX}"
+            )
+        rules["token_budget"] = value
     if raw.get("strict_tools") is not None:
         if not isinstance(raw["strict_tools"], bool):
             raise TypeError("execution.strict_tools must be a bool")
@@ -87,6 +104,8 @@ def describe(rules: object) -> str:
         parts.append(f"task timeout {loaded['task_timeout_ms'] // 1000}s")
     if loaded.get("verify_timeout_ms"):
         parts.append(f"verify timeout {loaded['verify_timeout_ms'] // 1000}s")
+    if loaded.get("token_budget"):
+        parts.append(f"token budget {loaded['token_budget']} tokens")
     if loaded.get("strict_tools"):
         parts.append("strict tools")
     return "; ".join(parts)

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Per-ticket budgets and wrap-up reminder: `execution.token_budget` stops an agent turn
+  when its gateway-reported token usage exceeds the budget and the receipt reports
+  `tokens_used`; `WORKER_WRAPUP=1` (default `0`) stops a turn at about 75% of its task
+  timeout and resumes the same session once with a short commit-and-verify prompt inside
+  the remaining time.
 - Per-ticket execution overrides: a ticket's `execution` object (`verify_command`,
   `task_timeout_ms`, `verify_timeout_ms`, `strict_tools`) is set by
   `PATCH /internal/tickets/{id}` or the Router's `create_ticket`, travels in the dispatch

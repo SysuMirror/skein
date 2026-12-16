@@ -18,9 +18,10 @@ import { PendingFrames } from './outbox.mjs';
 import { readStateFile, writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
-import { resolveExecution, workerProcessEnvironment, workerTools } from './worker-env.mjs';
+import { resolveExecution, usageTokens, workerProcessEnvironment, workerTools } from './worker-env.mjs';
 import { runVerification as verifyCommand } from './verify.mjs';
 import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
+import { runWithBudget } from './budget.mjs';
 
 const env = process.env;
 const CONTROL_URL = (env.SKEIN_CONTROL_URL || '').replace(/\/+$/, '');
@@ -49,6 +50,9 @@ const TASK_TIMEOUT_MS = timeoutMs('WORKER_TASK_TIMEOUT_MS', 20 * 60_000);
 const VERIFY_TIMEOUT_MS = timeoutMs('WORKER_VERIFY_TIMEOUT_MS', 10 * 60_000);
 // Keep a finished, verified change when the agent runs out of time instead of losing it.
 const SALVAGE_ON_TIMEOUT = env.WORKER_SALVAGE_ON_TIMEOUT === '1';
+// Opt-in: near the end of a task budget, stop the agent and resume its session with a
+// short "commit and stop" prompt inside the remaining time.
+const WRAPUP_ENABLED = env.WORKER_WRAPUP === '1';
 
 if (!CONTROLLER_URL || !NODE_TOKEN) {
   console.error('[node] CONTROLLER_URL (or SKEIN_CONTROL_URL) and NODE_TOKEN are required');
@@ -350,6 +354,7 @@ function runAgent(
     onProgress = () => {},
     tools = '',
     timeoutMs = TASK_TIMEOUT_MS,
+    tokenBudget = 0,
   },
 ) {
   return new Promise((resolve) => {
@@ -389,7 +394,12 @@ function runAgent(
     let sessionId = resume;
     let errored = null;
     let done = false;
+    let timedOut = false;
+    let stoppedForBudget = false;
+    let tokens = 0;
+    let finalUsage = 0;
     const timer = setTimeout(() => {
+      timedOut = true;
       killGroup(child, 'SIGTERM');
       killWorkerProcesses(workerId);
       errored = `agent timed out after ${Math.round(timeoutMs / 1000)}s`;
@@ -402,7 +412,13 @@ function runAgent(
       clearTimeout(timer);
       busy.delete(workerId);
       // A failed turn reports why it failed, not the agent's last narration.
-      resolve({ ok, summary: ((ok ? finalText : errored || finalText) || '').slice(0, 4000), sessionId });
+      resolve({
+        ok,
+        summary: ((ok ? finalText : errored || finalText) || '').slice(0, 4000),
+        sessionId,
+        tokens: Math.max(tokens, finalUsage),
+        timedOut: ok ? false : timedOut,
+      });
     };
 
     const handleLine = (line) => {
@@ -414,8 +430,15 @@ function runAgent(
         return;
       }
       if (message.session_id) sessionId = message.session_id;
-      if (message.type === 'assistant' && message.message?.content) {
-        for (const content of message.message.content) {
+      if (message.type === 'assistant') {
+        tokens += usageTokens(message.message?.usage ?? message.usage);
+        if (tokenBudget > 0 && tokens > tokenBudget && !done && !stoppedForBudget) {
+          stoppedForBudget = true;
+          errored = `agent stopped after exceeding the token budget (${tokens} > ${tokenBudget} tokens)`;
+          killGroup(child, 'SIGTERM');
+          killWorkerProcesses(workerId);
+        }
+        for (const content of message.message?.content ?? []) {
           if (content.type === 'text' && content.text) finalText = content.text;
           if (content.type === 'tool_use' && Date.now() - lastProgress > 2500) {
             lastProgress = Date.now();
@@ -429,6 +452,7 @@ function runAgent(
           }
         }
       } else if (message.type === 'result') {
+        if (message.usage) finalUsage = usageTokens(message.usage);
         errored = message.subtype !== 'success' ? message.result || message.subtype : null;
         if (message.result) finalText = message.result;
       }
@@ -794,15 +818,20 @@ Scope: change only what this ticket needs. Mention unrelated existing failures i
 summary instead of fixing them. Do not install dependencies or run the whole test suite unless
 the ticket asks for it.
 Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
-    let result = await runAgent(worker.worktree, prompt, {
+    let result = await runWithBudget(runAgent, worker.worktree, prompt, {
+      ticketCode: ticket.code,
+      branch,
+      promptInvocation,
+      exec,
+      wrapUp: WRAPUP_ENABLED,
       resume: worker.session_id,
       workerId,
       home: worker.home,
       tools,
-      timeoutMs: exec.task_timeout_ms,
       onProgress: (step, text) =>
         send({ t: 'progress', ticket_id: ticket.id, worker_id: workerId, step, message: text, pct: 50 }),
     });
+    const tokensUsed = Number(result.tokens) || 0;
     if (turnAbandoned(workerId, worker, ticket.id)) {
       cancelled.delete(ticket.id);
       return;
@@ -836,6 +865,7 @@ Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
           base_commit: base,
           summary: result.summary,
           session_id: worker.session_id,
+          tokens_used: tokensUsed,
         },
       });
       clearInflight(workerId, worker, inflight);
@@ -859,6 +889,7 @@ Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
     }
     collected.summary = result.summary;
     collected.recovered = recovered;
+    collected.tokens_used = tokensUsed;
     sendQueued(`result:${dispatchId}`, {
       t: 'result',
       dispatch_id: dispatchId,
@@ -912,12 +943,17 @@ async function processSteers(workerId) {
     worker.inflight = inflight;
     saveState();
     const exec = worker.exec || workerExecution(undefined);
-    const result = await runAgent(worker.worktree, prompt, {
+    const { tools, promptInvocation } = workerAgentTools(workerId, exec);
+    const result = await runWithBudget(runAgent, worker.worktree, prompt, {
+      ticketCode: worker.ticket_id,
+      branch: worker.branch,
+      promptInvocation,
+      exec,
+      wrapUp: WRAPUP_ENABLED,
       resume: worker.session_id,
       workerId,
       home: worker.home,
-      tools: workerAgentTools(workerId, exec).tools,
-      timeoutMs: exec.task_timeout_ms,
+      tools,
     });
     if (turnAbandoned(workerId, worker, worker.ticket_id)) {
       cancelled.delete(worker.ticket_id);
@@ -926,7 +962,12 @@ async function processSteers(workerId) {
     if (result.sessionId) worker.session_id = result.sessionId;
     worker.turn = (worker.turn || 0) + 1;
     if (!result.ok) {
-      steerInbox.complete(workerId, batch, { ok: false, summary: result.summary }, send);
+      steerInbox.complete(
+        workerId,
+        batch,
+        { ok: false, summary: result.summary, tokens_used: Number(result.tokens) || 0 },
+        send,
+      );
       clearInflight(workerId, worker, inflight);
       return;
     }
@@ -936,6 +977,7 @@ async function processSteers(workerId) {
       return;
     }
     collected.summary = result.summary;
+    collected.tokens_used = Number(result.tokens) || 0;
     steerInbox.complete(workerId, batch, collected, send);
     clearInflight(workerId, worker, inflight);
   } catch (error) {

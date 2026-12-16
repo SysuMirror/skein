@@ -204,6 +204,7 @@ def _receipt_from_evidence(evidence: dict, ticket_scope: object = None) -> dict 
         "commits": result.get("commits", ""),
         "diffstat": result.get("diffstat", ""),
         "changed_files": list(result.get("changed_files") or []),
+        "tokens_used": int(result.get("tokens_used") or 0),
         "scope": scope_view,
         "pushed": bool(dispatch["pushed"]),
         "push_error": dispatch["push_error"],

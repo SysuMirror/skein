@@ -148,11 +148,16 @@ inbound port and can sit behind NAT. On the node:
   default git identity, so the agent uses the worker's own profile and can commit;
 - the worker prompt carries the ticket's acceptance criteria, reproduction, its scope rules
   (allowed and forbidden path patterns), any per-ticket execution overrides (verify
-  command, task timeout, strict tools) and the exact verification command, and a scope
-  rule: run that command, commit, stop;
+  command, task timeout, token budget, strict tools) and the exact verification command,
+  and a scope rule: run that command, commit, stop;
 - `WORKER_STRICT_TOOLS=1` narrows the agent's tools to reading, editing, git and the
   verification command, run through a wrapper that ignores arguments (an allowed command
-  cannot be extended by appending to it);
+  cannot be extended by appending to it); a ticket's `execution.strict_tools` forces the
+  same strict mode for that ticket only;
+- an agent turn stops when the gateway-reported token usage exceeds a ticket's
+  `execution.token_budget` (the receipt reports `tokens_used`); with `WORKER_WRAPUP=1` the
+  node stops a turn at about 75% of the task time budget and resumes the same session
+  once with a short "commit and stop" prompt inside the remaining time;
 - when an agent exceeds `WORKER_TASK_TIMEOUT_MS`, its process tree is killed and the turn
   fails with that reason; with `WORKER_SALVAGE_ON_TIMEOUT=1` the node first runs
   `VERIFY_COMMAND` on the worktree as it was left and commits it only when that passes,

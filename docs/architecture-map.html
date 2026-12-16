@@ -221,7 +221,7 @@
     nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
       mod: 'services/node-agent/node-agent.mjs', desc: '节点主动拨入 /api/agent/channel；注册/心跳/派工/steer/cancel/release；本地保存执行租约、outbox 与恢复元数据。'},
     worker: {label: 'Worker 工作区', sub: '严格工具可选 · 默认 git 身份', x: 1333, y: 175, w: 249, h: 56,
-      mod: 'node-agent.mjs · worker-env.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤与 scope 路径规则；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令。'},
+      mod: 'node-agent.mjs · worker-env.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤与 scope 路径规则；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令；按工单可覆盖验证命令、超时/严格工具与 token 预算，WORKER_WRAPUP=1 时接近预算终点先提醒收尾提交。'},
     coding: {label: '编码 Agent · Claude Code', sub: '工具白名单 · 无控制面令牌', x: 1333, y: 255, w: 249, h: 56,
       mod: 'node-agent.mjs · worker-env.mjs', desc: '按工单在 worktree 中改代码、提交修复分支；不持有节点/控制面令牌，模型网关凭据来自环境变量白名单。'},
     verifycmd: {label: 'VERIFY_COMMAND', sub: '退出码 · 日志 · head_sha', x: 1333, y: 335, w: 249, h: 56,

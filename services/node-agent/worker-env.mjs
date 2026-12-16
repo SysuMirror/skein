@@ -83,12 +83,31 @@ export function resolveExecution(
     if (!Number.isFinite(number) || number <= 0) return cap;
     return cap > 0 ? Math.min(cap, Math.floor(number)) : Math.floor(number);
   };
+  const budget = Number(data.token_budget);
   return {
     verify_command: command,
     task_timeout_ms: pick(data.task_timeout_ms, taskTimeoutMs),
     verify_timeout_ms: pick(data.verify_timeout_ms, verifyTimeoutMs),
+    token_budget: Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0,
     strict_tools: Boolean(strictTools) || data.strict_tools === true,
   };
+}
+
+// Model tokens a gateway-reported usage object accounts for (input, output and the
+// prompt-cache counts). A missing or malformed usage object is zero, never an error.
+export function usageTokens(usage) {
+  if (!usage || typeof usage !== 'object') return 0;
+  let total = 0;
+  for (const key of [
+    'input_tokens',
+    'output_tokens',
+    'cache_creation_input_tokens',
+    'cache_read_input_tokens',
+  ]) {
+    const value = Number(usage[key]);
+    if (Number.isFinite(value) && value > 0) total += value;
+  }
+  return total;
 }
 
 // Windows tools resolve the profile directory from USERPROFILE, not HOME; without it the

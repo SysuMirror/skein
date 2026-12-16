@@ -824,6 +824,10 @@ function back() {
                   <dt>证据来源</dt>
                   <dd>{{ delivery.reported_by === "node" ? "节点上报" : delivery.control_reported_by ? "控制面复核" : "—" }}</dd>
                 </div>
+                <div v-if="delivery.tokens_used">
+                  <dt>模型 tokens</dt>
+                  <dd class="mono">{{ delivery.tokens_used }}</dd>
+                </div>
                 <div v-if="scopeRules">
                   <dt>范围规则</dt>
                   <dd class="mono">{{ scopeRules }}</dd>

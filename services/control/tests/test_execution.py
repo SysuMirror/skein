@@ -16,6 +16,7 @@ def test_valid_overrides_are_normalized_and_described():
             "verify_command": "  python -m pytest   -q tests/test_ui.py ",
             "task_timeout_ms": 480_000,
             "verify_timeout_ms": 120_000,
+            "token_budget": 250_000,
             "strict_tools": True,
         }
     )
@@ -23,11 +24,12 @@ def test_valid_overrides_are_normalized_and_described():
         "verify_command": "python -m pytest -q tests/test_ui.py",
         "task_timeout_ms": 480_000,
         "verify_timeout_ms": 120_000,
+        "token_budget": 250_000,
         "strict_tools": True,
     }
     assert execution.describe(rules) == (
         "verify: python -m pytest -q tests/test_ui.py; task timeout 480s;"
-        " verify timeout 120s; strict tools"
+        " verify timeout 120s; token budget 250000 tokens; strict tools"
     )
 
 
@@ -43,6 +45,9 @@ def test_valid_overrides_are_normalized_and_described():
         {"task_timeout_ms": 10_000_000},
         {"verify_timeout_ms": 1_000},
         {"verify_timeout_ms": 5_000_000},
+        {"token_budget": 100},
+        {"token_budget": 200_000_000},
+        {"token_budget": "500000"},
         {"strict_tools": "yes"},
         {"verify_command": "x" * (execution.VERIFY_COMMAND_CHARS + 1)},
     ],

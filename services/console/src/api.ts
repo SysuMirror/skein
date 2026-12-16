@@ -130,6 +130,7 @@ export interface Receipt {
   commits: string;
   diffstat: string;
   changed_files?: string[];
+  tokens_used?: number;
   scope?: ReceiptScope;
   pushed: boolean;
   push_error: string;

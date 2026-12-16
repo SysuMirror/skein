@@ -11,7 +11,7 @@ connectors and configuration.
 | `db.py` | SQLite (WAL), schema v10, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
-| `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, strict tools |
+| `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools |
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through/resume |
 | `admission.py` | Deterministic admission policies (data in `kv`, no model call) |
 | `routing.py` | Router decision ledger, deterministic commands, idempotent chat turns |
@@ -68,7 +68,7 @@ connectors and configuration.
 | POST | `/internal/triggers` | `trigger.ingest` | Trusted automation submits a trigger |
 | GET/POST | `/internal/admission/policies` | `read` / `trigger.ingest` | Read the source admission policies; replace them whole |
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
-| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance`, `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns) and `execution` (`verify_command`, `task_timeout_ms`, `verify_timeout_ms` within the node ceiling, `strict_tools`). 404 missing ticket, 422 empty body, a malformed scope/execution or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
+| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance`, `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns) and `execution` (`verify_command`, `task_timeout_ms`, `verify_timeout_ms` within the node ceiling, `token_budget`, `strict_tools`). 404 missing ticket, 422 empty body, a malformed scope/execution or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target (`repo_target` in the query string or a JSON body); an unknown ticket, a live dispatch or a ticket past staging is reported before a missing target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
 | GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, decisions, delivery, service/incident, links, routing, discussion |
@@ -145,7 +145,9 @@ version are in [schema-migrations.md](schema-migrations.md).
 - **Scope rules** are path patterns, checked on the control plane from the `changed_files`
   the node reports against the ticket baseline; they flag out-of-scope changes and block
   approval, not a sandbox around the worker. Per-ticket `execution` overrides replace the
-  verify command and tighten timeouts and tools only within the node's configured ceilings.
+  verify command and tighten timeouts and tools only within the node's configured ceilings;
+  a token budget is enforced from whatever usage the coding agent reports, so it is best
+  effort when the agent reports no usage.
 - **Router** is rules-first; model chat is optional and the proactive loop only dispatches
   when exactly one repo target is online.
 - **Context bundles** are a read projection over durable rows; there is no Conversation or
