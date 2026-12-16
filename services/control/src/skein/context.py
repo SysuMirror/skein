@@ -11,11 +11,13 @@ instead of scraping raw rows.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from typing import Any
 
 from skein import db, store
+from skein import scope as change_scope
 
 BUNDLE_VERSION = 1
 DEFAULT_MAX_ITEMS = 24
@@ -91,6 +93,9 @@ def _brief(ticket: sqlite3.Row) -> list[dict[str, Any]]:
     ]
     if acceptance:
         parts.append("Acceptance: " + "; ".join(item for item in acceptance if item))
+    scope_text = change_scope.describe(ticket["scope"])
+    if scope_text:
+        parts.append("Scope: " + _line(scope_text, 300))
     return [
         _slice(
             "brief",
@@ -137,7 +142,9 @@ def _decisions(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, Any]]
     return out
 
 
-def _delivery(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, Any]]:
+def _delivery(
+    conn: sqlite3.Connection, ticket_id: str, scope_value: object = None
+) -> list[dict[str, Any]]:
     evidence = store.review_evidence(conn, ticket_id)
     candidate = evidence["candidate"]
     dispatch = evidence["dispatch"]
@@ -178,6 +185,23 @@ def _delivery(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, Any]]:
             refs["pr_url"] = str(dispatch["pr_url"])
     parts.append(f"node verification={evidence['state']}")
     parts.append(f"control verification={evidence['control_state']}")
+    scope_rules = change_scope.load(scope_value)
+    if change_scope.restricted(scope_rules):
+        result: Any = {}
+        if dispatch is not None:
+            try:
+                result = json.loads(str(dispatch["result"] or "{}"))
+            except ValueError:
+                result = {}
+        files = result.get("changed_files") if isinstance(result, dict) else None
+        view = change_scope.evaluate(scope_rules, files)
+        if view["unverified"]:
+            parts.append("scope=unverified")
+        elif view["ok"]:
+            parts.append("scope=ok")
+        else:
+            parts.append("scope violations: " + ", ".join(view["violations"]))
+        refs["scope_ok"] = bool(view["ok"])
     return [
         _slice(
             "delivery",
@@ -374,7 +398,7 @@ def build_ticket_context(
     groups: list[tuple[str, list[dict[str, Any]]]] = [
         ("brief", _brief(ticket)),
         ("decision", _decisions(conn, ticket_id)),
-        ("delivery", _delivery(conn, ticket_id)),
+        ("delivery", _delivery(conn, ticket_id, ticket["scope"])),
         ("service", service_slices),
         ("incident", incident_slices),
         ("link", _links(conn, str(ticket["thread_id"]))),

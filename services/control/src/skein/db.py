@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -295,6 +295,8 @@ CREATE TABLE IF NOT EXISTS triggers (
     verified_by TEXT NOT NULL DEFAULT '',
     work_kind   TEXT NOT NULL DEFAULT '',
     work_id     TEXT NOT NULL DEFAULT '',
+    outcome     TEXT NOT NULL DEFAULT '',
+    outcome_note TEXT NOT NULL DEFAULT '',
     resume_attempts INTEGER NOT NULL DEFAULT 0,
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
@@ -322,6 +324,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     service_id  TEXT NOT NULL DEFAULT '',
     reproduction TEXT NOT NULL DEFAULT '',
     acceptance  TEXT NOT NULL DEFAULT '[]',
+    scope       TEXT NOT NULL DEFAULT '{}',
     UNIQUE (source, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets (status);
@@ -920,6 +923,41 @@ def _apply_v8_p2_tables(conn: sqlite3.Connection) -> None:
     )
 
 
+_V9_COLUMNS = (
+    (
+        "tickets",
+        (("scope", "ALTER TABLE tickets ADD COLUMN scope TEXT NOT NULL DEFAULT '{}'"),),
+    ),
+    (
+        "triggers",
+        (
+            ("outcome", "ALTER TABLE triggers ADD COLUMN outcome TEXT NOT NULL DEFAULT ''"),
+            (
+                "outcome_note",
+                "ALTER TABLE triggers ADD COLUMN outcome_note TEXT NOT NULL DEFAULT ''",
+            ),
+        ),
+    ),
+)
+
+
+def _apply_v9_scope_and_followup(conn: sqlite3.Connection) -> None:
+    """v9: ticket scope rules and per-follow-up outcomes on triggers."""
+    if _step_applied(conn, "v9.scope_and_followup"):
+        return
+    for table, columns in _V9_COLUMNS:
+        # PRAGMA rows are positional: the step also runs through plain sqlite3 handles.
+        existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        for column, ddl in columns:
+            if column not in existing:
+                conn.execute(ddl)
+    _record_step(
+        conn,
+        "v9.scope_and_followup",
+        "ticket scope + trigger follow-up outcome columns",
+    )
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -1166,11 +1204,10 @@ def _v6_backfill_authorization_decisions(conn: sqlite3.Connection) -> int:
 def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
     """Create or upgrade the database to the current schema version.
 
-    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3, 4, 5,
-    6 and 7 are upgraded in place: every statement is ``IF NOT EXISTS``/additive and each
-    logical change is an idempotent step recorded in ``schema_migrations``. A database
-    written by a newer release is rejected — restoring the pre-upgrade backup is the
-    rollback path.
+    A fresh database (``user_version`` 0) runs the whole baseline DDL. Versions 3 to 8 are
+    upgraded in place: every statement is ``IF NOT EXISTS``/additive and each logical
+    change is an idempotent step recorded in ``schema_migrations``. A database written by
+    a newer release is rejected — restoring the pre-upgrade backup is the rollback path.
 
     With ``backup`` set, an existing file-backed database is copied to
     ``<db>.pre-v<N>-<ts>.bak`` before the first change; the copy is a consistent SQLite
@@ -1183,13 +1220,13 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
             "database schema is from a newer release; restore a backup made before the"
             " upgrade or run the newer control plane"
         )
-    if current not in (0, 3, 4, 5, 6, 7, SCHEMA_VERSION):
+    if current not in (0, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup and current in (3, 4, 5, 6, 7):
+    if backup and current in (3, 4, 5, 6, 7, 8):
         _backup_before_upgrade(conn, current)
     with transaction(conn):
         for statement in _statements(SCHEMA):
@@ -1199,6 +1236,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v6_bindings_and_ledgers(conn)
         _apply_v7_outbox_updated(conn)
         _apply_v8_p2_tables(conn)
+        _apply_v9_scope_and_followup(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

@@ -275,6 +275,33 @@ def test_manual_dispatch_takes_the_target_from_a_body_or_query(rig):
     assert in_query["ok"] is True, in_query
 
 
+def test_ticket_patch_sets_scope_rules_and_rejects_a_bad_shape(rig):
+    created = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "scope-patch",
+            "title": "Fix it",
+            "text": "Fix it.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    ticket_id = created["ticket_id"]
+    admin = signed_in("u1", "admin")
+    bad = rig.client.patch(
+        f"/internal/tickets/{ticket_id}",
+        json={"scope": {"allow": "frontend"}},
+        headers=admin,
+    )
+    assert bad.status_code == 422
+    saved = rig.client.patch(
+        f"/internal/tickets/{ticket_id}",
+        json={"scope": {"deny": ["frontend/"]}},
+        headers=admin,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["ticket"]["scope"] == {"allow": [], "deny": ["frontend"]}
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",

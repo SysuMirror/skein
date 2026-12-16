@@ -16,7 +16,7 @@ from channel_helpers import (
     worker_row,
 )
 
-from skein import db, store, triggers, ui_api
+from skein import context, db, store, triggers, ui_api
 from skein.channel import ChannelHub
 from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
@@ -686,6 +686,74 @@ def test_the_baseline_carries_from_the_first_candidate_to_a_resume_dispatch(rig)
     )
     frames = [item for item in ws.sent if item["t"] == "dispatch"]
     assert frames[-1]["ticket"]["baseline"] == "a" * 40
+
+
+def test_scope_rules_travel_with_the_dispatch_and_gate_approval(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id = make_ticket(conn, external_id="scope-1")
+    store.set_ticket_scope(conn, ticket_id, {"deny": ["frontend"]})
+    result = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": result["worker_id"],
+                "dispatch_id": result["dispatch_id"],
+                "session_id": "session-1",
+            },
+            "n1",
+            worker_row(conn, result["worker_id"]),
+            ws,
+        )
+    )
+    frame = next(item for item in ws.sent if item["t"] == "dispatch")
+    assert frame["ticket"]["scope"] == {"allow": [], "deny": ["frontend"]}
+
+    out_of_scope = {
+        **FIRST_RESULT,
+        "changed_files": ["backend/app.py", "frontend/src/App.tsx"],
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": out_of_scope},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    assert (
+        store.apply_review(conn, ticket_id, "approve", require_verification=True)
+        == "scope_violation"
+    )
+    detail = ui_api.ticket_detail(conn, ticket_id)
+    assert detail["receipt"]["scope"]["restricted"] is True
+    assert detail["receipt"]["scope"]["violations"] == ["frontend/src/App.tsx"]
+    assert detail["receipt"]["changed_files"] == ["backend/app.py", "frontend/src/App.tsx"]
+    bundle = context.build_ticket_context(conn, ticket_id)
+    delivery = next(item for item in bundle["slices"] if item["kind"] == "delivery")
+    assert "scope violations: frontend/src/App.tsx" in delivery["text"]
+
+    # Widening the ticket's scope makes the same candidate approvable.
+    store.set_ticket_scope(conn, ticket_id, {"allow": ["backend/**", "frontend/**"]})
+    assert store.apply_review(conn, ticket_id, "approve", require_verification=True) == ""
+
+
+def test_a_restricted_ticket_without_reported_files_cannot_be_approved(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, result = dispatched(conn, hub, ws, external_id="scope-2")
+    store.set_ticket_scope(conn, ticket_id, {"deny": ["frontend"]})
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": result["worker_id"], "result": FIRST_RESULT},
+            worker_row(conn, result["worker_id"]),
+        )
+    )
+    assert (
+        store.apply_review(conn, ticket_id, "approve", require_verification=True)
+        == "scope_unverified"
+    )
 
 
 def test_result_moves_the_ticket_to_review_and_records_a_receipt(rig):

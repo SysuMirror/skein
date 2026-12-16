@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from skein import context, db, routing, store, triggers
+from skein import scope as change_scope
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
 
@@ -41,7 +42,7 @@ Reply with one JSON object:
 {"reply": "short answer for the person", "actions": [{"tool": "create_ticket|dispatch|cancel|inspect", "args": {...}}]}
 Use an empty actions list when no action is needed.
 Tools:
-- create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "thread_key": "..."}
+- create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; both lists are optional)
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
 - inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
@@ -738,6 +739,13 @@ class Router:
                 summary = str(args.get("summary") or "")
                 thread_key = str(args.get("thread_key") or "").strip() or f"chat:{db.new_id()[:8]}"
                 acceptance = store.clean_acceptance(args.get("acceptance"))
+                raw_scope = args.get("scope")
+                rules: dict | None = None
+                if raw_scope not in (None, {}, ""):
+                    try:
+                        rules = change_scope.normalize(raw_scope)
+                    except (TypeError, ValueError) as exc:
+                        return {"tool": name, "error": f"invalid scope: {exc}"}
                 result = triggers.ingest(
                     self._conn,
                     triggers.TriggerIn(
@@ -762,6 +770,8 @@ class Router:
                     store.set_ticket_acceptance(
                         self._conn, str(result.ticket_id), acceptance
                     )
+                if rules is not None and change_scope.restricted(rules):
+                    store.set_ticket_scope(self._conn, str(result.ticket_id), rules)
                 created_ticket = store.ticket_ref(self._conn, str(result.ticket_id))
                 return {
                     "tool": name,

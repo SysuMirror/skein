@@ -43,6 +43,9 @@ from skein import (
 from skein import (
     recovery as recovery_exec,
 )
+from skein import (
+    scope as change_scope,
+)
 from skein.access import (
     BINDING_MANAGE,
     CONNECTOR_MANAGE,
@@ -176,6 +179,7 @@ class TicketPatchIn(BaseModel):
     service_id: str | None = None
     reproduction: str | None = None
     acceptance: list[str] | None = None
+    scope: dict | None = None
 
 
 def create_app(
@@ -881,11 +885,20 @@ def create_app(
             body.service_id is None
             and body.reproduction is None
             and body.acceptance is None
+            and body.scope is None
         ):
             raise HTTPException(status_code=422, detail="nothing_to_update")
         found = conn.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
         if found is None:
             raise HTTPException(status_code=404, detail="ticket_not_found")
+        stored_scope = ""
+        if body.scope is not None:
+            try:
+                stored_scope = json.dumps(
+                    change_scope.normalize(body.scope), ensure_ascii=False
+                )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         assignments: list[str] = []
         params: list[object] = []
         if body.service_id is not None:
@@ -907,6 +920,9 @@ def create_app(
             params.append(
                 json.dumps(store.clean_acceptance(body.acceptance), ensure_ascii=False)
             )
+        if body.scope is not None:
+            assignments.append("scope = ?")
+            params.append(stored_scope)
         assignments.append("updated_at = ?")
         params.append(time.time())
         params.append(ticket_id)

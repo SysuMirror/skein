@@ -188,6 +188,7 @@ def test_fresh_database_reaches_current_version_with_recorded_steps(tmp_path):
         "v6.bindings_and_ledgers",
         "v7.outbox_updated",
         "v8.p2_tables",
+        "v9.scope_and_followup",
     }
     # The pending-PR partial index exists on the fresh baseline too.
     indexes = {
@@ -247,7 +248,8 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
         "external_prs",
         "pr_reviews",
     } <= tables
-    assert {"service_id", "reproduction", "acceptance"} <= _columns(conn, "tickets")
+    assert {"service_id", "reproduction", "acceptance", "scope"} <= _columns(conn, "tickets")
+    assert {"outcome", "outcome_note"} <= _columns(conn, "triggers")
     conn.close()
 
 
@@ -303,7 +305,7 @@ def test_upgrade_is_idempotent(tmp_path):
     steps = conn.execute("SELECT name FROM schema_migrations").fetchall()
     assert db.migrate(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT name FROM schema_migrations").fetchall() == steps
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 5
     conn.close()
 
 
@@ -389,7 +391,48 @@ def test_v7_database_gets_the_p2_tables(tmp_path):
         "SELECT service_id, reproduction, acceptance FROM tickets WHERE id = 'tk1'"
     ).fetchone()
     assert tuple(row) == ("", "", "[]")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    conn.close()
+
+
+def test_v8_database_gets_the_scope_and_followup_columns(tmp_path):
+    conn = sqlite3.connect(tmp_path / "v8.db")
+    conn.executescript(_fixture("schema_v8.sql"))
+    conn.execute("PRAGMA user_version = 8")
+    now = 1_700_000_000.0
+    conn.execute(
+        "INSERT INTO threads (id, source, thread_key, created_at, updated_at)"
+        " VALUES ('th1', 'community', 'post:1', ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT INTO tickets (id, code, thread_id, title, source, external_id,"
+        " status, created_at, updated_at)"
+        " VALUES ('tk1', 'SK-0001', 'th1', 'Fix it', 'community', 'post:1',"
+        " 'staged', ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT INTO triggers (id, source, external_id, thread_id, text, state,"
+        " created_at, updated_at)"
+        " VALUES ('tr1', 'community', 'post:1', 'th1', 'please fix', 'routed', ?, ?)",
+        (now, now),
+    )
+    conn.commit()
+    conn.close()
+
+    conn = db.connect(tmp_path / "v8.db")
+    assert db.migrate(conn) == db.SCHEMA_VERSION
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    assert conn.execute("SELECT scope FROM tickets WHERE id = 'tk1'").fetchone()[0] == "{}"
+    row = conn.execute(
+        "SELECT outcome, outcome_note FROM triggers WHERE id = 'tr1'"
+    ).fetchone()
+    assert tuple(row) == ("", "")
+    assert "scope" in _columns(conn, "tickets")
+    assert {"outcome", "outcome_note"} <= _columns(conn, "triggers")
+    # A second migrate is a no-op.
+    assert db.migrate(conn) == db.SCHEMA_VERSION
     conn.close()
 
 
@@ -454,7 +497,7 @@ def test_upgrade_backup_is_a_valid_prior_snapshot(tmp_path):
     old.close()
     conn = db.connect(tmp_path / "backed.db")
     db.migrate(conn, backup=True)
-    backups = sorted(tmp_path.glob("backed.db.pre-v8-*.bak"))
+    backups = sorted(tmp_path.glob("backed.db.pre-v9-*.bak"))
     assert len(backups) == 1
     saved = sqlite3.connect(backups[0])
     assert saved.execute("PRAGMA user_version").fetchone()[0] == 4
@@ -463,7 +506,7 @@ def test_upgrade_backup_is_a_valid_prior_snapshot(tmp_path):
     saved.close()
     # A second upgrade attempt on the already-current database makes no new backup.
     db.migrate(conn, backup=True)
-    assert len(sorted(tmp_path.glob("backed.db.pre-v8-*.bak"))) == 1
+    assert len(sorted(tmp_path.glob("backed.db.pre-v9-*.bak"))) == 1
     conn.close()
 
 
@@ -485,7 +528,7 @@ def test_plain_connection_can_take_the_upgrade_backup(tmp_path):
     old.close()
     conn = sqlite3.connect(tmp_path / "plain-backup.db")
     assert db.migrate(conn, backup=True) == db.SCHEMA_VERSION
-    backups = sorted(tmp_path.glob("plain-backup.db.pre-v8-*.bak"))
+    backups = sorted(tmp_path.glob("plain-backup.db.pre-v9-*.bak"))
     assert len(backups) == 1
     saved = sqlite3.connect(backups[0])
     assert saved.execute("PRAGMA user_version").fetchone()[0] == 4
@@ -498,7 +541,7 @@ def test_creating_a_fresh_database_makes_no_upgrade_backup(tmp_path):
     # There is no prior state to roll back to; a pre-v6 copy of an empty file is noise.
     conn = db.connect(tmp_path / "fresh-backup.db")
     db.migrate(conn, backup=True)
-    assert not list(tmp_path.glob("fresh-backup.db.pre-v8-*.bak"))
+    assert not list(tmp_path.glob("fresh-backup.db.pre-v9-*.bak"))
     conn.close()
 
 

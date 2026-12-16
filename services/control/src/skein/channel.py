@@ -23,6 +23,7 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from skein import db, scheduler, store, triggers
+from skein import scope as change_scope
 from skein.forge import PullRequestService
 from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
@@ -715,6 +716,7 @@ class ChannelHub:
                     "repo_target": dispatch["repo_target"],
                     "reproduction": ticket["reproduction"] or "",
                     "baseline": baseline,
+                    "scope": change_scope.load(ticket["scope"]),
                     "acceptance": [
                         item for item in db.json_list(ticket["acceptance"]) if str(item).strip()
                     ],

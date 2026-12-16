@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 from skein import db
+from skein import scope as change_scope
 
 ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
 
@@ -124,6 +125,16 @@ def set_ticket_acceptance(
         (json.dumps(cleaned, ensure_ascii=False), time.time(), ticket_id),
     )
     return cleaned
+
+
+def set_ticket_scope(conn: sqlite3.Connection, ticket_id: str, rules: object) -> dict:
+    """Replace a ticket's scope rules; returns the normalized rules."""
+    normalized = change_scope.normalize(rules)
+    conn.execute(
+        "UPDATE tickets SET scope = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(normalized, ensure_ascii=False), time.time(), ticket_id),
+    )
+    return normalized
 
 
 def active_ticket_for_thread(
@@ -662,7 +673,7 @@ def apply_review(
                 review_conn.execute("ROLLBACK")
                 return ""
             ticket = review_conn.execute(
-                "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+                "SELECT status, scope FROM tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
             if ticket is None or str(ticket["status"]) not in ("review", "revising"):
                 review_conn.execute("ROLLBACK")
@@ -708,6 +719,25 @@ def apply_review(
                 if review_followup_pending(review_conn, ticket_id):
                     review_conn.execute("ROLLBACK")
                     return "followup_pending"
+                scope_rules = change_scope.load(ticket["scope"])
+                if change_scope.restricted(scope_rules):
+                    dispatch = evidence["dispatch"]
+                    result: dict = {}
+                    if dispatch is not None:
+                        try:
+                            result = json.loads(str(dispatch["result"] or "{}"))
+                        except (TypeError, ValueError):
+                            result = {}
+                    view = change_scope.evaluate(
+                        scope_rules,
+                        result.get("changed_files") if isinstance(result, dict) else None,
+                    )
+                    if view["unverified"]:
+                        review_conn.execute("ROLLBACK")
+                        return "scope_unverified"
+                    if not view["ok"]:
+                        review_conn.execute("ROLLBACK")
+                        return "scope_violation"
             to_state = "done" if decision == "approve" else "rejected"
             if not transition_ticket(
                 review_conn, ticket_id, ("review", "revising"), to_state

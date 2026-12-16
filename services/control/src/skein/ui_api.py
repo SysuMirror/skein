@@ -20,12 +20,13 @@ from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
 from skein import context, db, inbox, incidents, store, watchdog
+from skein import scope as change_scope
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
 
 _TICKET_FIELDS = (
     "id, code, thread_id, title, summary, source, external_id, requester, status,"
-    " public_status, current_candidate_id, service_id, reproduction, acceptance,"
+    " public_status, current_candidate_id, service_id, reproduction, acceptance, scope,"
     " created_at, updated_at"
 )
 _TRIGGER_FIELDS = (
@@ -64,7 +65,7 @@ _BINDING_FIELDS = (
 )
 
 _JSON_FIELDS = frozenset(
-    {"progress", "result", "payload", "repo_targets", "capabilities", "acceptance"}
+    {"progress", "result", "payload", "repo_targets", "capabilities", "acceptance", "scope"}
 )
 
 _STREAM_INTERVAL = 2.0
@@ -164,7 +165,7 @@ def worker_rows(
     return _rows(conn, sql, tuple(params), _WORKER_FIELDS)
 
 
-def _receipt_from_evidence(evidence: dict) -> dict | None:
+def _receipt_from_evidence(evidence: dict, ticket_scope: object = None) -> dict | None:
     dispatch = evidence["dispatch"]
     if dispatch is None:
         return None
@@ -173,6 +174,7 @@ def _receipt_from_evidence(evidence: dict) -> dict | None:
     result = _parse_json(dispatch["result"])
     if not isinstance(result, dict):
         result = {}
+    scope_view = change_scope.evaluate(ticket_scope, result.get("changed_files"))
     return {
         "ticket_id": dispatch["ticket_id"],
         "dispatch_id": dispatch["id"],
@@ -192,6 +194,8 @@ def _receipt_from_evidence(evidence: dict) -> dict | None:
         "base_commit": result.get("base_commit", ""),
         "commits": result.get("commits", ""),
         "diffstat": result.get("diffstat", ""),
+        "changed_files": list(result.get("changed_files") or []),
+        "scope": scope_view,
         "pushed": bool(dispatch["pushed"]),
         "push_error": dispatch["push_error"],
         # True when the node rebuilt this receipt from work it had already committed
@@ -307,7 +311,7 @@ def _read_ticket_detail(
     )
     # The receipt and the reviewed candidate are two views of the same evidence selection.
     evidence = store.review_evidence(conn, ticket_id)
-    receipt = _receipt_from_evidence(evidence)
+    receipt = _receipt_from_evidence(evidence, ticket.get("scope"))
     subscription = store.active_subscription(conn, ticket_id)
     return {
         "ticket": ticket,

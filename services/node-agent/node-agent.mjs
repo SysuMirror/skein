@@ -719,10 +719,26 @@ async function runTask(message) {
     const reproductionBlock = ticket.reproduction
       ? `Reproduction:\n${ticket.reproduction}\n`
       : '';
+    const scopeRules =
+      ticket.scope && typeof ticket.scope === 'object' && !Array.isArray(ticket.scope)
+        ? ticket.scope
+        : {};
+    const allowed = Array.isArray(scopeRules.allow)
+      ? scopeRules.allow.map(String).filter(Boolean)
+      : [];
+    const denied = Array.isArray(scopeRules.deny)
+      ? scopeRules.deny.map(String).filter(Boolean)
+      : [];
+    const scopeLines = [];
+    if (allowed.length) scopeLines.push(`- Allowed paths (repo-relative): ${allowed.join(', ')}`);
+    if (denied.length) scopeLines.push(`- Do not change these paths: ${denied.join(', ')}`);
+    const scopeBlock = scopeLines.length
+      ? `Scope rules (changes outside them are rejected at review):\n${scopeLines.join('\n')}\n`
+      : '';
     const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
-${acceptanceBlock}${reproductionBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+${acceptanceBlock}${reproductionBlock}${scopeBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
 Verification: from the worktree root run exactly this and make sure it passes:
 ${VERIFY_INVOCATION}
 Once it passes, commit and stop. Do not run other test files, and do not start tests in

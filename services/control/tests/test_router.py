@@ -994,6 +994,60 @@ def test_chat_create_ticket_stores_structured_acceptance(conn):
     assert "error" not in result["actions"][0]
 
 
+def test_chat_create_ticket_stores_scope_rules(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Created it.",
+                "actions": [
+                    {
+                        "tool": "create_ticket",
+                        "title": "Backend only",
+                        "summary": "Change only the backend handler.",
+                        "scope": {"deny": ["frontend"]},
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create it"))
+
+    ticket = conn.execute("SELECT id, scope FROM tickets").fetchone()
+    assert json.loads(ticket["scope"]) == {"allow": [], "deny": ["frontend"]}
+    bundle = context.build_ticket_context(conn, str(ticket["id"]))
+    brief = next(item for item in bundle["slices"] if item["kind"] == "brief")
+    assert "Scope: do not change: frontend" in brief["text"]
+    assert "error" not in result["actions"][0]
+
+
+def test_chat_create_ticket_rejects_a_malformed_scope_without_creating(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Created it.",
+                "actions": [
+                    {
+                        "tool": "create_ticket",
+                        "title": "Bad scope",
+                        "summary": "Should not be created.",
+                        "scope": {"include": ["src"]},
+                    }
+                ],
+            },
+            {"reply": "unused", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "create it"))
+
+    assert result["actions"][0]["error"].startswith("invalid scope")
+    assert conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+
+
 def test_chat_reports_a_ticket_that_admission_did_not_create(conn):
     model = SequenceModel(
         [
