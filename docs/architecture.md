@@ -2,7 +2,8 @@
 
 > This describes the code in `services/`. Everything here maps to something in the
 > repository; ideas that were considered but are not implemented are listed in the last
-> section instead of being implied along the way.
+> section instead of being implied along the way. The visual companion is the maintained
+> [architecture map](architecture-map.html).
 
 ## One sentence
 

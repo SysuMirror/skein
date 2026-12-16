@@ -8,7 +8,8 @@ may lag behind and say so.
 1. [../README.md](../README.md) — what Skein is, and the shortest path to seeing it work
 2. [quickstart.md](quickstart.md) — demo, from source, a real node, a connector
 3. [architecture.md](architecture.md) — the three parts, three sources of truth, and what
-   is deliberately not implemented
+   is deliberately not implemented; the maintained visual companion is
+   [architecture-map.html](architecture-map.html)
 4. [product.md](product.md) — who it is for, the loop, the three work surfaces
 5. [status.md](status.md) — what is implemented, prototype, or roadmap
 6. [../ROADMAP.md](../ROADMAP.md) — the public roadmap: safe, honest, installable; then

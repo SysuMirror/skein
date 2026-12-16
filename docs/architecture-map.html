@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skein 架构流程图 · 自制 Super Agent 控制面</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1d2027;
+    --panel-2: #14161b;
+    --line: #2c313c;
+    --ink: #f1f5ff;
+    --muted: #93a0b5;
+    --node: #0d3a63;
+    --node-stroke: #1b5a94;
+    --node-sub: #a9c6e8;
+    --dashed: #0a1a2b;
+    --dashed-stroke: #356a9e;
+    --accent: #18244b;
+    --accent-stroke: #8ea2ff;
+    --state: #0c3558;
+    --edge: #c5ccd6;
+    --human: #f0b85a;
+    --context: #b49cff;
+    --teal: #63d7c7;
+    --rose: #f08a9b;
+    --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "Cascadia Code", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); }
+  a { color: #8fb8ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .top {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 16px 22px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .title h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; font-weight: 700; }
+  .title p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+  .title .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .chip { font-family: var(--mono); font-size: 10px; color: #c8d3e6; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; background: #191c23; }
+  .chip b { color: #fff; font-weight: 600; }
+  .controls { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .controls button {
+    background: #20242d; color: #e6edf8; border: 1px solid #343b49; border-radius: 8px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: var(--mono);
+  }
+  .controls button:hover { background: #2a3040; }
+  .zoom { min-width: 46px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  .stage-wrap { position: relative; }
+  .stage { overflow: auto; padding: 18px 18px 26px; background:
+    radial-gradient(1200px 500px at 30% 0%, rgba(42, 90, 150, 0.12), transparent 60%),
+    var(--bg);
+  }
+  #map { display: block; margin: 0 auto; background: transparent; user-select: none; }
+  #map text { font-family: var(--sans); }
+  #map .group-label { font-size: 15px; font-weight: 700; fill: #d7e1f0; letter-spacing: 0.02em; }
+  #map .n-title { font-size: 15px; font-weight: 600; fill: #f4f8ff; }
+  #map .n-sub { font-size: 10.5px; fill: var(--node-sub); }
+  #map .pill-text { font-size: 12px; font-weight: 600; fill: #d9e9ff; }
+  #map .edge-label { font-size: 10.5px; fill: #c9d3e3; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+  #map .node { cursor: pointer; }
+  #map .node:hover .shape { filter: brightness(1.18); }
+  #map .node.selected .shape { stroke: #ffffff; stroke-width: 2.2; }
+  #map .edge { fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; opacity: 0.88; }
+  #map .edge.dim { opacity: 0.16; }
+  #map .edge.hl { opacity: 1; stroke-width: 2.3; }
+
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 12px 18px; padding: 8px 22px 10px;
+    font-size: 11px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--line);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 18px; height: 2px; display: inline-block; border-radius: 2px; }
+
+  .inspector {
+    position: fixed; right: 18px; bottom: 18px; width: min(360px, calc(100vw - 36px));
+    background: rgba(24, 27, 34, 0.97); border: 1px solid #3a4252; border-radius: 12px;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45); padding: 14px 16px; z-index: 10;
+    display: none;
+  }
+  .inspector.open { display: block; }
+  .inspector h3 { margin: 0 0 4px; font-size: 15px; }
+  .inspector .mod { font-family: var(--mono); font-size: 10.5px; color: #8fb8ff; word-break: break-all; }
+  .inspector p { margin: 8px 0 0; font-size: 12px; color: #c6d0df; line-height: 1.55; }
+  .inspector button { position: absolute; top: 8px; right: 10px; background: none; border: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+  .hint { position: fixed; left: 18px; bottom: 18px; font-size: 11px; color: var(--muted); background: rgba(24,27,34,.82); border: 1px solid var(--line); padding: 5px 9px; border-radius: 8px; }
+  footer { padding: 10px 22px 18px; font-size: 11px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--line); }
+  @media print {
+    .top, .legend, .inspector, .hint, footer { display: none; }
+    .stage-wrap, .stage { overflow: visible; padding: 0; background: #fff; }
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="title">
+    <h1>Skein 当前架构 · 自制 Super Agent 控制面</h1>
+    <p>一个控制面 · 多个消息面 · 出站执行节点 · 可审计的决策—候选—验证—人审证据链</p>
+    <div class="chips">
+      <span class="chip"><b>更新</b> 2026-12-16</span>
+      <span class="chip"><b>分支</b> develop</span>
+      <span class="chip"><b>Schema</b> v8</span>
+      <span class="chip"><b>Context Bundle</b> v1</span>
+      <span class="chip"><b>control</b> 829 passed</span>
+      <span class="chip"><b>node</b> 66 passed</span>
+    </div>
+  </div>
+  <div class="controls">
+    <button id="zoom-out" title="缩小">−</button>
+    <span class="zoom" id="zoom-label">100%</span>
+    <button id="zoom-in" title="放大">＋</button>
+    <button id="zoom-fit" title="适应窗口">适应</button>
+    <button id="zoom-100" title="原始大小">1:1</button>
+  </div>
+</div>
+<div class="stage-wrap">
+  <div class="stage" id="stage">
+    <svg id="map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Skein 当前架构流程图"></svg>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--edge)"></i>主流程 / 数据流</span>
+    <span><i style="background:var(--teal)"></i>状态读写</span>
+    <span><i style="background:var(--context)"></i>Context / 只读投影</span>
+    <span><i style="background:var(--human)"></i>人的决策</span>
+    <span><i style="background:var(--rose)"></i>服务事件 / 恢复</span>
+    <span>点击节点查看模块与职责</span>
+  </div>
+</div>
+<div class="hint" id="hint">点击任意方块查看对应模块 · 右上角缩放 / 横向滚动</div>
+<div class="inspector" id="inspector">
+  <button id="close-inspector" aria-label="关闭">×</button>
+  <h3 id="ins-title"></h3>
+  <div class="mod" id="ins-mod"></div>
+  <p id="ins-desc"></p>
+</div>
+<footer>
+  权威文字文档：<a href="architecture.md">architecture.md</a> · <a href="control-plane.md">control-plane.md</a> · <a href="status.md">status.md</a> · <a href="configuration.md">configuration.md</a> · <a href="schema-migrations.md">schema-migrations.md</a>
+  · 本页自包含、离线可用；每次架构切片合入时同步更新本图。
+</footer>
+<script>
+(function () {
+  'use strict';
+  var OY = 40;
+  var GROUPS = [
+    {label: '消息面 · Channels', x: 20, y: 40, w: 230, h: 600},
+    {label: '参与者 · Human', x: 20, y: 690, w: 230, h: 140},
+    {label: '接入与准入 · Ingress', x: 300, y: 40, w: 260, h: 470},
+    {label: '身份与权限', x: 300, y: 690, w: 260, h: 140},
+    {label: 'Router 与上下文', x: 620, y: 40, w: 290, h: 420},
+    {label: '工单与验收 · Work', x: 620, y: 500, w: 290, h: 310},
+    {label: '交付、验证与 PR', x: 970, y: 40, w: 285, h: 530},
+    {label: '执行面 · Node agent', x: 1315, y: 40, w: 285, h: 560},
+    {label: '外部系统 · External', x: 1660, y: 40, w: 255, h: 400},
+    {label: '人的界面与可观测性', x: 300, y: 875, w: 615, h: 140},
+    {label: '服务与恢复', x: 970, y: 875, w: 945, h: 140},
+    {label: '状态层 · SQLite v8（单写者）', x: 300, y: 1050, w: 1615, h: 250}
+  ];
+
+  var NODES = {
+    console: {label: 'Console 控制台', sub: 'Router 对话 · 跟进 · 验收', x: 38, y: 95, w: 194, h: 56,
+      mod: 'services/console/src/', desc: 'Vue 3 + naive-ui 单页应用：收件箱、Router 会话、工单评审工作区、运行面板；经 SSE 接收快照。'},
+    github: {label: 'GitHub Webhook', sub: 'HMAC · 白名单 · echo', x: 38, y: 175, w: 194, h: 56,
+      mod: 'github_webhook.py · /api/v1/github/webhook', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论与事件；不可信作者仅作证据，固定仓库白名单。'},
+    forum: {label: 'Forum Connector', sub: '轮询 · 回调回复', x: 38, y: 255, w: 194, h: 56,
+      mod: 'services/connectors/forum/', desc: '独立进程轮询论坛帖子并经公开 API 提交 trigger；收到 outbox 回调后带 delivery marker 贴回原讨论。'},
+    publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等', x: 38, y: 335, w: 194, h: 56,
+      mod: 'public_api.py · connectors.py', desc: '每连接器一把独立 key；幂等 trigger、查询自己来源的工单、可选模型调用留痕。'},
+    watchdog: {label: 'Watchdog', sub: 'HTTP signals → trigger', x: 38, y: 415, w: 194, h: 56,
+      mod: 'watchdog_agent.py · watchdog.py', desc: '独立进程只经 HTTP 读取信号，可选把信号转为 trigger；从不打开数据库。'},
+    events: {label: '服务事件 / 监控', sub: 'service events API', x: 38, y: 495, w: 194, h: 56,
+      mod: 'incidents.py · /internal/incidents/{id}/events', desc: '监控告警、发布事件等外部信号进入服务目录与 incident 合并逻辑。'},
+    human: {label: '维护者 · 审查人', sub: 'signed-in · owner/admin', x: 38, y: 735, w: 194, h: 60,
+      mod: 'access.py · ticket.review / recovery.operate / pr.review', desc: '人工闸门：审阅候选、授权/升级恢复动作、记录外部 PR 裁决；机器令牌不能执行这些动作。'},
+
+    ingest: {label: 'Trigger Ingest', sub: '去重 · 重放 · Thread 解析', x: 318, y: 95, w: 224, h: 56,
+      mod: 'triggers.py', desc: '所有入口的统一入口：(source, external_id) 去重、重放冲突检查、解析 Thread、按准入结果直通/跟进/续办/建票。'},
+    admission: {label: '确定性准入', sub: 'ignore / record / process', x: 318, y: 175, w: 224, h: 56,
+      mod: 'admission.py', desc: '规则先于模型：来源开关、mention 要求、长度与 allowlist，策略存于 kv（admission:policies）。'},
+    assess: {label: '路由评估 routing.assess', sub: 'secrets · control · scope', x: 318, y: 255, w: 224, h: 56,
+      mod: 'routing.py', desc: '模型之前确定性识别密钥泄露、控制命令、范围变更等信号，给 trigger 附加路由原因。'},
+    bindings: {label: 'Thread ↔ Work 绑定', sub: 'thread_links · thread_bindings', x: 318, y: 335, w: 224, h: 56,
+      mod: 'store.py · /internal/bindings', desc: '每 Thread 只允许一个 active write 绑定；支持直通、跟踪和人工改绑（不抢占）。'},
+    outbox: {label: 'Outbox 回调 / 回复', sub: '签名 · 重试 · delivery', x: 318, y: 415, w: 224, h: 56,
+      mod: 'notify.py · replies.py', desc: '状态变更与 outbox 行同事务提交；签名回调与 GitHub/connector 原线程回复，带重试与去重标记。'},
+    auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · human-only', x: 318, y: 735, w: 224, h: 60,
+      mod: 'auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人。'},
+
+    router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
+      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；主动派工有退避与失败封顶；不跑 shell、不改代码、不合入。'},
+    context: {label: 'Context Bundle · 新', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
+      mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/delivery/service/incident/link/routing/discussion），脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
+    ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
+      mod: 'routing.py', desc: '每次模型/规则选择落账：重放键、引用校验、置信度、pending_human 与结果摘要。'},
+    llm: {label: '模型客户端', sub: 'OpenAI-compatible · 降级', x: 640, y: 335, w: 250, h: 56,
+      mod: 'llm.py', desc: '单一 OpenAI 兼容客户端；无网关/模型失败时降级为规则与确定性路径，并记录错误状态。'},
+
+    ticket: {label: 'Ticket · 候选', sub: 'candidate 绑定 head_sha', x: 640, y: 555, w: 250, h: 56,
+      mod: 'store.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha。'},
+    decisions: {label: '授权决策账本', sub: 'authorization_decisions · 同事务', x: 640, y: 635, w: 250, h: 56,
+      mod: 'store.py · db.py', desc: '每次 approval/rejection 以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
+    review: {label: '人审硬闸 · review', sub: 'ticket.review → 入账 → release', x: 640, y: 715, w: 250, h: 56,
+      mod: 'api.py · access.py', desc: '只有已登录人可 approve/reject；审批前检查验证/交付/候选一致性，成功后释放 worker 与写订阅。'},
+
+    dispatch: {label: 'Durable Dispatch', sub: '先落库再发送 · resume', x: 988, y: 95, w: 249, h: 56,
+      mod: 'channel.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按容量选址、跨节点 resume 携带候选 head 与决策上下文。'},
+    verification: {label: '验证与回执', sub: 'node + control_verifications', x: 988, y: 175, w: 249, h: 56,
+      mod: 'verifier.py · store.py', desc: '节点回执与控制面独立验证分开存储；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
+    forge: {label: 'Draft PR · Forge', sub: '重试 · pr_error · base', x: 988, y: 255, w: 249, h: 56,
+      mod: 'forge.py', desc: '可插拔代码托管客户端；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
+    externalpr: {label: '外部 PR 审阅', sub: 'pr_reviews · 新 head 失效', x: 988, y: 335, w: 249, h: 56,
+      mod: 'pr_review.py', desc: '签名 pull_request webhook 注册外部 PR；HTTP 只读 diff/CI；新 head 使旧裁决 stale；勾选开关后才发一条公开评论。'},
+    repair: {label: '孤儿修复 · 对账', sub: 'repair.py · PR retry', x: 988, y: 495, w: 249, h: 56,
+      mod: 'repair.py · channel.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；补齐 PR 重试。'},
+
+    nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
+      mod: 'services/node-agent/node-agent.mjs', desc: '节点主动拨入 /api/agent/channel；注册/心跳/派工/steer/cancel/release；本地保存执行租约、outbox 与恢复元数据。'},
+    worker: {label: 'Worker 工作区', sub: '严格工具可选 · 默认 git 身份', x: 1333, y: 175, w: 249, h: 56,
+      mod: 'node-agent.mjs · worker-env.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令。'},
+    coding: {label: '编码 Agent · Claude Code', sub: '工具白名单 · 无控制面令牌', x: 1333, y: 255, w: 249, h: 56,
+      mod: 'node-agent.mjs · worker-env.mjs', desc: '按工单在 worktree 中改代码、提交修复分支；不持有节点/控制面令牌，模型网关凭据来自环境变量白名单。'},
+    verifycmd: {label: 'VERIFY_COMMAND', sub: '退出码 · 日志 · head_sha', x: 1333, y: 335, w: 249, h: 56,
+      mod: 'verify.mjs · result-evidence.mjs', desc: '在 worker worktree 中运行节点自测并收集命令/退出码/日志尾部/head_sha，作为节点回执返回控制面。'},
+    push: {label: 'Push 分支', sub: '超时可按验证结果找回', x: 1333, y: 415, w: 249, h: 56,
+      mod: 'result-evidence.mjs · channel.py · node-agent.mjs', desc: 'PUSH_BRANCH=1 时推送精确 head_sha 到修复分支；控制面要求独立验证与门禁同时开启。agent 超时后节点杀掉整棵进程树并如实报告；WORKER_SALVAGE_ON_TIMEOUT=1 时先对 worktree 原样跑验证，通过才提交并交人审。'},
+    sandbox: {label: 'systemd-run 沙箱 · 可选', sub: '默认关 · 容器边界', x: 1333, y: 495, w: 249, h: 56,
+      mod: 'sandbox.mjs', desc: 'L1 进程沙箱（资源限制/只读文件系统/能力收紧），默认关闭；多数容器环境以专用容器本身作为 L0 边界。'},
+
+    idp: {label: '身份系统', sub: 'SSO · headers · plugin', x: 1678, y: 95, w: 219, h: 56,
+      mod: 'auth_providers/http.py · headers.py', desc: '外部身份提供方：session 校验 HTTP API、可信反代头或 module 插件；Skein 不保存密码。'},
+    modelgw: {label: '模型网关', sub: 'OpenAI-compatible', x: 1678, y: 175, w: 219, h: 56,
+      mod: 'SKEIN_LLM_BASE / SKEIN_LLM_KEY · ANTHROPIC_*', desc: 'Router 与控制面模型调用走此网关；worker 的网关配置经环境变量白名单转发。'},
+    github_ext: {label: 'GitHub / Forge', sub: 'draft PR · 评论', x: 1678, y: 255, w: 219, h: 56,
+      mod: 'forge.py · replies.py', desc: '代码托管平台：接收修复分支、承载 draft PR 与讨论评论；控制面只读状态与开 PR，从不合入。'},
+    deploy: {label: '部署系统', sub: '恢复适配器命令 / 插件', x: 1678, y: 335, w: 219, h: 56,
+      mod: 'recovery.py · SKEIN_RECOVERY_ADAPTER', desc: '现有部署/运维动作执行者；恢复执行器持有配置动作的权限，为其传入目标与动作名。'},
+
+    inbox: {label: 'Operator Inbox', sub: '四组卡片 · 稳定时间戳', x: 315, y: 925, w: 180, h: 54,
+      mod: 'inbox.py · /internal/inbox', desc: 'review / decision / blocked / disclosure 四组待办，完整计数与上限；卡片时间戳稳定，SSE 不抖动。'},
+    consoleapi: {label: 'Console Read API · SSE', sub: 'dossier · snapshot', x: 512, y: 925, w: 180, h: 54,
+      mod: 'ui_api.py', desc: '只读查询与 /internal/stream 快照；ticket dossier 汇总线程链接、绑定、决策时间线、回执与候选。'},
+    observe: {label: '指标 · 审计 · 日志', sub: 'Prometheus · pilot · audit', x: 709, y: 925, w: 180, h: 54,
+      mod: 'metrics.py · logbuf.py · summary.py', desc: 'Prometheus 计数、pilot 只读聚合、日志环/JSON 行日志、audit 行；只读可观测面。'},
+
+    services: {label: '服务目录', sub: 'owner · env · health', x: 985, y: 925, w: 215, h: 54,
+      mod: 'services.py · /internal/services', desc: '按唯一 name 维护 owner、环境、部署引用、repo target、健康检查与依赖列表。'},
+    incidents: {label: 'Incidents', sub: '合并 · 幂等 · 状态机', x: 1215, y: 925, w: 215, h: 54,
+      mod: 'incidents.py · incidents_api.py', desc: '按 (service, env, fingerprint) 合并；外部 id 幂等与歧义标记；open → recovering → recovered / escalated / closed。'},
+    runbooks: {label: 'Runbooks / versions', sub: 'enabled version · 无编辑 API', x: 1445, y: 925, w: 215, h: 54,
+      mod: 'db.py（v8 表）· recovery.py 只读', desc: 'runbooks / runbook_versions 表保存版本化动作与回滚；当前没有 HTTP/CLI 编写入口，由离线方式准备。'},
+    recovery: {label: '恢复执行器', sub: 'observe / execute · reconcile', x: 1675, y: 925, w: 215, h: 54,
+      mod: 'recovery.py · recovery_api.py', desc: '默认 off；observe 只记录资格、execute 仅测试演练；单目标单未决动作、幂等键、unknown 对账、观察窗口与升级。'},
+
+    state: {label: 'SQLite v8 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
+      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/triggers/tickets/candidates/workers/dispatches/verifications/router/outbox/audit；v6 账本；v8 services/incidents/runbooks/recovery/external_prs。支持 v3–v7 原地升级与备份。'},
+    blob: {label: 'Blob 转录', sub: 'sha256 内容寻址', x: 1330, y: 1120, w: 270, h: 130, kind: 'db',
+      mod: 'session_store.py', desc: 'transcript 大字节按 sha256 分片存放，行表只存索引；同 turn 同哈希幂等。'},
+
+    inv1: {label: '单 active 写绑定', x: 320, y: 1090, w: 190, h: 38, kind: 'pill',
+      mod: 'idx_thread_bindings_one_active_write', desc: '每 Thread 最多一个 active write 绑定，数据库 partial unique index 强制。'},
+    inv2: {label: '单 active 写订阅', x: 520, y: 1090, w: 190, h: 38, kind: 'pill',
+      mod: 'idx_subscriptions_one_writer_ticket / thread', desc: '每 Thread 与每 Ticket 最多一个 active write 订阅；resume 与失败派工同事务释放旧写者。'},
+    inv3: {label: '单 ready 候选', x: 320, y: 1145, w: 190, h: 38, kind: 'pill',
+      mod: 'idx_candidates_one_ready', desc: '每 Ticket 最多一个 ready 候选；新结果 supersede 旧候选而不是覆盖 head。'},
+    inv4: {label: '单未决恢复动作', x: 520, y: 1145, w: 190, h: 38, kind: 'pill',
+      mod: 'idx_recovery_one_unsettled_per_target', desc: '每 target 同时只允许一个 authorized/executing/unknown 恢复动作。'}
+  };
+
+  var EDGES = [
+    {from: 'console', to: 'ingest', midX: 256, toAt: 0.15},
+    {from: 'github', to: 'ingest', midX: 266, toAt: 0.32},
+    {from: 'forum', to: 'ingest', midX: 276, toAt: 0.5},
+    {from: 'publicapi', to: 'ingest', midX: 286, toAt: 0.68},
+    {from: 'watchdog', to: 'ingest', midX: 296, toAt: 0.85},
+    {from: 'ingest', to: 'admission', fromSide: 'bottom', toSide: 'top'},
+    {from: 'admission', to: 'assess', fromSide: 'bottom', toSide: 'top'},
+    {from: 'assess', to: 'bindings', fromSide: 'bottom', toSide: 'top'},
+    {from: 'bindings', to: 'ticket', midX: 575, label: '建票'},
+    {from: 'bindings', to: 'nodeagent', via: [[566, 363], [566, -30], [1457.5, -30]], toSide: 'top', label: '直通 / 续办'},
+    {from: 'outbox', to: 'github_ext', via: [[582, 443], [582, -14], [1654, -14], [1654, 269]], label: '回调 / 回复'},
+    {from: 'console', to: 'router', via: [[135, 18], [765, 18]], fromSide: 'top', toSide: 'top', label: 'Router 对话'},
+    {from: 'events', to: 'incidents', via: [[10, 523], [10, 30], [1300, 30], [1300, 900], [1322.5, 900]], fromSide: 'left', toSide: 'top', color: 'recovery', label: 'service events'},
+    {from: 'human', to: 'review', via: [[262, 750], [262, 838], [765, 838]], fromAt: 0.25, toSide: 'bottom', color: 'human', label: '审阅'},
+    {from: 'human', to: 'externalpr', via: [[272, 765], [272, 846], [1265, 846], [1265, 363]], fromAt: 0.5, toSide: 'right', color: 'human', label: '外部 PR 裁决'},
+    {from: 'human', to: 'recovery', via: [[282, 780], [282, 854], [1782.5, 854]], fromAt: 0.75, toSide: 'top', color: 'human', label: '恢复授权'},
+    {from: 'auth', to: 'idp', via: [[430, 832], [1620, 832], [1620, 123]], fromSide: 'bottom', label: '身份校验'},
+    {from: 'review', to: 'decisions', fromSide: 'top', toSide: 'bottom', color: 'human', label: '入账'},
+    {from: 'decisions', to: 'state', via: [[939, 663], [939, 1110]], toPoint: [939, 1110], color: 'state'},
+    {from: 'ticket', to: 'state', via: [[925, 571.8], [925, 1110]], fromAt: 0.3, toPoint: [925, 1110], color: 'state'},
+    {from: 'state', to: 'context', fromPoint: [950, 1110], via: [[950, 203]], toSide: 'right', color: 'context', label: '只读投影'},
+    {from: 'state', to: 'blob', fromPoint: [1160, 1185], color: 'state', label: 'sha256 引用'},
+    {from: 'context', to: 'router', fromSide: 'top', toSide: 'bottom', color: 'context', label: 'inspect'},
+    {from: 'router', to: 'ticket', via: [[908, 109], [908, 574.6]], fromAt: 0.25, toSide: 'right', toAt: 0.35, label: '建票 / 派工'},
+    {from: 'router', to: 'dispatch', label: 'dispatch'},
+    {from: 'router', to: 'ledger', via: [[902, 139.8], [902, 283]], fromAt: 0.8, toSide: 'right'},
+    {from: 'router', to: 'llm', via: [[626, 123], [626, 363]], fromSide: 'left', toSide: 'left', label: '模型调用'},
+    {from: 'llm', to: 'modelgw', via: [[765, 480], [1608, 480], [1608, 190]], fromSide: 'bottom', toAt: 0.27, label: '模型请求'},
+    {from: 'coding', to: 'modelgw', via: [[1642, 283], [1642, 216]], toAt: 0.73, label: 'env 网关变量', labelAt: [1636, 250, 'end']},
+    {from: 'verifycmd', to: 'verification', via: [[1290, 363], [1290, 203]], fromSide: 'left', toSide: 'right', label: '节点回执', labelAt: [1282, 288, 'end']},
+    {from: 'verification', to: 'ticket', via: [[922, 203], [922, 594.2]], fromSide: 'left', toSide: 'right', toAt: 0.7, label: '验证结果'},
+    {from: 'dispatch', to: 'nodeagent', label: 'worker.create'},
+    {from: 'nodeagent', to: 'worker', fromSide: 'bottom', toSide: 'top'},
+    {from: 'worker', to: 'coding', fromSide: 'bottom', toSide: 'top'},
+    {from: 'coding', to: 'verifycmd', fromSide: 'bottom', toSide: 'top'},
+    {from: 'worker', to: 'push', via: [[1592, 203], [1592, 443]], toSide: 'right'},
+    {from: 'push', to: 'github_ext', via: [[1630, 443], [1630, 297]], toAt: 0.75, label: 'fix 分支'},
+    {from: 'forge', to: 'github_ext', via: [[1265, 283], [1265, 2], [1618, 2], [1618, 283]], label: 'draft PR'},
+    {from: 'repair', to: 'dispatch', via: [[1250, 523], [1250, 137]], toSide: 'right', toAt: 0.75},
+    {from: 'services', to: 'incidents'},
+    {from: 'runbooks', to: 'recovery'},
+    {from: 'incidents', to: 'recovery', via: [[1322.5, 998], [1782.5, 998]], fromSide: 'bottom', toSide: 'bottom', color: 'recovery'},
+    {from: 'recovery', to: 'deploy', via: [[1935, 952], [1935, 363]], toSide: 'right', color: 'recovery', label: 'run / observe'}
+  ];
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var VIEW_W = 1975;
+  var VIEW_H = 1380;
+  var COLORS = {
+    flow: '#c5ccd6',
+    human: '#f0b85a',
+    context: '#b49cff',
+    state: '#63d7c7',
+    recovery: '#f08a9b'
+  };
+  var FILLS = {
+    default: {fill: '#0d3a63', stroke: '#1c5c96', dashed: null},
+    dashed: {fill: '#0a1a2b', stroke: '#3d72a8', dashed: '5 4'},
+    accent: {fill: '#18244b', stroke: '#8ea2ff', dashed: null},
+    db: {fill: '#0c3558', stroke: '#1c5c96', dashed: null},
+    pill: {fill: '#0c2b45', stroke: '#1c5c96', dashed: null}
+  };
+
+  function el(name, attrs) {
+    var node = document.createElementNS(SVGNS, name);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        node.setAttribute(key, attrs[key]);
+      });
+    }
+    return node;
+  }
+
+  function anchor(id, side, at) {
+    var n = NODES[id];
+    if (!n) throw new Error('unknown node: ' + id);
+    at = (at === undefined || at === null) ? 0.5 : at;
+    side = side || 'right';
+    if (side === 'left') return {x: n.x, y: n.y + n.h * at};
+    if (side === 'right') return {x: n.x + n.w, y: n.y + n.h * at};
+    if (side === 'top') return {x: n.x + n.w * at, y: n.y};
+    return {x: n.x + n.w * at, y: n.y + n.h};
+  }
+
+  function dedupe(points) {
+    var out = [];
+    points.forEach(function (p) {
+      var last = out[out.length - 1];
+      if (!last || Math.abs(last.x - p.x) > 0.01 || Math.abs(last.y - p.y) > 0.01) out.push(p);
+    });
+    return out;
+  }
+
+  function edgePoints(e) {
+    var s = e.fromPoint
+      ? {x: e.fromPoint[0], y: e.fromPoint[1]}
+      : anchor(e.from, e.fromSide || 'right', e.fromAt);
+    var t = e.toPoint
+      ? {x: e.toPoint[0], y: e.toPoint[1]}
+      : anchor(e.to, e.toSide || 'left', e.toAt);
+    var pts = [s];
+    if (e.via) {
+      e.via.forEach(function (p) { pts.push({x: p[0], y: p[1]}); });
+    } else if (e.midX !== undefined) {
+      pts.push({x: e.midX, y: s.y}, {x: e.midX, y: t.y});
+    } else if (e.fromSide && e.toSide) {
+      var fs = e.fromSide, ts = e.toSide;
+      if ((fs === 'bottom' || fs === 'top') && (ts === 'top' || ts === 'bottom')) {
+        var my = (s.y + t.y) / 2;
+        pts.push({x: s.x, y: my}, {x: t.x, y: my});
+      } else if ((fs === 'left' || fs === 'right') && (ts === 'left' || ts === 'right')) {
+        var mx = (s.x + t.x) / 2;
+        pts.push({x: mx, y: s.y}, {x: mx, y: t.y});
+      } else {
+        pts.push({x: t.x, y: s.y});
+      }
+    } else if (Math.abs(s.x - t.x) > 0.01 && Math.abs(s.y - t.y) > 0.01) {
+      var midX = (s.x + t.x) / 2;
+      pts.push({x: midX, y: s.y}, {x: midX, y: t.y});
+    }
+    pts.push(t);
+    return dedupe(pts);
+  }
+
+  function roundedPath(pts, radius) {
+    var r = radius === undefined ? 8 : radius;
+    if (pts.length < 2) return '';
+    var d = 'M ' + pts[0].x + ' ' + pts[0].y;
+    for (var i = 1; i < pts.length - 1; i++) {
+      var p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1];
+      var v1x = p0.x - p1.x, v1y = p0.y - p1.y;
+      var v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+      var l1 = Math.sqrt(v1x * v1x + v1y * v1y);
+      var l2 = Math.sqrt(v2x * v2x + v2y * v2y);
+      var rr = Math.min(r, l1 / 2, l2 / 2);
+      if (rr < 0.5) {
+        d += ' L ' + p1.x + ' ' + p1.y;
+        continue;
+      }
+      var ax = p1.x + v1x / l1 * rr, ay = p1.y + v1y / l1 * rr;
+      var bx = p1.x + v2x / l2 * rr, by = p1.y + v2y / l2 * rr;
+      d += ' L ' + ax + ' ' + ay + ' Q ' + p1.x + ' ' + p1.y + ' ' + bx + ' ' + by;
+    }
+    var end = pts[pts.length - 1];
+    d += ' L ' + end.x + ' ' + end.y;
+    return d;
+  }
+
+  function labelPlacement(pts) {
+    var best = null, bestLen = -1;
+    for (var i = 0; i < pts.length - 1; i++) {
+      var a = pts[i], b = pts[i + 1];
+      var len = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+      if (len > bestLen) {
+        bestLen = len;
+        best = {a: a, b: b};
+      }
+    }
+    var mx = (best.a.x + best.b.x) / 2;
+    var my = (best.a.y + best.b.y) / 2;
+    var horizontal = Math.abs(best.a.y - best.b.y) < 0.5;
+    if (horizontal) return {x: mx, y: my - 6, anchor: 'middle'};
+    return {x: mx + 7, y: my + 3, anchor: 'start'};
+  }
+
+  function textNode(parent, x, y, cls, value, anchor) {
+    var t = el('text', {x: x, y: y, 'class': cls, 'text-anchor': anchor || 'middle'});
+    t.textContent = value;
+    parent.appendChild(t);
+    return t;
+  }
+
+  function render() {
+    var svg = document.getElementById('map');
+    svg.setAttribute('viewBox', '0 0 ' + VIEW_W + ' ' + VIEW_H);
+    svg.innerHTML = '';
+    var defs = el('defs');
+    Object.keys(COLORS).forEach(function (key) {
+      var marker = el('marker', {
+        id: 'arrow-' + key, viewBox: '0 0 10 10', refX: '9', refY: '5',
+        markerWidth: '6.5', markerHeight: '6.5', orient: 'auto-start-reverse'
+      });
+      marker.appendChild(el('path', {d: 'M 0 0 L 10 5 L 0 10 z', fill: COLORS[key]}));
+      defs.appendChild(marker);
+    });
+    svg.appendChild(defs);
+
+    var root = el('g', {transform: 'translate(0,' + OY + ')'});
+    svg.appendChild(root);
+
+    GROUPS.forEach(function (g) {
+      root.appendChild(el('rect', {
+        x: g.x, y: g.y, width: g.w, height: g.h, rx: 10,
+        fill: 'rgba(255,255,255,0.022)', stroke: 'rgba(255,255,255,0.13)', 'stroke-width': 1
+      }));
+      var label = textNode(root, g.x + 14, g.y + 22, 'group-label', g.label, 'start');
+      label.setAttribute('pointer-events', 'none');
+    });
+
+    var edgeGroup = el('g', {id: 'edges'});
+    root.appendChild(edgeGroup);
+    var renderedEdges = [];
+    EDGES.forEach(function (e, index) {
+      var pts = edgePoints(e);
+      var colorKey = e.color || 'flow';
+      var color = COLORS[colorKey];
+      var path = el('path', {
+        d: roundedPath(pts), 'class': 'edge', stroke: color,
+        'marker-end': 'url(#arrow-' + colorKey + ')',
+        'data-index': index, 'data-from': e.from, 'data-to': e.to
+      });
+      edgeGroup.appendChild(path);
+      renderedEdges.push(path);
+      if (e.label) {
+        var at = e.labelAt
+          ? {x: e.labelAt[0], y: e.labelAt[1], anchor: e.labelAt[2] || 'middle'}
+          : labelPlacement(pts);
+        var labelEl = textNode(edgeGroup, at.x, at.y, 'edge-label', e.label, at.anchor);
+        labelEl.setAttribute('data-edge-label', index);
+      }
+    });
+
+    var nodeGroup = el('g', {id: 'nodes'});
+    root.appendChild(nodeGroup);
+    Object.keys(NODES).forEach(function (id) {
+      var n = NODES[id];
+      var kind = n.kind || 'default';
+      var style = FILLS[kind] || FILLS.default;
+      var g = el('g', {'class': 'node', 'data-node': id});
+      var title = el('title');
+      title.textContent = n.label + (n.sub ? ' — ' + n.sub : '');
+      g.appendChild(title);
+
+      if (kind === 'db') {
+        var ry = 20, rx = n.w / 2, cx = n.x + rx, topCy = n.y + ry, botCy = n.y + n.h - ry;
+        var body = el('path', {
+          d: 'M ' + n.x + ' ' + topCy +
+             ' L ' + n.x + ' ' + botCy +
+             ' A ' + rx + ' ' + ry + ' 0 0 0 ' + (n.x + n.w) + ' ' + botCy +
+             ' L ' + (n.x + n.w) + ' ' + topCy +
+             ' A ' + rx + ' ' + ry + ' 0 0 1 ' + n.x + ' ' + topCy + ' Z',
+          fill: style.fill, stroke: style.stroke, 'stroke-width': 1.6, 'class': 'shape'
+        });
+        g.appendChild(body);
+        g.appendChild(el('ellipse', {
+          cx: cx, cy: topCy, rx: rx, ry: ry,
+          fill: style.fill, stroke: style.stroke, 'stroke-width': 1.6, 'class': 'shape'
+        }));
+        textNode(g, cx, n.y + n.h * 0.56, 'n-title', n.label);
+        if (n.sub) textNode(g, cx, n.y + n.h * 0.56 + 18, 'n-sub', n.sub);
+      } else {
+        var rectAttrs = {
+          x: n.x, y: n.y, width: n.w, height: n.h,
+          rx: kind === 'pill' ? n.h / 2 : 14,
+          fill: style.fill, stroke: style.stroke, 'stroke-width': 1.6, 'class': 'shape'
+        };
+        if (style.dashed) rectAttrs['stroke-dasharray'] = style.dashed;
+        g.appendChild(el('rect', rectAttrs));
+        if (kind === 'pill') {
+          textNode(g, n.x + n.w / 2, n.y + n.h / 2 + 4, 'pill-text', n.label);
+        } else {
+          textNode(g, n.x + n.w / 2, n.y + n.h / 2 + (n.sub ? -1 : 5), 'n-title', n.label);
+          if (n.sub) textNode(g, n.x + n.w / 2, n.y + n.h / 2 + 15, 'n-sub', n.sub);
+        }
+      }
+      nodeGroup.appendChild(g);
+    });
+
+    wireInteractions(svg, renderedEdges);
+    wireZoom(svg);
+  }
+
+  var selected = null;
+  function clearSelection(svg) {
+    selected = null;
+    document.getElementById('inspector').classList.remove('open');
+    svg.querySelectorAll('.node.selected').forEach(function (n) { n.classList.remove('selected'); });
+    svg.querySelectorAll('.edge').forEach(function (p) { p.classList.remove('dim'); p.classList.remove('hl'); });
+  }
+
+  function wireInteractions(svg, edges) {
+    svg.querySelectorAll('.node').forEach(function (g) {
+      g.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var id = g.getAttribute('data-node');
+        selected = id;
+        svg.querySelectorAll('.node').forEach(function (n) {
+          n.classList.toggle('selected', n === g);
+        });
+        edges.forEach(function (path) {
+          var connected = path.getAttribute('data-from') === id || path.getAttribute('data-to') === id;
+          path.classList.toggle('hl', connected);
+          path.classList.toggle('dim', !connected);
+        });
+        var n = NODES[id];
+        document.getElementById('ins-title').textContent = n.label;
+        document.getElementById('ins-mod').textContent = n.mod || '';
+        document.getElementById('ins-desc').textContent = n.desc || '';
+        document.getElementById('inspector').classList.add('open');
+      });
+    });
+    svg.addEventListener('click', function () { clearSelection(svg); });
+  }
+
+  var currentScale = 1;
+  function wireZoom(svg) {
+    var stage = document.getElementById('stage');
+    var label = document.getElementById('zoom-label');
+    function apply() {
+      svg.style.width = Math.round(VIEW_W * currentScale) + 'px';
+      svg.style.height = Math.round(VIEW_H * currentScale) + 'px';
+      label.textContent = Math.round(currentScale * 100) + '%';
+    }
+    function fit() {
+      var avail = Math.max(320, stage.clientWidth - 36);
+      currentScale = Math.min(1, avail / VIEW_W);
+      apply();
+    }
+    function set(scale) {
+      currentScale = Math.max(0.35, Math.min(2.4, scale));
+      apply();
+    }
+    document.getElementById('zoom-in').addEventListener('click', function () { set(currentScale * 1.15); });
+    document.getElementById('zoom-out').addEventListener('click', function () { set(currentScale / 1.15); });
+    document.getElementById('zoom-fit').addEventListener('click', fit);
+    document.getElementById('zoom-100').addEventListener('click', function () { set(1); });
+    document.getElementById('close-inspector').addEventListener('click', function () { clearSelection(svg); });
+    window.addEventListener('resize', function () {
+      if (Math.abs(currentScale - Math.min(1, Math.max(320, stage.clientWidth - 36) / VIEW_W)) < 0.01) fit();
+    });
+    fit();
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>

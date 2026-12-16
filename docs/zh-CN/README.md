@@ -30,8 +30,6 @@
 ### 当前实现相关
 
 - [control-plane.md](control-plane.md) — 模块、路由、数据表（旧译文，路由与模块已有更新，读前先对照代码）。
-- [console.md](console.md) — 控制台页面与实时数据（旧译文，登录方式与页面已变化）。
-- [deployment.md](deployment.md) — 安装、升级、备份与自检（旧译文；备份章节已按当前脚本更新）。
 - [worker-runtime.md](worker-runtime.md) — Worker 在哪里运行、如何隔离。
 - [sandbox.md](sandbox.md) — 可选的 systemd-run 沙箱。
 - [product.md](product.md) — 产品定位与工作界面。
@@ -40,7 +38,9 @@
 
 ### 历史参考
 
-- [architecture.md](architecture.md) — 开源前架构译文。
+- [architecture.md](architecture.md) — 开源前架构译文（已归档）。
+- [console.md](console.md) — 开源前控制台译文（已归档，页面已变化）。
+- [deployment.md](deployment.md) — 开源前部署译文（已归档）。
 - [permission-model.md](permission-model.md) — 已被英文版 authentication.md 取代。
 
 ## 4. 尚未翻译的英文权威文档

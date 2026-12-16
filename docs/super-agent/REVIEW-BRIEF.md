@@ -302,7 +302,7 @@ docs/                  设计/运维/中文文档；docs/super-agent/ 是本轮�
 
 > “你可以先讲当前的架构，再动画演示你打算怎么调整。”
 
-- 已交付：`skein-architecture-map.html`、`skein-message-flow.html`。
+- 已交付（12-05 原型图，现已移除）：`skein-architecture-map.html`、`skein-message-flow.html`；当前维护的架构图见 [../architecture-map.html](../architecture-map.html)。
 - 动画问题：用户要求看到节点移动、消失、合并，以及不同距离的信息流；后续 HTML 已经按场景/消息包/consume/reply 重做。
 
 **F2. ADR 是什么？**
@@ -950,8 +950,7 @@ Console(近)   GitHub(远端)   学院反馈(周期)
 
 - [Super Agent 架构提案](README.md)
 - [ADR-0001](ADR-0001-layers.md) / [ADR-0002](ADR-0002-memory-and-routing.md) / [ADR-0003](ADR-0003-schema.md)
-- `skein-architecture-map.html`（当前 → 动画重排 → 目标）
-- `skein-message-flow.html`（状态问答 / 新任务 / 追问 / GitHub 直通 / A+B / 反馈）
+- [当前架构图](../architecture-map.html)（维护中的 HTML 图；12-05 的 `skein-architecture-map.html` / `skein-message-flow.html` 原型图已移除）
 - `skein-reorientation-2026-12-05.pptx`（PPT 复盘）
 - `.claude/grok-context-review.md`（Grok 本轮独立报告）
 - `.claude/grok-interaction-review.md`（Grok 交互专题）

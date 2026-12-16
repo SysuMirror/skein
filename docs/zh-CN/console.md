@@ -1,5 +1,9 @@
 # 控制台
 
+> **历史译文（已归档）**：本页描述开源前的实现，可能与当前代码不一致。
+> 权威英文文档见 [console.md](../console.md)，当前架构图见
+> [architecture-map.html](../architecture-map.html)。
+
 > Vue 3 + naive-ui；`services/console/dist` 由控制面挂在 `/console/`。
 
 ## 一、页面

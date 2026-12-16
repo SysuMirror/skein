@@ -12,6 +12,12 @@
       "runtimeExecutable": "cmd",
       "runtimeArgs": ["/c", "services\\control\\preview.bat"],
       "port": 7800
+    },
+    {
+      "name": "skein-architecture-map",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8095", "--bind", "127.0.0.1", "--directory", "docs"],
+      "port": 8095
     }
   ]
 }

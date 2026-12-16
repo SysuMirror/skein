@@ -1,5 +1,9 @@
 # 部署
 
+> **历史译文（已归档）**：本页描述开源前的实现，可能与当前代码不一致。
+> 权威英文文档见 [deployment.md](../deployment.md)，当前架构图见
+> [architecture-map.html](../architecture-map.html)。
+
 > 三部分：控制面（必装）、执行节点（要有 worker 就得装）、可选集成（按需）。
 > 最小部署只需要控制面 + 一个共享令牌。
 

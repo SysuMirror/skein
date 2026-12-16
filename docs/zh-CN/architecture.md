@@ -1,5 +1,9 @@
 # 架构
 
+> **历史译文（已归档）**：本页描述开源前的实现，可能与当前代码不一致。
+> 权威英文文档见 [architecture.md](../architecture.md)，当前架构图见
+> [architecture-map.html](../architecture-map.html)。
+
 > 以当前实现（`services/`）为准。文中每条都能在代码里对上；原型阶段设想但尚未实现的部分单列在最后一节。
 
 ## 1. 一句话
