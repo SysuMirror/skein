@@ -32,7 +32,7 @@ _TICKET_FIELDS = (
 _TRIGGER_FIELDS = (
     "id, source, external_id, connector_id, thread_id, actor, text, mentioned, state,"
     " reason, ticket_id, worker_id, event_type, audience, source_url, channel_message_id,"
-    " verified_by, work_kind, work_id, created_at, updated_at"
+    " verified_by, work_kind, work_id, outcome, outcome_note, created_at, updated_at"
 )
 _DISPATCH_FIELDS = (
     "id, ticket_id, node_id, worker_id, repo_target, state, attempt, detail, progress,"

@@ -338,6 +338,62 @@ def test_request_changes_requires_a_comment_and_moves_the_ticket_to_revising(rig
     assert inbox["changes"]["cards"][0]["reason"] == "Use the shared component"
 
 
+def test_followup_verdict_is_a_human_review_decision(rig):
+    ticket_id = _ticket_in_review(rig, "event-verdict")
+    thread_id = rig.conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    now = time.time()
+    rig.conn.execute(
+        "INSERT INTO triggers (id, source, external_id, thread_id, text, state,"
+        " ticket_id, outcome, created_at, updated_at)"
+        " VALUES ('tr-done', 'console', 'follow-1', ?, 'Use the shared component', 'done',"
+        " ?, 'unchanged', ?, ?)",
+        (thread_id, ticket_id, now, now),
+    )
+    admin = signed_in("u1", "admin")
+    detail = rig.client.get(f"/internal/tickets/{ticket_id}", headers=admin).json()
+    listed = next(item for item in detail["triggers"] if item["id"] == "tr-done")
+    assert listed["outcome"] == "unchanged"
+
+    url = f"/internal/tickets/{ticket_id}/followups/tr-done/verdict"
+    assert (
+        rig.client.post(url, json={"decision": "accepted"}, headers=machine()).status_code
+        == 403
+    )
+    assert (
+        rig.client.post(
+            url, json={"decision": "accepted"}, headers=signed_in("u2", "member")
+        ).status_code
+        == 403
+    )
+    assert rig.client.post(url, json={"decision": "maybe"}, headers=admin).status_code == 400
+    unknown = rig.client.post(
+        f"/internal/tickets/{ticket_id}/followups/nope/verdict",
+        json={"decision": "accepted"},
+        headers=admin,
+    )
+    assert unknown.status_code == 404
+    accepted = rig.client.post(
+        url, json={"decision": "accepted", "note": "Looks right now"}, headers=admin
+    )
+    assert accepted.status_code == 200, accepted.text
+    row = rig.conn.execute(
+        "SELECT kind, decision, source_trigger_id, actor, reason FROM authorization_decisions"
+        " WHERE work_kind = 'ticket' AND work_id = ? AND kind = 'followup'",
+        (ticket_id,),
+    ).fetchone()
+    assert tuple(row) == ("followup", "accepted", "tr-done", "u1", "Looks right now")
+
+    # A follow-up that never reached the worker cannot be judged.
+    rig.conn.execute("UPDATE triggers SET state = 'routed' WHERE id = 'tr-done'")
+    not_applied = rig.client.post(url, json={"decision": "rejected"}, headers=admin)
+    assert (not_applied.status_code, not_applied.json()["detail"]) == (
+        409,
+        "followup_not_applied",
+    )
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",

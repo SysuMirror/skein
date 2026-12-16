@@ -1682,10 +1682,19 @@ class ChannelHub:
                 )
                 self._conn.execute("COMMIT")
                 return "failed", None
+            # "Applied" is not "satisfied": record whether the follow-up actually moved
+            # the candidate head, with the worker's own note beside the outcome.
+            changed = str(result.get("head_sha") or "") != str(dispatch["head_sha"] or "")
             claimed = self._conn.execute(
-                "UPDATE triggers SET state = 'done', updated_at = ?"
-                " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
-                (now, trigger_id, worker_id),
+                "UPDATE triggers SET state = 'done', outcome = ?, outcome_note = ?,"
+                " updated_at = ? WHERE id = ? AND state = 'delivering' AND worker_id = ?",
+                (
+                    "changed" if changed else "unchanged",
+                    str(result.get("summary") or "")[:500],
+                    now,
+                    trigger_id,
+                    worker_id,
+                ),
             )
             if claimed.rowcount != 1:
                 self._conn.execute("ROLLBACK")
@@ -1717,6 +1726,7 @@ class ChannelHub:
                     "trigger_id": trigger_id,
                     "worker_id": worker_id,
                     "dispatch_id": str(dispatch["id"]),
+                    "outcome": "changed" if changed else "unchanged",
                 },
             )
             self._conn.execute("COMMIT")

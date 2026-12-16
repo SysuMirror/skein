@@ -1123,6 +1123,41 @@ def test_a_followup_that_changed_nothing_keeps_the_delivery_marked_pushed(rig):
     assert json.loads(dispatch["result"])["pushed"] is False
 
 
+def test_a_steer_records_whether_it_changed_the_candidate(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    hub._pr = FakePR()
+    _, first, trigger_id = retained_followup(conn, hub, ws)
+    apply_steer(
+        hub,
+        first["worker_id"],
+        trigger_id,
+        {**steer_result("mid1234"), "summary": "Added the shared component."},
+    )
+    row = conn.execute(
+        "SELECT state, outcome, outcome_note FROM triggers WHERE id = ?", (trigger_id,)
+    ).fetchone()
+    assert (row["state"], row["outcome"], row["outcome_note"]) == (
+        "done",
+        "changed",
+        "Added the shared component.",
+    )
+
+    second = followup(conn, hub, first["worker_id"], external_id="follow-2")
+    apply_steer(
+        hub,
+        first["worker_id"],
+        second,
+        {**steer_result("mid1234"), "summary": "No change needed; already covered."},
+    )
+    row = conn.execute(
+        "SELECT state, outcome, outcome_note FROM triggers WHERE id = ?", (second,)
+    ).fetchone()
+    assert (row["state"], row["outcome"]) == ("done", "unchanged")
+    assert row["outcome_note"] == "No change needed; already covered."
+
+
 def test_a_replayed_followup_changes_nothing_and_calls_no_pr(rig):
     conn, hub = rig
     ws = FakeWS()

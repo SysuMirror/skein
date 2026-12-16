@@ -109,6 +109,11 @@ class FollowupIn(BaseModel):
     client_id: str
 
 
+class FollowupVerdictIn(BaseModel):
+    decision: str
+    note: str = ""
+
+
 class DispatchIn(BaseModel):
     """Optional JSON body for a manual dispatch; the query parameter still works."""
 
@@ -1262,6 +1267,35 @@ def create_app(
             await hub.release_worker(str(row["id"]), f"review:{body.decision}")
         return {"ticket_id": ticket_id, "status": status}
 
+    @app.post("/internal/tickets/{ticket_id}/followups/{trigger_id}/verdict")
+    def followup_verdict(
+        ticket_id: str,
+        trigger_id: str,
+        body: FollowupVerdictIn,
+        principal: Principal = review_permission,
+    ) -> dict:
+        error, decision = store.record_followup_verdict(
+            conn,
+            ticket_id,
+            trigger_id,
+            body.decision,
+            actor=principal.label,
+            note=body.note,
+        )
+        if error == "bad_decision":
+            raise HTTPException(
+                status_code=400, detail="decision must be accepted or rejected"
+            )
+        if error == "not_found":
+            raise HTTPException(status_code=404, detail="followup_not_found")
+        if error == "not_applied":
+            raise HTTPException(status_code=409, detail="followup_not_applied")
+        return {
+            "ticket_id": ticket_id,
+            "trigger_id": trigger_id,
+            "decision": str((decision or {}).get("decision") or body.decision),
+        }
+
     @app.post("/internal/worker/turn")
     def upload_turn(body: TurnIn, node_id: str = node_only) -> dict:
         worker = conn.execute(
@@ -1316,6 +1350,7 @@ def create_app(
 
 __all__ = [
     "DispatchIn",
+    "FollowupVerdictIn",
     "InternalTriggerIn",
     "LLMCallIn",
     "ReviewIn",

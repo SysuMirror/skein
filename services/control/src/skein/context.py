@@ -348,10 +348,14 @@ def _discussion(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str,
     out = []
     for row in ordered:
         body = str(row["text"] or "").strip() or "(no text)"
+        outcome = str(row["outcome"] or "")
+        state_label = f"{row['state']}/{outcome}" if outcome else str(row["state"])
         text = (
-            f"[{row['source']}/{row['state']}]"
+            f"[{row['source']}/{state_label}]"
             f" {_line(row['actor'], 60) or 'unknown'}: {_line(body, 400)}"
         )
+        if row["outcome_note"]:
+            text += f" — {_line(row['outcome_note'], 200)}"
         if row["source_url"]:
             text += f" ({row['source_url']})"
         out.append(
@@ -367,6 +371,7 @@ def _discussion(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str,
                     "external_id": str(row["external_id"]),
                     "thread_id": str(row["thread_id"]),
                     "state": str(row["state"]),
+                    "outcome": outcome,
                     "source_url": str(row["source_url"] or ""),
                 },
             )

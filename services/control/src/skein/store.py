@@ -631,6 +631,57 @@ def decisions_for_work(
     return [dict(row) for row in rows]
 
 
+def record_followup_verdict(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    trigger_id: str,
+    decision: str,
+    *,
+    actor: str = "human",
+    note: str = "",
+) -> tuple[str, dict | None]:
+    """Record a person's accept/reject verdict on one completed follow-up.
+
+    Returns ``("", decision_row)`` on success, else an error code: ``bad_decision``,
+    ``not_found`` (no such follow-up on this ticket) or ``not_applied`` (the follow-up
+    never reached the worker). The verdict is an append-only authorization decision
+    bound to the trigger and to the candidate head it was judged against.
+    """
+    if decision not in ("accepted", "rejected"):
+        return "bad_decision", None
+    trigger = conn.execute("SELECT * FROM triggers WHERE id = ?", (trigger_id,)).fetchone()
+    if trigger is None or str(trigger["ticket_id"] or "") != ticket_id:
+        return "not_found", None
+    if str(trigger["state"]) != "done":
+        return "not_applied", None
+    evidence = review_evidence(conn, ticket_id)
+    candidate = evidence["candidate"]
+    dispatch = evidence["dispatch"]
+    row = record_authorization(
+        conn,
+        work_kind="ticket",
+        work_id=ticket_id,
+        kind="followup",
+        decision=decision,
+        actor=actor,
+        source=str(trigger["source"] or ""),
+        source_trigger_id=trigger_id,
+        candidate_id=str(candidate["id"]) if candidate is not None else "",
+        dispatch_id=str(dispatch["id"]) if dispatch is not None else "",
+        head_sha=str(evidence["head_sha"] or ""),
+        scope="ticket.followup",
+        reason=note.strip()[:1000],
+        evidence={"trigger_id": trigger_id, "outcome": str(trigger["outcome"] or "")},
+    )
+    db.record_audit(
+        conn,
+        actor,
+        "followup.verdict",
+        {"ticket_id": ticket_id, "trigger_id": trigger_id, "decision": decision},
+    )
+    return "", row
+
+
 def apply_review(
     conn: sqlite3.Connection,
     ticket_id: str,

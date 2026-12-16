@@ -221,3 +221,26 @@ def test_context_route_returns_the_bundle_and_requires_read(tmp_path):
     capped = rig.client.get(f"{path}?max_items=1", headers=machine()).json()
     assert len(capped["slices"]) == 1
     assert rig.client.get("/internal/tickets/missing/context", headers=machine()).status_code == 404
+
+
+def test_discussion_includes_a_followups_outcome_and_note(conn):
+    _seed_full(conn)
+    now = time.time()
+    conn.execute(
+        "INSERT INTO triggers"
+        " (id, source, external_id, thread_id, actor, text, state, ticket_id, outcome,"
+        "  outcome_note, created_at, updated_at)"
+        " VALUES ('trg-follow', 'console', 'follow-1', 'th1', 'reviewer',"
+        " 'No change needed', 'done', 'tk1', 'unchanged',"
+        " 'Already covered by the existing rule.', ?, ?)",
+        (now, now),
+    )
+    bundle = context.build_ticket_context(conn, "tk1")
+    piece = next(
+        item
+        for item in bundle["slices"]
+        if item["kind"] == "discussion" and item["refs"]["trigger_id"] == "trg-follow"
+    )
+    assert "[console/done/unchanged]" in piece["text"]
+    assert "Already covered by the existing rule." in piece["text"]
+    assert piece["refs"]["outcome"] == "unchanged"
