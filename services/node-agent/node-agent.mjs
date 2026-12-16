@@ -7,7 +7,7 @@
 // environment allowlist; it never sees the node token.
 import WebSocket from 'ws';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,7 @@ import { PendingFrames } from './outbox.mjs';
 import { readStateFile, writeStateFile } from './state-file.mjs';
 import { SteerInbox } from './steer-inbox.mjs';
 import { buildSandboxArgs, sandboxSupported, unitName } from './sandbox.mjs';
-import { workerEnvironment } from './worker-env.mjs';
+import { workerProcessEnvironment, workerTools } from './worker-env.mjs';
 import { runVerification as verifyCommand } from './verify.mjs';
 import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
 
@@ -41,8 +41,14 @@ const VERIFY_COMMAND = env.VERIFY_COMMAND || '';
 const SANDBOX_ENABLED = env.SANDBOX_ENABLED === '1' && sandboxSupported();
 const WORKER_FULL_BYPASS = env.WORKER_FULL_BYPASS === '1';
 const HEARTBEAT_MS = Math.max(50, Number(env.HEARTBEAT_INTERVAL_MS || 15_000));
-const TASK_TIMEOUT_MS = 20 * 60_000;
-const VERIFY_TIMEOUT_MS = 10 * 60_000;
+function timeoutMs(name, fallback) {
+  const value = Number(env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+const TASK_TIMEOUT_MS = timeoutMs('WORKER_TASK_TIMEOUT_MS', 20 * 60_000);
+const VERIFY_TIMEOUT_MS = timeoutMs('WORKER_VERIFY_TIMEOUT_MS', 10 * 60_000);
+// Keep a finished, verified change when the agent runs out of time instead of losing it.
+const SALVAGE_ON_TIMEOUT = env.WORKER_SALVAGE_ON_TIMEOUT === '1';
 
 if (!CONTROLLER_URL || !NODE_TOKEN) {
   console.error('[node] CONTROLLER_URL (or SKEIN_CONTROL_URL) and NODE_TOKEN are required');
@@ -51,6 +57,23 @@ if (!CONTROLLER_URL || !NODE_TOKEN) {
 
 const stateDir = env.NODE_STATE_DIR || join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
 mkdirSync(stateDir, { recursive: true });
+// Strict mode runs VERIFY_COMMAND through a wrapper that ignores its arguments: an
+// allowed command cannot be extended into another one by appending to it.
+const shellQuote = (value) => "'" + value.replace(/'/g, "'\\''") + "'";
+const VERIFY_SCRIPT = VERIFY_COMMAND && env.WORKER_STRICT_TOOLS === '1'
+  ? join(stateDir, 'verify.sh').replace(/\\/g, '/')
+  : '';
+if (VERIFY_SCRIPT) {
+  writeFileSync(
+    VERIFY_SCRIPT,
+    '#!/bin/sh\n# Skein verification wrapper: arguments are ignored on purpose.\nexec sh -c ' +
+      shellQuote(VERIFY_COMMAND) +
+      '\n',
+  );
+}
+const VERIFY_INVOCATION = VERIFY_SCRIPT
+  ? `sh ${VERIFY_SCRIPT}`
+  : VERIFY_COMMAND || '(none configured)';
 const stateFile = join(stateDir, 'node-state.json');
 let state = { workers: {} };
 try {
@@ -100,21 +123,18 @@ let heartbeat = null;
 
 const WORKER_RULES = `You are a Skein worker. Work only in the current repository.
 1. Create or check out the assigned fix branch; keep the base branch untouched.
-2. Understand the ticket, make the smallest correct change, and run the repository's tests.
+2. Understand the ticket, make the smallest correct change, and run the verification command given in the ticket.
 3. Commit your work on the fix branch with the ticket code in the message.
 4. Do not push, deploy, merge, or change credentials. The control plane pushes the branch and opens the draft PR.
 5. If you are blocked (missing credentials, broken environment), stop and say exactly what is blocking you; never invent a result.
 6. Your final message is a short summary: what changed, how you tested it, and any remaining risk.`;
 
-const SAFE_TOOLS =
-  env.WORKER_ALLOWED_TOOLS ||
-  [
-    'Read', 'Glob', 'Grep', 'Edit', 'Write',
-    'Bash(git:*)', 'Bash(ls:*)', 'Bash(cat:*)', 'Bash(head:*)', 'Bash(tail:*)',
-    'Bash(grep:*)', 'Bash(find:*)', 'Bash(wc:*)', 'Bash(diff:*)', 'Bash(pwd)',
-    'Bash(echo:*)', 'Bash(node --check:*)', 'Bash(npm test:*)', 'Bash(npm run test:*)',
-    'Bash(npx vitest:*)', 'Bash(python3 -m pytest:*)',
-  ].join(',');
+const SAFE_TOOLS = workerTools({
+  allowed: env.WORKER_ALLOWED_TOOLS,
+  verifyCommand: VERIFY_COMMAND,
+  strict: env.WORKER_STRICT_TOOLS === '1',
+  verifyInvocation: VERIFY_SCRIPT ? `sh ${VERIFY_SCRIPT}` : '',
+});
 
 const sandboxed = env.IS_SANDBOX === '1' || existsSync('/.dockerenv') || !!env.POD_NAME;
 
@@ -140,6 +160,28 @@ function killGroup(child, signal) {
     } catch {
       /* already gone */
     }
+  }
+}
+
+// On Windows a killed agent leaves its Git-bash shells and test processes running: they
+// are no longer in the agent's process tree once the shell detaches. Match them by the
+// worker HOME path in their command line and kill each tree.
+function killWorkerProcesses(workerId) {
+  if (process.platform !== 'win32') return;
+  const marker = `home-${workerId}`;
+  const script =
+    `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and` +
+    ` $_.CommandLine.Contains('${marker}') -and` +
+    ` $_.Name -in @('bash.exe', 'sh.exe', 'claude.exe', 'node.exe', 'python.exe') } |` +
+    ' ForEach-Object { taskkill.exe /PID $_.ProcessId /T /F | Out-Null }';
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: 30_000,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+  } catch {
+    /* best effort: nothing left to kill, or the scan itself failed */
   }
 }
 
@@ -251,6 +293,7 @@ function removeHome(workerId, repo) {
 function cleanupWorker(workerId) {
   const worker = state.workers[workerId];
   if (!worker?.repo) return;
+  killWorkerProcesses(workerId);
   removeWorktree(workerId, worker.repo);
   removeHome(workerId, worker.repo);
   delete state.workers[workerId];
@@ -296,7 +339,7 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
     }
     const child = spawn(file, execArgs, {
       cwd: worktree,
-      env: { ...workerEnvironment(env), HOME: home },
+      env: workerProcessEnvironment(env, home),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -309,7 +352,8 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
     let done = false;
     const timer = setTimeout(() => {
       killGroup(child, 'SIGTERM');
-      errored = 'agent timed out';
+      killWorkerProcesses(workerId);
+      errored = `agent timed out after ${Math.round(TASK_TIMEOUT_MS / 1000)}s`;
     }, TASK_TIMEOUT_MS);
     let lastProgress = 0;
 
@@ -318,7 +362,8 @@ function runAgent(worktree, prompt, { resume = null, workerId, home, onProgress 
       done = true;
       clearTimeout(timer);
       busy.delete(workerId);
-      resolve({ ok, summary: (finalText || errored || '').slice(0, 4000), sessionId });
+      // A failed turn reports why it failed, not the agent's last narration.
+      resolve({ ok, summary: ((ok ? finalText : errored || finalText) || '').slice(0, 4000), sessionId });
     };
 
     const handleLine = (line) => {
@@ -423,7 +468,7 @@ function startVerification(worktree, home, workerId) {
   const pending = verifyCommand({
     command: VERIFY_COMMAND,
     cwd: worktree,
-    env: { ...workerEnvironment(env), HOME: home },
+    env: workerProcessEnvironment(env, home),
     timeoutMs: VERIFY_TIMEOUT_MS,
     readHead() {
       try {
@@ -560,6 +605,38 @@ async function createWorker(message) {
   });
 }
 
+// A slow agent can leave a finished change uncommitted when its time budget runs out.
+// Keep that work: verify the worktree exactly as it was left and commit it, with a
+// summary that says the agent did not finish on its own.
+async function salvageTimedOutWork(worker, ticket, branch, workerId) {
+  try {
+    killWorkerProcesses(workerId);
+    if (!git(worker.worktree, 'status', '--porcelain').trim()) return false;
+    await gitAsync(worker.worktree, ['checkout', '-B', branch], { workerId });
+    if (VERIFY_COMMAND) {
+      const check = await verifyCommand({
+        command: VERIFY_COMMAND,
+        cwd: worker.worktree,
+        env: workerProcessEnvironment(env, worker.home),
+        timeoutMs: VERIFY_TIMEOUT_MS,
+      });
+      if (check.state !== 'passed') return false;
+    }
+    git(worker.worktree, 'add', '-A');
+    git(
+      worker.worktree,
+      '-c', 'user.name=Skein Worker', '-c', 'user.email=skein-worker@localhost',
+      'commit', '--no-verify', '-q', '-m',
+      `${ticket.code}: recovered after an agent timeout\n\nThe agent exceeded its time budget. The node ran the verification command on the worktree as it was left and committed the result; review it as possibly incomplete.`,
+    );
+    console.log(`[node] worker ${workerId}: recovered uncommitted work after a timeout`);
+    return true;
+  } catch (error) {
+    console.log(`[node] worker ${workerId}: timeout recovery failed: ${error.message}`);
+    return false;
+  }
+}
+
 async function runTask(message) {
   const { ticket, worker_id: workerId, dispatch_id: dispatchId } = message;
   const worker = state.workers[workerId];
@@ -596,12 +673,26 @@ async function runTask(message) {
       message: `base ${base}, branch ${branch}`,
       pct: 5,
     });
+    const acceptance = Array.isArray(ticket.acceptance) ? ticket.acceptance.map(String) : [];
+    const acceptanceBlock = acceptance.length
+      ? `Acceptance criteria:\n${acceptance.map((item) => `- ${item}`).join('\n')}\n`
+      : '';
+    const reproductionBlock = ticket.reproduction
+      ? `Reproduction:\n${ticket.reproduction}\n`
+      : '';
     const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
-Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+${acceptanceBlock}${reproductionBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+Verification: from the worktree root run exactly this and make sure it passes:
+${VERIFY_INVOCATION}
+Once it passes, commit and stop. Do not run other test files, and do not start tests in
+the background.
+Scope: change only what this ticket needs. Mention unrelated existing failures in your final
+summary instead of fixing them. Do not install dependencies or run the whole test suite unless
+the ticket asks for it.
 Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
-    const result = await runAgent(worker.worktree, prompt, {
+    let result = await runAgent(worker.worktree, prompt, {
       resume: worker.session_id,
       workerId,
       home: worker.home,
@@ -615,6 +706,20 @@ Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
     if (result.sessionId) worker.session_id = result.sessionId;
     worker.turn = (worker.turn || 0) + 1;
     saveState();
+    let recovered = false;
+    if (!result.ok && SALVAGE_ON_TIMEOUT && /timed out/.test(result.summary)) {
+      recovered = await salvageTimedOutWork(worker, ticket, branch, workerId);
+      if (recovered) {
+        result = {
+          ...result,
+          ok: true,
+          summary:
+            `The agent ran out of time (${result.summary}). The node kept its work: ` +
+            'VERIFY_COMMAND passed on the worktree as the agent left it, and the change ' +
+            'was committed as-is. Review it as possibly incomplete.',
+        };
+      }
+    }
     if (!result.ok) {
       send({
         t: 'result',
@@ -649,6 +754,7 @@ Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
       return;
     }
     collected.summary = result.summary;
+    collected.recovered = recovered;
     sendQueued(`result:${dispatchId}`, {
       t: 'result',
       dispatch_id: dispatchId,
@@ -889,6 +995,7 @@ function shutdown(signal) {
   for (const child of live) killGroup(child, 'SIGTERM');
   const finish = () => {
     for (const child of live) killGroup(child, 'SIGKILL');
+    for (const workerId of busy.keys()) killWorkerProcesses(workerId);
     process.exit(0);
   };
   if (!live.length) {

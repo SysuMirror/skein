@@ -1,5 +1,47 @@
 // The worker gets an explicit allowlist, not the node's whole environment.
 // Model-gateway variables are allowed; control-plane and node credentials are not.
+// Strict mode keeps reading, editing and git, and lets only VERIFY_COMMAND run tests:
+// a worker cannot start the whole suite, an install, or an arbitrary script.
+const STRICT_TOOLS = [
+  'Read', 'Glob', 'Grep', 'Edit', 'Write',
+  'Bash(git:*)', 'Bash(ls:*)', 'Bash(cat:*)', 'Bash(head:*)', 'Bash(tail:*)', 'Bash(grep:*)',
+  'Bash(find:*)', 'Bash(wc:*)', 'Bash(diff:*)', 'Bash(pwd)', 'Bash(echo:*)',
+];
+
+export function verificationToolPatterns(command) {
+  return String(command || '')
+    .split(/&&|;|\|\|/)
+    .map((part) => part.trim())
+    .filter((part) => part && !/[|<>]/.test(part))
+    .map((part) => `Bash(${part}:*)`);
+}
+
+export function workerTools({
+  allowed,
+  verifyCommand = '',
+  strict = false,
+  verifyInvocation = '',
+}) {
+  if (allowed) return allowed;
+  const base = strict
+    ? STRICT_TOOLS
+    : [
+        'Read', 'Glob', 'Grep', 'Edit', 'Write',
+        'Bash(git:*)', 'Bash(ls:*)', 'Bash(cat:*)', 'Bash(head:*)', 'Bash(tail:*)',
+        'Bash(grep:*)', 'Bash(find:*)', 'Bash(wc:*)', 'Bash(diff:*)', 'Bash(pwd)',
+        'Bash(echo:*)', 'Bash(node --check:*)', 'Bash(npm test:*)', 'Bash(npm run test:*)',
+        'Bash(npx vitest:*)', 'Bash(python3 -m pytest:*)',
+      ];
+  // An allowed pattern is a prefix match, so a raw command can be extended by appending
+  // to it. A wrapper invocation is the only strict form that cannot be.
+  const verify = verifyInvocation
+    ? [`Bash(${verifyInvocation}:*)`]
+    : strict
+      ? []
+      : verificationToolPatterns(verifyCommand);
+  return [...base, ...verify].join(',');
+}
+
 const ALLOWED = new Set([
   'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TERM',
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
@@ -18,6 +60,24 @@ export function workerEnvironment(base) {
   const out = {};
   for (const key of ALLOWED) {
     if (base[key] !== undefined) out[key] = base[key];
+  }
+  return out;
+}
+
+// Windows tools resolve the profile directory from USERPROFILE, not HOME; without it the
+// agent falls back to the node user's real profile and its credentials, not the worker HOME.
+export function workerProcessEnvironment(base, home, platform = process.platform) {
+  const out = workerEnvironment(base);
+  out.HOME = home;
+  if (platform === 'win32') out.USERPROFILE = home;
+  // A worker commits; without an identity a model invents one or the commit fails.
+  for (const [key, value] of [
+    ['GIT_AUTHOR_NAME', 'Skein Worker'],
+    ['GIT_AUTHOR_EMAIL', 'skein-worker@localhost'],
+    ['GIT_COMMITTER_NAME', 'Skein Worker'],
+    ['GIT_COMMITTER_EMAIL', 'skein-worker@localhost'],
+  ]) {
+    if (out[key] === undefined) out[key] = value;
   }
   return out;
 }

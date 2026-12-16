@@ -702,6 +702,10 @@ class ChannelHub:
                     "source": ticket["source"] or "",
                     "thread_id": ticket["thread_id"],
                     "repo_target": dispatch["repo_target"],
+                    "reproduction": ticket["reproduction"] or "",
+                    "acceptance": [
+                        item for item in db.json_list(ticket["acceptance"]) if str(item).strip()
+                    ],
                     "resume": resume,
                 },
             }

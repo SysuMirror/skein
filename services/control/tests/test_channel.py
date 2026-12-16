@@ -601,6 +601,49 @@ def test_worker_created_creates_a_subscription_and_sends_dispatch(rig):
     assert dispatch["state"] == "dispatched"
 
 
+def test_the_dispatch_carries_acceptance_criteria_and_reproduction(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id = make_ticket(conn, external_id="acc-1")
+    conn.execute(
+        "UPDATE tickets SET reproduction = ?, acceptance = ? WHERE id = ?",
+        (
+            "Open the upload page; it crashes.",
+            json.dumps(["the page returns 200", "no traceback"], ensure_ascii=False),
+            ticket_id,
+        ),
+    )
+    result = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": result["worker_id"],
+                "dispatch_id": result["dispatch_id"],
+                "session_id": "session-1",
+            },
+            "n1",
+            worker_row(conn, result["worker_id"]),
+            ws,
+        )
+    )
+    frame = next(item for item in ws.sent if item["t"] == "dispatch")
+    assert frame["ticket"]["reproduction"] == "Open the upload page; it crashes."
+    assert frame["ticket"]["acceptance"] == ["the page returns 200", "no traceback"]
+
+
+def test_a_ticket_without_extra_fields_dispatches_empty_context(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _, result = dispatched(conn, hub, ws)
+    frame = next(item for item in ws.sent if item["t"] == "dispatch")
+    assert frame["ticket"]["reproduction"] == ""
+    assert frame["ticket"]["acceptance"] == []
+    assert result["ok"]
+
+
 def test_result_moves_the_ticket_to_review_and_records_a_receipt(rig):
     conn, hub = rig
     ws = FakeWS()

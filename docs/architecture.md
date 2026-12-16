@@ -143,6 +143,17 @@ inbound port and can sit behind NAT. On the node:
   (`home-<workerId>`), created with a strict environment allowlist;
 - model-gateway credentials are environment variables forwarded by that allowlist; no
   `settings.json` is copied;
+- on Windows the worker also gets its HOME as `USERPROFILE`, and every worker gets a
+  default git identity, so the agent uses the worker's own profile and can commit;
+- the worker prompt carries the ticket's acceptance criteria and reproduction, the exact
+  verification command, and a scope rule: run that command, commit, stop;
+- `WORKER_STRICT_TOOLS=1` narrows the agent's tools to reading, editing, git and the
+  verification command, run through a wrapper that ignores arguments (an allowed command
+  cannot be extended by appending to it);
+- when an agent exceeds `WORKER_TASK_TIMEOUT_MS`, its process tree is killed and the turn
+  fails with that reason; with `WORKER_SALVAGE_ON_TIMEOUT=1` the node first runs
+  `VERIFY_COMMAND` on the worktree as it was left and commits it only when that passes,
+  and the receipt says the agent did not finish;
 - a worker is a coding-agent session that edits code, commits to a fix branch and pushes it;
 - the node runs `VERIFY_COMMAND` after the agent commits and returns the command, exit code,
   log tail and head SHA; the control plane stores the receipt;

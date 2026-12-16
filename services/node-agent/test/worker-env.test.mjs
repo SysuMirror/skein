@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { workerEnvironment } from '../worker-env.mjs';
+import { workerEnvironment, workerProcessEnvironment } from '../worker-env.mjs';
 
 test('the worker environment drops control-plane and node credentials', () => {
   const env = workerEnvironment({
@@ -28,4 +28,58 @@ test('the worker environment is an allowlist, not a denylist', () => {
   const env = workerEnvironment({ PATH: '/bin', RANDOM_SECRET: 'nope', OPENAI_API_KEY: 'k' });
   assert.equal(env.RANDOM_SECRET, undefined);
   assert.equal(env.OPENAI_API_KEY, 'k');
+});
+
+test('the worker process environment sets the worker HOME as the Windows profile', () => {
+  const home = 'C:/srv/home-w1';
+  const windows = workerProcessEnvironment({ PATH: '/bin', USERPROFILE: 'C:/Users/node' }, home, 'win32');
+  assert.equal(windows.HOME, home);
+  assert.equal(windows.USERPROFILE, home);
+
+  const posix = workerProcessEnvironment({ PATH: '/bin', USERPROFILE: 'C:/Users/node' }, '/srv/home-w1', 'linux');
+  assert.equal(posix.HOME, '/srv/home-w1');
+  assert.equal(posix.USERPROFILE, undefined);
+  assert.equal(posix.GIT_AUTHOR_NAME, 'Skein Worker');
+  assert.equal(posix.GIT_COMMITTER_EMAIL, 'skein-worker@localhost');
+});
+
+test('a deployment can name the worker git identity', () => {
+  const env = workerProcessEnvironment(
+    { GIT_AUTHOR_NAME: 'Node Bot', GIT_AUTHOR_EMAIL: 'bot@example.invalid' },
+    '/srv/home-w1',
+    'linux',
+  );
+  assert.equal(env.GIT_AUTHOR_NAME, 'Node Bot');
+  assert.equal(env.GIT_COMMITTER_NAME, 'Skein Worker');
+});
+
+test('worker tools default to the built-in list plus the verification command', async () => {
+  const { workerTools } = await import('../worker-env.mjs');
+  const tools = workerTools({ verifyCommand: 'cd backend && python -m pytest -q tests/unit' });
+  assert.ok(tools.includes('Bash(python3 -m pytest:*)'));
+  assert.ok(tools.includes('Bash(cd backend:*)'));
+  assert.ok(tools.includes('Bash(python -m pytest -q tests/unit:*)'));
+  assert.equal(workerTools({ allowed: 'Read' }), 'Read');
+});
+
+test('strict worker tools allow only a verification invocation to run tests', async () => {
+  const { workerTools } = await import('../worker-env.mjs');
+  const tools = workerTools({
+    verifyCommand: 'cd backend && python -m pytest -q tests/unit',
+    strict: true,
+    verifyInvocation: 'sh /state/verify.sh',
+  });
+  assert.equal(tools.includes('Bash(python3 -m pytest:*)'), false);
+  assert.equal(tools.includes('Bash(python -m pytest -q tests/unit:*)'), false);
+  assert.equal(tools.includes('Bash(npm test:*)'), false);
+  assert.ok(tools.includes('Bash(git:*)'));
+  assert.ok(tools.includes('Bash(sh /state/verify.sh:*)'));
+});
+
+test('verification patterns skip segments with pipes or redirects', async () => {
+  const { verificationToolPatterns } = await import('../worker-env.mjs');
+  assert.deepEqual(
+    verificationToolPatterns('make test 2>&1 | tail -5 && python -c "x"'),
+    ['Bash(python -c "x":*)'],
+  );
 });

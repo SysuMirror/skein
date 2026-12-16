@@ -240,6 +240,19 @@ Model-gateway configuration is environment-based: workers receive an explicit al
 (`services/node-agent/worker-env.mjs`), so gateway variables must be in the node's
 environment (e.g. `~/node-agent.env`). A worker's HOME is fresh and does not receive
 `~/.claude/settings.json`.
+
+### Worker guardrails
+
+The worker is told to run exactly `VERIFY_COMMAND` — not the whole test suite — and to
+commit and stop once it passes.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `WORKER_TASK_TIMEOUT_MS` | `1200000` | How long one agent turn may run before the node kills the worker's process group |
+| `WORKER_VERIFY_TIMEOUT_MS` | `600000` | How long `VERIFY_COMMAND` may run before it is killed and recorded as `timeout` |
+| `WORKER_STRICT_TOOLS` | `0` | `1` allows only reading, editing, git and `VERIFY_COMMAND` through a wrapper that ignores arguments (an allowed command cannot be extended by appending to it); the worker cannot start the whole test suite, an install or an arbitrary script |
+| `WORKER_SALVAGE_ON_TIMEOUT` | `0` | `1` keeps a change the agent left uncommitted when it ran out of time: the node runs `VERIFY_COMMAND` on the worktree as it was left and commits it only when that passes; the receipt says the agent did not finish |
+
 `PUSH_BRANCH=1` is a capability the control plane verifies at registration. If the
 control's `SKEIN_VERIFIER` is off or `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is not
 enabled, the control answers `push_requires_independent_verification` and the node exits

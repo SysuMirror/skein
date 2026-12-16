@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
   sourced, secret-redacted projection of a ticket's brief, decisions, delivery, service and
   incidents, links, routing decisions and discussion, also returned by the Router's
   `inspect` tool.
+- Worker guardrails found in a local run with a small reasoning model: the dispatch carries
+  the ticket's acceptance criteria and reproduction and the exact verification command;
+  `WORKER_TASK_TIMEOUT_MS`, `WORKER_VERIFY_TIMEOUT_MS`, `WORKER_STRICT_TOOLS` and
+  `WORKER_SALVAGE_ON_TIMEOUT` on the node; a default git identity and, on Windows,
+  `USERPROFILE` for the worker and cleanup of the agent's orphaned shells.
 - Signed GitHub ingress (`POST /api/v1/github/webhook`): HMAC-verified events become
   durable triggers with author trust, echo filtering and lazy thread binding; the public
   API refuses the reserved `source=github`, and only the machine token may submit it for

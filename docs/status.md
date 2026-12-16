@@ -80,7 +80,9 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 |---|---|---|
 | L0: node / container boundary | Implemented; the default | A dedicated node/container is required |
 | L1: `systemd-run` sandbox | Implemented, off by default (`SANDBOX_ENABLED=1`) | Not available in most containers |
-| Worker environment allowlist | Implemented | `worker-env.mjs`; `tests/node-agent/test/worker-env.test.mjs` |
+| Worker environment allowlist | Implemented | `worker-env.mjs`; `tests/node-agent/test/worker-env.test.mjs`. On Windows the worker HOME is also `USERPROFILE`, and a default git identity is provided |
+| Strict worker tools | Implemented, off by default (`WORKER_STRICT_TOOLS=1`) | Only reading, editing, git and `VERIFY_COMMAND` through an argument-ignoring wrapper (`worker-env.mjs`, `node-agent.mjs`) |
+| Timeout salvage | Implemented, off by default (`WORKER_SALVAGE_ON_TIMEOUT=1`) | After an agent timeout the node runs `VERIFY_COMMAND` on the worktree as left and commits it only when that passes; the receipt says the agent did not finish (`node-agent.mjs`) |
 | Node token separate from the master token | Implemented | Per-node `snt_…` tokens via `SKEIN_NODE_TOKENS` / `skein node`; `X-Skein-Node-Token` |
 | Container/Kubernetes worker by default | Roadmap | No gVisor or Kubernetes Job backend yet |
 | Host egress allowlist | Roadmap | No proxy or nftables enforcement in the agent |

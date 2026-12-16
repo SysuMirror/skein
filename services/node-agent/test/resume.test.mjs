@@ -357,10 +357,24 @@ test('state file round-trips decision ids and defaults a missing key to []', () 
 });
 
 function ticketPrompt(ticket, branch) {
+  const acceptance = Array.isArray(ticket.acceptance) ? ticket.acceptance.map(String) : [];
+  const acceptanceBlock = acceptance.length
+    ? `Acceptance criteria:\n${acceptance.map((item) => `- ${item}`).join('\n')}\n`
+    : '';
+  const reproductionBlock = ticket.reproduction
+    ? `Reproduction:\n${ticket.reproduction}\n`
+    : '';
   return `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
-Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+${acceptanceBlock}${reproductionBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+Verification: from the worktree root run exactly this and make sure it passes:
+(none configured)
+Once it passes, commit and stop. Do not run other test files, and do not start tests in
+the background.
+Scope: change only what this ticket needs. Mention unrelated existing failures in your final
+summary instead of fixing them. Do not install dependencies or run the whole test suite unless
+the ticket asks for it.
 Complete this ticket.`;
 }
 
