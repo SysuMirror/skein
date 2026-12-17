@@ -11,6 +11,8 @@ import json
 import sqlite3
 import time
 
+from skein import db
+
 ONLINE_WINDOW_S = 60.0
 ACTIVE_STATES = ("pending", "created", "dispatched")
 FINAL_STATES = ("done", "failed", "cancelled")
