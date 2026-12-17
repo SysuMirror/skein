@@ -918,9 +918,13 @@ def create_app(
             and body.execution is None
         ):
             raise HTTPException(status_code=422, detail="nothing_to_update")
-        found = conn.execute("SELECT id FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+        found = conn.execute(
+            "SELECT id, status FROM tickets WHERE id = ?", (ticket_id,)
+        ).fetchone()
         if found is None:
             raise HTTPException(status_code=404, detail="ticket_not_found")
+        if str(found["status"]) in ("done", "rejected", "split"):
+            raise HTTPException(status_code=409, detail="ticket_closed")
         stored_scope = ""
         if body.scope is not None:
             try:
@@ -1123,10 +1127,12 @@ def create_app(
 
     @app.post("/internal/tickets/{ticket_id}/cancel")
     async def cancel_ticket(ticket_id: str, principal: Principal = operate) -> dict:
+        ticket = store.ticket_ref(conn, ticket_id)
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="ticket_not_found")
         if await hub.cancel_ticket(ticket_id):
             return {"cancelled": True}
-        ticket = store.ticket_ref(conn, ticket_id)
-        if ticket is not None and str(ticket["status"]) == "staged":
+        if str(ticket["status"]) == "staged":
             conflict = store.apply_review(
                 conn,
                 ticket_id,

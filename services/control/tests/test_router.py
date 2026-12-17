@@ -609,7 +609,8 @@ def test_cancel_command_closes_a_staged_ticket_without_a_live_dispatch(conn):
     ).fetchone()
     assert decision["decision"] == "reject"
     again = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/cancel {code}"))
-    assert again["actions"][0].get("cancelled") is False
+    assert again["actions"][0].get("error") == "no_live_dispatch"
+    assert again["reply"] == f"cancel {code}: no_live_dispatch"
 
 
 def test_chat_replays_by_client_message_id(conn):

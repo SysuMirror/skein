@@ -163,6 +163,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `PATCH /internal/tickets/{id}` rejects a closed ticket (`done` / `rejected` / `split`) with
+  409 `ticket_closed`; `POST /internal/tickets/{id}/cancel` returns 404 for an unknown ticket;
+  and the Router `/cancel` command reports `no_live_dispatch` instead of `ok` when there is
+  nothing live or staged to cancel.
 - A GitHub comment ticket title strips a leading `@mention` (and a mention-only
   first line) along with Markdown markers, so the title is the demand, not
   `@bot ## ...`.

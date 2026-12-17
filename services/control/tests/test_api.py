@@ -574,6 +574,27 @@ def test_cancel_route_closes_a_staged_ticket_without_a_live_dispatch(rig):
         f"/internal/tickets/{ticket_id}/cancel", headers=signed_in("u1", "admin")
     )
     assert (again.status_code, again.json()["detail"]) == (409, "no_live_dispatch")
+    unknown = rig.client.post(
+        "/internal/tickets/no-such-ticket/cancel", headers=signed_in("u1", "admin")
+    )
+    assert (unknown.status_code, unknown.json()["detail"]) == (404, "ticket_not_found")
+
+
+def test_ticket_patch_is_rejected_on_a_closed_ticket(rig):
+    manual = rig.client.post(
+        "/internal/tickets",
+        json={"title": "Closed request", "text": "Rejected already."},
+        headers=signed_in("u2", "member"),
+    )
+    ticket_id = manual.json()["ticket_id"]
+    assert _review(rig, ticket_id, "reject").status_code == 200
+
+    response = rig.client.patch(
+        f"/internal/tickets/{ticket_id}",
+        json={"acceptance": ["rewrite history"]},
+        headers=signed_in("u1", "admin"),
+    )
+    assert (response.status_code, response.json()["detail"]) == (409, "ticket_closed")
 
 
 def test_review_is_human_only(rig):

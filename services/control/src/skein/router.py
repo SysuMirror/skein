@@ -689,7 +689,7 @@ class Router:
     def _action_summary(self, item: dict) -> str:
         if item.get("closed") is True:
             return "closed"
-        if item.get("ok") is True or "cancelled" in item:
+        if item.get("ok") is True or item.get("cancelled") is True:
             return "ok"
         return "accepted"
 
@@ -950,7 +950,7 @@ class Router:
                     if conflict:
                         return {"tool": name, "error": conflict}
                     return {"tool": name, "cancelled": True, "closed": True}
-                return {"tool": name, "cancelled": False}
+                return {"tool": name, "error": "no_live_dispatch"}
             if name == "inspect":
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
                 if ticket is None:
