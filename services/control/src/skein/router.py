@@ -1088,6 +1088,7 @@ class Router:
         active budget are checked before every dispatch.
         """
         if self.paused():
+            self._release_resolved_holds()
             return []
         if self._mode == "model" and self._model_ready():
             return await self._model_tick()
@@ -1494,14 +1495,28 @@ class Router:
     def _release_resolved_holds(self) -> None:
         rows = self._conn.execute(
             "SELECT replay_key, ticket_id FROM routing_decisions"
-            " WHERE state = 'pending_human' AND replay_key LIKE 'dispatch_blocked:%'"
+            " WHERE state = 'pending_human' AND ("
+            " replay_key LIKE 'dispatch_blocked:%'"
+            " OR replay_key LIKE '%_confirm:%')"
         ).fetchall()
         for row in rows:
+            key = str(row["replay_key"])
             ticket = store.ticket_ref(self._conn, str(row["ticket_id"]))
-            if ticket is None or str(ticket["status"]) != "staged":
-                routing.resolve_pending(
-                    self._conn, replay_key=str(row["replay_key"]), note="ticket left staged"
-                )
+            status = str(ticket["status"]) if ticket is not None else ""
+            if key.startswith("dispatch_blocked:"):
+                stale = ticket is None or status != "staged"
+                note = "ticket left staged"
+            elif key.startswith(("dispatch_confirm:", "split_ticket_confirm:")):
+                stale = ticket is None or status != "staged"
+                note = "ticket left staged"
+            elif key.startswith("cancel_confirm:"):
+                stale = ticket is None or status not in ("staged", "assigned", "running")
+                note = "ticket has no live dispatch"
+            else:
+                stale = False
+                note = ""
+            if stale:
+                routing.resolve_pending(self._conn, replay_key=key, note=note)
 
     def _state_context(self) -> dict:
         statuses = {

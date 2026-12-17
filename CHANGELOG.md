@@ -163,6 +163,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The Router's paused loop still clears stale `pending_human` ticket confirmations
+  (`dispatch_confirm` / `split_ticket_confirm` / `dispatch_blocked` once the ticket left
+  `staged`, and `cancel_confirm` once the ticket has no live dispatch), so the inbox does
+  not keep cards for tickets that already moved on.
 - `PATCH /internal/tickets/{id}` rejects a closed ticket (`done` / `rejected` / `split`) with
   409 `ticket_closed`; `POST /internal/tickets/{id}/cancel` returns 404 for an unknown ticket;
   and the Router `/cancel` command reports `no_live_dispatch` instead of `ok` when there is

@@ -613,6 +613,37 @@ def test_cancel_command_closes_a_staged_ticket_without_a_live_dispatch(conn):
     assert again["reply"] == f"cancel {code}: no_live_dispatch"
 
 
+def test_paused_tick_clears_stale_ticket_confirmations_and_keeps_live_ones(conn):
+    closed = make_ticket(conn, external_id="stale-confirm-1")
+    live = make_ticket(conn, external_id="live-confirm-2")
+    conn.execute("UPDATE tickets SET status = 'done' WHERE id = ?", (closed,))
+    now = time.time()
+    rows = [
+        ("c-stale-dispatch", "dispatch", f"dispatch_confirm:{closed}", closed),
+        ("c-stale-cancel", "cancel", f"cancel_confirm:{closed}", closed),
+        ("c-live-cancel", "cancel", f"cancel_confirm:{live}", live),
+    ]
+    for decision_id, action, key, ticket_id in rows:
+        conn.execute(
+            "INSERT INTO routing_decisions (id, action, state, replay_key, ticket_id,"
+            " created_at) VALUES (?, ?, 'pending_human', ?, ?, ?)",
+            (decision_id, action, key, ticket_id, now),
+        )
+    router = Router(conn, FakeHub(), mode="off")
+    router.set_paused(True)
+
+    assert asyncio.run(router.tick()) == []
+
+    states = {
+        row["id"]: (row["state"], row["result"])
+        for row in conn.execute("SELECT id, state, result FROM routing_decisions")
+    }
+    assert states["c-stale-dispatch"][0] == "done"
+    assert "cleared" in states["c-stale-dispatch"][1]
+    assert states["c-stale-cancel"][0] == "done"
+    assert states["c-live-cancel"][0] == "pending_human"
+
+
 def test_chat_replays_by_client_message_id(conn):
     model = FakeModel({"reply": "one", "actions": []})
     router = Router(conn, FakeHub(), model_client=model, model="m", mode="model")
