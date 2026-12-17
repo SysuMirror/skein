@@ -7,9 +7,10 @@ database.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
+
+from skein import db
 
 
 def signals(
@@ -95,11 +96,6 @@ def signals(
 
 def _progress_detail(raw: object) -> str:
     """The last reported step and message, for the stalled-dispatch signal."""
-    try:
-        progress = json.loads(str(raw or "{}"))
-    except (TypeError, ValueError):
-        return ""
-    if not isinstance(progress, dict):
-        return ""
+    progress = db.json_object(raw)
     parts = [str(progress.get(key) or "").strip() for key in ("step", "message")]
     return " · ".join(part for part in parts if part)[:160]

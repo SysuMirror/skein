@@ -11,7 +11,6 @@ instead of scraping raw rows.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from typing import Any
@@ -213,12 +212,7 @@ def _delivery(
     parts.append(f"control verification={evidence['control_state']}")
     scope_rules = change_scope.load(scope_value)
     if change_scope.restricted(scope_rules):
-        result: Any = {}
-        if dispatch is not None:
-            try:
-                result = json.loads(str(dispatch["result"] or "{}"))
-            except ValueError:
-                result = {}
+        result = db.json_object(dispatch["result"]) if dispatch is not None else {}
         files = result.get("changed_files") if isinstance(result, dict) else None
         view = change_scope.evaluate(scope_rules, files)
         if view["unverified"]:

@@ -937,14 +937,9 @@ class Router:
                 if await self._hub.cancel_ticket(str(ticket["id"])):
                     return {"tool": name, "cancelled": True}
                 if str(ticket["status"]) == "staged":
-                    conflict = store.apply_review(
+                    conflict = store.close_staged_ticket(
                         self._conn,
                         str(ticket["id"]),
-                        "reject",
-                        require_verification=False,
-                        require_delivery=False,
-                        require_pr=False,
-                        require_control_verification=False,
                         actor=str(getattr(principal, "label", "") or ""),
                     )
                     if conflict:
@@ -988,14 +983,14 @@ class Router:
             self._conn, actor, "router.pause" if paused else "router.resume", {}
         )
 
-    def state(self) -> dict:
+    def _blocked_state(self) -> dict:
         row = self._conn.execute(
             "SELECT value FROM kv WHERE key = ?", (BLOCKED_KEY,)
         ).fetchone()
-        try:
-            blocked = json.loads(row["value"]) if row else {}
-        except (TypeError, json.JSONDecodeError):
-            blocked = {}
+        return db.json_object(row["value"]) if row else {}
+
+    def state(self) -> dict:
+        blocked = self._blocked_state()
         model_ready = self._mode == "model" and self._model_ready()
         if self._mode == "off":
             effective, degraded = "off", ""
@@ -1045,14 +1040,7 @@ class Router:
 
     def _block(self, source: str, reason: str) -> None:
         now = time.time()
-        row = self._conn.execute(
-            "SELECT value FROM kv WHERE key = ?", (BLOCKED_KEY,)
-        ).fetchone()
-        previous: dict = {}
-        try:
-            previous = json.loads(row["value"]) if row else {}
-        except (TypeError, json.JSONDecodeError):
-            previous = {}
+        previous = self._blocked_state()
         if (
             previous.get("source") == source
             and previous.get("reason") == reason

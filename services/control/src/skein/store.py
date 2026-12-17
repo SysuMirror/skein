@@ -17,6 +17,7 @@ from skein import routing
 from skein import scope as change_scope
 
 ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
+CLOSED_TICKET_STATES = ("done", "rejected", "split")
 
 
 def kv_get(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
@@ -810,12 +811,9 @@ def apply_review(
                 scope_rules = change_scope.load(ticket["scope"])
                 if change_scope.restricted(scope_rules):
                     dispatch = evidence["dispatch"]
-                    result: dict = {}
-                    if dispatch is not None:
-                        try:
-                            result = json.loads(str(dispatch["result"] or "{}"))
-                        except (TypeError, ValueError):
-                            result = {}
+                    result: dict = (
+                        db.json_object(dispatch["result"]) if dispatch is not None else {}
+                    )
                     view = change_scope.evaluate(
                         scope_rules,
                         result.get("changed_files") if isinstance(result, dict) else None,
@@ -884,3 +882,19 @@ def apply_review(
         except Exception:
             review_conn.execute("ROLLBACK")
             raise
+
+
+def close_staged_ticket(
+    conn: sqlite3.Connection, ticket_id: str, *, actor: str = "human"
+) -> str:
+    """Reject a staged ticket with no dispatch or candidate; returns a conflict or ''."""
+    return apply_review(
+        conn,
+        ticket_id,
+        "reject",
+        require_verification=False,
+        require_delivery=False,
+        require_pr=False,
+        require_control_verification=False,
+        actor=actor,
+    )

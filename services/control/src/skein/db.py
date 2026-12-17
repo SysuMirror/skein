@@ -724,6 +724,13 @@ def json_list(value: object) -> list:
     return parsed if isinstance(parsed, list) else []
 
 
+def safe_int(value: object) -> int:
+    """Return value when it is a real int (not a bool), otherwise 0."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
+
+
 def _backup_before_upgrade(conn: sqlite3.Connection, from_version: int) -> str:
     """Copy a file-backed database to ``<db>.pre-v<N>-<ts>.bak`` before changing it."""
     path = database_path(conn)

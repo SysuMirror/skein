@@ -20,6 +20,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from skein import db
+
 Http = Callable[[str, str, dict | None], tuple[int, dict]]
 
 log = logging.getLogger("skein.forge")
@@ -300,8 +302,8 @@ class GitHubClient:
                 {
                     "filename": str(item.get("filename") or ""),
                     "status": str(item.get("status") or ""),
-                    "additions": _count(item.get("additions")),
-                    "deletions": _count(item.get("deletions")),
+                    "additions": db.safe_int(item.get("additions")),
+                    "deletions": db.safe_int(item.get("deletions")),
                     "patch": str(item.get("patch") or "")[:4000],
                 }
             )
@@ -358,12 +360,6 @@ class GitHubClient:
                 }
             )
         return checks
-
-
-def _count(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return 0
-    return value
 
 
 # 可选的代码托管。新增一家：实现 ForgeClient，在这里登记一个 builder。

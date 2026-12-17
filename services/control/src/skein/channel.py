@@ -1082,11 +1082,7 @@ class ChannelHub:
 
     @staticmethod
     def _stored_result(dispatch: sqlite3.Row) -> dict:
-        try:
-            value = json.loads(str(dispatch["result"] or "{}"))
-        except (TypeError, ValueError):
-            return {}
-        return value if isinstance(value, dict) else {}
+        return db.json_object(dispatch["result"])
 
     def _has_candidate(self, conn: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
         row = conn.execute(

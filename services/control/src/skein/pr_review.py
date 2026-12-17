@@ -150,8 +150,8 @@ def read_diff_and_checks(reader: Any, repo_slug: str, number: int) -> dict:
         summarized.append(
             {
                 "filename": str(item.get("filename") or ""),
-                "additions": _as_int(item.get("additions")),
-                "deletions": _as_int(item.get("deletions")),
+                "additions": db.safe_int(item.get("additions")),
+                "deletions": db.safe_int(item.get("deletions")),
                 "patch": str(item.get("patch") or "")[:_PATCH_LIMIT],
             }
         )
@@ -341,17 +341,11 @@ def _review_view(row: sqlite3.Row) -> dict:
     }
 
 
-def _as_int(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return 0
-    return value
-
-
 def _changed_lines(item: dict) -> int:
     additions = item.get("additions")
     deletions = item.get("deletions")
     if isinstance(additions, int) and not isinstance(additions, bool):
-        deleted = _as_int(deletions)
+        deleted = db.safe_int(deletions)
         return additions + deleted
     if isinstance(deletions, int) and not isinstance(deletions, bool):
         return deletions

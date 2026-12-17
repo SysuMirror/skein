@@ -923,7 +923,7 @@ def create_app(
         ).fetchone()
         if found is None:
             raise HTTPException(status_code=404, detail="ticket_not_found")
-        if str(found["status"]) in ("done", "rejected", "split"):
+        if str(found["status"]) in store.CLOSED_TICKET_STATES:
             raise HTTPException(status_code=409, detail="ticket_closed")
         stored_scope = ""
         if body.scope is not None:
@@ -1118,10 +1118,7 @@ def create_app(
         for row in rows:
             item = dict(row)
             for key in ("repo_targets", "capabilities"):
-                try:
-                    item[key] = json.loads(item[key] or "[]")
-                except ValueError:
-                    item[key] = []
+                item[key] = db.json_list(item[key])
             nodes.append(item)
         return {"nodes": nodes}
 
@@ -1133,16 +1130,7 @@ def create_app(
         if await hub.cancel_ticket(ticket_id):
             return {"cancelled": True}
         if str(ticket["status"]) == "staged":
-            conflict = store.apply_review(
-                conn,
-                ticket_id,
-                "reject",
-                require_verification=False,
-                require_delivery=False,
-                require_pr=False,
-                require_control_verification=False,
-                actor=principal.label,
-            )
+            conflict = store.close_staged_ticket(conn, ticket_id, actor=principal.label)
             if conflict:
                 raise HTTPException(status_code=409, detail=conflict)
             return {"cancelled": True, "closed": True}

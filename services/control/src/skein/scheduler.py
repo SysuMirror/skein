@@ -88,12 +88,9 @@ def _accepts(repo_targets_json: str, repo_target: str | None) -> bool:
 def online_repo_targets(conn: sqlite3.Connection, now: float | None = None) -> list[str]:
     found: set[str] = set()
     for row in online(conn, now):
-        try:
-            values = json.loads(row["repo_targets"] or "[]")
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if isinstance(values, list):
-            found.update(str(item) for item in values if item)
+        for item in db.json_list(row["repo_targets"]):
+            if item:
+                found.add(str(item))
     return sorted(found)
 
 
