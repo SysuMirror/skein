@@ -599,6 +599,8 @@ def test_cancel_command_closes_a_staged_ticket_without_a_live_dispatch(conn):
     result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/cancel {code}"))
 
     assert result["actions"][0].get("cancelled") is True
+    assert result["actions"][0].get("closed") is True
+    assert result["reply"] == f"cancel {code}: closed"
     assert hub.cancelled == [ticket_id]
     ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
     assert ticket["status"] == "rejected"

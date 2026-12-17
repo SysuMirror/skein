@@ -553,6 +553,29 @@ def test_reject_closes_a_staged_ticket_without_a_candidate(rig):
     assert _review(rig, ticket_id, "request_changes", comment="x").status_code == 409
 
 
+def test_cancel_route_closes_a_staged_ticket_without_a_live_dispatch(rig):
+    manual = rig.client.post(
+        "/internal/tickets",
+        json={"title": "Stale request", "text": "No longer needed."},
+        headers=signed_in("u2", "member"),
+    )
+    ticket_id = manual.json()["ticket_id"]
+
+    closed = rig.client.post(
+        f"/internal/tickets/{ticket_id}/cancel", headers=signed_in("u1", "admin")
+    )
+    assert closed.status_code == 200, closed.text
+    assert closed.json() == {"cancelled": True, "closed": True}
+    ticket = rig.client.get(
+        f"/internal/tickets/{ticket_id}", headers=machine()
+    ).json()["ticket"]
+    assert ticket["status"] == "rejected"
+    again = rig.client.post(
+        f"/internal/tickets/{ticket_id}/cancel", headers=signed_in("u1", "admin")
+    )
+    assert (again.status_code, again.json()["detail"]) == (409, "no_live_dispatch")
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",

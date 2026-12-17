@@ -28,7 +28,8 @@ BLOCKED_KEY = "router:blocked"
 
 COMMAND_HELP = (
     "Deterministic commands (no model call): /status, /pending, /ticket <code>,"
-    " /dispatch <code> [repo_target], /dispatch all [repo_target], /cancel <code>, /help."
+    " /dispatch <code> [repo_target], /dispatch all [repo_target], /cancel <code>"
+    " (cancels a live dispatch, or closes a staged ticket), /help."
     " Anything else goes to the model."
 )
 
@@ -686,6 +687,8 @@ class Router:
         return reply, actions, decisions
 
     def _action_summary(self, item: dict) -> str:
+        if item.get("closed") is True:
+            return "closed"
         if item.get("ok") is True or "cancelled" in item:
             return "ok"
         return "accepted"
@@ -946,7 +949,7 @@ class Router:
                     )
                     if conflict:
                         return {"tool": name, "error": conflict}
-                    return {"tool": name, "cancelled": True}
+                    return {"tool": name, "cancelled": True, "closed": True}
                 return {"tool": name, "cancelled": False}
             if name == "inspect":
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))

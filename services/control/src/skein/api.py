@@ -1122,10 +1122,25 @@ def create_app(
         return {"nodes": nodes}
 
     @app.post("/internal/tickets/{ticket_id}/cancel")
-    async def cancel_ticket(ticket_id: str, _: Principal = operate) -> dict:
-        if not await hub.cancel_ticket(ticket_id):
-            raise HTTPException(status_code=409, detail="no_live_dispatch")
-        return {"cancelled": True}
+    async def cancel_ticket(ticket_id: str, principal: Principal = operate) -> dict:
+        if await hub.cancel_ticket(ticket_id):
+            return {"cancelled": True}
+        ticket = store.ticket_ref(conn, ticket_id)
+        if ticket is not None and str(ticket["status"]) == "staged":
+            conflict = store.apply_review(
+                conn,
+                ticket_id,
+                "reject",
+                require_verification=False,
+                require_delivery=False,
+                require_pr=False,
+                require_control_verification=False,
+                actor=principal.label,
+            )
+            if conflict:
+                raise HTTPException(status_code=409, detail=conflict)
+            return {"cancelled": True, "closed": True}
+        raise HTTPException(status_code=409, detail="no_live_dispatch")
 
     @app.get("/internal/tickets/{ticket_id}/decisions", dependencies=[require(READ)])
     def ticket_decisions(ticket_id: str) -> dict:
