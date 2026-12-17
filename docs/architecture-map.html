@@ -103,11 +103,11 @@
     <h1>Skein 当前架构 · 自制 Super Agent 控制面</h1>
     <p>一个控制面 · 多个消息面 · 出站执行节点 · 可审计的决策—候选—验证—人审证据链</p>
     <div class="chips">
-      <span class="chip"><b>更新</b> 2026-12-16</span>
+      <span class="chip"><b>更新</b> 2026-12-18</span>
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v10</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 903 passed · 6 skipped</span>
+      <span class="chip"><b>control</b> 909 passed · 6 skipped</span>
       <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
@@ -192,7 +192,7 @@
       mod: 'auth_middleware.py · auth_providers/ · access.py · schemas.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
       mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/repo/delivery/service/incident/link/routing/discussion），brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线；脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
@@ -201,11 +201,11 @@
       mod: 'llm.py', desc: '单一 OpenAI 兼容客户端；无网关/模型失败时降级为规则与确定性路径，并记录错误状态。'},
 
     ticket: {label: 'Ticket · 候选', sub: 'candidate 绑定 head_sha', x: 640, y: 555, w: 250, h: 56,
-      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖，越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单；跟进触发记录 outcome（changed/unchanged）与结果说明。'},
+      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖，越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单；staged 工单可无派工关闭为 rejected，终态不可 PATCH（409 ticket_closed）；跟进触发记录 outcome（changed/unchanged）与结果说明。'},
     decisions: {label: '授权决策账本', sub: 'authorization_decisions · 同事务', x: 640, y: 635, w: 250, h: 56,
       mod: 'store.py · db.py', desc: '每次 approval / rejection / request_changes / 跟进接受拒绝以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
     review: {label: '人审硬闸 · review', sub: 'ticket.review → 入账 → release', x: 640, y: 715, w: 250, h: 56,
-      mod: 'api.py · store.py · access.py', desc: '只有已登录人可 approve / reject / request_changes；approve 检查验证、交付、候选一致性与范围规则（scope_violation / scope_unverified），成功后释放 worker 与写订阅；request_changes 记入账本、置工单为 revising，并把意见交给保留的 worker 或从候选续办。'},
+      mod: 'api.py · store.py · access.py', desc: '只有已登录人可 approve / reject / request_changes；approve 检查验证、交付、候选一致性与范围规则（scope_violation / scope_unverified），成功后释放 worker 与写订阅；request_changes 记入账本、置工单为 revising，并把意见交给保留的 worker 或从候选续办；reject 也可关闭暂存工单并清理其挂起确认。'},
 
     dispatch: {label: 'Durable Dispatch', sub: '先落库再发送 · resume', x: 988, y: 95, w: 249, h: 56,
       mod: 'channel.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按容量选址、跨节点 resume 携带候选 head 与决策上下文。'},
@@ -259,7 +259,7 @@
       mod: 'recovery.py · recovery_api.py', desc: '默认 off；observe 只记录资格、execute 仅测试演练；单目标单未决动作、幂等键、unknown 对账、观察窗口与升级。'},
 
     state: {label: 'SQLite v10 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
-      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/triggers/tickets/candidates/workers/dispatches/verifications/router/outbox/audit；v6 账本；v8 services/incidents/runbooks/recovery/external_prs；v9 工单 scope 与 trigger outcome 列；v10 工单 execution 覆盖、拆分父单与 repo_baselines。支持 v3–v9 原地升级与备份。'},
+      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/triggers/tickets/candidates/workers/dispatches/verifications/router/outbox/audit；v6 账本；v8 services/incidents/runbooks/recovery/external_prs；v9 工单 scope 与 trigger outcome 列；v10 工单 execution 覆盖、拆分父单与 repo_baselines；共享 json_object / json_list / safe_int 解析辅助。支持 v3–v9 原地升级与备份。'},
     blob: {label: 'Blob 转录', sub: 'sha256 内容寻址', x: 1330, y: 1120, w: 270, h: 130, kind: 'db',
       mod: 'session_store.py', desc: 'transcript 大字节按 sha256 分片存放，行表只存索引；同 turn 同哈希幂等。'},
 
@@ -297,7 +297,7 @@
     {from: 'state', to: 'context', fromPoint: [950, 1110], via: [[950, 203]], toSide: 'right', color: 'context', label: '只读投影'},
     {from: 'state', to: 'blob', fromPoint: [1160, 1185], color: 'state', label: 'sha256 引用'},
     {from: 'context', to: 'router', fromSide: 'top', toSide: 'bottom', color: 'context', label: 'inspect'},
-    {from: 'router', to: 'ticket', via: [[908, 109], [908, 574.6]], fromAt: 0.25, toSide: 'right', toAt: 0.35, label: '建票 / 派工'},
+    {from: 'router', to: 'ticket', via: [[908, 109], [908, 574.6]], fromAt: 0.25, toSide: 'right', toAt: 0.35, label: '建票 / 派工 / 关闭'},
     {from: 'router', to: 'dispatch', label: 'dispatch'},
     {from: 'router', to: 'ledger', via: [[902, 139.8], [902, 283]], fromAt: 0.8, toSide: 'right'},
     {from: 'router', to: 'llm', via: [[626, 123], [626, 363]], fromSide: 'left', toSide: 'left', label: '模型调用'},

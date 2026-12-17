@@ -166,3 +166,20 @@
   均正常结束。Skein 自身同步迭代了三轮：暂存工单可直接关闭为 `rejected`（控制台
   「关闭这张」、review API、`/cancel`，并在关闭时清掉挂起的 Router 确认）；随后把
   `/internal/tickets/{id}/cancel` 与 Router `/cancel` 的暂存关闭行为统一。
+
+## 10. 再模拟三轮、清理冗余与架构图同步（2026-12-18）
+
+- **场景一：论坛连接器报错 + 超时兜底**。通过公开 API 提交白痴翻牌后仍等待投票 60 秒
+  的问题；worker 在 4 分钟预算内没来得及收尾，节点按验证结果回收 worktree 并如实标注
+  “超时后保留”，修复与 3 个新测试仍然完整，双边验证通过后合并上线。
+- **场景二：运营边界探测**。发现并修掉三处边界行为：对 `done/rejected/split` 工单
+  `PATCH` 仍可改写元数据（现在 409 `ticket_closed`）、未知工单 `cancel` 返回 409 而不是
+  404、Router `/cancel` 在没有可取消对象时回复 `ok`（现在 `no_live_dispatch`）。
+- **场景三：失败与陈旧状态**。用 10k token 预算触发 worker 自动中止，工单正确回到
+  `staged` 并可用新关闭能力清理；收件箱暴露两张早已完成的工单仍挂着 `pending_human`
+  确认卡片——Router 暂停时不会清理过期确认，且只扫 `dispatch_blocked`。现在暂停的
+  tick 也会清理过期 `dispatch_confirm` / `split_ticket_confirm` / `cancel_confirm`。
+- **冗余清理**：静态扫描未发现未引用函数、导入或常量；去重了重复的 JSON 解析容错
+  （统一用 `db.json_object` / `db.json_list`）、合并两份相同的 safe-int 辅助为
+  `db.safe_int`，并把重复的暂存关闭调用收进 `store.close_staged_ticket`。目标项目这轮
+  后的全量测试为 114 项通过、1 项跳过。

@@ -99,7 +99,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422; canonical trigger field names and aliases |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |
-| `db.py` | SQLite (WAL), schema v10, idempotent in-place upgrades, transactions, audit rows |
+| `db.py` | SQLite (WAL), schema v10, idempotent in-place upgrades, transactions, audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
 | `connectors.py`, `connectors_api.py` | Connector credentials and management endpoints |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters |
@@ -340,7 +340,10 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   `/dispatch all [repo_target]` is the explicit batch outlet: it dispatches every staged
   ticket (still bounded by the active cap), and a successful dispatch or cancel clears the
   parked confirmation and any failure hold for that ticket. `/cancel <code>` cancels a
-  live dispatch, or closes a staged ticket as rejected when there is none.
+  live dispatch, or closes a staged ticket as rejected when there is none; when neither is
+  possible it reports `no_live_dispatch`. Stale ticket confirmations (dispatch/split once
+  the ticket leaves `staged`, cancel once it has no live dispatch) are swept even while the
+  Router is paused.
 - Tool arguments are accepted nested or flat, a ticket code in the message is always
   inspected, and an empty model answer is retried once before a status answer is built
   from the Context Bundle.
