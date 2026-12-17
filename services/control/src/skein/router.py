@@ -931,7 +931,23 @@ class Router:
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
                 if ticket is None:
                     return {"tool": name, "error": "ticket_not_found"}
-                return {"tool": name, "cancelled": await self._hub.cancel_ticket(str(ticket["id"]))}
+                if await self._hub.cancel_ticket(str(ticket["id"])):
+                    return {"tool": name, "cancelled": True}
+                if str(ticket["status"]) == "staged":
+                    conflict = store.apply_review(
+                        self._conn,
+                        str(ticket["id"]),
+                        "reject",
+                        require_verification=False,
+                        require_delivery=False,
+                        require_pr=False,
+                        require_control_verification=False,
+                        actor=str(getattr(principal, "label", "") or ""),
+                    )
+                    if conflict:
+                        return {"tool": name, "error": conflict}
+                    return {"tool": name, "cancelled": True}
+                return {"tool": name, "cancelled": False}
             if name == "inspect":
                 ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
                 if ticket is None:

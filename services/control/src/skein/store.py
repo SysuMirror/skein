@@ -724,7 +724,9 @@ def apply_review(
     Returns an empty string on success, otherwise the conflict reason. Decisions are
     ``approve`` (ticket → done), ``reject`` (ticket → rejected) and ``request_changes``
     (ticket → revising: the delivery is not accepted and the comment in ``reason`` is the
-    change request; approving waits for a new candidate). ``dispatch_id``,
+    change request; approving waits for a new candidate). ``reject`` also closes a
+    ``staged`` ticket without running it (for duplicates or tickets no longer wanted).
+    ``dispatch_id``,
     ``head_sha`` and ``candidate_id`` are optional so older clients keep working; when
     present, even as an empty string, they must match the current candidate for either
     decision. A ticket in ``revising`` may be rejected against its last ready candidate, but
@@ -755,7 +757,12 @@ def apply_review(
             ticket = review_conn.execute(
                 "SELECT status, scope FROM tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
-            if ticket is None or str(ticket["status"]) not in ("review", "revising"):
+            allowed_statuses = (
+                ("review", "revising", "staged")
+                if decision == "reject"
+                else ("review", "revising")
+            )
+            if ticket is None or str(ticket["status"]) not in allowed_statuses:
                 review_conn.execute("ROLLBACK")
                 return "ticket_not_in_review"
             current_status = str(ticket["status"])
@@ -821,7 +828,11 @@ def apply_review(
             to_state = {"approve": "done", "reject": "rejected"}.get(
                 decision, "revising"
             )
-            from_states = ("review",) if decision == "request_changes" else ("review", "revising")
+            from_states = {
+                "approve": ("review", "revising"),
+                "reject": ("review", "revising", "staged"),
+                "request_changes": ("review",),
+            }[decision]
             if not transition_ticket(review_conn, ticket_id, from_states, to_state):
                 review_conn.execute("ROLLBACK")
                 return "ticket_not_in_review"

@@ -65,7 +65,9 @@ find the work that is already happening. It is **not** a session and not a ticke
 ### Ticket
 
 The unit of work a person tracks: provenance, status, the Thread it belongs to, and what was
-delivered. A ticket moves through `staged → assigned → running → review → done / rejected`.
+delivered. A ticket moves through `staged → assigned → running → review → done / rejected`;
+a staged ticket can also be closed as `rejected` without being dispatched (duplicate or no
+longer wanted).
 A staged ticket that is too big can be split into smaller child tickets (`split`), each
 with its own thread and a link to its parent. It is **not** a worker and not a branch.
 

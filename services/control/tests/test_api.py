@@ -520,6 +520,30 @@ def test_unknown_fields_on_ticket_patch_are_rejected(rig):
     assert response.status_code == 422
 
 
+def test_reject_closes_a_staged_ticket_without_a_candidate(rig):
+    manual = rig.client.post(
+        "/internal/tickets",
+        json={"title": "Duplicate request", "text": "Already handled."},
+        headers=signed_in("u2", "member"),
+    )
+    assert manual.status_code == 200, manual.text
+    ticket_id = manual.json()["ticket_id"]
+
+    closed = _review(rig, ticket_id, "reject")
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["status"] == "rejected"
+    ticket = rig.client.get(
+        f"/internal/tickets/{ticket_id}", headers=machine()
+    ).json()["ticket"]
+    assert ticket["status"] == "rejected"
+    decisions = rig.client.get(
+        f"/internal/tickets/{ticket_id}/decisions", headers=machine()
+    ).json()["decisions"]
+    assert decisions and decisions[-1]["decision"] == "reject"
+    assert _review(rig, ticket_id, "approve").status_code == 409
+    assert _review(rig, ticket_id, "request_changes", comment="x").status_code == 409
+
+
 def test_review_is_human_only(rig):
     created = rig.client.post(
         "/internal/triggers",

@@ -339,7 +339,8 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   the record of what ran, so the reply never claims a ticket that was not the one acted on.
   `/dispatch all [repo_target]` is the explicit batch outlet: it dispatches every staged
   ticket (still bounded by the active cap), and a successful dispatch or cancel clears the
-  parked confirmation and any failure hold for that ticket.
+  parked confirmation and any failure hold for that ticket. `/cancel <code>` cancels a
+  live dispatch, or closes a staged ticket as rejected when there is none.
 - Tool arguments are accepted nested or flat, a ticket code in the message is always
   inspected, and an empty model answer is retried once before a status answer is built
   from the Context Bundle.

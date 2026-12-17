@@ -584,6 +584,32 @@ def test_dispatch_and_cancel_commands_record_decisions(conn):
     assert hub.cancelled == [ticket_id]
 
 
+def test_cancel_command_closes_a_staged_ticket_without_a_live_dispatch(conn):
+    ticket_id = make_ticket(conn)
+    code = ticket_code(conn, ticket_id)
+
+    class NoLiveDispatch(FakeHub):
+        async def cancel_ticket(self, ticket_id):
+            self.cancelled.append(ticket_id)
+            return False
+
+    hub = NoLiveDispatch()
+    router = Router(conn, hub, mode="off")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/cancel {code}"))
+
+    assert result["actions"][0].get("cancelled") is True
+    assert hub.cancelled == [ticket_id]
+    ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    assert ticket["status"] == "rejected"
+    decision = conn.execute(
+        "SELECT decision FROM authorization_decisions WHERE work_id = ?", (ticket_id,)
+    ).fetchone()
+    assert decision["decision"] == "reject"
+    again = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/cancel {code}"))
+    assert again["actions"][0].get("cancelled") is False
+
+
 def test_chat_replays_by_client_message_id(conn):
     model = FakeModel({"reply": "one", "actions": []})
     router = Router(conn, FakeHub(), model_client=model, model="m", mode="model")

@@ -77,7 +77,7 @@ connectors and configuration.
 | GET | `/internal/inbox` | `read` | The「待我处理」read model: review / changes / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); decision cards carry the ticket code and hold `args` |
 | POST | `/internal/tickets/{id}/followup` | `ticket.operate` | Turn an operator note into a console-source trigger on the ticket's thread and steer the worker; idempotent per `client_id` |
 | POST | `/internal/tickets/{id}/cancel` | `ticket.operate` | Cancel the live dispatch |
-| POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject / request_changes; `request_changes` requires `comment` and moves the ticket to `revising` |
+| POST | `/internal/tickets/{id}/review` | `ticket.review` (signed-in) | Approve / reject / request_changes; `reject` also closes a `staged` ticket without a dispatch or candidate; `request_changes` requires `comment` and moves the ticket to `revising` |
 | POST | `/internal/tickets/{id}/followups/{trigger_id}/verdict` | `ticket.review` (signed-in) | Accept or reject one completed follow-up (`decision`: `accepted`\|`rejected`, optional `note`), appended to the decision ledger. 404 unknown follow-up, 409 `followup_not_applied` |
 | POST | `/internal/router/chat`, GET `/internal/router/thread/{id}` | `router.chat` (signed-in) | Talk to the Router; chat takes an optional `client_message_id` for idempotent replay |
 | GET | `/internal/router/sessions` | `read` | Recent Router conversations (title from the first user message, message count, last update) for the console sidebar |

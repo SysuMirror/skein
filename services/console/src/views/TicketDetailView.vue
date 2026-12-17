@@ -495,11 +495,14 @@ function approve() {
 
 function reject() {
   if (!ticket.value || acting.value) return;
+  const staged = ticket.value.status === "staged";
   const target = reviewTarget();
   dialog.warning({
-    title: "驳回这张工单？",
-    content: "状态会变为已驳回，分支留在机器上，不会自动删除。",
-    positiveText: "驳回这张",
+    title: staged ? "关闭这张工单？" : "驳回这张工单？",
+    content: staged
+      ? "状态会变为已驳回，不会派给机器；适合重复、过期或不再需要的工单。"
+      : "状态会变为已驳回，分支留在机器上，不会自动删除。",
+    positiveText: staged ? "关闭这张" : "驳回这张",
     negativeText: "取消",
     showIcon: false,
     positiveButtonProps: { type: "error" },
@@ -749,6 +752,9 @@ function back() {
               }}
             </button>
             <button v-else type="button" class="primary" @click="router.push('/nodes')">先接入一台机器</button>
+            <button v-if="canReview" type="button" class="danger" :disabled="acting != null" @click="reject">
+              {{ acting === "reject" ? "处理中" : "关闭这张" }}
+            </button>
           </template>
           <template v-else-if="mode === 'cancel' && canOperate">
             <button type="button" class="danger" :disabled="acting != null" @click="cancel">
