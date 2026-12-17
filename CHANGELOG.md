@@ -112,6 +112,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The worker prompt tells the agent to put new tests in the files the verification command
+  already runs: with strict tools and a fixed `verify_command`, a new test file is never run
+  by node or control verification.
 - Request bodies reject unknown fields with 422 instead of silently ignoring them. The
   public trigger API's body field is `text` (`description` accepted as an alias) and its
   author `requester` (`actor` accepted as an alias on both trigger APIs), and a manual

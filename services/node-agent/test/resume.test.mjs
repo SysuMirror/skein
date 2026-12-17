@@ -372,7 +372,8 @@ Time budget: about 20 minutes; commit and stop once the change is verified.
 Verification: from the worktree root run exactly this and make sure it passes:
 (none configured)
 Once it passes, commit and stop. Do not run other test files, and do not start tests in
-the background.
+the background. Put new tests in files the verification command already runs; other test
+files are not checked by verification.
 Scope: change only what this ticket needs. Mention unrelated existing failures in your final
 summary instead of fixing them. Do not install dependencies or run the whole test suite unless
 the ticket asks for it.
