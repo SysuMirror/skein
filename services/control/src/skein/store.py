@@ -13,6 +13,7 @@ import time
 
 from skein import db
 from skein import execution as change_execution
+from skein import routing
 from skein import scope as change_scope
 
 ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
@@ -874,6 +875,10 @@ def apply_review(
                 },
                 decision_id=decision_id,
             )
+            if decision in ("approve", "reject"):
+                routing.resolve_ticket_holds(
+                    review_conn, ticket_id, note=f"ticket {to_state}"
+                )
             review_conn.execute("COMMIT")
             return ""
         except Exception:

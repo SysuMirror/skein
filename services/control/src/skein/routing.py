@@ -296,6 +296,29 @@ def resolve_pending(
     return int(changed[0]) > 0
 
 
+def resolve_ticket_holds(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    *,
+    note: str = "",
+) -> int:
+    """Clear pending_human decisions for a ticket; returns how many changed."""
+    now = time.time()
+    if note:
+        cursor = conn.execute(
+            "UPDATE routing_decisions SET state = 'done', finished_at = ?, result = ?"
+            " WHERE state = 'pending_human' AND ticket_id = ?",
+            (now, json.dumps({"cleared": note}, ensure_ascii=False), ticket_id),
+        )
+    else:
+        cursor = conn.execute(
+            "UPDATE routing_decisions SET state = 'done', finished_at = ?"
+            " WHERE state = 'pending_human' AND ticket_id = ?",
+            (now, ticket_id),
+        )
+    return int(cursor.rowcount or 0)
+
+
 def sweep_stale_turns(
     conn: sqlite3.Connection,
     *,

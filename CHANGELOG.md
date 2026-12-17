@@ -116,7 +116,7 @@ All notable changes to this project are documented here. The format follows
   longer wanted): the console ticket page offers "关闭这张", and both
   `POST /internal/tickets/{id}/review` with `decision: "reject"` and the Router command
   `/cancel <code>` close a staged ticket with no live dispatch, recording the decision in
-  the authorization ledger.
+  the authorization ledger and clearing any pending Router confirmation for that ticket.
 - The worker prompt tells the agent to put new tests in the files the verification command
   already runs: with strict tools and a fixed `verify_command`, a new test file is never run
   by node or control verification.

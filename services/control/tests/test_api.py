@@ -528,10 +528,19 @@ def test_reject_closes_a_staged_ticket_without_a_candidate(rig):
     )
     assert manual.status_code == 200, manual.text
     ticket_id = manual.json()["ticket_id"]
+    rig.conn.execute(
+        "INSERT INTO routing_decisions (id, action, state, replay_key, ticket_id, created_at)"
+        " VALUES ('hold-close', 'dispatch', 'pending_human', ?, ?, ?)",
+        (f"dispatch_confirm:{ticket_id}", ticket_id, time.time()),
+    )
 
     closed = _review(rig, ticket_id, "reject")
     assert closed.status_code == 200, closed.text
     assert closed.json()["status"] == "rejected"
+    hold = rig.conn.execute(
+        "SELECT state, result FROM routing_decisions WHERE id = 'hold-close'"
+    ).fetchone()
+    assert hold["state"] == "done" and "cleared" in hold["result"]
     ticket = rig.client.get(
         f"/internal/tickets/{ticket_id}", headers=machine()
     ).json()["ticket"]
