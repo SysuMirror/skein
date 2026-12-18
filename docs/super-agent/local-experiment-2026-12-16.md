@@ -237,3 +237,26 @@
   合并后目标仓库全量测试 129 passed / 1 skipped，重启线上服务 `/health` 正常。
 - 实测：活跃派工期间用本地模型跑一次 Watchdog agent，成功读取 brief（含活跃派工最后进度）
   并通过 findings API 落库、清理；迭代 1 代码、测试与架构图/文档已同步。
+
+## 14. 以 Super-agent 原文为纲的迭代 4：Router 持久记忆与链式召回（2026-12-19）
+
+- 新增 `memories`（schema v12）显式持久记忆：作用域 global / thread / ticket，内容落库前脱敏，
+  支持 key 幂等更新、tags/refs/confidence、可选 TTL、软删除与审计；`GET/POST/DELETE
+  /internal/memories`（写操作 `memory.manage`）与 Router 工具共用同一存储。
+- Router chat 增加 `remember` / `recall` / `forget`：`recall` 只读、可加入最多两轮的有界
+  follow-up 链（先 recall 再 inspect/search），follow-up 轮仍忽略 remember/forget 等副作用
+  动作；Context Bundle 新增 memory 切片，最多内联 5 条 global/ticket/thread 记忆。
+- 实测发现 `recall` 原先按全部查询词 AND 匹配，混合语言/含未命中词的查询（如“werewolf
+  验证命令 偏好”）会漏掉已存记忆；改为按命中词数排序的宽松匹配（仍限定作用域/标签/TTL，
+  通配符转义保留），补测试后 Router 实测成功召回并回答。后台两轮实测：记忆写入、Context
+  Bundle memory 切片、recall 对话均通过。
+- 狼人杀功能验证（3 个工单并行）：
+  - `SK-EFD94EFC` 狼人 AI 提名落到狼人座位：解析/兜底与引擎均拒绝狼人目标，补 128 行测试；
+    合并 `f3cd574`。
+  - `SK-EBEE8512` REST `/actions` 与 `/advance` 缺少 token 与人类座位校验：缺失/错误 token
+    与冒用其他座位返回 403，补 87 行测试；合并 `5ca521d`。
+  - `SK-5879DBF7` 畸形 WebSocket payload 导致连接崩溃：返回 `ERROR INVALID_PAYLOAD` 且连接
+    保持、状态和等待项不变，补 128 行测试；合并 `a7e8621`。
+  合并后目标仓库全量测试 139 passed / 1 skipped。
+- 另一张 `SK-93281702`（每日公屏记忆压缩）worker 在 2.2M token 预算耗尽未完成，已关闭并留待
+  后续轮次用更高预算/更聚焦说明重试。

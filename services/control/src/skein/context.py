@@ -15,7 +15,7 @@ import re
 import sqlite3
 from typing import Any
 
-from skein import db, store
+from skein import db, memory, store
 from skein import execution as change_execution
 from skein import scope as change_scope
 
@@ -454,6 +454,7 @@ def build_ticket_context(
     groups: list[tuple[str, list[dict[str, Any]]]] = [
         ("brief", _brief(conn, ticket)),
         ("repo", _repos(conn)),
+        ("memory", _memories(conn, ticket)),
         ("decision", _decisions(conn, ticket_id)),
         ("delivery", _delivery(conn, ticket_id, ticket["scope"])),
         ("service", service_slices),
@@ -516,6 +517,40 @@ def build_ticket_context(
         "budget": {"max_items": max_items, "max_chars": max_chars},
         "truncated": truncated,
     }
+
+
+def _memories(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str, Any]]:
+    items = memory.for_ticket(
+        conn,
+        str(ticket["id"]),
+        str(ticket["thread_id"] or ""),
+        limit=5,
+    )
+    out: list[dict[str, Any]] = []
+    for item in items:
+        scope = str(item["scope"])
+        where = scope + (f":{item['scope_id']}" if item.get("scope_id") else "")
+        label = f"[{where}]"
+        if item.get("key"):
+            label += f" {item['key']}"
+        refs = {
+            "memory_id": item["id"],
+            "scope": scope,
+            "scope_id": str(item.get("scope_id") or ""),
+        }
+        for key, value in (item.get("refs") or {}).items():
+            refs.setdefault(str(key), value)
+        out.append(
+            _slice(
+                "memory",
+                f"memory:{item['id']}",
+                "memories",
+                item["updated_at"],
+                f"Memory {label}: {item.get('snippet') or item.get('content', '')}",
+                refs,
+            )
+        )
+    return out
 
 
 def search_directory(

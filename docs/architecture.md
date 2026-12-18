@@ -111,6 +111,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools |
 | `router.py` | Router chat and the proactive dispatcher (rules or model) |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
+| `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `llm_trace.py` | Model-call records |
 | `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
@@ -339,17 +340,26 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   what to do with the staged tickets, throttled to one call per 30 seconds per Router,
   and only `dispatch` and `cancel` are offered there. Both ticks enforce the per-source
   daily cap and the global active cap. Chat can choose `create_ticket`, `split_ticket`,
-  `dispatch`, `cancel`, `inspect` or `search`: read-only tool results (from `inspect` and
-  `search`) are fed back to the model in a bounded chain of at most two follow-up rounds,
-  so it can look up a ticket directory entry and then inspect that ticket before
-  answering; side-effecting actions from follow-up rounds are not executed. The control
-  plane re-checks every action and enforces permissions.
+  `dispatch`, `cancel`, `inspect`, `search`, `remember`, `recall` or `forget`:
+  read-only tool results (from `inspect`, `search` and `recall`) are fed back to the model
+  in a bounded chain of at most two follow-up rounds, so it can look up a ticket directory
+  entry, recall a remembered decision and then inspect the referenced ticket before
+  answering; side-effecting actions from follow-up rounds (dispatch/cancel/remember/forget)
+  are not executed. The control plane re-checks every action and enforces permissions.
 - `inspect` returns the ticket together with a bounded Context Bundle (see below).
 - `search` queries the ticket directory across threads (ticket code, title, summary,
   thread key and trigger text/payload; all query words must match, with an optional
   `status` filter and limit up to 10). It returns compact redacted entries with thread
   key, summary excerpt, trigger count and related ticket codes, not full bundles; a search
   that returns nothing still answers deterministically when the model gives no reply.
+- `remember` stores a durable scoped memory (global, thread or ticket; `scope_id` is
+  required for thread/ticket and resolved to the canonical id). A non-empty key upserts
+  that entry in its scope; tags (up to 10), refs, confidence and optional TTL are validated,
+  secret-shaped text is redacted, and every write is audited. `forget` soft-deletes one
+  memory; `recall` ranks active, unexpired memories by how many query words match (partial
+  multi-word queries are allowed) within tags/scope and returns snippets with refs that
+  can be followed by `inspect`/`search` (chain-of-recall).
+  Operators can use `GET/POST/DELETE /internal/memories` with the same store.
 - The proactive loop does not redispatch a ticket at once after a failed dispatch
   (`RETRY_BACKOFF_S`) and stops after `MAX_AUTO_RETRIES` failures, leaving one
   `pending_human` decision that clears when the ticket leaves `staged`; the decision keeps
@@ -394,7 +404,8 @@ records, without copying transcripts or keeping a second conversation store:
 
 - priority-ordered slices: `brief` (ticket summary, reproduction, acceptance, scope and
   execution overrides, split relations), `repo` (repository baseline from
-  `repo_baselines`), `decision`
+  `repo_baselines`), `memory` (up to five active memories scoped global, to the ticket or
+  to its Thread), `decision`
   (latest authorization decisions), `delivery` (current candidate, dispatch, PR and both
   verification states), `service`, `incident`, `link` (thread links), `routing` (routing
   decisions) and `discussion` (recent triggers on the Thread);
@@ -406,7 +417,9 @@ records, without copying transcripts or keeping a second conversation store:
   `inspect` tool result. The bundle is a projection, not the Conversation/memory model
   proposed in [super-agent/README.md](super-agent/README.md): there is no persisted memory,
   cross-task retrieval or embedding store. The Router's `search` is a bounded keyword query
-  over durable ticket/trigger rows, not a memory or embedding store.
+  over durable ticket/trigger rows, not a memory or embedding store. Explicit Router memory
+  lives in `memories` (`memory.py`): scoped notes with redaction, optional TTL and keyed
+  upsert, keyword `recall` and soft delete; it is not an automatic transcript archive.
 
 ## Worker lifecycle and receipt
 
@@ -511,8 +524,9 @@ writes go through HTTP.
 - Not using a model to decide whether a message is worth answering in the default path.
 - Not syncing credentials, dependency directories or whole workspaces.
 - Not binding the core to one identity provider, one code host or one deployment.
-- Not a Conversation / memory graph: context bundles are an on-demand read projection and
-  Router recall is keyword search plus inspect, not a persisted cross-task memory store.
+- Not a full Conversation / memory graph: context bundles are an on-demand read projection,
+  Router recall is keyword search plus scoped explicit memories, and there is no automatic
+  transcript memory or embedding store.
 
 ## Prototyped, not implemented
 

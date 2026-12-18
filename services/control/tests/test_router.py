@@ -1697,3 +1697,102 @@ def test_chat_dispatches_a_ticket_the_person_named_and_records_the_actions(conn)
     assert result["reply"].startswith("It is running now.")
     assert "Actions taken:" in result["reply"]
     assert "[done] dispatch" in result["reply"]
+
+
+def test_chat_remembers_and_recalls_through_memory_tools(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Noted.",
+                "actions": [
+                    {
+                        "tool": "remember",
+                        "args": {
+                            "content": "Prefer backend-only fixes for werewolf",
+                            "scope": "global",
+                            "key": "werewolf-scope",
+                            "tags": ["preference"],
+                        },
+                    }
+                ],
+            },
+            {
+                "reply": "Checking.",
+                "actions": [
+                    {"tool": "recall", "args": {"query": "backend-only"}}
+                ],
+            },
+            {"reply": "You prefer backend-only fixes.", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    first = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "remember: prefer backend-only fixes")
+    )
+    assert first["tools"] == ["remember"]
+    assert first["actions"][0]["memory"]["key"] == "werewolf-scope"
+    second = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "what did I ask you to remember?")
+    )
+    assert second["tools"] == ["recall"]
+    assert second["reply"] == "You prefer backend-only fixes."
+    assert "backend-only fixes" in model.requests[2][-1]["content"]
+
+
+def test_chat_recall_without_model_reply_answers_from_memory(conn):
+    from skein import memory
+
+    memory.remember(conn, "Release notes go in CHANGELOG.md", key="changelog")
+    model = SequenceModel(
+        [
+            {
+                "reply": "",
+                "actions": [{"tool": "recall", "args": {"query": "release notes"}}],
+            },
+            {"reply": "", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "where do notes go?"))
+    assert "CHANGELOG.md" in result["reply"]
+
+
+def test_chat_remember_validates_scope_and_followup_cannot_write_memory(conn):
+    model = SequenceModel(
+        [
+            {
+                "reply": "Saving.",
+                "actions": [
+                    {
+                        "tool": "remember",
+                        "args": {"content": "x", "scope": "ticket", "scope_id": ""},
+                    }
+                ],
+            }
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    failed = asyncio.run(router.chat(Principal(sub="u1"), "primary", "remember this"))
+    assert failed["actions"][0]["error"]
+    assert "scope_id is required" in failed["actions"][0]["error"]
+
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    side_effect = SequenceModel(
+        [
+            {
+                "reply": "Looking.",
+                "actions": [{"tool": "inspect", "args": {"ticket": code}}],
+            },
+            {
+                "reply": "Saving.",
+                "actions": [{"tool": "remember", "args": {"content": "side effect"}}],
+            },
+        ]
+    )
+    router2 = Router(conn, FakeHub(), model_client=side_effect, model="test", mode="model")
+    result = asyncio.run(router2.chat(Principal(sub="u1"), "primary", "status?"))
+    assert [item["tool"] for item in result["actions"]] == ["inspect"]
+    from skein import memory
+
+    assert memory.recall(conn, "side effect") == []

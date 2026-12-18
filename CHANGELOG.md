@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Router durable memory and recall chain (schema v12): `memories` stores explicit
+  global/thread/ticket scoped notes with redaction, keyed upsert, tags, refs, confidence
+  and optional TTL; Router chat gains `remember`, `recall` (read-only, joinable in the
+  bounded chain and followed by `inspect`/`search`) and `forget`; context bundles inline
+  relevant active memories; `GET/POST/DELETE /internal/memories` (`memory.manage` for
+  writes) exposes the same store with soft delete and audit.
 - Watchdog agent control loop and durable findings (schema v11): `GET
   /internal/watchdog/brief` returns a bounded, secret-redacted brief of deterministic
   signals, active dispatches with their last progress, 24h failures and open findings;

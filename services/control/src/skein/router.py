@@ -15,7 +15,7 @@ import sqlite3
 import time
 from typing import Any
 
-from skein import context, db, routing, store, triggers
+from skein import context, db, memory, routing, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.channel import ChannelHub
@@ -41,11 +41,14 @@ Answer briefly and concretely. If the person asks for work, you may create a tic
 dispatch it. Never claim that something was merged.
 
 Reply with one JSON object:
-{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect|search", "args": {...}}]}
+{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect|search|recall|remember|forget", "args": {...}}]}
 Use an empty actions list when no action is needed.
 Tools:
 - search {"query": "words from a title, summary, code or message", "status": "optional ticket status", "limit": 5} (search the ticket directory across threads; returns compact entries with thread/related ticket codes that you can inspect next)
 - inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
+- recall {"query": "words", "scope": "optional global|thread|ticket", "scope_id": "ticket code or thread id", "tag": "optional tag", "limit": 5} (read-only durable memory recall; use it when the person refers to past decisions or preferences, and follow any refs it returns with inspect/search)
+- remember {"content": "fact, preference or decision", "scope": "global|thread|ticket", "scope_id": "required for thread/ticket", "key": "optional stable key to update", "tags": ["..."], "ttl_s": 0} (store a durable memory when the person asks you to remember something or confirms a lasting decision; omit ttl_s unless it should expire)
+- forget {"id": "memory id"} (soft-delete one memory)
 - create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; execution overrides the node's verify command, timeouts and strict tool mode for this ticket; all of them are optional)
 - split_ticket {"ticket": "SK-... or id (a staged ticket)", "parts": [{"title": "...", "summary": "...", "acceptance": ["..."], "scope": {...}, "execution": {...}}, ...]} (split a staged ticket that is too big into 2 to 8 smaller tickets; the original becomes split and every part is its own staged ticket with its own thread)
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
@@ -108,6 +111,17 @@ def inspect_reply(items: list[dict]) -> str:
             for row in results[:5]:
                 lines.append(
                     f"{row.get('code')} — {row.get('title')}. Status: {row.get('status')}."
+                )
+            continue
+        if item.get("tool") == "recall":
+            memories = item.get("memories") or []
+            if not memories:
+                lines.append(f"No memories match {item.get('query', '')!r}.")
+            for row in memories[:5]:
+                scope = str(row.get("scope") or "global")
+                where = scope + (f":{row['scope_id']}" if row.get("scope_id") else "")
+                lines.append(
+                    f"[{where}] {row.get('snippet') or row.get('content', '')}"
                 )
             continue
         ticket = item.get("ticket") or {}
@@ -317,7 +331,7 @@ class Router:
                     if not isinstance(action, dict):
                         continue
                     name, _args = tool_call(action)
-                    if read_only and name not in ("inspect", "search"):
+                    if read_only and name not in ("inspect", "search", "recall"):
                         continue
                     item, decision = await self._recorded_execute(
                         action, principal, turn_id, session_id, message, created=created
@@ -349,7 +363,8 @@ class Router:
             read_results = [
                 item
                 for item in executed
-                if item.get("tool") in ("inspect", "search") and not item.get("error")
+                if item.get("tool") in ("inspect", "search", "recall")
+                and not item.get("error")
             ]
             latest_read_results = read_results
             if read_results and not failed:
@@ -387,7 +402,7 @@ class Router:
                         action
                         for action in followup_actions
                         if isinstance(action, dict)
-                        and tool_call(action)[0] in ("inspect", "search")
+                        and tool_call(action)[0] in ("inspect", "search", "recall")
                     ]
                     if not read_actions:
                         break
@@ -396,7 +411,7 @@ class Router:
                     new_results = [
                         item
                         for item in executed[before:]
-                        if item.get("tool") in ("inspect", "search")
+                        if item.get("tool") in ("inspect", "search", "recall")
                         and not item.get("error")
                     ]
                     if not new_results:
@@ -1043,6 +1058,71 @@ class Router:
                     "count": len(results),
                     "results": results,
                 }
+            if name == "recall":
+                query = str(args.get("query") or args.get("q") or "").strip()[:200]
+                raw_limit = args.get("limit", 5)
+                try:
+                    limit = max(1, min(int(raw_limit), 10))
+                except (TypeError, ValueError):
+                    limit = 5
+                try:
+                    memories = memory.recall(
+                        self._conn,
+                        query,
+                        scope=str(args.get("scope") or ""),
+                        scope_id=str(args.get("scope_id") or ""),
+                        tag=str(args.get("tag") or ""),
+                        limit=limit,
+                    )
+                except ValueError as exc:
+                    return {"tool": name, "error": str(exc)}
+                return {
+                    "tool": name,
+                    "query": query,
+                    "count": len(memories),
+                    "memories": memories,
+                }
+            if name == "remember":
+                content = str(args.get("content") or "").strip()
+                if not content:
+                    return {"tool": name, "error": "content is required"}
+                raw_ttl = args.get("ttl_s")
+                if raw_ttl in (None, 0, "", 0.0):
+                    ttl_s = None
+                else:
+                    try:
+                        ttl_s = float(raw_ttl)
+                    except (TypeError, ValueError):
+                        return {"tool": name, "error": "ttl_s must be a number"}
+                try:
+                    stored = memory.remember(
+                        self._conn,
+                        content,
+                        scope=str(args.get("scope") or "global"),
+                        scope_id=str(args.get("scope_id") or ""),
+                        key=str(args.get("key") or ""),
+                        tags=args.get("tags"),
+                        refs=args.get("refs"),
+                        confidence=args.get("confidence", 1.0),
+                        ttl_s=ttl_s,
+                        source="router",
+                        actor=str(getattr(principal, "label", "") or ""),
+                    )
+                except ValueError as exc:
+                    return {"tool": name, "error": str(exc)}
+                return {"tool": name, "memory": stored}
+            if name == "forget":
+                memory_id = str(args.get("id") or args.get("memory") or "").strip()
+                if not memory_id:
+                    return {"tool": name, "error": "memory id is required"}
+                forgotten = memory.forget(
+                    self._conn,
+                    memory_id,
+                    actor=str(getattr(principal, "label", "") or ""),
+                )
+                if not forgotten:
+                    return {"tool": name, "error": "memory_not_found"}
+                return {"tool": name, "forgotten": True, "memory_id": memory_id}
             return {"tool": name, "error": f"unknown tool: {name}"}
         except Exception as exc:  # noqa: BLE001
             return {"tool": name, "error": f"{type(exc).__name__}: {exc}"}

@@ -72,6 +72,7 @@ from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
 from skein.incidents_api import create_incidents_router
 from skein.llm import OpenAICompatModel
+from skein.memory_api import create_memory_router
 from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
@@ -552,6 +553,7 @@ def create_app(
     app.include_router(create_manage_router(connectors, require))
     app.include_router(create_node_token_router(node_token_store, require))
     app.include_router(create_watchdog_router(conn, require))
+    app.include_router(create_memory_router(conn, require))
     if recovery_mode != "off":
         app.include_router(
             create_recovery_router(

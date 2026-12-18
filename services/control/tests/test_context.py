@@ -294,3 +294,18 @@ def test_search_directory_redacts_secret_shaped_text(conn):
     hits = context.search_directory(conn, "leaked")
     assert hits[0]["summary_excerpt"].startswith("token ")
     assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in hits[0]["summary_excerpt"]
+
+
+def test_bundle_inlines_scoped_memories(conn):
+    from skein import memory
+
+    ids = _seed_full(conn)
+    memory.remember(conn, "Global note about uploads", tags=["upload"])
+    memory.remember(conn, "Ticket note", scope="ticket", scope_id=ids["ticket_id"])
+    bundle = context.build_ticket_context(conn, ids["ticket_id"])
+    memories = [item for item in bundle["slices"] if item["kind"] == "memory"]
+    assert len(memories) == 2
+    assert all(item["source"] == "memories" for item in memories)
+    assert any("Global note about uploads" in item["text"] for item in memories)
+    assert any("Ticket note" in item["text"] for item in memories)
+    assert bundle["slices"][0]["kind"] == "brief"

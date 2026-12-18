@@ -32,6 +32,7 @@ CONNECTOR_MANAGE = "connector.manage"
 NODE_MANAGE = "node.manage"
 BINDING_MANAGE = "binding.manage"
 INCIDENT_MANAGE = "incident.manage"
+MEMORY_MANAGE = "memory.manage"
 RECOVERY_OPERATE = "recovery.operate"
 PR_REVIEW = "pr.review"
 
@@ -52,6 +53,7 @@ ROLE_GRANTS: dict[str, str] = {
     NODE_MANAGE: ADMIN,
     BINDING_MANAGE: ADMIN,
     INCIDENT_MANAGE: ADMIN,
+    MEMORY_MANAGE: ADMIN,
     RECOVERY_OPERATE: ADMIN,
     PR_REVIEW: ADMIN,
 }
@@ -73,6 +75,7 @@ DESCRIPTIONS = {
     NODE_MANAGE: "Issue, rotate and revoke per-node tokens",
     BINDING_MANAGE: "Bind or release Thread ↔ work records by hand",
     INCIDENT_MANAGE: "Create and advance incidents and the service catalogue",
+    MEMORY_MANAGE: "Remember or forget durable Router memories",
     RECOVERY_OPERATE: "Authorize, reconcile, escalate and run recovery actions (signed-in only)",
     PR_REVIEW: "Record a review verdict on an external PR (signed-in only)",
 }

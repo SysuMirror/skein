@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -1077,6 +1077,43 @@ def _apply_v11_watchdog_findings(conn: sqlite3.Connection) -> None:
     _record_step(conn, "v11.watchdog_findings", "watchdog_findings table")
 
 
+V12_NEW_TABLES = """
+CREATE TABLE IF NOT EXISTS memories (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL DEFAULT 'global'
+                CHECK (scope IN ('global', 'thread', 'ticket')),
+    scope_id    TEXT NOT NULL DEFAULT '',
+    key         TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL,
+    tags        TEXT NOT NULL DEFAULT '[]',
+    refs        TEXT NOT NULL DEFAULT '{}',
+    source      TEXT NOT NULL DEFAULT 'router',
+    confidence  REAL NOT NULL DEFAULT 1.0,
+    created_by  TEXT NOT NULL DEFAULT '',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    expires_at  REAL,
+    deleted_at  REAL,
+    deleted_by  TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_active_key
+    ON memories (scope, scope_id, key) WHERE deleted_at IS NULL AND key <> '';
+CREATE INDEX IF NOT EXISTS idx_memories_scope
+    ON memories (scope, scope_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_memories_updated
+    ON memories (updated_at);
+"""
+
+
+def _apply_v12_memories(conn: sqlite3.Connection) -> None:
+    """v12: durable Router memory entries with scope and soft delete."""
+    if _step_applied(conn, "v12.memories"):
+        return
+    for statement in _statements(V12_NEW_TABLES):
+        conn.execute(statement)
+    _record_step(conn, "v12.memories", "memories table")
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -1358,6 +1395,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v9_scope_and_followup(conn)
         _apply_v10_execution_and_baselines(conn)
         _apply_v11_watchdog_findings(conn)
+        _apply_v12_memories(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 
