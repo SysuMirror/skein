@@ -483,8 +483,20 @@ class ChannelHub:
                 "reason": "repo_target_required",
                 "repo_targets": self.available_repo_targets(),
             }
-        node_id = scheduler.pick_node(self._conn, target)
+        required = (
+            change_execution.load(ticket["execution"]).get("required_capabilities") or []
+        )
+        node_id = scheduler.pick_node(
+            self._conn, target, required_capabilities=required
+        )
         if node_id is None:
+            if scheduler.missing_capabilities(self._conn, target, required):
+                return {
+                    "ok": False,
+                    "reason": "no_capable_node",
+                    "repo_target": target,
+                    "required_capabilities": required,
+                }
             return {"ok": False, "reason": "no_node", "repo_target": target}
         ws = self._sockets.get(node_id)
         if ws is None:
@@ -597,8 +609,25 @@ class ChannelHub:
         # Candidate availability: a head that reached the origin is fetchable by any
         # node; one that never left its worker's machine cannot cross nodes.
         only_node = "" if (pushed and has_branch) else original_node
-        node_id = scheduler.pick_node(self._conn, target, only_node=only_node)
+        required = (
+            change_execution.load(ticket["execution"]).get("required_capabilities") or []
+        )
+        node_id = scheduler.pick_node(
+            self._conn,
+            target,
+            only_node=only_node,
+            required_capabilities=required,
+        )
         if node_id is None:
+            if scheduler.missing_capabilities(
+                self._conn, target, required, only_node=only_node
+            ):
+                return {
+                    "ok": False,
+                    "reason": "no_capable_node",
+                    "repo_target": target,
+                    "required_capabilities": required,
+                }
             if only_node:
                 return {
                     "ok": False,

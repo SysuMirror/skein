@@ -55,3 +55,26 @@ def test_valid_overrides_are_normalized_and_described():
 def test_bad_execution_shapes_are_rejected(raw):
     with pytest.raises((TypeError, ValueError)):
         execution.normalize(raw)
+
+
+def test_required_capabilities_are_normalized_and_described():
+    rules = execution.normalize(
+        {"required_capabilities": [" Sandbox ", "sandbox", "verify", ""]}
+    )
+    assert rules == {"required_capabilities": ["sandbox", "verify"]}
+    assert execution.describe(rules).endswith("requires: sandbox, verify")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "sandbox",
+        [1],
+        ["bad cap"],
+        ["-bad"],
+        [f"cap{i}" for i in range(execution.MAX_REQUIRED_CAPABILITIES + 1)],
+    ],
+)
+def test_bad_required_capabilities_are_rejected(raw):
+    with pytest.raises((TypeError, ValueError)):
+        execution.normalize({"required_capabilities": raw})

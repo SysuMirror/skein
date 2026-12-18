@@ -16,7 +16,7 @@ from channel_helpers import (
     worker_row,
 )
 
-from skein import context, db, store, triggers, ui_api
+from skein import context, db, scheduler, store, triggers, ui_api
 from skein.channel import ChannelHub
 from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
@@ -2234,3 +2234,22 @@ def test_dispatch_payload_includes_observed_thread_events(rig):
     assert len(observed) == 1
     assert "observed update from another thread" in observed[0]["text"]
     assert observed[0]["thread_key"] == "thread-src-1"
+
+
+def test_dispatch_requires_ticket_capabilities(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws, capabilities=("steer", "verify"))
+    ticket_id = make_ticket(conn, external_id="cap-1")
+    store.set_ticket_execution(
+        conn, ticket_id, {"required_capabilities": ["sandbox"]}
+    )
+    refused = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert refused["ok"] is False
+    assert refused["reason"] == "no_capable_node"
+    assert refused["required_capabilities"] == ["sandbox"]
+    scheduler.upsert_node(
+        conn, "n1", repo_targets=["app"], capabilities=["steer", "verify", "sandbox"]
+    )
+    accepted = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert accepted["ok"] is True

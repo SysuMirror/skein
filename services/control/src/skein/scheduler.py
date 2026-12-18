@@ -33,7 +33,8 @@ def upsert_node(
         " VALUES (?, ?, ?, ?, ?, 'online', ?, ?)"
         " ON CONFLICT(id) DO UPDATE SET name=excluded.name, host=excluded.host,"
         " repo_targets=excluded.repo_targets, capabilities=excluded.capabilities,"
-        " status='online', max_workers=excluded.max_workers, last_seen=excluded.last_seen",
+        " status=CASE WHEN nodes.status = 'draining' THEN 'draining' ELSE 'online' END,"
+        " max_workers=excluded.max_workers, last_seen=excluded.last_seen",
         (
             node_id,
             name,
@@ -48,13 +49,25 @@ def upsert_node(
 
 def touch(conn: sqlite3.Connection, node_id: str) -> None:
     conn.execute(
-        "UPDATE nodes SET last_seen = ?, status = 'online' WHERE id = ?",
+        "UPDATE nodes SET last_seen = ?,"
+        " status = CASE WHEN status = 'draining' THEN 'draining' ELSE 'online' END"
+        " WHERE id = ?",
         (time.time(), node_id),
     )
 
 
 def set_status(conn: sqlite3.Connection, node_id: str, status: str) -> None:
     conn.execute("UPDATE nodes SET status = ? WHERE id = ?", (status, node_id))
+
+
+def set_draining(conn: sqlite3.Connection, node_id: str, draining: bool) -> str | None:
+    """Stop or resume new placement for one node; returns its new status or None."""
+    row = conn.execute("SELECT status FROM nodes WHERE id = ?", (node_id,)).fetchone()
+    if row is None:
+        return None
+    status = "draining" if draining else "online"
+    conn.execute("UPDATE nodes SET status = ? WHERE id = ?", (status, node_id))
+    return status
 
 
 def online(conn: sqlite3.Connection, now: float | None = None) -> list[sqlite3.Row]:
@@ -96,13 +109,21 @@ def online_repo_targets(conn: sqlite3.Connection, now: float | None = None) -> l
     return sorted(found)
 
 
+def _has_capabilities(row: sqlite3.Row, required: list[str] | tuple[str, ...] | None) -> bool:
+    if not required:
+        return True
+    have = {str(item) for item in db.json_list(row["capabilities"])}
+    return all(str(item) in have for item in required)
+
+
 def pick_node(
     conn: sqlite3.Connection,
     repo_target: str | None = None,
     now: float | None = None,
     only_node: str = "",
+    required_capabilities: list[str] | tuple[str, ...] | None = None,
 ) -> str | None:
-    """Pick an online, under-capacity node for a repo target.
+    """Pick an online, under-capacity, capable node for a repo target.
 
     ``only_node`` restricts the choice to one node — used when a candidate is only
     available there (an unpushed head exists solely in that node's repository).
@@ -112,12 +133,33 @@ def pick_node(
         for row in online(conn, now)
         if (not only_node or str(row["id"]) == only_node)
         and _accepts(row["repo_targets"], repo_target)
+        and _has_capabilities(row, required_capabilities)
         and active_count(conn, row["id"]) < row["max_workers"]
     ]
     if not candidates:
         return None
     candidates.sort(key=lambda row: (active_count(conn, row["id"]), row["id"]))
     return candidates[0]["id"]
+
+
+def missing_capabilities(
+    conn: sqlite3.Connection,
+    repo_target: str | None = None,
+    required_capabilities: list[str] | tuple[str, ...] | None = None,
+    now: float | None = None,
+    only_node: str = "",
+) -> bool:
+    """True when online nodes accept the target but none has all required capabilities."""
+    required = list(required_capabilities or [])
+    if not required:
+        return False
+    matching = [
+        row
+        for row in online(conn, now)
+        if (not only_node or str(row["id"]) == only_node)
+        and _accepts(row["repo_targets"], repo_target)
+    ]
+    return bool(matching) and not any(_has_capabilities(row, required) for row in matching)
 
 
 def update_dispatch(

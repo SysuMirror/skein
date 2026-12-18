@@ -108,7 +108,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `routing.py` | Router decision ledger, idempotent chat turns, deterministic commands |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
-| `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools |
+| `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
 | `router.py`, `chat_jobs.py` | Router chat and the proactive dispatcher (rules or model), plus the durable full-duplex chat job queue |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
@@ -116,7 +116,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `llm_trace.py` | Model-call records |
 | `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
-| `scheduler.py` | Node registry, repo targets, capacity, dispatch placement |
+| `scheduler.py` | Node registry, repo targets, capabilities, capacity, draining and dispatch placement |
 | `repair.py` | Converges orphaned dispatches back to `staged` and frees worker slots |
 | `verifier.py` | Independent verification of a candidate head on the control host |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
@@ -139,6 +139,23 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 There is no runbook authoring module or route; the recovery executor reads enabled
 `runbook_versions` rows that are seeded out of band (see "Recovery" below).
 
+## Node placement, capabilities and drain
+
+A node registers its `repo_targets`, `capabilities` (`steer`, `reuse`, `verify`, plus
+`baseline` when `BASELINE_COMMAND` is set and `sandbox` when `SANDBOX_ENABLED=1`) and
+`max_workers`. Placement (`scheduler.pick_node`) considers only online nodes that accept
+the repository target, have free capacity and advertise every capability required by the
+ticket's `execution.required_capabilities` (a bounded list of up to eight slugs). When
+online nodes accept the target but none has the required capabilities, dispatch and
+resume return `no_capable_node` with the missing list instead of `no_node`.
+
+Operators can take a node out of new placement with `POST /internal/nodes/{id}/drain`
+(`node.manage`); its status becomes `draining`, it is skipped by placement, and its
+connection and in-flight workers keep running. Heartbeats and re-registration preserve
+the draining status. `POST /internal/nodes/{id}/resume` sets it back to `online`; the
+next heartbeat refreshes `last_seen`. Both transitions are audited as `node.drain` and
+`node.resume`.
+
 ### Node agent (`services/node-agent`)
 
 A Node process that **dials out** to the control plane (WebSocket), so a node needs no
@@ -157,7 +174,8 @@ node:
   default git identity, so the agent uses the worker's own profile and can commit;
 - the worker prompt carries the ticket's acceptance criteria, reproduction, its scope rules
   (allowed and forbidden path patterns), any per-ticket execution overrides (verify
-  command, task timeout, token budget, strict tools) and the exact verification command,
+  command, task timeout, token budget, strict tools, required capabilities) and the exact
+  verification command,
   and a scope rule: run that command, commit, stop;
 - `WORKER_STRICT_TOOLS=1` narrows the agent's tools to reading, editing, git and the
   verification command, run through a wrapper that ignores arguments (an allowed command

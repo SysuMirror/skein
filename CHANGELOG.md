@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Capability-aware node placement and drain: `execution.required_capabilities` (up to
+  eight slugs) filters dispatch/resume to nodes advertising every capability, returning
+  `no_capable_node` when online nodes exist but lack them; the node advertises `sandbox`
+  when sandboxing is enabled. `POST /internal/nodes/{id}/drain` / `/resume` (`node.manage`)
+  take a node out of new placement or back in while preserving its connection, in-flight
+  work and draining status across heartbeats/re-registration, with audit entries.
+
 - Full-duplex async Router chat (schema v14): `POST /internal/router/chat/async` stores a
   durable `router_chat_jobs` row and returns immediately with a job id; the Router
   background queue runs one job at a time when its session is free and saves

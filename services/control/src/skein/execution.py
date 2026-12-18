@@ -9,6 +9,7 @@ it. Normalization and description are pure; the node applies the effective setti
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 VERIFY_COMMAND_CHARS = 500
@@ -18,6 +19,8 @@ VERIFY_TIMEOUT_MIN_MS = 10_000
 VERIFY_TIMEOUT_MAX_MS = 1_800_000
 TOKEN_BUDGET_MIN = 10_000
 TOKEN_BUDGET_MAX = 100_000_000
+MAX_REQUIRED_CAPABILITIES = 8
+_CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,31}")
 
 FIELDS = (
     "verify_command",
@@ -25,6 +28,7 @@ FIELDS = (
     "verify_timeout_ms",
     "token_budget",
     "strict_tools",
+    "required_capabilities",
 )
 _TIMEOUT_BOUNDS = {
     "task_timeout_ms": (TASK_TIMEOUT_MIN_MS, TASK_TIMEOUT_MAX_MS),
@@ -77,6 +81,30 @@ def normalize(raw: object) -> dict[str, Any]:
         # The node's own strict switch is a ceiling; a ticket can tighten but never loosen.
         if raw["strict_tools"]:
             rules["strict_tools"] = True
+    if raw.get("required_capabilities") is not None:
+        value = raw["required_capabilities"]
+        if not isinstance(value, list):
+            raise TypeError("execution.required_capabilities must be a list of strings")
+        caps: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError("execution.required_capabilities must be a list of strings")
+            clean = item.strip().lower()
+            if not clean:
+                continue
+            if _CAPABILITY.fullmatch(clean) is None:
+                raise ValueError(
+                    "execution.required_capabilities has an invalid capability name"
+                )
+            if clean not in caps:
+                caps.append(clean)
+            if len(caps) > MAX_REQUIRED_CAPABILITIES:
+                raise ValueError(
+                    "execution.required_capabilities is at most"
+                    f" {MAX_REQUIRED_CAPABILITIES} entries"
+                )
+        if caps:
+            rules["required_capabilities"] = caps
     return rules
 
 
@@ -108,4 +136,6 @@ def describe(rules: object) -> str:
         parts.append(f"token budget {loaded['token_budget']} tokens")
     if loaded.get("strict_tools"):
         parts.append("strict tools")
+    if loaded.get("required_capabilities"):
+        parts.append("requires: " + ", ".join(loaded["required_capabilities"]))
     return "; ".join(parts)

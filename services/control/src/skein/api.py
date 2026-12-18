@@ -36,6 +36,7 @@ from skein import (
     public_api,
     repair,
     routing,
+    scheduler,
     store,
     triggers,
     watchdog,
@@ -52,6 +53,7 @@ from skein import (
 from skein.access import (
     BINDING_MANAGE,
     CONNECTOR_MANAGE,
+    NODE_MANAGE,
     OPS_INGEST,
     READ,
     ROUTER_CHAT,
@@ -332,6 +334,7 @@ def create_app(
     ingest_permission = require(TRIGGER_INGEST)
     binding_permission = require(BINDING_MANAGE)
     connector_manage = require(CONNECTOR_MANAGE)
+    node_permission = require(NODE_MANAGE)
 
     async def authenticate_node(
         x_skein_node_token: str = Header(default="")
@@ -1176,6 +1179,26 @@ def create_app(
                 item[key] = db.json_list(item[key])
             nodes.append(item)
         return {"nodes": nodes}
+
+    @app.post("/internal/nodes/{node_id}/drain")
+    def drain_node(node_id: str, principal: Principal = node_permission) -> dict:
+        status = scheduler.set_draining(conn, node_id, True)
+        if status is None:
+            raise HTTPException(status_code=404, detail="node_not_found")
+        db.record_audit(
+            conn, principal.label, "node.drain", {"node_id": node_id}
+        )
+        return {"ok": True, "node_id": node_id, "status": status}
+
+    @app.post("/internal/nodes/{node_id}/resume")
+    def resume_node(node_id: str, principal: Principal = node_permission) -> dict:
+        status = scheduler.set_draining(conn, node_id, False)
+        if status is None:
+            raise HTTPException(status_code=404, detail="node_not_found")
+        db.record_audit(
+            conn, principal.label, "node.resume", {"node_id": node_id}
+        )
+        return {"ok": True, "node_id": node_id, "status": status}
 
     @app.post("/internal/tickets/{ticket_id}/cancel")
     async def cancel_ticket(ticket_id: str, principal: Principal = operate) -> dict:

@@ -1122,9 +1122,13 @@ function connect() {
       name: env.NODE_NAME || NODE_ID,
       host: hostname(),
       repo_targets: REPO_TARGETS,
-      capabilities: BASELINE_COMMAND
-        ? ['steer', 'reuse', 'verify', 'baseline']
-        : ['steer', 'reuse', 'verify'],
+      capabilities: [
+        'steer',
+        'reuse',
+        'verify',
+        ...(BASELINE_COMMAND ? ['baseline'] : []),
+        ...(SANDBOX_ENABLED ? ['sandbox'] : []),
+      ],
       push_branch: PUSH_BRANCH,
       max_workers: MAX_WORKERS,
       workers: Object.entries(state.workers).map(([id, worker]) => ({

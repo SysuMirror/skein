@@ -1216,3 +1216,35 @@ def test_console_followup_when_transport_is_unavailable_is_503(rig):
         (f"{ticket_id}:c1",),
     ).fetchone()
     assert row is not None
+
+
+def test_node_drain_and_resume_routes(tmp_path):
+    from skein import scheduler
+
+    rig = make_app(tmp_path)
+    scheduler.upsert_node(
+        rig.conn, "n1", repo_targets=["app"], capabilities=["steer", "verify"]
+    )
+    denied = rig.client.post(
+        "/internal/nodes/n1/drain", headers=signed_in("u2", "member")
+    )
+    assert denied.status_code == 403
+    drained = rig.client.post(
+        "/internal/nodes/n1/drain", headers=signed_in("u1", "admin")
+    )
+    assert drained.status_code == 200
+    assert drained.json()["status"] == "draining"
+    listed = rig.client.get("/internal/nodes", headers=machine())
+    assert listed.json()["nodes"][0]["status"] == "draining"
+    scheduler.touch(rig.conn, "n1")
+    assert (
+        rig.conn.execute("SELECT status FROM nodes WHERE id = 'n1'").fetchone()[0]
+        == "draining"
+    )
+    resumed = rig.client.post(
+        "/internal/nodes/n1/resume", headers=machine()
+    )
+    assert resumed.status_code == 200
+    assert resumed.json()["status"] == "online"
+    assert rig.client.post("/internal/nodes/missing/drain", headers=machine()).status_code == 404
+    assert rig.audit("node.drain")[0]["detail"]["node_id"] == "n1"

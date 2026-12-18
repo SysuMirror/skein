@@ -303,3 +303,29 @@
   - `SK-A7BC1120` 人类预言家验人结果写入私域频道：补 append_private_message，使状态视图、
     复盘与 `private_messages` 仅对本人可见；合并 `1a8f6be`。
   合并后目标仓库全量测试 167 passed / 1 skipped，重启线上服务健康。
+
+## 17. 以 Super-agent 原文为纲的迭代 7：执行环境能力选址与节点排空（2026-12-19）
+
+- 计算/状态/环境分离进一步落到生产：工单 `execution` 增加 `required_capabilities`（最多 8 个
+  slug，可循环去重并出现在执行描述里）；节点注册广播 `steer/reuse/verify`，启用基线探测时
+  加 `baseline`，启用沙箱时加 `sandbox`。`scheduler.pick_node` 过滤在线、接受目标、容量未满
+  且具备全部所需能力的节点；存在在线目标节点但能力不足时 dispatch/resume 返回
+  `no_capable_node` 与缺失能力列表；resume 同样遵守能力约束。
+- 节点排空：`POST /internal/nodes/{id}/drain` 与 `/resume`（`node.manage`，机器令牌可用）把
+  节点状态切为 `draining` / `online`；draining 节点不被新派工选中，但连接和在途 worker
+  继续运行；心跳 `touch` 与重注册 `upsert_node` 都保留 `draining` 操作者意图，恢复后待下一次
+  心跳刷新 `last_seen`；两次状态变更均写审计。
+- 实测：lab 节点注册能力为 `steer/reuse/verify/baseline`；drain/resume 状态切换正确；创建
+  `required_capabilities=["sandbox"]` 的探测票，派工返回 `no_capable_node` 并列出缺失能力，
+  随后关闭探测票。
+- 狼人杀功能验证（3 个工单）：
+  - `SK-0F9E0C1D` 白痴角色后端策略与提示词补齐：新增 `backend/data/strategies/idiot.json`，
+    在 `library_store` 与 `strategy_library` 角色映射注册 `idiot`，prompt 标签为白痴；合并
+    `45c9c9e`。
+  - `SK-798106E8` 存活人类狼人每夜收到一次 `WOLF_KILL_RESULT`：修复广播时机，非狼/死亡狼
+    不收且同夜不重复；合并 `6e87d5d`。
+  - `SK-8D7C812E` 发言回合断线后 `DAY_SPEECH` 死锁：捕获取消并清理悬挂 speech 状态，重连
+    后重播 `SPEAK_TURN_START`、人类发言推进索引、AI 发言只记录一次；首次 2.6M token 预算
+    耗尽后提高到 5M 并简化说明，第二次完成；合并 `99003bb`。
+  合并后目标仓库全量测试 177 passed / 1 skipped，Skein 控制面全量 967 passed / 6 skipped，
+  node-agent 81 passed，重启后的控制面、节点与目标线上服务均健康。

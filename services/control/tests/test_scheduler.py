@@ -81,3 +81,23 @@ def test_update_dispatch_works_on_an_active_row(conn):
     assert scheduler.update_dispatch(conn, "d-w1", state="dispatched", keep_final=True)
     row = conn.execute("SELECT state FROM dispatches WHERE id = 'd-w1'").fetchone()
     assert row["state"] == "dispatched"
+
+
+def test_pick_node_requires_capabilities_and_skips_draining(conn):
+    add_node(conn, "n1", capabilities=("steer", "verify"))
+    add_node(conn, "n2", capabilities=("steer", "verify", "sandbox"))
+    assert scheduler.pick_node(conn, "app") in ("n1", "n2")
+    assert scheduler.pick_node(conn, "app", required_capabilities=["sandbox"]) == "n2"
+    assert scheduler.missing_capabilities(conn, "app", ["gpu"]) is True
+    assert scheduler.set_draining(conn, "n2", True) == "draining"
+    assert scheduler.pick_node(conn, "app") == "n1"
+    assert scheduler.pick_node(conn, "app", required_capabilities=["sandbox"]) is None
+    assert scheduler.missing_capabilities(conn, "app", ["sandbox"]) is True
+    # Heartbeat and re-registration must not clear the operator's drain.
+    scheduler.touch(conn, "n2")
+    scheduler.upsert_node(conn, "n2", repo_targets=["app"], capabilities=["steer", "sandbox"])
+    row = conn.execute("SELECT status FROM nodes WHERE id = 'n2'").fetchone()
+    assert row["status"] == "draining"
+    assert scheduler.set_draining(conn, "n2", False) == "online"
+    assert scheduler.pick_node(conn, "app", required_capabilities=["sandbox"]) == "n2"
+    assert scheduler.set_draining(conn, "missing", True) is None
