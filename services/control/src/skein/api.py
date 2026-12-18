@@ -86,6 +86,7 @@ from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
 from skein.ui_api import create_ui_router, repo_baseline_rows, ticket_detail, ticket_rows
 from skein.verifier import Verifier
+from skein.watchdog_api import create_watchdog_router
 
 log = logging.getLogger("skein.api")
 
@@ -550,6 +551,7 @@ def create_app(
     )
     app.include_router(create_manage_router(connectors, require))
     app.include_router(create_node_token_router(node_token_store, require))
+    app.include_router(create_watchdog_router(conn, require))
     if recovery_mode != "off":
         app.include_router(
             create_recovery_router(

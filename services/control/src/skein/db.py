@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -1032,6 +1032,51 @@ def _apply_v10_execution_and_baselines(conn: sqlite3.Connection) -> None:
     )
 
 
+# v11 tables are part of the fresh baseline and are also created by the v11 step with the
+# same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
+V11_NEW_TABLES = """
+CREATE TABLE IF NOT EXISTS watchdog_findings (
+    id            TEXT PRIMARY KEY,
+    run_id        TEXT NOT NULL DEFAULT '',
+    dedup_key     TEXT NOT NULL DEFAULT '',
+    severity      TEXT NOT NULL DEFAULT 'info'
+                  CHECK (severity IN ('info', 'warning', 'critical')),
+    target_kind   TEXT NOT NULL DEFAULT 'dispatch',
+    target_id     TEXT NOT NULL DEFAULT '',
+    ticket_id     TEXT NOT NULL DEFAULT '',
+    dispatch_id   TEXT NOT NULL DEFAULT '',
+    node_id       TEXT NOT NULL DEFAULT '',
+    signal_kind   TEXT NOT NULL DEFAULT '',
+    summary       TEXT NOT NULL DEFAULT '',
+    detail        TEXT NOT NULL DEFAULT '{}',
+    source        TEXT NOT NULL DEFAULT 'rules',
+    state         TEXT NOT NULL DEFAULT 'open'
+                  CHECK (state IN ('open', 'resolved', 'ignored')),
+    action        TEXT NOT NULL DEFAULT '',
+    model         TEXT NOT NULL DEFAULT '',
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL,
+    resolved_at   REAL,
+    resolved_by   TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watchdog_findings_open_dedup
+    ON watchdog_findings (dedup_key) WHERE state = 'open' AND dedup_key <> '';
+CREATE INDEX IF NOT EXISTS idx_watchdog_findings_state
+    ON watchdog_findings (state, created_at);
+CREATE INDEX IF NOT EXISTS idx_watchdog_findings_target
+    ON watchdog_findings (target_kind, target_id);
+"""
+
+
+def _apply_v11_watchdog_findings(conn: sqlite3.Connection) -> None:
+    """v11: durable findings reported by the external Watchdog agent."""
+    if _step_applied(conn, "v11.watchdog_findings"):
+        return
+    for statement in _statements(V11_NEW_TABLES):
+        conn.execute(statement)
+    _record_step(conn, "v11.watchdog_findings", "watchdog_findings table")
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -1294,13 +1339,13 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
             "database schema is from a newer release; restore a backup made before the"
             " upgrade or run the newer control plane"
         )
-    if current not in (0, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION):
+    if current not in (0, *range(3, SCHEMA_VERSION + 1)):
         raise RuntimeError(
             "database schema is from an older release; start with a fresh data directory"
         )
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
-    if backup and current in (3, 4, 5, 6, 7, 8, 9):
+    if backup and 0 < current < SCHEMA_VERSION:
         _backup_before_upgrade(conn, current)
     with transaction(conn):
         for statement in _statements(SCHEMA):
@@ -1312,6 +1357,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v8_p2_tables(conn)
         _apply_v9_scope_and_followup(conn)
         _apply_v10_execution_and_baselines(conn)
+        _apply_v11_watchdog_findings(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

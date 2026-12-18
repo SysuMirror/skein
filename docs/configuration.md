@@ -173,6 +173,8 @@ never opens the database.
 | `SKEIN_WATCHDOG` | `0` | Run the Watchdog loop |
 | `SKEIN_WATCHDOG_INTERVAL` | `300` | Poll interval, seconds |
 | `SKEIN_WATCHDOG_TICKETS` | `0` | Turn new signals into triggers (needs `SKEIN_CONTROL_URL` and `SKEIN_TOKEN`) |
+| `SKEIN_WATCHDOG_AGENT` | `0` | Ask a model to review the Watchdog brief and report findings (`/internal/watchdog/brief`); requires `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY` and a model |
+| `SKEIN_WATCHDOG_MODEL` | (empty) | Model for the Watchdog agent; falls back to `SKEIN_ROUTER_MODEL` |
 
 ## Recovery
 

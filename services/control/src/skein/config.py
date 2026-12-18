@@ -181,6 +181,9 @@ class Config:
     watchdog: bool = False
     watchdog_interval: int = 300
     watchdog_tickets: bool = False
+    # Ask the Watchdog agent model to review the brief and report durable findings.
+    watchdog_agent: bool = False
+    watchdog_model: str = ""
 
     # Recovery (P2). off leaves the routes unregistered and starts no recovery loop.
     recovery: str = "off"
@@ -243,6 +246,22 @@ class Config:
         if decision_stale <= 0:
             raise ValueError("SKEIN_ROUTER_DECISION_STALE must be greater than zero")
         router_model = source.get("SKEIN_ROUTER_MODEL", base.router_model)
+        watchdog_agent = _flag(source, "SKEIN_WATCHDOG_AGENT", base.watchdog_agent)
+        watchdog_model = str(
+            source.get("SKEIN_WATCHDOG_MODEL", base.watchdog_model) or ""
+        ).strip()
+        if watchdog_agent:
+            if not (watchdog_model or str(router_model or "").strip()):
+                raise ValueError(
+                    "SKEIN_WATCHDOG_AGENT requires SKEIN_WATCHDOG_MODEL or SKEIN_ROUTER_MODEL"
+                )
+            if not (
+                source.get("SKEIN_LLM_BASE", base.llm_base)
+                and source.get("SKEIN_LLM_KEY", base.llm_key)
+            ):
+                raise ValueError(
+                    "SKEIN_WATCHDOG_AGENT requires SKEIN_LLM_BASE and SKEIN_LLM_KEY"
+                )
         router_intake = _flag(source, "SKEIN_ROUTER_INTAKE", base.router_intake)
         if router_intake:
             if mode != "model":
@@ -527,6 +546,8 @@ class Config:
                 source.get("SKEIN_WATCHDOG_INTERVAL", base.watchdog_interval)
             ),
             watchdog_tickets=_flag(source, "SKEIN_WATCHDOG_TICKETS", False),
+            watchdog_agent=watchdog_agent,
+            watchdog_model=watchdog_model,
             recovery=recovery,
             recovery_adapter=recovery_adapter,
             recovery_command=recovery_command,

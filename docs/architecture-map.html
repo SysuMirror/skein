@@ -105,9 +105,9 @@
     <div class="chips">
       <span class="chip"><b>更新</b> 2026-12-19</span>
       <span class="chip"><b>分支</b> develop</span>
-      <span class="chip"><b>Schema</b> v10</span>
+      <span class="chip"><b>Schema</b> v11</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 925 passed · 6 skipped</span>
+      <span class="chip"><b>control</b> 947 passed · 6 skipped</span>
       <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
@@ -160,7 +160,7 @@
     {label: '外部系统 · External', x: 1660, y: 40, w: 255, h: 400},
     {label: '人的界面与可观测性', x: 300, y: 875, w: 615, h: 140},
     {label: '服务与恢复', x: 970, y: 875, w: 945, h: 140},
-    {label: '状态层 · SQLite v10（单写者）', x: 300, y: 1050, w: 1615, h: 250}
+    {label: '状态层 · SQLite v11（单写者）', x: 300, y: 1050, w: 1615, h: 250}
   ];
 
   var NODES = {
@@ -172,8 +172,8 @@
       mod: 'services/connectors/forum/', desc: '独立进程（connector.py 轮询、forum_client.py 调用论坛 HTTP、transform.py 归一化）经公开 API 提交 trigger；收到 outbox 回调后带 delivery marker 贴回原讨论。'},
     publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等 · 限流', x: 38, y: 335, w: 194, h: 56,
       mod: 'public_api.py · connectors.py · connectors_api.py · ratelimit.py', desc: '每连接器一把独立 key；/api/v1/triggers（text/requester 别名、未知字段 422）、/api/v1/tickets、/api/v1/me 与可选 /api/v1/llm/calls 留痕；滑动窗口限流；/internal/connectors 管理 key 签发、轮换与吊销。'},
-    watchdog: {label: 'Watchdog', sub: 'HTTP signals → trigger', x: 38, y: 415, w: 194, h: 56,
-      mod: 'watchdog_agent.py · watchdog.py', desc: '独立进程只经 HTTP 读取 /internal/signals（dispatch_timeout / dispatch_stalled / dispatch_failed / node_offline_with_work），可选把新信号经 /internal/triggers 转为 trigger；从不打开数据库。'},
+    watchdog: {label: 'Watchdog Agent', sub: 'HTTP brief · findings · 可选模型研判', x: 38, y: 415, w: 194, h: 56,
+      mod: 'watchdog_agent.py · watchdog.py · watchdog_api.py', desc: '独立进程从不打开数据库：确定性信号（dispatch_timeout / dispatch_stalled / dispatch_failed / node_offline_with_work）可经 /internal/triggers 转为 trigger；SKEIN_WATCHDOG_AGENT=1 时拉取 /internal/watchdog/brief（脱敏的活跃派工进度、24h 失败、开放 findings）交给模型，仅允许 note 或 file_ticket，经 /internal/watchdog/findings 幂等落库（open-dedup）、resolve/ignore 并写审计。'},
     events: {label: '服务事件 / 监控', sub: 'service events API', x: 38, y: 495, w: 194, h: 56,
       mod: 'incidents_api.py · incidents.py', desc: '监控告警、发布事件等外部信号进入 /internal/services 服务目录与 /internal/incidents 合并逻辑（事件流 /internal/incidents/{id}/events）。'},
     human: {label: '维护者 · 审查人', sub: 'signed-in · owner/admin', x: 38, y: 735, w: 194, h: 60,
@@ -261,8 +261,8 @@
     recovery: {label: '恢复执行器', sub: 'observe / execute · reconcile', x: 1675, y: 925, w: 215, h: 54,
       mod: 'recovery.py · recovery_api.py', desc: '默认 off；observe 只记录资格、execute 仅测试演练；单目标单未决动作、幂等键、unknown 对账、观察窗口与升级。'},
 
-    state: {label: 'SQLite v10 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
-      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/thread_links/thread_bindings/triggers/tickets/candidates/workers/dispatches/subscriptions/verifications/control_verifications/authorization_decisions/routing_decisions/router_messages/router_sessions/router_turns/llm_calls/connectors/node_tokens/nodes/kv/outbox/audit/transcript_turns/services/incidents/incident_events/service_events/runbooks/runbook_versions/recovery_actions/recovery_attempts/external_prs/pr_reviews/repo_baselines/schema_migrations；v6 账本与唯一索引、v8 服务事件、v9 scope/outcome、v10 execution/拆分父单/repo_baselines；共享 json_object / json_list / safe_int。支持 v3–v9 原地升级与备份。'},
+    state: {label: 'SQLite v11 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
+      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/thread_links/thread_bindings/triggers/tickets/candidates/workers/dispatches/subscriptions/verifications/control_verifications/authorization_decisions/routing_decisions/router_messages/router_sessions/router_turns/llm_calls/connectors/node_tokens/nodes/kv/outbox/audit/transcript_turns/services/incidents/incident_events/service_events/runbooks/runbook_versions/recovery_actions/recovery_attempts/external_prs/pr_reviews/repo_baselines/watchdog_findings/schema_migrations；v6 账本与唯一索引、v8 服务事件、v9 scope/outcome、v10 execution/拆分父单/repo_baselines、v11 watchdog_findings open-dedup；共享 json_object / json_list / safe_int。支持 v3–v10 原地升级与备份。'},
     blob: {label: 'Blob 转录', sub: 'sha256 内容寻址', x: 1330, y: 1120, w: 270, h: 130, kind: 'db',
       mod: 'session_store.py', desc: 'transcript 大字节按 sha256 分片存放，行表只存索引；同 turn 同哈希幂等。'},
 

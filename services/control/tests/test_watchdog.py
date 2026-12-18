@@ -72,3 +72,81 @@ def test_a_dispatch_without_progress_is_reported_as_stalled(conn):
     kinds = [item["kind"] for item in watchdog.signals(conn)]
     assert "dispatch_timeout" in kinds
     assert "dispatch_stalled" not in kinds
+
+
+def test_brief_lists_active_dispatch_progress_and_redacts(conn):
+    conn, ticket_id = conn
+    add_dispatch(conn, ticket_id, state="dispatched", age_s=120)
+    conn.execute(
+        "UPDATE dispatches SET progress = ?, detail = ? WHERE id = 'd1'",
+        (
+            json.dumps(
+                {
+                    "step": "tool",
+                    "message": "calling gateway with Bearer abcdefghijklmnopqrstuvwx",
+                }
+            ),
+            "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected",
+        ),
+    )
+    brief = watchdog.brief(conn, limit=10)
+    assert brief["generated_at"]
+    assert len(brief["active_dispatches"]) == 1
+    active = brief["active_dispatches"][0]
+    assert active["dispatch_id"] == "d1"
+    assert active["ticket_id"] == ticket_id
+    assert active["ticket_code"].startswith("SK-")
+    assert active["progress"]["step"] == "tool"
+    assert "abcdefghijklmnopqrstuvwx" not in active["progress"]["message"]
+    assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in active["detail"]
+    assert brief["signals"] == []
+    assert brief["open_findings"] == []
+
+
+def test_finding_dedup_and_resolve(conn):
+    conn, ticket_id = conn
+    first, created = watchdog.create_finding(
+        conn,
+        summary="dispatch looks stuck at tool step",
+        severity="warning",
+        target_kind="dispatch",
+        target_id="d1",
+        ticket_id=ticket_id,
+        dedup_key="stuck:d1",
+        detail={"note": "secret ghp_abcdefghijklmnopqrstuvwxyz0123456789"},
+    )
+    assert created is True
+    assert first["state"] == "open"
+    assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in json.dumps(first)
+    again, created_again = watchdog.create_finding(
+        conn,
+        summary="same finding",
+        target_id="d1",
+        dedup_key="stuck:d1",
+    )
+    assert created_again is False
+    assert again["id"] == first["id"]
+    assert len(watchdog.list_findings(conn, state="open")) == 1
+    resolved = watchdog.resolve_finding(
+        conn, first["id"], state="resolved", resolved_by="u1", note="worker moved on"
+    )
+    assert resolved is not None
+    assert resolved["state"] == "resolved"
+    assert resolved["detail"]["resolution_note"] == "worker moved on"
+    assert watchdog.resolve_finding(conn, first["id"]) is None
+    # Once the old finding is closed, the same dedup key may open a new one.
+    fresh, created_fresh = watchdog.create_finding(
+        conn, summary="stuck again", target_id="d1", dedup_key="stuck:d1"
+    )
+    assert created_fresh is True
+    assert fresh["id"] != first["id"]
+
+
+def test_finding_validates_severity_and_kind(conn):
+    conn, _ = conn
+    with pytest.raises(ValueError):
+        watchdog.create_finding(conn, summary="x", severity="urgent")
+    with pytest.raises(ValueError):
+        watchdog.create_finding(conn, summary="x", target_kind="planet")
+    with pytest.raises(ValueError):
+        watchdog.create_finding(conn, summary="   ")

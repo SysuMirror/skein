@@ -124,7 +124,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `ui_api.py` | Console read API, snapshots and SSE |
 | `inbox.py` | Operator inbox（「待我处理」）read model: review / changes / decision / blocked / disclosure |
 | `summary.py` | Control-plane overview for the console and troubleshooting |
-| `watchdog.py`, `watchdog_agent.py` | Signals computed from existing rows; optional external loop (HTTP only) |
+| `watchdog.py`, `watchdog_agent.py`, `watchdog_api.py` | Deterministic signals, bounded agent brief, durable findings and the optional external control loop (HTTP only) |
 | `services.py` | Service catalogue (name, owner, environment, deploy ref, repo target, health check, dependencies) |
 | `incidents.py`, `incidents_api.py` | Incident merge, state machine, event dedup, root-cause ticket link, routes |
 | `recovery.py`, `recovery_api.py` | Bounded recovery executor: action authorization, attempts, observation window, reconcile, escalation |
@@ -485,9 +485,25 @@ queued through the outbox.
 
 ## Watchdog
 
-The Watchdog is a separate process. It polls `GET /internal/signals` over HTTP and never opens
-the domain database. When enabled, it turns a new signal into a trigger through
-`POST /internal/triggers`; trigger idempotency makes repeated polls harmless.
+The Watchdog is a separate process. It never opens the domain database; all reads and
+writes go through HTTP.
+
+- `GET /internal/signals` returns deterministic signals (`dispatch_timeout`,
+  `dispatch_stalled`, `dispatch_failed`, `node_offline_with_work`). With
+  `SKEIN_WATCHDOG_TICKETS=1`, a fresh signal becomes a trigger through
+  `POST /internal/triggers`; trigger idempotency makes repeated polls harmless.
+- `GET /internal/watchdog/brief` returns a bounded, redacted snapshot for the Watchdog
+  agent: signals, active dispatches with their last reported progress and node/ticket
+  state, dispatches that failed in the last 24 hours, and open findings. Progress messages
+  and details are secret-redacted before leaving the control plane.
+- With `SKEIN_WATCHDOG_AGENT=1`, the external loop sends the brief to the configured model
+  (`SKEIN_WATCHDOG_MODEL`, falling back to `SKEIN_ROUTER_MODEL`) and records structured
+  findings through `POST /internal/watchdog/findings` (`ops.ingest`). Model-proposed
+  actions are limited to `note` and `file_ticket`: a new `file_ticket` finding opens a
+  `watchdog` source trigger so it reaches the operator workflow. A finding is idempotent
+  while open by `dedup_key`; `POST /internal/watchdog/findings/{id}/resolve` closes it as
+  `resolved` or `ignored`, and every create/resolve lands in the audit log. The Watchdog
+  cannot edit prompts, cancel dispatches or write the domain database directly.
 
 ## Explicitly not done
 
@@ -495,7 +511,8 @@ the domain database. When enabled, it turns a new signal into a trigger through
 - Not using a model to decide whether a message is worth answering in the default path.
 - Not syncing credentials, dependency directories or whole workspaces.
 - Not binding the core to one identity provider, one code host or one deployment.
-- Not a Conversation / memory graph: context bundles are an on-demand read projection.
+- Not a Conversation / memory graph: context bundles are an on-demand read projection and
+  Router recall is keyword search plus inspect, not a persisted cross-task memory store.
 
 ## Prototyped, not implemented
 

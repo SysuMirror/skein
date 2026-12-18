@@ -17,7 +17,8 @@ served half-migrated.
 | v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | frozen upgrade source |
 | v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, and `tickets.service_id` / `reproduction` / `acceptance` | frozen upgrade source |
 | v9 | `tickets.scope` (ticket scope rules) and `triggers.outcome` / `outcome_note` (per-follow-up result) | frozen upgrade source |
-| v10 | `tickets.execution` / `parent_ticket_id` (per-ticket execution overrides, split parent), the `repo_baselines` table and `idx_tickets_parent` | current |
+| v10 | `tickets.execution` / `parent_ticket_id` (per-ticket execution overrides, split parent), the `repo_baselines` table and `idx_tickets_parent` | frozen upgrade source |
+| v11 | `watchdog_findings` (durable external Watchdog findings with open-dedup unique index, state and target indexes) | current |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps
 (`_apply_v5_dispatch_pr_retry`, `_apply_v6_bindings_and_ledgers`, …). This page describes

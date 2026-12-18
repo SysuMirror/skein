@@ -214,3 +214,26 @@
   生成确定性回答。
 - 继续保持职责边界：`search` 是持久化行上的有界关键词查询，不是向量记忆库或第二份会话存储；
   后续迭代仍待补 Conversation/记忆、全双工中途接管与独立 Watcdog 控制环等原文能力。
+
+## 13. 以 Super-agent 原文为纲的迭代 3：Watchdog Agent 控制回路（2026-12-19）
+
+- 独立 Watchdog 进程仍不打开领域库：控制面新增 `GET /internal/watchdog/brief`，返回有界
+  脱敏快照（确定性信号、活跃派工及最后进度、24h 内失败派工、开放 findings）；
+  `watchdog_findings`（schema v11）持久化外部 findings，按 `dedup_key` 在 open 期间幂等，
+  `POST /internal/watchdog/findings/{id}/resolve` 以 resolved/ignored 关闭，创建与关闭都写审计。
+- `SKEIN_WATCHDOG_AGENT=1`（默认关闭）时，外部 Watchdog 每轮把 brief 交给模型
+  （`SKEIN_WATCHDOG_MODEL`，缺省用 `SKEIN_ROUTER_MODEL`），模型只能提出 `note` 或
+  `file_ticket`：前者仅落 findings，后者在新建 finding 时额外打开一条 `watchdog` trigger；
+  模型不能取消派工、改提示词或直接写数据库。发现并修正 brief 的 `recent_failed` 未按 24h
+  过滤、把历史失败反复交给模型的问题。
+- 狼人杀功能验证（每轮 3 个独立工单，node 提升到 3 个并发 worker 后并行执行，人工审查合并）：
+  - `SK-EB839848` AI 预言家验人结果滞后一夜：首次 90 万 token 预算耗尽仍未收尾，提高到
+    250 万后完成；`_submit_seer` 改为当夜即时判定并写入玩家记忆/私信，补 3 个测试；
+    验证通过后合并 `75d9621`。
+  - `SK-7A76EF91` 策略库 payload 与 library_id 校验：拒绝缺字段/数值错误的策略条目（不改文件）
+    和含 `..` 或路径分隔符的 library_id，补 158 行测试；合并 `9aa6e38`。
+  - `SK-6EC23BB6` `VOTE_RESULT` 广播时机与平票语义：改到日结算之后广播一次，
+    `eliminated_seat` 与 `is_tie` 与真实计票一致，补 109 行测试；合并 `08fd947`。
+  合并后目标仓库全量测试 129 passed / 1 skipped，重启线上服务 `/health` 正常。
+- 实测：活跃派工期间用本地模型跑一次 Watchdog agent，成功读取 brief（含活跃派工最后进度）
+  并通过 findings API 落库、清理；迭代 1 代码、测试与架构图/文档已同步。

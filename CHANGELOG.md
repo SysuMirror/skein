@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Watchdog agent control loop and durable findings (schema v11): `GET
+  /internal/watchdog/brief` returns a bounded, secret-redacted brief of deterministic
+  signals, active dispatches with their last progress, 24h failures and open findings;
+  `POST /internal/watchdog/findings` records findings idempotently while open (dedup key)
+  and `POST /internal/watchdog/findings/{id}/resolve` closes them as resolved or ignored,
+  all audited. With `SKEIN_WATCHDOG_AGENT=1` (default `0`) the external Watchdog loop
+  asks a model (`SKEIN_WATCHDOG_MODEL`, default `SKEIN_ROUTER_MODEL`) for structured
+  findings and can only `note` or `file_ticket` (opening a `watchdog` trigger).
 - Router directory search and chain-of-recall: chat gains a `search` tool over the ticket
   directory (tickets across threads plus trigger text/payload; all query words must match,
   optional status filter, limit up to 10) returning compact redacted entries with thread
