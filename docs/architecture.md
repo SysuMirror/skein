@@ -315,8 +315,9 @@ on the allow list      → PROCESS
 ```
 
 Model judgement is spent on "how to fix this", not "is this worth answering". The policy is
-data in `kv` (`admission:policies`), not prompt text. `routing.assess` adds deterministic
-escalation reasons (secrets, control commands, scope changes) before model interpretation.
+data in `kv` (`admission:policies`), not prompt text. Admission is the only gate before a
+ticket is created; there is no semantic or model-routing step on ingest (the Router only
+acts afterwards, from chat or its optional proactive tick).
 
 ## Router
 
