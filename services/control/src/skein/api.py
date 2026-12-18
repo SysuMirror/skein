@@ -222,6 +222,7 @@ def create_app(
     llm_extra_body: dict | None = None,
     router_model: str = "",
     router_mode: str = "off",
+    router_intake: bool = False,
     router_max_per_source_per_day: int = 50,
     router_max_active: int = 20,
     router_max_batch: int = 8,
@@ -289,6 +290,9 @@ def create_app(
         if llm_base and llm_key
         else None
     )
+    intake_enabled = bool(
+        router_intake and model is not None and router_model and router_mode == "model"
+    )
     router = Router(
         conn,
         hub,
@@ -301,6 +305,8 @@ def create_app(
         min_confidence=router_min_confidence,
         rules_chat=router_rules_chat,
         decision_stale=router_decision_stale,
+        intake=intake_enabled,
+        notifier=notifier,
     )
 
     def require(*permissions: str, human: bool = False) -> Any:
@@ -577,6 +583,7 @@ def create_app(
         rate_limit=api_rate_limit,
         trace_enabled=api_trace,
         public_url=public_url,
+        router_intake=intake_enabled,
     )
 
     # Signed GitHub ingress (WP-2). No secret configured: the route does not exist.
@@ -693,6 +700,7 @@ def create_app(
                         verified_by="hmac",
                         record_only=normalized.record_only,
                     ),
+                    router_intake=intake_enabled,
                 )
             except triggers.TriggerConflict:
                 # GitHub redelivers and rewrites nothing; the stored row is the truth.
@@ -1003,6 +1011,7 @@ def create_app(
                     work_kind=body.work_kind,
                     work_id=body.work_id,
                 ),
+                router_intake=intake_enabled,
             )
         except triggers.TriggerConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

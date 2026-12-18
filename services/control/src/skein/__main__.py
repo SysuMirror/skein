@@ -118,6 +118,7 @@ def build(cfg: Config | None = None) -> tuple:
         llm_extra_body=cfg.llm_extra_body,
         router_model=cfg.router_model,
         router_mode=cfg.router_mode,
+        router_intake=cfg.router_intake,
         router_max_per_source_per_day=cfg.router_max_per_source_per_day,
         router_max_active=cfg.router_max_active,
         router_max_batch=cfg.router_max_batch,

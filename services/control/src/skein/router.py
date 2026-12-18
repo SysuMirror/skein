@@ -64,7 +64,25 @@ This is a proactive tick, not a chat turn. No person is waiting for a reply, so 
 here; do not create tickets.
 """
 
+INTAKE_SYSTEM = """You are Skein's Router performing semantic intake on a batch of inbound
+events that already passed the deterministic admission rules. You do not run shell
+commands, edit files, open pull requests, or merge. For each event decide whether it should
+become a ticket, be recorded as evidence only, or be ignored as noise.
 
+Reply with one JSON object:
+{"decisions": [{"trigger": "<trigger id>", "action": "ticket|record|ignore", "reason": "short reason", "title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}}]}
+Include exactly one decision for every trigger id in the batch.
+- ticket: an actionable software change with a clear deliverable. Write a concise title
+  (<=120 chars), a factual summary, and checkable acceptance criteria. Add scope or
+  execution overrides only when the event specifies them or they are clearly implied; omit
+  any optional key you cannot justify (token_budget must be >= 10000 if present).
+- record: keep as evidence or an ambiguous note without opening work.
+- ignore: noise, spam, duplicates, or nothing actionable.
+Do not invent facts that are not in the event. Keep the event's language. Reply with JSON
+only.
+"""
+
+INTAKE_SESSION = "intake"
 NO_REPLY = "I do not have a reply."
 _TICKET_CODE = re.compile(r"\bSK-[A-Z0-9]{4,16}\b", re.IGNORECASE)
 
@@ -144,6 +162,8 @@ class Router:
         min_confidence: float = 0.0,
         rules_chat: str = "legacy",
         decision_stale: float = 600.0,
+        intake: bool = False,
+        notifier: Any | None = None,
     ) -> None:
         self._conn = conn
         self._hub = hub
@@ -156,7 +176,10 @@ class Router:
         self._min_confidence = max(0.0, min(float(min_confidence or 0), 1.0))
         self._rules_chat = (rules_chat or "legacy").strip().lower()
         self._decision_stale = max(1.0, float(decision_stale or 600.0))
+        self._intake = bool(intake)
+        self._notifier = notifier
         self._last_model_tick = 0.0
+        self._last_intake_error = 0.0
 
     def _model_ready(self) -> bool:
         return self._model_client is not None and bool(self._model)
@@ -1078,9 +1101,12 @@ class Router:
         if self.paused():
             self._release_resolved_holds()
             return []
+        intake_results: list[dict] = []
+        if self._intake and self._mode == "model":
+            intake_results = await self._intake_tick()
         if self._mode == "model" and self._model_ready():
-            return await self._model_tick()
-        return await self._rules_tick()
+            return [*intake_results, *await self._model_tick()]
+        return [*intake_results, *await self._rules_tick()]
 
     async def _rules_tick(self) -> list[dict]:
         targets = self._hub.available_repo_targets()
@@ -1152,6 +1178,241 @@ class Router:
                 0,
             )
         return dispatched
+
+    @staticmethod
+    def _parse_intake_decisions(content: str) -> dict[str, dict]:
+        raw = (content or "").strip()
+        items: object = None
+        parsed = parse_json_object(raw)
+        if isinstance(parsed, dict):
+            items = parsed.get("decisions")
+            if items is None:
+                items = parsed.get("actions")
+        if not isinstance(items, list):
+            try:
+                direct = json.loads(raw)
+            except ValueError:
+                direct = None
+            if isinstance(direct, list):
+                items = direct
+            elif isinstance(direct, dict) and isinstance(direct.get("decisions"), list):
+                items = direct["decisions"]
+            else:
+                items = None
+        decisions: dict[str, dict] = {}
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            ref = str(
+                item.get("trigger") or item.get("trigger_id") or item.get("id") or ""
+            ).strip()
+            if ref and ref not in decisions:
+                decisions[ref] = item
+        return decisions
+
+    async def _intake_tick(self) -> list[dict]:
+        """Semantic slow path: one model call decides a batch of queued triggers."""
+        if not self._intake or self._mode != "model" or not self._model_ready():
+            return []
+        now = time.monotonic()
+        if (
+            self._last_intake_error
+            and now - self._last_intake_error < MODEL_TICK_INTERVAL
+        ):
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM triggers WHERE state = 'queued'"
+            " ORDER BY created_at, rowid LIMIT ?",
+            (self._max_batch,),
+        ).fetchall()
+        if not rows:
+            return []
+        batch = [
+            {
+                "trigger": str(row["id"]),
+                "source": str(row["source"] or ""),
+                "event_type": str(row["event_type"] or ""),
+                "actor": str(row["actor"] or ""),
+                "title": triggers.trigger_title(row),
+                "text": str(row["text"] or "")[:2000],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+        messages = [
+            {"role": "system", "content": INTAKE_SYSTEM},
+            {
+                "role": "user",
+                "content": "Inbound events:\n"
+                + json.dumps({"triggers": batch}, ensure_ascii=False),
+            },
+        ]
+        self._ensure_session(INTAKE_SESSION)
+        turn_id = db.new_id()
+        batch_id = "in-" + db.new_id()[:12]
+        trigger_ids = [str(row["id"]) for row in rows]
+        self._record_turn(
+            turn_id,
+            INTAKE_SESSION,
+            "running",
+            len(rows),
+            trigger_ids,
+            [],
+            self._model,
+            0,
+            0,
+            0,
+        )
+        started = time.monotonic()
+        try:
+            result = await self._model_client.complete(self._model, messages)
+            prompt_tokens = result.prompt_tokens
+            completion_tokens = result.completion_tokens
+            if not str(result.content or "").strip():
+                result = await self._model_client.complete(self._model, messages)
+                prompt_tokens += result.prompt_tokens
+                completion_tokens += result.completion_tokens
+            by_id = self._parse_intake_decisions(result.content)
+            executed: list[dict] = []
+            for row in rows:
+                trigger_id = str(row["id"])
+                decision = by_id.get(trigger_id) or {}
+                action = str(decision.get("action") or "").strip().lower()
+                validation_error = ""
+                if action not in ("ticket", "record", "ignore"):
+                    action = "ticket"
+                    validation_error = "invalid_model_decision"
+                raw_execution = decision.get("execution") if action == "ticket" else None
+                if isinstance(raw_execution, dict):
+                    raw_execution = {
+                        key: value
+                        for key, value in raw_execution.items()
+                        if value not in (None, "", 0)
+                    }
+                try:
+                    resolved = triggers.resolve_queued_trigger(
+                        self._conn,
+                        trigger_id,
+                        action=action,
+                        title=str(decision.get("title") or ""),
+                        summary=str(decision.get("summary") or ""),
+                        acceptance=(
+                            decision.get("acceptance") if action == "ticket" else None
+                        ),
+                        scope=decision.get("scope") if action == "ticket" else None,
+                        execution=raw_execution if action == "ticket" else None,
+                        reason=str(decision.get("reason") or ""),
+                        batch_id=batch_id,
+                        actor="router",
+                        mode=self._mode,
+                        model=self._model,
+                        validation_error=validation_error,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("router intake failed for %s", trigger_id)
+                    resolved = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+                if not resolved.get("ok"):
+                    if resolved.get("reason") != "not_queued":
+                        executed.append(
+                            {
+                                "tool": "intake",
+                                "trigger_id": trigger_id,
+                                "action": action,
+                                "error": str(resolved.get("reason") or "failed"),
+                            }
+                        )
+                    continue
+                delivered = False
+                if resolved.get("deliver"):
+                    try:
+                        delivery = await self._hub.deliver(trigger_id)
+                        delivered = not bool(getattr(delivery, "retryable", False))
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            "router intake delivery failed for %s: %s", trigger_id, exc
+                        )
+                item = {
+                    "tool": "intake",
+                    "trigger_id": trigger_id,
+                    "action": action,
+                    "state": resolved.get("state"),
+                    "ticket_id": resolved.get("ticket_id", ""),
+                    "ticket_code": resolved.get("ticket_code", ""),
+                    "reason": resolved.get("reason", ""),
+                    "delivered": delivered,
+                }
+                if resolved.get("field_errors"):
+                    item["field_errors"] = resolved["field_errors"]
+                if (
+                    resolved.get("reason") == "router_ticket"
+                    and resolved.get("ticket_id")
+                    and self._notifier is not None
+                ):
+                    try:
+                        self._notifier.queue_ticket_reply(
+                            str(resolved["ticket_id"]), "ticket.received"
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            "router intake reply failed for %s: %s",
+                            resolved["ticket_id"],
+                            exc,
+                        )
+                executed.append(item)
+            routing.resolve_pending(
+                self._conn,
+                replay_key="model_unavailable:intake",
+                note="intake model call succeeded",
+            )
+            self._last_intake_error = 0.0
+            self._finish_turn(
+                turn_id,
+                INTAKE_SESSION,
+                "done",
+                executed,
+                self._model,
+                prompt_tokens,
+                completion_tokens,
+                int((time.monotonic() - started) * 1000),
+            )
+            return executed
+        except ModelError as exc:
+            self._last_intake_error = time.monotonic()
+            routing.record_decision(
+                self._conn,
+                action="intake",
+                scope="tick",
+                state="pending_human",
+                replay_key="model_unavailable:intake",
+                reason="model_unavailable",
+                mode=self._mode,
+                refs=trigger_ids,
+            )
+            self._finish_turn(
+                turn_id,
+                INTAKE_SESSION,
+                "failed",
+                [],
+                self._model,
+                0,
+                0,
+                int((time.monotonic() - started) * 1000),
+                str(exc),
+            )
+            return []
+        except Exception as exc:
+            self._finish_turn(
+                turn_id,
+                INTAKE_SESSION,
+                "failed",
+                [],
+                self._model,
+                0,
+                0,
+                int((time.monotonic() - started) * 1000),
+                str(exc),
+            )
+            raise
 
     async def _model_tick(self) -> list[dict]:
         """One throttled model call that chooses actions for the staged tickets."""

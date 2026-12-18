@@ -168,6 +168,7 @@ def install(
     rate_limit: int = DEFAULT_RATE_LIMIT,
     trace_enabled: bool = False,
     public_url: str = "",
+    router_intake: bool = False,
 ) -> None:
     limiter = RateLimiter(rate_limit, 60)
     trace_limiter = RateLimiter(600, 60)
@@ -229,6 +230,7 @@ def install(
                     source_url=body.source_url,
                     channel_message_id=body.channel_message_id,
                 ),
+                router_intake=router_intake,
             )
         except triggers.TriggerConflict as exc:
             raise ApiError(409, "trigger_conflict", str(exc)) from exc

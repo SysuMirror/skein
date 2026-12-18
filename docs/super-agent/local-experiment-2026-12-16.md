@@ -183,3 +183,21 @@
   （统一用 `db.json_object` / `db.json_list`）、合并两份相同的 safe-int 辅助为
   `db.safe_int`，并把重复的暂存关闭调用收进 `store.close_staged_ticket`。目标项目这轮
   后的全量测试为 114 项通过、1 项跳过。
+
+## 11. 以 Super-agent 原文为纲的迭代 1：Router 语义准入（2026-12-19）
+
+- 在保留确定性 Fast Path（来源/mention/长度/allowlist）与单写者直通、跟进、续办不变的前
+  提下，新增可选的语义 Slow Path `SKEIN_ROUTER_INTAKE=1`（默认关闭）：新 Thread 的
+  `PROCESS` 事件以 `state=queued` 进入队列；model 模式的 Router 每次 tick 最多取
+  `SKEIN_ROUTER_MAX_BATCH` 条排队事件，一次模型调用逐条决定 `ticket` / `record` /
+  `ignore`，写入 `routing_decisions`（`scope=intake`）与 `intake` Router turn；`ticket`
+  决策可携带经校验的 title/summary/acceptance/scope/execution 并创建或并入 Ticket；
+  非法/缺失决策回退建票，模型失败保留队列并挂 `model_unavailable:intake` 决定，退避
+  后重试。
+- 狼人杀线上实验：论坛里一条“周末聚餐通知”被语义准入判为 `ignore`；一条自然语言的
+  “白痴存活时四神死光被误判狼人胜利”反馈被 Router 自动整理为带验收标准、`backend/**`
+  范围与测试要求的工单，随后 Router 主动 tick 自动派工，worker 约 1 分钟修复
+  `GOD_ROLES` 缺失 IDIOT 的问题并双重验证通过后合并。目标仓库全量测试 116 passed /
+  1 skipped。
+- 实验中发现给模型的示例包含非法的 `token_budget: 0`，会让模型生成的 execution 校验
+  失败并丢掉其中的 verify_command；已从提示词移除并忽略空/零字段。

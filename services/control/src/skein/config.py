@@ -86,6 +86,8 @@ class Config:
     router_decision_stale: float = 600.0
     # rules-mode chat: legacy still calls the model; deterministic only uses commands.
     router_rules_chat: str = "legacy"
+    # Semantic slow path: queue new-thread PROCESS triggers for a Router model batch.
+    router_intake: bool = False
     llm_base: str = ""
     llm_key: str = ""
     # Shared by a reasoning model's thinking and its answer; extra fields go in the request
@@ -240,6 +242,20 @@ class Config:
         )
         if decision_stale <= 0:
             raise ValueError("SKEIN_ROUTER_DECISION_STALE must be greater than zero")
+        router_model = source.get("SKEIN_ROUTER_MODEL", base.router_model)
+        router_intake = _flag(source, "SKEIN_ROUTER_INTAKE", base.router_intake)
+        if router_intake:
+            if mode != "model":
+                raise ValueError("SKEIN_ROUTER_INTAKE requires SKEIN_ROUTER=model")
+            if not str(router_model or "").strip():
+                raise ValueError("SKEIN_ROUTER_INTAKE requires SKEIN_ROUTER_MODEL")
+            if not (
+                source.get("SKEIN_LLM_BASE", base.llm_base)
+                and source.get("SKEIN_LLM_KEY", base.llm_key)
+            ):
+                raise ValueError(
+                    "SKEIN_ROUTER_INTAKE requires SKEIN_LLM_BASE and SKEIN_LLM_KEY"
+                )
         verifier_mode = (
             source.get("SKEIN_VERIFIER", base.verifier_mode) or "off"
         ).strip().lower()
@@ -407,7 +423,8 @@ class Config:
             control_url=source.get("SKEIN_CONTROL_URL", base.control_url),
             migration_backup=_flag(source, "SKEIN_MIGRATION_BACKUP", False),
             router_mode=mode,
-            router_model=source.get("SKEIN_ROUTER_MODEL", base.router_model),
+            router_model=router_model,
+            router_intake=router_intake,
             router_max_per_source_per_day=max(
                 0, int(source.get("SKEIN_ROUTER_MAX_PER_SOURCE_PER_DAY", base.router_max_per_source_per_day) or 0)
             ),

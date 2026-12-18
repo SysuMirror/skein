@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Router semantic intake (slow path): with `SKEIN_ROUTER_INTAKE=1` (default `0`; requires
+  `SKEIN_ROUTER=model` and a gateway), a `PROCESS` trigger on a Thread with no active work
+  is stored as `state=queued`; the Router batches up to `SKEIN_ROUTER_MAX_BATCH` queued
+  triggers into one model call and records one `routing_decisions` row per trigger
+  (`intake_ticket` / `intake_record` / `intake_ignore`), creating a staged ticket with
+  validated acceptance, scope and execution or attaching to an existing Thread ticket.
+  Existing direct-through, follow-up and resume paths stay deterministic, and a failed
+  model call leaves the triggers queued with a `model_unavailable:intake` hold.
 - Repository baseline probe: with `BASELINE_COMMAND` set, a node advertises a `baseline`
   capability and probes each repo target's current HEAD in a scratch worktree at
   registration (and on request): `VERIFY_COMMAND` and the full-test command run under

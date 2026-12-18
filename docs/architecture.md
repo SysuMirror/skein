@@ -315,9 +315,17 @@ on the allow list      → PROCESS
 ```
 
 Model judgement is spent on "how to fix this", not "is this worth answering". The policy is
-data in `kv` (`admission:policies`), not prompt text. Admission is the only gate before a
-ticket is created; there is no semantic or model-routing step on ingest (the Router only
-acts afterwards, from chat or its optional proactive tick).
+data in `kv` (`admission:policies`), not prompt text. Deterministic admission is the fast
+path; with `SKEIN_ROUTER_INTAKE=1` a `PROCESS` event on a Thread with no active ticket or
+writer is stored as `triggers.state='queued'` for the Router's semantic slow path. The
+Router batches up to `SKEIN_ROUTER_MAX_BATCH` queued triggers into one model call and
+resolves each as `ticket` (creating a staged ticket with validated acceptance/scope/
+execution, or attaching to an existing Thread ticket), `record` or `ignore`; the result is
+recorded per trigger in `routing_decisions` (`scope='intake'`) and in an `intake` Router
+turn. Existing subscriptions and active tickets keep the deterministic direct-through,
+follow-up and resume paths. A model failure leaves the triggers queued, parks one
+`model_unavailable:intake` decision and backs off before retrying. This is opt-in and
+off by default (it requires `SKEIN_ROUTER=model` plus a configured model gateway).
 
 ## Router
 

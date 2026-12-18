@@ -103,11 +103,11 @@
     <h1>Skein 当前架构 · 自制 Super Agent 控制面</h1>
     <p>一个控制面 · 多个消息面 · 出站执行节点 · 可审计的决策—候选—验证—人审证据链</p>
     <div class="chips">
-      <span class="chip"><b>更新</b> 2026-12-18</span>
+      <span class="chip"><b>更新</b> 2026-12-19</span>
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v10</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 912 passed · 6 skipped</span>
+      <span class="chip"><b>control</b> 919 passed · 6 skipped</span>
       <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
@@ -184,7 +184,7 @@
     ingest: {label: 'Trigger Ingest', sub: '去重 · 重放 · Thread 解析', x: 318, y: 95, w: 224, h: 56,
       mod: 'triggers.py', desc: '所有入口的统一入口：(source, external_id) 去重、重放冲突检查、解析 Thread、按准入结果直通/跟进/续办/建票。'},
     admission: {label: '确定性准入', sub: 'ignore / record / process', x: 318, y: 175, w: 224, h: 56,
-      mod: 'admission.py', desc: '规则先于模型：来源开关、mention 要求、长度与 allowlist，策略存于 kv（admission:policies）；准入后直接解析 Thread 绑定、直通/跟进/续办或建票，没有语义模型层。'},
+      mod: 'admission.py', desc: '规则先于模型的 Fast Path：来源开关、mention 要求、长度与 allowlist，策略存于 kv（admission:policies）；PROCESS 后保留 Thread 直通/跟进/续办，开启 SKEIN_ROUTER_INTAKE 时无活跃工作的新 Thread 事件以 state=queued 交给 Router 语义 Slow Path。'},
     bindings: {label: 'Thread ↔ Work 绑定', sub: 'thread_links · thread_bindings', x: 318, y: 335, w: 224, h: 56,
       mod: 'store.py · /internal/bindings', desc: '每 Thread 只允许一个 active write 绑定；支持直通、跟踪和人工改绑（不抢占）。'},
     outbox: {label: 'Outbox 回调 / 回复', sub: '签名 · 重试 · delivery', x: 318, y: 415, w: 224, h: 56,
@@ -193,7 +193,7 @@
       mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py · schemas.py · node_tokens.py · node_tokens_api.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）；按节点可吊销令牌经 X-Skein-Node-Token 校验。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py · routing.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py · routing.py', desc: '全局入口 Agent：SKEIN_ROUTER_INTAKE=1 时按批对 state=queued 的新 Thread 事件做语义准入，模型一次决定 ticket/record/ignore 并写入 routing_decisions 与 intake turn（结构化 acceptance/scope/execution 经校验后建票或并入已有 Ticket）；确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
       mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/repo/delivery/service/incident/link/routing/discussion），brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线；脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
@@ -292,6 +292,7 @@
     {from: 'watchdog', to: 'ingest', midX: 296, toAt: 0.85},
     {from: 'ingest', to: 'admission', fromSide: 'bottom', toSide: 'top'},
     {from: 'admission', to: 'bindings', fromSide: 'bottom', toSide: 'top'},
+    {from: 'admission', to: 'router', fromSide: 'right', toSide: 'left', label: 'queued（新 Thread）'},
     {from: 'bindings', to: 'ticket', midX: 575, label: '建票'},
     {from: 'bindings', to: 'nodeagent', via: [[566, 363], [566, -30], [1457.5, -30]], toSide: 'top', label: '直通 / 续办'},
     {from: 'outbox', to: 'github_ext', via: [[582, 443], [582, -14], [1654, -14], [1654, 269]], label: '回调 / 回复'},

@@ -13,7 +13,9 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 
-from skein import admission, db, store
+from skein import admission, db, routing, store
+from skein import execution as change_execution
+from skein import scope as change_scope
 
 _SOURCE = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
 _EVENT_TYPE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -134,15 +136,22 @@ def _work_columns(envelope: TriggerIn, ticket_id: str) -> tuple[str, str]:
     return envelope.work_kind, envelope.work_id
 
 
+def _comparable_payload(value: object) -> dict:
+    """Payload for replay comparison, ignoring internal ``_skein`` metadata."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in value.items() if key != "_skein"}
+
+
 def _check_replay(row: sqlite3.Row, envelope: TriggerIn) -> None:
     try:
-        payload = json.loads(row["payload"] or "{}")
+        payload = _comparable_payload(json.loads(row["payload"] or "{}"))
     except json.JSONDecodeError:
         payload = {}
     work_kind, work_id = _work_columns(envelope, str(row["ticket_id"] or ""))
     changed = (
         str(row["text"]) != envelope.text
-        or payload != envelope.payload
+        or payload != _comparable_payload(envelope.payload)
         or str(row["event_type"]) != envelope.event_type
         or str(row["audience"]) != envelope.audience
         or str(row["source_url"]) != envelope.source_url
@@ -157,13 +166,103 @@ def _check_replay(row: sqlite3.Row, envelope: TriggerIn) -> None:
         )
 
 
-def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
+def _resolve_ticket_for_thread(
+    conn: sqlite3.Connection,
+    *,
+    thread_id: str,
+    source: str,
+    external_id: str,
+    connector_id: str,
+    actor: str,
+    title: str,
+    summary: str,
+    text: str,
+    now: float,
+    acceptance: list[str] | None = None,
+    scope: dict | None = None,
+    execution: dict | None = None,
+    queue_new: bool = False,
+) -> tuple[str, str, str, str]:
+    """Route one PROCESS trigger into its Thread.
+
+    Returns ``(ticket_id, worker_id, state, outcome)`` where ``outcome`` is ``direct``
+    (an active writer takes the event), ``followup`` (attached to an active ticket),
+    ``resume`` (the active ticket awaits a replacement worker), ``queued`` (Router
+    semantic intake) or ``created`` (a new staged ticket).
+    """
+    bound_ticket = ""
+    binding = store.active_binding(conn, thread_id)
+    if binding is not None and str(binding["work_kind"]) == "ticket":
+        bound_ticket = str(binding["work_id"])
+    writer = (
+        store.active_writer_for_ticket(conn, bound_ticket) if bound_ticket else None
+    )
+    if writer is not None:
+        return bound_ticket, str(writer["worker_id"]), "delivering", "direct"
+    active = (
+        conn.execute(
+            "SELECT id, status FROM tickets WHERE id = ?", (bound_ticket,)
+        ).fetchone()
+        if bound_ticket
+        else store.active_ticket_for_thread(conn, thread_id)
+    )
+    if active is not None:
+        ticket_id = str(active["id"])
+        addition = f"\n\n[followup] {text.strip()[:2000]}"
+        conn.execute(
+            "UPDATE tickets SET summary = substr(summary || ?, -16000),"
+            " updated_at = ? WHERE id = ?",
+            (addition, now, ticket_id),
+        )
+        candidate = store.current_candidate(conn, ticket_id)
+        if (
+            str(active["status"]) in ("review", "revising")
+            and candidate is not None
+            and str(candidate["head_sha"] or "")
+        ):
+            return ticket_id, "", "resume", "resume"
+        return ticket_id, "", "routed", "followup"
+    if queue_new:
+        return "", "", "queued", "queued"
+    ticket_id = store.create_ticket(
+        conn,
+        title=title,
+        thread_id=thread_id,
+        source=source,
+        external_id=external_id,
+        summary=summary.strip(),
+        requester=actor,
+        connector_id=connector_id,
+    )
+    if acceptance:
+        store.set_ticket_acceptance(conn, ticket_id, acceptance)
+    if scope:
+        store.set_ticket_scope(conn, ticket_id, scope)
+    if execution:
+        store.set_ticket_execution(conn, ticket_id, execution)
+    # The newest ticket owns the Thread's write slot; an older active binding is
+    # demoted to observe and audited, never silently kept.
+    store._bind_thread_rows(
+        conn,
+        thread_id,
+        "ticket",
+        ticket_id,
+        actor="skein",
+        demote_conflicts=True,
+    )
+    return ticket_id, "", "routed", "created"
+
+
+def ingest(
+    conn: sqlite3.Connection, envelope: TriggerIn, *, router_intake: bool = False
+) -> IngestResult:
     """Store a trigger and apply the deterministic fast path.
 
     The caller delivers a ``direct`` result to the worker with ``worker_id``; a routed result
     already has a ``ticket_id``. The trigger row is the idempotency record; submitting the
     same ``(source, external_id)`` again returns it unchanged, while a different body is a
-    conflict.
+    conflict. With ``router_intake`` a PROCESS event on a thread with no active work is
+    queued for the Router's semantic slow path instead of creating a ticket directly.
     """
     envelope = normalize(envelope)
     existing = _existing(conn, envelope.source, envelope.external_id)
@@ -203,71 +302,27 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
         ticket_id = ""
         worker_id = ""
         if decision.verdict is admission.Verdict.PROCESS:
-            # Direct-through is ticket-level: the Thread's write binding names the owning
-            # ticket (a PR thread resolves to the same ticket), and only that ticket's
-            # live write subscription receives the event.
-            bound_ticket = ""
-            binding = store.active_binding(conn, thread_id)
-            if binding is not None and str(binding["work_kind"]) == "ticket":
-                bound_ticket = str(binding["work_id"])
-            writer = (
-                store.active_writer_for_ticket(conn, bound_ticket)
-                if bound_ticket
-                else None
+            ticket_id, worker_id, state, outcome = _resolve_ticket_for_thread(
+                conn,
+                thread_id=thread_id,
+                source=envelope.source,
+                external_id=envelope.external_id,
+                connector_id=envelope.connector_id,
+                actor=envelope.actor,
+                title=_title(envelope),
+                summary=envelope.text.strip(),
+                text=envelope.text,
+                now=now,
+                queue_new=router_intake,
             )
-            if writer is not None:
-                state = "delivering"
-                worker_id = str(writer["worker_id"])
-                ticket_id = bound_ticket
-            else:
-                active = (
-                    conn.execute(
-                        "SELECT id, status FROM tickets WHERE id = ?", (bound_ticket,)
-                    ).fetchone()
-                    if bound_ticket
-                    else store.active_ticket_for_thread(conn, thread_id)
-                )
-                if active is not None:
-                    ticket_id = str(active["id"])
-                    addition = f"\n\n[followup] {envelope.text.strip()[:2000]}"
-                    conn.execute(
-                        "UPDATE tickets SET summary = substr(summary || ?, -16000),"
-                        " updated_at = ? WHERE id = ?",
-                        (addition, now, ticket_id),
-                    )
-                    candidate = store.current_candidate(conn, ticket_id)
-                    if (
-                        str(active["status"]) in ("review", "revising")
-                        and candidate is not None
-                        and str(candidate["head_sha"] or "")
-                    ):
-                        state = "resume"
-                        reason = "resume_requested"
-                    else:
-                        state = "routed"
-                else:
-                    ticket_id = store.create_ticket(
-                        conn,
-                        title=_title(envelope),
-                        thread_id=thread_id,
-                        source=envelope.source,
-                        external_id=envelope.external_id,
-                        summary=envelope.text.strip(),
-                        requester=envelope.actor,
-                        connector_id=envelope.connector_id,
-                    )
-                    # The newest ticket owns the Thread's write slot; an older active
-                    # binding is demoted to observe and audited, never silently kept.
-                    store._bind_thread_rows(
-                        conn,
-                        thread_id,
-                        "ticket",
-                        ticket_id,
-                        actor="skein",
-                        demote_conflicts=True,
-                    )
-                state = state if state == "resume" else "routed"
+            if outcome == "resume":
+                reason = "resume_requested"
+            elif outcome == "queued":
+                reason = "router_intake"
 
+        stored_payload = dict(envelope.payload)
+        if envelope.title:
+            stored_payload["_skein"] = {"title": envelope.title.strip()[:200]}
         work_kind, work_id = _work_columns(envelope, ticket_id)
         conn.execute(
             "INSERT INTO triggers"
@@ -286,7 +341,7 @@ def ingest(conn: sqlite3.Connection, envelope: TriggerIn) -> IngestResult:
                 envelope.actor,
                 envelope.text,
                 int(envelope.mentioned),
-                json.dumps(envelope.payload, ensure_ascii=False),
+                json.dumps(stored_payload, ensure_ascii=False),
                 state,
                 reason,
                 ticket_id or None,
@@ -388,3 +443,188 @@ def _title(envelope: TriggerIn) -> str:
         return envelope.title
     text = " ".join(envelope.text.split())
     return (text[:120] or f"Trigger {envelope.external_id}")[:200]
+
+
+def trigger_title(row: sqlite3.Row) -> str:
+    """Best available title for a stored trigger (queued rows lack a title column)."""
+    try:
+        payload = db.json_object(row["payload"])
+    except (IndexError, KeyError):
+        payload = {}
+    meta = payload.get("_skein") if isinstance(payload.get("_skein"), dict) else {}
+    stored = meta.get("title") if isinstance(meta.get("title"), str) else ""
+    if stored.strip():
+        return stored.strip()[:200]
+    text = " ".join(str(row["text"] or "").split())
+    return (text[:120] or f"Trigger {row['external_id']}")[:200]
+
+
+def resolve_queued_trigger(
+    conn: sqlite3.Connection,
+    trigger_id: str,
+    *,
+    action: str,
+    title: str = "",
+    summary: str = "",
+    acceptance: object = None,
+    scope: object = None,
+    execution: object = None,
+    reason: str = "",
+    batch_id: str = "",
+    actor: str = "router",
+    mode: str = "",
+    model: str = "",
+    validation_error: str = "",
+) -> dict:
+    """Apply one Router semantic decision to a queued trigger.
+
+    ``action`` is ``ticket``, ``record`` or ``ignore``. A ticket decision reuses the
+    Thread's active ticket/writer when one appeared since the trigger was queued, and
+    otherwise creates a staged ticket with any validated acceptance/scope/execution.
+    Returns a small result dict (including ``deliver`` when the control plane should
+    now deliver a direct steer or resume).
+    """
+    if action not in ("ticket", "record", "ignore"):
+        raise ValueError(f"unknown router intake action: {action}")
+    now = time.time()
+    field_errors: list[str] = []
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM triggers WHERE id = ?", (trigger_id,)
+        ).fetchone()
+        if row is None or str(row["state"]) != "queued":
+            conn.execute("ROLLBACK")
+            return {"ok": False, "reason": "not_queued", "trigger_id": trigger_id}
+        state = ""
+        reason_code = ""
+        ticket_id = ""
+        worker_id = ""
+        acceptance_items: list[str] = []
+        scope_rules: dict = {}
+        execution_rules: dict = {}
+        if action == "ticket":
+            clean_title = str(title or "").strip()[:200] or trigger_title(row)
+            clean_summary = (
+                str(summary or "").strip()[:16000] or str(row["text"] or "").strip()
+            )
+            acceptance_items = store.clean_acceptance(acceptance)
+            if scope not in (None, {}, ""):
+                try:
+                    scope_rules = change_scope.normalize(scope)
+                except (TypeError, ValueError) as exc:
+                    field_errors.append(f"scope: {exc}")
+            if execution not in (None, {}, ""):
+                try:
+                    execution_rules = change_execution.normalize(execution)
+                except (TypeError, ValueError) as exc:
+                    field_errors.append(f"execution: {exc}")
+            ticket_id, worker_id, state, outcome = _resolve_ticket_for_thread(
+                conn,
+                thread_id=str(row["thread_id"]),
+                source=str(row["source"]),
+                external_id=str(row["external_id"]),
+                connector_id=str(row["connector_id"] or ""),
+                actor=str(row["actor"] or ""),
+                title=clean_title,
+                summary=clean_summary,
+                text=str(row["text"] or ""),
+                now=now,
+                acceptance=acceptance_items,
+                scope=scope_rules,
+                execution=execution_rules,
+            )
+            if outcome == "direct":
+                reason_code = "router_direct"
+            elif outcome == "resume":
+                reason_code = "resume_requested"
+            elif outcome == "followup":
+                reason_code = "router_followup"
+            else:
+                reason_code = "router_ticket"
+        else:
+            state = "recorded" if action == "record" else "ignored"
+            reason_code = "router_record" if action == "record" else "router_ignore"
+        work_kind, work_id = (
+            ("ticket", ticket_id) if ticket_id else ("", "")
+        )
+        conn.execute(
+            "UPDATE triggers SET state = ?, reason = ?, ticket_id = ?, worker_id = ?,"
+            " work_kind = ?, work_id = ?, batch_id = ?, updated_at = ? WHERE id = ?",
+            (
+                state,
+                reason_code,
+                ticket_id or None,
+                worker_id or None,
+                work_kind,
+                work_id,
+                batch_id[:64],
+                now,
+                trigger_id,
+            ),
+        )
+        ticket = (
+            conn.execute(
+                "SELECT code FROM tickets WHERE id = ?", (ticket_id,)
+            ).fetchone()
+            if ticket_id
+            else None
+        )
+        ticket_code = str(ticket["code"]) if ticket is not None else ""
+        combined_errors = "; ".join(part for part in (validation_error, *field_errors) if part)
+        routing.record_decision(
+            conn,
+            action=f"intake_{action}",
+            scope="intake",
+            args={
+                "batch_id": batch_id,
+                "decision": action,
+                "title": str(title or "")[:200],
+                "summary": str(summary or "")[:500],
+                "acceptance": acceptance_items,
+                "scope": scope_rules,
+                "execution": execution_rules,
+                "reason": str(reason or "")[:500],
+            },
+            reason=str(reason or reason_code)[:500],
+            state="done",
+            trigger_id=trigger_id,
+            thread_id=str(row["thread_id"]),
+            ticket_id=ticket_id,
+            source=str(row["source"]),
+            actor=str(row["actor"] or ""),
+            audience=str(row["audience"] or ""),
+            mode=mode,
+            model=model,
+            refs=[trigger_id, *([ticket_id] if ticket_id else [])],
+            input_text=str(row["text"] or ""),
+            validation_error=combined_errors[:500],
+        )
+        db.record_audit(
+            conn,
+            actor,
+            "trigger.router_decision",
+            {
+                "trigger_id": trigger_id,
+                "action": action,
+                "state": state,
+                "ticket_id": ticket_id,
+                "batch_id": batch_id,
+            },
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {
+        "ok": True,
+        "trigger_id": trigger_id,
+        "action": action,
+        "state": state,
+        "reason": reason_code,
+        "ticket_id": ticket_id,
+        "ticket_code": ticket_code,
+        "worker_id": worker_id,
+        "deliver": state in ("delivering", "resume"),
+        "field_errors": field_errors,
+    }
