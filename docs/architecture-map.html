@@ -107,7 +107,7 @@
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v10</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 909 passed · 6 skipped</span>
+      <span class="chip"><b>control</b> 912 passed · 6 skipped</span>
       <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
@@ -150,12 +150,13 @@
   var GROUPS = [
     {label: '消息面 · Channels', x: 20, y: 40, w: 230, h: 600},
     {label: '参与者 · Human', x: 20, y: 690, w: 230, h: 140},
+    {label: '入口与配置 · Entry', x: 20, y: 875, w: 230, h: 140},
     {label: '接入与准入 · Ingress', x: 300, y: 40, w: 260, h: 470},
     {label: '身份与权限', x: 300, y: 690, w: 260, h: 140},
     {label: 'Router 与上下文', x: 620, y: 40, w: 290, h: 420},
     {label: '工单与验收 · Work', x: 620, y: 500, w: 290, h: 310},
     {label: '交付、验证与 PR', x: 970, y: 40, w: 285, h: 530},
-    {label: '执行面 · Node agent', x: 1315, y: 40, w: 285, h: 640},
+    {label: '执行面 · Node agent', x: 1315, y: 40, w: 285, h: 740},
     {label: '外部系统 · External', x: 1660, y: 40, w: 255, h: 400},
     {label: '人的界面与可观测性', x: 300, y: 875, w: 615, h: 140},
     {label: '服务与恢复', x: 970, y: 875, w: 945, h: 140},
@@ -164,19 +165,21 @@
 
   var NODES = {
     console: {label: 'Console 控制台', sub: 'Router 对话 · 跟进 · 验收', x: 38, y: 95, w: 194, h: 56,
-      mod: 'services/console/src/', desc: 'Vue 3 + naive-ui 单页应用：收件箱、Router 会话、工单评审工作区、运行面板；经 SSE 接收快照。'},
+      mod: 'services/console/src/ · api.ts · live.ts', desc: 'Vue 3 + naive-ui 单页应用（router.ts 路由）：/inbox 待办、/agent/:session Router 会话、/tickets、/tickets/:id 评审工作区、/fleet、/nodes、/workers、/events、/calls、/signals、/connectors、/external-prs、/about；经 /internal/stream SSE 接收快照，轮询兜底。'},
     github: {label: 'GitHub Webhook', sub: 'HMAC · 白名单 · echo', x: 38, y: 175, w: 194, h: 56,
-      mod: 'github_webhook.py · /api/v1/github/webhook', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论与事件；评论建票标题取评论首行需求，issue/PR 标题留作正文上下文；不可信作者仅作证据，固定仓库白名单。'},
+      mod: 'github_webhook.py · api.py', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论、review 与 pull_request 事件；评论建票标题剥离 @mention 与 Markdown 取评论首行需求，issue/PR 标题留作正文上下文；不可信作者仅作证据，固定仓库白名单。'},
     forum: {label: 'Forum Connector', sub: '轮询 · 回调回复', x: 38, y: 255, w: 194, h: 56,
-      mod: 'services/connectors/forum/', desc: '独立进程轮询论坛帖子并经公开 API 提交 trigger；收到 outbox 回调后带 delivery marker 贴回原讨论。'},
-    publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等', x: 38, y: 335, w: 194, h: 56,
-      mod: 'public_api.py · connectors.py', desc: '每连接器一把独立 key；幂等 trigger、查询自己来源的工单、可选模型调用留痕。'},
+      mod: 'services/connectors/forum/', desc: '独立进程（connector.py 轮询、forum_client.py 调用论坛 HTTP、transform.py 归一化）经公开 API 提交 trigger；收到 outbox 回调后带 delivery marker 贴回原讨论。'},
+    publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等 · 限流', x: 38, y: 335, w: 194, h: 56,
+      mod: 'public_api.py · connectors.py · connectors_api.py · ratelimit.py', desc: '每连接器一把独立 key；/api/v1/triggers（text/requester 别名、未知字段 422）、/api/v1/tickets、/api/v1/me 与可选 /api/v1/llm/calls 留痕；滑动窗口限流；/internal/connectors 管理 key 签发、轮换与吊销。'},
     watchdog: {label: 'Watchdog', sub: 'HTTP signals → trigger', x: 38, y: 415, w: 194, h: 56,
-      mod: 'watchdog_agent.py · watchdog.py', desc: '独立进程只经 HTTP 读取信号，可选把信号转为 trigger；从不打开数据库。'},
+      mod: 'watchdog_agent.py · watchdog.py', desc: '独立进程只经 HTTP 读取 /internal/signals（dispatch_timeout / dispatch_stalled / dispatch_failed / node_offline_with_work），可选把新信号经 /internal/triggers 转为 trigger；从不打开数据库。'},
     events: {label: '服务事件 / 监控', sub: 'service events API', x: 38, y: 495, w: 194, h: 56,
-      mod: 'incidents.py · /internal/incidents/{id}/events', desc: '监控告警、发布事件等外部信号进入服务目录与 incident 合并逻辑。'},
+      mod: 'incidents_api.py · incidents.py', desc: '监控告警、发布事件等外部信号进入 /internal/services 服务目录与 /internal/incidents 合并逻辑（事件流 /internal/incidents/{id}/events）。'},
     human: {label: '维护者 · 审查人', sub: 'signed-in · owner/admin', x: 38, y: 735, w: 194, h: 60,
       mod: 'access.py · ticket.review / recovery.operate / pr.review', desc: '人工闸门：审阅候选、授权/升级恢复动作、记录外部 PR 裁决；机器令牌不能执行这些动作。'},
+    cli: {label: 'CLI / 配置', sub: 'python -m skein · env 单入口', x: 38, y: 925, w: 194, h: 54,
+      mod: '__main__.py · cli.py · config.py', desc: 'python -m skein serve|node|connector|version；CLI 经 HTTP 调用控制面；config.py 统一读取环境变量、迁移旧 key 且不保留兼容别名。'},
 
     ingest: {label: 'Trigger Ingest', sub: '去重 · 重放 · Thread 解析', x: 318, y: 95, w: 224, h: 56,
       mod: 'triggers.py', desc: '所有入口的统一入口：(source, external_id) 去重、重放冲突检查、解析 Thread、按准入结果直通/跟进/续办/建票。'},
@@ -189,10 +192,10 @@
     outbox: {label: 'Outbox 回调 / 回复', sub: '签名 · 重试 · delivery', x: 318, y: 415, w: 224, h: 56,
       mod: 'notify.py · replies.py', desc: '状态变更与 outbox 行同事务提交；签名回调与 GitHub/connector 原线程回复，带重试与去重标记。'},
     auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · human-only', x: 318, y: 735, w: 224, h: 60,
-      mod: 'auth_middleware.py · auth_providers/ · access.py · schemas.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）。'},
+      mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py · schemas.py · node_tokens.py · node_tokens_api.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）；按节点可吊销令牌经 X-Skein-Node-Token 校验。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 对话派工须点名', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py · routing.py', desc: '全局入口 Agent：确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle', sub: '只读投影 · 预算 · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
       mod: 'context.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/decision/repo/delivery/service/incident/link/routing/discussion），brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线；脱敏并受 item/char 预算限制；供 Router inspect 读取，不持久化第二份会话。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
@@ -201,7 +204,7 @@
       mod: 'llm.py', desc: '单一 OpenAI 兼容客户端；无网关/模型失败时降级为规则与确定性路径，并记录错误状态。'},
 
     ticket: {label: 'Ticket · 候选', sub: 'candidate 绑定 head_sha', x: 640, y: 555, w: 250, h: 56,
-      mod: 'store.py · scope.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖，越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单；staged 工单可无派工关闭为 rejected，终态不可 PATCH（409 ticket_closed）；跟进触发记录 outcome（changed/unchanged）与结果说明。'},
+      mod: 'store.py · scope.py · execution.py · candidates', desc: 'Ticket 是交付/验收单元；每次结果生成 candidate，旧候选被 supersede，审批必须指向当前 candidate/head_sha；工单可带结构化 acceptance、scope（allow/deny 路径规则）与 execution 覆盖（verify_command / 超时 / token_budget / strict_tools），越界由控制面按 changed_files 判定；被拆分的父单标记 split 并链接子单；staged 工单可无派工关闭为 rejected，终态不可 PATCH（409 ticket_closed）；跟进触发记录 outcome（changed/unchanged）与结果说明。'},
     decisions: {label: '授权决策账本', sub: 'authorization_decisions · 同事务', x: 640, y: 635, w: 250, h: 56,
       mod: 'store.py · db.py', desc: '每次 approval / rejection / request_changes / 跟进接受拒绝以版本化行与工单变更同事务入账；decision_id 重放幂等；recovery 也复用该账本。'},
     review: {label: '人审硬闸 · review', sub: 'ticket.review → 入账 → release', x: 640, y: 715, w: 250, h: 56,
@@ -210,31 +213,33 @@
     dispatch: {label: 'Durable Dispatch', sub: '先落库再发送 · resume', x: 988, y: 95, w: 249, h: 56,
       mod: 'channel.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按容量选址、跨节点 resume 携带候选 head 与决策上下文。'},
     verification: {label: '验证与回执', sub: 'node + control_verifications', x: 988, y: 175, w: 249, h: 56,
-      mod: 'verifier.py · store.py', desc: '节点回执与控制面独立验证分开存储；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
+      mod: 'verifier.py · store.py · channel.py', desc: '节点回执与控制面独立验证分开存储；本地 verifier 在一次性 worktree 用同一命令（或工单 execution.verify_command）复核同一 head_sha；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
     forge: {label: 'Draft PR · Forge', sub: '重试 · pr_error · base', x: 988, y: 255, w: 249, h: 56,
-      mod: 'forge.py', desc: '可插拔代码托管客户端；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
+      mod: 'forge.py', desc: '可插拔代码托管客户端（ForgeClient 协议 + FORGES 注册）；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
     externalpr: {label: '外部 PR 审阅', sub: 'pr_reviews · 新 head 失效', x: 988, y: 335, w: 249, h: 56,
-      mod: 'pr_review.py', desc: '签名 pull_request webhook 注册外部 PR；HTTP 只读 diff/CI；新 head 使旧裁决 stale；勾选开关后才发一条公开评论。'},
-    repair: {label: '孤儿修复 · 对账', sub: 'repair.py · PR retry', x: 988, y: 495, w: 249, h: 56,
-      mod: 'repair.py · channel.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；补齐 PR 重试。'},
+      mod: 'pr_review.py · api.py', desc: '签名 pull_request webhook 注册外部 PR；HTTP 只读 diff/CI；新 head 使旧裁决 stale；/internal/external-prs/{id}/reviews 记录裁决，勾选开关后才发一条公开评论。'},
+    repair: {label: '孤儿修复 · 对账', sub: 'repair.py · PR retry · 后台循环', x: 988, y: 495, w: 249, h: 56,
+      mod: 'repair.py · channel.py · api.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；控制面后台循环还推进 PR 重试、outbox 回调重试、控制面验证调度与恢复/PR 巡检（channel.py · api.py）。'},
 
     nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
-      mod: 'services/node-agent/node-agent.mjs', desc: '节点主动拨入 /api/agent/channel；注册/心跳/派工/steer/cancel/release；BASELINE_COMMAND 时注册后探测仓库基线，baseline.probe 可重探；本地保存执行租约、outbox 与恢复元数据。'},
+      mod: 'services/node-agent/node-agent.mjs · state-file.mjs · outbox.mjs · recovery.mjs · steer-inbox.mjs', desc: '节点主动拨入 /api/agent/channel：node.register/heartbeat，接收 worker.create/dispatch/worker.steer/worker.release/cancel/baseline.probe，上报 worker.created/ack/progress/result/steer_accepted/steer_applied/baseline/worker.create_failed/worker.released，并对 result/steer 回 ack；BASELINE_COMMAND 时注册后探测仓库基线；本地保存执行租约、outbox 重放、steer 队列与恢复元数据。'},
     worker: {label: 'Worker 工作区', sub: '严格工具可选 · 默认 git 身份', x: 1333, y: 175, w: 249, h: 56,
-      mod: 'node-agent.mjs · worker-env.mjs · budget.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤与 scope 路径规则；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令；按工单可覆盖验证命令、超时/严格工具与 token 预算（按消息 id 合并 CLI transcript 完整 usage 与流式 usage 计数），WORKER_WRAPUP=1 时接近预算终点先提醒收尾提交并续接同一会话。'},
+      mod: 'node-agent.mjs · worker-env.mjs · budget.mjs · git-run.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤、scope 路径规则与收尾提醒；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令，并要求新测试写进验证命令已运行的文件；按工单可覆盖验证命令、超时/严格工具与 token 预算（按消息 id 合并 CLI transcript 完整 usage 与流式 usage 计数），WORKER_WRAPUP=1 时接近预算终点先提醒收尾提交并续接同一会话。'},
     coding: {label: '编码 Agent · Claude Code', sub: '工具白名单 · 无控制面令牌', x: 1333, y: 255, w: 249, h: 56,
       mod: 'node-agent.mjs · worker-env.mjs', desc: '按工单在 worktree 中改代码、提交修复分支；不持有节点/控制面令牌，模型网关凭据来自环境变量白名单。'},
     verifycmd: {label: 'VERIFY_COMMAND', sub: '退出码 · 日志 · head_sha', x: 1333, y: 335, w: 249, h: 56,
-      mod: 'verify.mjs · result-evidence.mjs', desc: '在 worker worktree 中运行节点自测并收集命令/退出码/日志尾部/head_sha，作为节点回执返回控制面。'},
+      mod: 'verify.mjs · result-evidence.mjs · git-run.mjs', desc: '在 worker worktree 中运行节点自测（或工单 execution.verify_command 覆盖）并收集命令/退出码/日志尾部/head_sha，作为节点回执返回控制面。'},
     push: {label: 'Push 分支', sub: '超时可按验证结果找回', x: 1333, y: 415, w: 249, h: 56,
-      mod: 'result-evidence.mjs · channel.py · node-agent.mjs', desc: 'PUSH_BRANCH=1 时推送精确 head_sha 到修复分支；控制面要求独立验证与门禁同时开启。agent 超时后节点杀掉整棵进程树并如实报告；WORKER_SALVAGE_ON_TIMEOUT=1 时先对 worktree 原样跑验证，通过才提交并交人审。'},
+      mod: 'result-evidence.mjs · git-run.mjs · channel.py · node-agent.mjs', desc: 'PUSH_BRANCH=1 时推送精确 head_sha 到修复分支；控制面要求独立验证与门禁同时开启。agent 超时后节点杀掉整棵进程树并如实报告；WORKER_SALVAGE_ON_TIMEOUT=1 时先对 worktree 原样跑验证，通过才提交并交人审。'},
     sandbox: {label: 'systemd-run 沙箱 · 可选', sub: '默认关 · 容器边界', x: 1333, y: 495, w: 249, h: 56,
       mod: 'sandbox.mjs', desc: 'L1 进程沙箱（资源限制/只读文件系统/能力收紧），默认关闭；多数容器环境以专用容器本身作为 L0 边界。'},
     baseline: {label: '仓库基线 probeBaseline', sub: '临时 worktree · 超时记 timeout', x: 1333, y: 575, w: 249, h: 56,
-      mod: 'baseline.mjs · channel.py', desc: 'BASELINE_COMMAND 配置后在节点注册与 baseline.probe 时，于仓库 HEAD 的临时 worktree 依次跑 VERIFY_COMMAND 和全量 BASELINE_COMMAND（受 BASELINE_TIMEOUT_MS 限制），挂起记为 timeout；结果上报控制面写入 repo_baselines，进入 Context Bundle、工单回执和重新体检按钮。'},
+      mod: 'baseline.mjs · channel.py · node-agent.mjs', desc: 'BASELINE_COMMAND 配置后在节点注册与 baseline.probe 时，于仓库 HEAD 的临时 worktree 依次跑 VERIFY_COMMAND 和全量 BASELINE_COMMAND（受 BASELINE_TIMEOUT_MS 限制），挂起记为 timeout；结果上报控制面写入 repo_baselines，进入 Context Bundle、工单回执和重新体检按钮。'},
+    transcript: {label: '转录同步 TranscriptSync', sub: 'worker turn → sha256 blob', x: 1333, y: 655, w: 249, h: 56,
+      mod: 'transcript-sync.mjs · session_store.py · api.py', desc: '每轮结束后把 worker 的 transcript jsonl 上传 /internal/worker/turn（节点 token 鉴权）；失败进本地 transcript-queue 每 30 秒重试；控制面按 sha256 存 blob 并写 transcript_turns 索引，同 turn 同哈希幂等。'},
 
     idp: {label: '身份系统', sub: 'SSO · headers · plugin', x: 1678, y: 95, w: 219, h: 56,
-      mod: 'auth_providers/http.py · headers.py', desc: '外部身份提供方：session 校验 HTTP API、可信反代头或 module 插件；Skein 不保存密码。'},
+      mod: 'auth_providers/http.py · headers.py · claims.py', desc: '外部身份提供方：session 校验 HTTP API、可信反代头或 module 插件；claims.py 把直接角色/admin/组映射到角色；Skein 不保存密码。'},
     modelgw: {label: '模型网关', sub: 'OpenAI-compatible', x: 1678, y: 175, w: 219, h: 56,
       mod: 'SKEIN_LLM_BASE / SKEIN_LLM_KEY · ANTHROPIC_*', desc: 'Router 与控制面模型调用走此网关；worker 的网关配置经环境变量白名单转发。'},
     github_ext: {label: 'GitHub / Forge', sub: 'draft PR · 评论', x: 1678, y: 255, w: 219, h: 56,
@@ -247,10 +252,10 @@
     consoleapi: {label: 'Console Read API · SSE', sub: 'dossier · snapshot', x: 512, y: 925, w: 180, h: 54,
       mod: 'ui_api.py', desc: '只读查询与 /internal/stream 快照；ticket dossier 汇总线程链接、绑定、决策时间线、回执与候选。'},
     observe: {label: '指标 · 审计 · 日志', sub: 'Prometheus · pilot · audit', x: 709, y: 925, w: 180, h: 54,
-      mod: 'metrics.py · logbuf.py · summary.py', desc: 'Prometheus 计数、pilot 只读聚合、日志环/JSON 行日志、audit 行；只读可观测面。'},
+      mod: 'metrics.py · logbuf.py · summary.py · llm_trace.py · middlewares.py', desc: 'Prometheus 计数（/metrics）、pilot 只读聚合（/metrics/pilot）、日志环/JSON 行日志与 no-buffering 中间件、/internal/summary、模型调用留痕（llm_calls）与 audit 行；只读可观测面。'},
 
     services: {label: '服务目录', sub: 'owner · env · health', x: 985, y: 925, w: 215, h: 54,
-      mod: 'services.py · /internal/services', desc: '按唯一 name 维护 owner、环境、部署引用、repo target、健康检查与依赖列表。'},
+      mod: 'services.py · incidents_api.py', desc: '按唯一 name 维护 owner、环境、部署引用、repo target、健康检查与依赖列表（/internal/services）。'},
     incidents: {label: 'Incidents', sub: '合并 · 幂等 · 状态机', x: 1215, y: 925, w: 215, h: 54,
       mod: 'incidents.py · incidents_api.py', desc: '按 (service, env, fingerprint) 合并；外部 id 幂等与歧义标记；open → recovering → recovered / escalated / closed。'},
     runbooks: {label: 'Runbooks / versions', sub: 'enabled version · 无编辑 API', x: 1445, y: 925, w: 215, h: 54,
@@ -259,7 +264,7 @@
       mod: 'recovery.py · recovery_api.py', desc: '默认 off；observe 只记录资格、execute 仅测试演练；单目标单未决动作、幂等键、unknown 对账、观察窗口与升级。'},
 
     state: {label: 'SQLite v10 · 单一写者', sub: '事务迁移 · WAL · schema_migrations', x: 740, y: 1110, w: 420, h: 150, kind: 'db',
-      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/triggers/tickets/candidates/workers/dispatches/verifications/router/outbox/audit；v6 账本；v8 services/incidents/runbooks/recovery/external_prs；v9 工单 scope 与 trigger outcome 列；v10 工单 execution 覆盖、拆分父单与 repo_baselines；共享 json_object / json_list / safe_int 解析辅助。支持 v3–v9 原地升级与备份。'},
+      mod: 'db.py · WAL · BEGIN IMMEDIATE', desc: '唯一领域库：threads/thread_links/thread_bindings/triggers/tickets/candidates/workers/dispatches/subscriptions/verifications/control_verifications/authorization_decisions/routing_decisions/router_messages/router_sessions/router_turns/llm_calls/connectors/node_tokens/nodes/kv/outbox/audit/transcript_turns/services/incidents/incident_events/service_events/runbooks/runbook_versions/recovery_actions/recovery_attempts/external_prs/pr_reviews/repo_baselines/schema_migrations；v6 账本与唯一索引、v8 服务事件、v9 scope/outcome、v10 execution/拆分父单/repo_baselines；共享 json_object / json_list / safe_int。支持 v3–v9 原地升级与备份。'},
     blob: {label: 'Blob 转录', sub: 'sha256 内容寻址', x: 1330, y: 1120, w: 270, h: 130, kind: 'db',
       mod: 'session_store.py', desc: 'transcript 大字节按 sha256 分片存放，行表只存索引；同 turn 同哈希幂等。'},
 
@@ -270,7 +275,15 @@
     inv3: {label: '单 ready 候选', x: 320, y: 1145, w: 190, h: 38, kind: 'pill',
       mod: 'idx_candidates_one_ready', desc: '每 Ticket 最多一个 ready 候选；新结果 supersede 旧候选而不是覆盖 head。'},
     inv4: {label: '单未决恢复动作', x: 520, y: 1145, w: 190, h: 38, kind: 'pill',
-      mod: 'idx_recovery_one_unsettled_per_target', desc: '每 target 同时只允许一个 authorized/executing/unknown 恢复动作。'}
+      mod: 'idx_recovery_one_unsettled_per_target', desc: '每 target 同时只允许一个 authorized/executing/unknown 恢复动作。'},
+    inv5: {label: '单 running Router turn', x: 1620, y: 1095, w: 275, h: 34, kind: 'pill',
+      mod: 'idx_router_one_running', desc: '每个 Router session 同时只有一个 state=running 的 router_turn（partial unique index）。'},
+    inv6: {label: '单重放 key / 消息幂等', x: 1620, y: 1142, w: 275, h: 34, kind: 'pill',
+      mod: 'idx_routing_decisions_replay · idx_router_turns_client_message', desc: 'routing_decisions.replay_key 非空唯一；router_turns 同 session 的 client_message_id 非空唯一。'},
+    inv7: {label: '单活跃 incident / 事件去重', x: 1620, y: 1189, w: 275, h: 34, kind: 'pill',
+      mod: 'idx_incidents_active_fingerprint · idx_incident_events_dedup', desc: '同 service/environment/fingerprint 仅一个活跃 incident；incident_events 同 incident/kind/source/external_id 非空唯一。'},
+    inv8: {label: '单 enabled runbook 版本', x: 1620, y: 1236, w: 275, h: 34, kind: 'pill',
+      mod: 'idx_runbook_versions_one_enabled', desc: '每个 runbook 同时只有一个 state=enabled 的版本。'}
   };
 
   var EDGES = [
@@ -311,6 +324,7 @@
     {from: 'worker', to: 'coding', fromSide: 'bottom', toSide: 'top'},
     {from: 'coding', to: 'verifycmd', fromSide: 'bottom', toSide: 'top'},
     {from: 'worker', to: 'push', via: [[1592, 203], [1592, 443]], toSide: 'right'},
+    {from: 'worker', to: 'transcript', via: [[1612, 217], [1612, 683]], fromSide: 'right', fromAt: 0.75, toSide: 'right', label: '每轮 jsonl'},
     {from: 'push', to: 'github_ext', via: [[1630, 443], [1630, 297]], toAt: 0.75, label: 'fix 分支'},
     {from: 'forge', to: 'github_ext', via: [[1265, 283], [1265, 2], [1618, 2], [1618, 283]], label: 'draft PR'},
     {from: 'repair', to: 'dispatch', via: [[1250, 523], [1250, 137]], toSide: 'right', toAt: 0.75},

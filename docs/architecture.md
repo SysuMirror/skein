@@ -140,7 +140,12 @@ There is no runbook authoring module or route; the recovery executor reads enabl
 ### Node agent (`services/node-agent`)
 
 A Node process that **dials out** to the control plane (WebSocket), so a node needs no
-inbound port and can sit behind NAT. On the node:
+inbound port and can sit behind NAT. The code is split into small modules:
+`node-agent.mjs` (channel and worker lifecycle), `worker-env.mjs` (environment allowlist,
+strict tools, execution resolution), `budget.mjs` (token accounting and wrap-up),
+`baseline.mjs`, `verify.mjs`, `result-evidence.mjs`, `git-run.mjs`, `transcript-sync.mjs`,
+`outbox.mjs`, `steer-inbox.mjs`, `recovery.mjs`, `state-file.mjs` and `sandbox.mjs`. On the
+node:
 
 - one worker per dispatch: its own `git worktree` (`wt-<workerId>`) and its own HOME
   (`home-<workerId>`), created with a strict environment allowlist;
@@ -251,6 +256,8 @@ control plane → node
   worker.release  {worker_id, reason}
   baseline.probe  {repo_target}
   cancel          {ticket_id, worker_id}
+  result.ack      {worker_id, dispatch_id}  (releases the node's result outbox entry)
+  steer.ack       {worker_id, trigger_id}  (releases the node's steer outbox entry)
   error           {reason}
 ```
 
