@@ -201,3 +201,16 @@
   1 skipped。
 - 实验中发现给模型的示例包含非法的 `token_budget: 0`，会让模型生成的 execution 校验
   失败并丢掉其中的 verify_command；已从提示词移除并忽略空/零字段。
+
+## 12. 以 Super-agent 原文为纲的迭代 2：Router 目录检索与串行回想链（2026-12-19）
+
+- 给 Router 的 chat 工具增加 `search`：`context.search_directory` 在工单目录中跨 Thread
+  检索工单代码/标题/摘要、Thread key 与触发事件文本/payload，按词 AND 匹配（不要求相邻），
+  支持 `status` 过滤与 `limit≤10`，返回脱敏摘要、Thread key、触发次数、相关工单号与引用，
+  不返回整份 Context Bundle。
+- 对话中的只读工具结果（`inspect` / `search`）从“只回填一次”扩展为最多两轮有界 follow-up：
+  模型可先 `search` 再对命中的工单 `inspect` 后作答；follow-up 轮只执行只读工具，模型若在
+  后续轮提出 `dispatch`/`cancel` 等副作用动作会被忽略；模型未给最终回复时用目录/工单结果
+  生成确定性回答。
+- 继续保持职责边界：`search` 是持久化行上的有界关键词查询，不是向量记忆库或第二份会话存储；
+  后续迭代仍待补 Conversation/记忆、全双工中途接管与独立 Watcdog 控制环等原文能力。

@@ -41,14 +41,15 @@ Answer briefly and concretely. If the person asks for work, you may create a tic
 dispatch it. Never claim that something was merged.
 
 Reply with one JSON object:
-{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect", "args": {...}}]}
+{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect|search", "args": {...}}]}
 Use an empty actions list when no action is needed.
 Tools:
+- search {"query": "words from a title, summary, code or message", "status": "optional ticket status", "limit": 5} (search the ticket directory across threads; returns compact entries with thread/related ticket codes that you can inspect next)
+- inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
 - create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; execution overrides the node's verify command, timeouts and strict tool mode for this ticket; all of them are optional)
 - split_ticket {"ticket": "SK-... or id (a staged ticket)", "parts": [{"title": "...", "summary": "...", "acceptance": ["..."], "scope": {...}, "execution": {...}}, ...]} (split a staged ticket that is too big into 2 to 8 smaller tickets; the original becomes split and every part is its own staged ticket with its own thread)
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
-- inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
 """
 
 MODEL_TICK_INTERVAL = 30.0
@@ -97,9 +98,18 @@ def _mentioned_tickets(message: str) -> list[str]:
 
 
 def inspect_reply(items: list[dict]) -> str:
-    """A status answer built from inspect results, for when the model gives none."""
+    """A status answer built from inspect/search results, for when the model gives none."""
     lines = []
     for item in items:
+        if item.get("tool") == "search":
+            results = item.get("results") or []
+            if not results:
+                lines.append(f"No tickets match {item.get('query', '')!r}.")
+            for row in results[:5]:
+                lines.append(
+                    f"{row.get('code')} — {row.get('title')}. Status: {row.get('status')}."
+                )
+            continue
         ticket = item.get("ticket") or {}
         bundle = item.get("context") or {}
         line = (
@@ -301,18 +311,25 @@ class Router:
             executed: list[dict] = []
             decisions: list[dict] = []
             created: dict[str, str] = {}
-            for action in actions[:4]:
-                if not isinstance(action, dict):
-                    continue
-                item, decision = await self._recorded_execute(
-                    action, principal, turn_id, session_id, message, created=created
-                )
-                executed.append(item)
-                if decision is not None:
-                    decisions.append(decision)
-                if item.get("tool") == "create_ticket" and item.get("ticket_id"):
-                    created[str(item.get("thread_key") or "")] = str(item["ticket_id"])
-                    created[str(item["ticket_id"])] = str(item["ticket_id"])
+
+            async def execute_actions(raw_actions: list, *, read_only: bool = False) -> None:
+                for action in raw_actions[:4]:
+                    if not isinstance(action, dict):
+                        continue
+                    name, _args = tool_call(action)
+                    if read_only and name not in ("inspect", "search"):
+                        continue
+                    item, decision = await self._recorded_execute(
+                        action, principal, turn_id, session_id, message, created=created
+                    )
+                    executed.append(item)
+                    if decision is not None:
+                        decisions.append(decision)
+                    if item.get("tool") == "create_ticket" and item.get("ticket_id"):
+                        created[str(item.get("thread_key") or "")] = str(item["ticket_id"])
+                        created[str(item["ticket_id"])] = str(item["ticket_id"])
+
+            await execute_actions(actions)
             # A ticket named in the message is inspected even when the model did not
             # choose to, so a status question never depends on the model's tool choice.
             inspected = {
@@ -323,52 +340,80 @@ class Router:
             for code in _mentioned_tickets(message):
                 if code in inspected:
                     continue
-                item, decision = await self._recorded_execute(
-                    {"tool": "inspect", "args": {"ticket": code}},
-                    principal,
-                    turn_id,
-                    session_id,
-                    message,
-                )
-                executed.append(item)
-                if decision is not None:
-                    decisions.append(decision)
+                await execute_actions([{"tool": "inspect", "args": {"ticket": code}}])
             # A failed action must not be reported as done: the model's prose is dropped
             # and the turn answers with what actually happened.
             failed = any(item.get("error") for item in executed)
             if failed:
                 reply = outcome_reply(executed)
-            inspect_results = [
+            read_results = [
                 item
                 for item in executed
-                if item.get("tool") == "inspect" and not item.get("error")
+                if item.get("tool") in ("inspect", "search") and not item.get("error")
             ]
-            if inspect_results and not failed:
-                # One follow-up so the model can answer from what inspect found.
-                # Actions from the follow-up are not executed.
-                try:
-                    followup = await self._model_client.complete(
-                        self._model,
-                        [
-                            *messages,
-                            {"role": "assistant", "content": result.content},
-                            {
-                                "role": "user",
-                                "content": "Tool results:\n"
-                                + json.dumps(inspect_results, ensure_ascii=False),
-                            },
-                        ],
-                    )
+            latest_read_results = read_results
+            if read_results and not failed:
+                # Feed read-only tool results back to the model; it may chain other
+                # read-only lookups (search → inspect) before answering. Side-effecting
+                # actions from a follow-up round are not executed.
+                conversation = [
+                    *messages,
+                    {"role": "assistant", "content": result.content},
+                    {
+                        "role": "user",
+                        "content": "Tool results:\n"
+                        + json.dumps(read_results, ensure_ascii=False),
+                    },
+                ]
+                for _round in range(2):
+                    try:
+                        followup = await self._model_client.complete(
+                            self._model, conversation
+                        )
+                    except ModelError:
+                        log.warning("router tool follow-up failed; keeping the first reply")
+                        break
                     prompt_tokens += followup.prompt_tokens
                     completion_tokens += followup.completion_tokens
                     followup_parsed = parse_json_object(followup.content) or {}
                     followup_reply = str(followup_parsed.get("reply") or "").strip()
                     if followup_reply:
                         reply = followup_reply
-                except ModelError:
-                    log.warning("router inspect follow-up failed; keeping the first reply")
-            if inspect_results and not failed and reply == NO_REPLY:
-                reply = inspect_reply(inspect_results)
+                    followup_actions = followup_parsed.get("actions")
+                    followup_actions = (
+                        followup_actions if isinstance(followup_actions, list) else []
+                    )
+                    read_actions = [
+                        action
+                        for action in followup_actions
+                        if isinstance(action, dict)
+                        and tool_call(action)[0] in ("inspect", "search")
+                    ]
+                    if not read_actions:
+                        break
+                    before = len(executed)
+                    await execute_actions(read_actions, read_only=True)
+                    new_results = [
+                        item
+                        for item in executed[before:]
+                        if item.get("tool") in ("inspect", "search")
+                        and not item.get("error")
+                    ]
+                    if not new_results:
+                        break
+                    latest_read_results = new_results
+                    conversation.extend(
+                        [
+                            {"role": "assistant", "content": followup.content},
+                            {
+                                "role": "user",
+                                "content": "Tool results:\n"
+                                + json.dumps(new_results, ensure_ascii=False),
+                            },
+                        ]
+                    )
+            if latest_read_results and not failed and reply == NO_REPLY:
+                reply = inspect_reply(latest_read_results)
             # The model writes its prose before the actions run, so it can cite a ticket
             # that was not the one acted on. The record of what changed is appended verbatim.
             if not failed and any(
@@ -979,6 +1024,24 @@ class Router:
                     "context": context.build_ticket_context(
                         self._conn, str(ticket["id"]), max_items=12, max_chars=2500
                     ),
+                }
+            if name == "search":
+                query = str(args.get("query") or args.get("q") or "").strip()[:200]
+                status = str(args.get("status") or "").strip()[:32]
+                raw_limit = args.get("limit", 5)
+                try:
+                    limit = max(1, min(int(raw_limit), 10))
+                except (TypeError, ValueError):
+                    limit = 5
+                results = context.search_directory(
+                    self._conn, query, status=status, limit=limit
+                )
+                return {
+                    "tool": name,
+                    "query": query,
+                    "status": status,
+                    "count": len(results),
+                    "results": results,
                 }
             return {"tool": name, "error": f"unknown tool: {name}"}
         except Exception as exc:  # noqa: BLE001

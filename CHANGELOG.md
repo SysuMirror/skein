@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Router directory search and chain-of-recall: chat gains a `search` tool over the ticket
+  directory (tickets across threads plus trigger text/payload; all query words must match,
+  optional status filter, limit up to 10) returning compact redacted entries with thread
+  key, summary excerpt and related ticket codes. Read-only `inspect`/`search` results are
+  fed back to the model in at most two follow-up rounds so search can chain into inspect;
+  side-effecting actions proposed in follow-up rounds are not executed, and a deterministic
+  directory answer is built when the model gives no reply.
 - Router semantic intake (slow path): with `SKEIN_ROUTER_INTAKE=1` (default `0`; requires
   `SKEIN_ROUTER=model` and a gateway), a `PROCESS` trigger on a Thread with no active work
   is stored as `state=queued`; the Router batches up to `SKEIN_ROUTER_MAX_BATCH` queued

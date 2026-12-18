@@ -323,6 +323,128 @@ def test_chat_feeds_inspect_results_back_to_the_model(conn):
     assert row["completion_tokens"] == 10
 
 
+def test_chat_search_finds_tickets_across_threads_and_answers_from_results(conn):
+    thread_id = store.ensure_thread(conn, "community", "seer-thread")
+    ticket_id = store.create_ticket(
+        conn,
+        title="AI seer uses a stale check result",
+        summary="On later nights the seer check comes from the previous night.",
+        thread_id=thread_id,
+        source="community",
+        external_id="seer-1",
+    )
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = SequenceModel(
+        [
+            {
+                "reply": "Searching.",
+                "actions": [
+                    {"tool": "search", "args": {"query": "seer stale", "limit": 5}}
+                ],
+            },
+            {"reply": "Found it.", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "any old seer tickets?")
+    )
+
+    assert model.calls == 2
+    assert result["tools"] == ["search"]
+    assert result["actions"][0]["count"] == 1
+    assert result["actions"][0]["results"][0]["code"] == code
+    assert result["actions"][0]["results"][0]["thread_key"] == "seer-thread"
+    assert code in model.requests[1][-1]["content"]
+
+
+def test_chat_chains_search_into_inspect_before_answering(conn):
+    thread_id = store.ensure_thread(conn, "community", "vote-thread")
+    ticket_id = store.create_ticket(
+        conn,
+        title="Vote result omits the eliminated seat",
+        thread_id=thread_id,
+        source="community",
+        external_id="vote-1",
+    )
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = SequenceModel(
+        [
+            {
+                "reply": "Searching.",
+                "actions": [{"tool": "search", "args": {"query": "eliminated seat"}}],
+            },
+            {
+                "reply": "Reading it.",
+                "actions": [{"tool": "inspect", "args": {"ticket": code}}],
+            },
+            {"reply": "It is staged.", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "what happened to the vote ticket?")
+    )
+
+    assert model.calls == 3
+    assert result["reply"] == "It is staged."
+    assert result["tools"] == ["search", "inspect"]
+    assert code in model.requests[2][-1]["content"]
+    assert '"kind": "brief"' in model.requests[2][-1]["content"]
+    row = conn.execute(
+        "SELECT prompt_tokens, completion_tokens FROM router_turns"
+    ).fetchone()
+    assert row["prompt_tokens"] == 30
+    assert row["completion_tokens"] == 15
+
+
+def test_chat_followup_rounds_cannot_run_side_effecting_actions(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {
+                "reply": "Looking.",
+                "actions": [{"tool": "inspect", "args": {"ticket": code}}],
+            },
+            {
+                "reply": "Cancelling it.",
+                "actions": [{"tool": "cancel", "args": {"ticket": code}}],
+            },
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "status?"))
+
+    assert hub.cancelled == []
+    assert result["tools"] == ["inspect"]
+    assert [item["tool"] for item in result["actions"]] == ["inspect"]
+
+
+def test_chat_search_without_model_reply_answers_from_directory(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = SequenceModel(
+        [
+            {
+                "reply": "",
+                "actions": [{"tool": "search", "args": {"query": "button"}}],
+            },
+            {"reply": "", "actions": []},
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+
+    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "find the button"))
+
+    assert code in result["reply"]
+    assert "Status: staged" in result["reply"]
+
+
 def test_model_tick_does_not_create_tickets(conn):
     """A proactive tick may only dispatch or cancel existing work."""
     make_ticket(conn)

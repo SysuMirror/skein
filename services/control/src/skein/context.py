@@ -518,6 +518,78 @@ def build_ticket_context(
     }
 
 
+def search_directory(
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    status: str = "",
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Router directory search: compact ticket entries across threads and trigger text."""
+    text = " ".join(str(query or "").split())[:200]
+    clauses: list[str] = []
+    params: list[object] = []
+    if status:
+        clauses.append("t.status = ?")
+        params.append(status)
+    if text:
+        # Every word must match somewhere, so "seer stale" finds a ticket whose title
+        # has both words without requiring them to be adjacent.
+        for token in text.split()[:6]:
+            escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            clauses.append(
+                "("
+                "t.code LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\'"
+                " OR t.summary LIKE ? ESCAPE '\\'"
+                " OR th.thread_key LIKE ? ESCAPE '\\'"
+                " OR EXISTS (SELECT 1 FROM triggers tr WHERE tr.ticket_id = t.id"
+                "   AND (tr.text LIKE ? ESCAPE '\\' OR tr.payload LIKE ? ESCAPE '\\'))"
+                ")"
+            )
+            params.extend([like, like, like, like, like, like])
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    size = max(1, min(int(limit), 10))
+    rows = conn.execute(
+        "SELECT t.id, t.code, t.title, t.status, t.source, t.requester,"
+        " t.thread_id, th.thread_key, t.updated_at,"
+        " substr(t.summary, 1, 240) AS summary_excerpt,"
+        " (SELECT COUNT(*) FROM tickets t2 WHERE t2.thread_id = t.thread_id)"
+        "   AS thread_ticket_count,"
+        " (SELECT COUNT(*) FROM triggers tr WHERE tr.ticket_id = t.id)"
+        "   AS trigger_count,"
+        " (SELECT group_concat(t2.code, ',') FROM tickets t2"
+        "   WHERE t2.thread_id = t.thread_id AND t2.id != t.id)"
+        "   AS related_codes"
+        " FROM tickets t LEFT JOIN threads th ON th.id = t.thread_id"
+        + where
+        + " ORDER BY t.updated_at DESC, t.rowid DESC LIMIT ?",
+        (*params, size),
+    ).fetchall()
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        related = [code for code in str(row["related_codes"] or "").split(",") if code]
+        results.append(
+            {
+                "id": str(row["id"]),
+                "code": str(row["code"]),
+                "title": redact(str(row["title"])),
+                "status": str(row["status"]),
+                "source": str(row["source"]),
+                "requester": str(row["requester"] or ""),
+                "thread_id": str(row["thread_id"]),
+                "thread_key": str(row["thread_key"] or ""),
+                "updated_at": row["updated_at"],
+                "summary_excerpt": redact(str(row["summary_excerpt"] or "")),
+                "thread_ticket_count": int(row["thread_ticket_count"] or 0),
+                "trigger_count": int(row["trigger_count"] or 0),
+                "related_tickets": related[:10],
+                "refs": {"ticket": str(row["code"]), "thread": str(row["thread_id"])},
+            }
+        )
+    return results
+
+
 def render_text(bundle: dict[str, Any]) -> str:
     """A compact plain-text rendering for prompts and logs."""
     ticket = bundle.get("ticket") or {}

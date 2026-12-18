@@ -110,7 +110,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools |
 | `router.py` | Router chat and the proactive dispatcher (rules or model) |
-| `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) |
+| `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `llm_trace.py` | Model-call records |
 | `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
@@ -339,10 +339,17 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   what to do with the staged tickets, throttled to one call per 30 seconds per Router,
   and only `dispatch` and `cancel` are offered there. Both ticks enforce the per-source
   daily cap and the global active cap. Chat can choose `create_ticket`, `split_ticket`,
-  `dispatch`, `cancel` or `inspect`; when `inspect` runs, its result is fed back to the
-  model once so the answer can use it. The control plane re-checks every action and
-  enforces permissions.
+  `dispatch`, `cancel`, `inspect` or `search`: read-only tool results (from `inspect` and
+  `search`) are fed back to the model in a bounded chain of at most two follow-up rounds,
+  so it can look up a ticket directory entry and then inspect that ticket before
+  answering; side-effecting actions from follow-up rounds are not executed. The control
+  plane re-checks every action and enforces permissions.
 - `inspect` returns the ticket together with a bounded Context Bundle (see below).
+- `search` queries the ticket directory across threads (ticket code, title, summary,
+  thread key and trigger text/payload; all query words must match, with an optional
+  `status` filter and limit up to 10). It returns compact redacted entries with thread
+  key, summary excerpt, trigger count and related ticket codes, not full bundles; a search
+  that returns nothing still answers deterministically when the model gives no reply.
 - The proactive loop does not redispatch a ticket at once after a failed dispatch
   (`RETRY_BACKOFF_S`) and stops after `MAX_AUTO_RETRIES` failures, leaving one
   `pending_human` decision that clears when the ticket leaves `staged`; the decision keeps
@@ -398,7 +405,8 @@ records, without copying transcripts or keeping a second conversation store:
 - it is served by `GET /internal/tickets/{id}/context` (`read`) and included in the Router's
   `inspect` tool result. The bundle is a projection, not the Conversation/memory model
   proposed in [super-agent/README.md](super-agent/README.md): there is no persisted memory,
-  cross-task retrieval or embedding store.
+  cross-task retrieval or embedding store. The Router's `search` is a bounded keyword query
+  over durable ticket/trigger rows, not a memory or embedding store.
 
 ## Worker lifecycle and receipt
 

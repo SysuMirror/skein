@@ -261,3 +261,36 @@ def test_discussion_includes_a_followups_outcome_and_note(conn):
     assert "[console/done/unchanged]" in piece["text"]
     assert "Already covered by the existing rule." in piece["text"]
     assert piece["refs"]["outcome"] == "unchanged"
+
+
+def test_search_directory_matches_words_status_and_escapes_wildcards(conn):
+    _seed_full(conn)
+    hits = context.search_directory(conn, "upload")
+    assert [hit["code"] for hit in hits] == ["SK-0001"]
+    assert hits[0]["thread_key"] == "issue:42"
+    assert hits[0]["trigger_count"] == 2
+    assert context.search_directory(conn, "upload", status="staged") == []
+    assert context.search_directory(conn, "%") == []
+    assert [hit["code"] for hit in context.search_directory(conn, "still broken")] == [
+        "SK-0001"
+    ]
+
+
+def test_search_directory_redacts_secret_shaped_text(conn):
+    now = time.time()
+    conn.execute(
+        "INSERT INTO threads (id, source, thread_key, created_at, updated_at)"
+        " VALUES ('th2', 'community', 'issue:99', ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT INTO tickets"
+        " (id, code, thread_id, title, summary, source, external_id, status,"
+        "  created_at, updated_at)"
+        " VALUES ('tk2', 'SK-0002', 'th2', 'Leaked key', ?, 'community', 'event-99',"
+        "         'staged', ?, ?)",
+        ("token ghp_abcdefghijklmnopqrstuvwxyz0123456789", now, now),
+    )
+    hits = context.search_directory(conn, "leaked")
+    assert hits[0]["summary_excerpt"].startswith("token ")
+    assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in hits[0]["summary_excerpt"]
