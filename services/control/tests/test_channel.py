@@ -2191,3 +2191,46 @@ def test_pr_binding_never_preempts_another_tickets_thread(rig):
     ).fetchone()
     assert conflict is not None
     assert json.loads(conflict["detail"])["kept_work_id"] == other_ticket
+
+
+def test_dispatch_payload_includes_observed_thread_events(rig):
+    from skein import observations
+
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws, capabilities=("steer", "verify"))
+    observer_id = make_ticket(conn, external_id="obs-1")
+    store.ensure_thread(conn, "community", "thread-src-1")
+    observations.subscribe(conn, observer_id, thread_key="thread-src-1", actor="u1")
+    triggers.ingest(
+        conn,
+        TriggerIn(
+            source="community",
+            external_id="src-event-1",
+            thread_key="thread-src-1",
+            text="observed update from another thread",
+            mentioned=True,
+        ),
+    )
+    result = asyncio.run(hub.dispatch_ticket(observer_id, "app"))
+    assert result["ok"], result
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": result["worker_id"],
+                "dispatch_id": result["dispatch_id"],
+                "session_id": "session-obs",
+            },
+            "n1",
+            conn.execute(
+                "SELECT * FROM workers WHERE id = ?", (result["worker_id"],)
+            ).fetchone(),
+            ws,
+        )
+    )
+    dispatch_frame = [frame for frame in ws.sent if frame.get("t") == "dispatch"][-1]
+    observed = dispatch_frame["ticket"]["observations"]
+    assert len(observed) == 1
+    assert "observed update from another thread" in observed[0]["text"]
+    assert observed[0]["thread_key"] == "thread-src-1"

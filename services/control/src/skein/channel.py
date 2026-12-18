@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from skein import db, scheduler, store, triggers
+from skein import db, observations, scheduler, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.forge import PullRequestService
@@ -843,6 +843,9 @@ class ChannelHub:
                     "acceptance": [
                         item for item in db.json_list(ticket["acceptance"]) if str(item).strip()
                     ],
+                    "observations": observations.for_context(
+                        self._conn, str(ticket["id"]), limit=5
+                    ),
                     "resume": resume,
                 },
             }

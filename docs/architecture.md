@@ -112,6 +112,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `router.py` | Router chat and the proactive dispatcher (rules or model) |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
+| `observations.py`, `observations_api.py` | Thread observation subscriptions (`thread_bindings` mode `observe`) and the durable `thread_observations` ledger; `/internal/tickets/{id}/subscriptions` and `/observations` routes |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `llm_trace.py` | Model-call records |
 | `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
@@ -397,6 +398,23 @@ model or rules choice lands in `routing_decisions` with replay dedup, confidence
 validation errors; a low-confidence model action parks as `pending_human` and appears in
 the operator inbox.
 
+## Thread observations
+
+A ticket can observe additional Threads without taking their write slot: `POST
+/internal/tickets/{id}/subscriptions` with a `thread_id` or `thread_key` (optionally
+`source`) inserts a `thread_bindings` row with `mode='observe'`; the single active write
+binding and routing of the observed Thread are unchanged, and one Thread may have many
+observers (currently capped at 50). `GET /internal/tickets/{id}/subscriptions` lists the
+active observe subscriptions, and `DELETE /internal/tickets/{id}/subscriptions/{thread_id}`
+releases one. Subscribing a ticket to its own Thread is a no-op returning `mode='write'`.
+
+Every new non-ignored trigger on an observed Thread records one `thread_observations` row
+per observing ticket in the same ingest transaction (unique per trigger and ticket).
+`GET /internal/tickets/{id}/observations` returns the redacted ledger entries with trigger
+refs. The latest five observations appear in the ticket's Context Bundle as `observation`
+slices and travel in the dispatch payload (`ticket.observations`), which the node includes
+in the worker prompt as read-only context.
+
 ## Context bundles
 
 `context.build_ticket_context` assembles a read-only bundle for one ticket from the durable
@@ -408,7 +426,8 @@ records, without copying transcripts or keeping a second conversation store:
   to its Thread), `decision`
   (latest authorization decisions), `delivery` (current candidate, dispatch, PR and both
   verification states), `service`, `incident`, `link` (thread links), `routing` (routing
-  decisions) and `discussion` (recent triggers on the Thread);
+  decisions), `observation` (recent triggers on observed Threads) and `discussion`
+  (recent triggers on the Thread);
 - every slice carries `kind`, `id`, `source`, `version`, `audience: "internal"`, `text` and
   `refs`;
 - secret-shaped strings are redacted and a fixed item/character budget (`max_items`,

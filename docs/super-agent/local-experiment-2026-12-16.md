@@ -260,3 +260,26 @@
   合并后目标仓库全量测试 139 passed / 1 skipped。
 - 另一张 `SK-93281702`（每日公屏记忆压缩）worker 在 2.2M token 预算耗尽未完成，已关闭并留待
   后续轮次用更高预算/更聚焦说明重试。
+
+## 15. 以 Super-agent 原文为纲的迭代 5：Thread 观察订阅与多对多事件路由（2026-12-19）
+
+- 复用 `thread_bindings` 的 `observe` 模式实现多对多关注：一张 Ticket 可通过
+  `POST /internal/tickets/{id}/subscriptions` 关注多个其他 Thread（最多 50 个观察者），
+  不争抢目标 Thread 的唯一 active write 槽；`GET/DELETE .../subscriptions` 管理，
+  `GET /internal/tickets/{id}/observations` 读取观察台账。
+- 新增 `thread_observations`（schema v13）：每个非 ignored 的 trigger 在 ingest 同一事务里
+  为每个观察者 Ticket 记录一条去重观察；Context Bundle 新增 observation 切片，dispatch
+  payload 带 `ticket.observations`，node worker prompt 以只读上下文方式内联最近 5 条观察。
+- 实测：暂停 Router 后将已完成的 `SK-58A2F25A` 关注到旧工单 Thread，原线程的新 trigger
+  被记录进观察台账并出现在 Context Bundle（标题、文本、引用齐全）；退订后不再接收新观察。
+  过程中确认跨来源相同 `thread_key` 会解析到不同 Thread：订阅 API 以 `thread_id`（或
+  `source + thread_key`）定位，避免歧义。
+- 狼人杀功能验证（3 个工单）：
+  - `SK-61430D22` AI 信念更新硬化：畸形字段忽略、座位只保留存活非自己整数、嫌疑人/信任
+    列表互斥、“我不是狼”不再误判；合并 `9873dea`。
+  - `SK-0867ED7A` AI 猎人死亡开枪：选择存活非自己目标并结算，目标死亡且消耗开枪机会；
+    合并 `88205e9`。
+  - `SK-F8F4B140` 每日公屏记忆压缩（`SK-93281702` 上次 2.2M token 预算耗尽后的重试）：
+    夜结算后按规则摘要追加历史天摘要、推进游标且不重复；450 万 token 预算下完成，合并
+    `2282495`。
+  合并后目标仓库全量测试 155 passed / 1 skipped，重启线上服务健康。

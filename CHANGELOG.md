@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Thread observation subscriptions (schema v13): a ticket can observe additional Threads
+  through `thread_bindings` mode `observe` (up to 50 per Thread, write owner untouched);
+  `POST/DELETE /internal/tickets/{id}/subscriptions` manage them and
+  `GET /internal/tickets/{id}/observations` lists the durable redacted ledger. Every
+  non-ignored trigger on an observed Thread records one observation per observer in the
+  ingest transaction; Context Bundles gain an `observation` slice and dispatch payloads /
+  worker prompts include the latest five observed updates as read-only context.
+
 - Router durable memory and recall chain (schema v12): `memories` stores explicit
   global/thread/ticket scoped notes with redaction, keyed upsert, tags, refs, confidence
   and optional TTL; Router chat gains `remember`, `recall` (read-only, joinable in the

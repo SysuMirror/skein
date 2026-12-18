@@ -19,7 +19,8 @@ served half-migrated.
 | v9 | `tickets.scope` (ticket scope rules) and `triggers.outcome` / `outcome_note` (per-follow-up result) | frozen upgrade source |
 | v10 | `tickets.execution` / `parent_ticket_id` (per-ticket execution overrides, split parent), the `repo_baselines` table and `idx_tickets_parent` | frozen upgrade source |
 | v11 | `watchdog_findings` (durable external Watchdog findings with open-dedup unique index, state and target indexes) | frozen upgrade source |
-| v12 | `memories` (durable scoped Router memory, active-key unique index, scope and updated indexes) | current |
+| v12 | `memories` (durable scoped Router memory, active-key unique index, scope and updated indexes) | frozen upgrade source |
+| v13 | `thread_observations` (per-ticket durable observations of observed Threads; unique per trigger and ticket, ticket/thread indexes) | current |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps
 (`_apply_v5_dispatch_pr_retry`, `_apply_v6_bindings_and_ledgers`, …). This page describes

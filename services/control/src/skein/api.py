@@ -77,6 +77,7 @@ from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
+from skein.observations_api import create_observations_router
 from skein.pr_review import create_pr_review_router, record_webhook_pull_request
 from skein.ratelimit import RateLimiter
 from skein.recovery_api import create_recovery_router
@@ -554,6 +555,7 @@ def create_app(
     app.include_router(create_node_token_router(node_token_store, require))
     app.include_router(create_watchdog_router(conn, require))
     app.include_router(create_memory_router(conn, require))
+    app.include_router(create_observations_router(conn, require))
     if recovery_mode != "off":
         app.include_router(
             create_recovery_router(

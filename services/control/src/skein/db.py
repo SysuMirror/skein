@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -1114,6 +1114,33 @@ def _apply_v12_memories(conn: sqlite3.Connection) -> None:
     _record_step(conn, "v12.memories", "memories table")
 
 
+V13_NEW_TABLES = """
+CREATE TABLE IF NOT EXISTS thread_observations (
+    id          TEXT PRIMARY KEY,
+    trigger_id  TEXT NOT NULL REFERENCES triggers(id),
+    thread_id   TEXT NOT NULL REFERENCES threads(id),
+    ticket_id   TEXT NOT NULL REFERENCES tickets(id),
+    state       TEXT NOT NULL DEFAULT 'recorded',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    UNIQUE (trigger_id, ticket_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_observations_ticket
+    ON thread_observations (ticket_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_thread_observations_thread
+    ON thread_observations (thread_id, created_at);
+"""
+
+
+def _apply_v13_thread_observations(conn: sqlite3.Connection) -> None:
+    """v13: durable observations recorded for tickets observing another Thread."""
+    if _step_applied(conn, "v13.thread_observations"):
+        return
+    for statement in _statements(V13_NEW_TABLES):
+        conn.execute(statement)
+    _record_step(conn, "v13.thread_observations", "thread_observations table")
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -1396,6 +1423,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v10_execution_and_baselines(conn)
         _apply_v11_watchdog_findings(conn)
         _apply_v12_memories(conn)
+        _apply_v13_thread_observations(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

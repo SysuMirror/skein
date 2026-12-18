@@ -828,11 +828,22 @@ async function runTask(message) {
     const scopeBlock = scopeLines.length
       ? `Scope rules (changes outside them are rejected at review):\n${scopeLines.join('\n')}\n`
       : '';
+    const observed = Array.isArray(ticket.observations) ? ticket.observations : [];
+    const observationLines = observed
+      .slice(0, 5)
+      .map((item) => {
+        const where = item.thread_key || item.thread_id || 'thread';
+        return `- [${where}] ${item.title || ''}${item.text ? ` — ${item.text}` : ''}`;
+      })
+      .map((line) => line.replace(/\s+/g, ' ').trim().slice(0, 400));
+    const observationsBlock = observationLines.length
+      ? `Observed updates from Threads this ticket follows (read-only context; do not reply to them directly):\n${observationLines.join('\n')}\n`
+      : '';
     const { tools, promptInvocation } = workerAgentTools(workerId, exec);
     const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
-${acceptanceBlock}${reproductionBlock}${scopeBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+${acceptanceBlock}${reproductionBlock}${scopeBlock}${observationsBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
 Time budget: about ${Math.max(1, Math.round(exec.task_timeout_ms / 60000))} minutes; commit and stop once the change is verified.
 Verification: from the worktree root run exactly this and make sure it passes:
 ${promptInvocation}

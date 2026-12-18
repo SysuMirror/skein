@@ -13,7 +13,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 
-from skein import admission, db, routing, store
+from skein import admission, db, observations, routing, store
 from skein import execution as change_execution
 from skein import scope as change_scope
 
@@ -357,6 +357,14 @@ def ingest(
                 work_id,
             ),
         )
+        if state != "ignored":
+            observations.record_for_trigger(
+                conn,
+                trigger_id,
+                thread_id,
+                exclude_ticket_id=ticket_id,
+                now=now,
+            )
         db.record_audit(
             conn,
             "trigger",

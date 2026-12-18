@@ -15,7 +15,7 @@ import re
 import sqlite3
 from typing import Any
 
-from skein import db, memory, store
+from skein import db, memory, observations, store
 from skein import execution as change_execution
 from skein import scope as change_scope
 
@@ -461,6 +461,7 @@ def build_ticket_context(
         ("incident", incident_slices),
         ("link", _links(conn, str(ticket["thread_id"]))),
         ("routing", _routing(conn, ticket_id, str(ticket["origin_trigger_id"] or ""))),
+        ("observation", _observations(conn, ticket)),
         ("discussion", _discussion(conn, ticket)),
     ]
     by_kind = {kind: len(items) for kind, items in groups}
@@ -517,6 +518,37 @@ def build_ticket_context(
         "budget": {"max_items": max_items, "max_chars": max_chars},
         "truncated": truncated,
     }
+
+
+def _observations(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str, Any]]:
+    rows = observations.list_observations(conn, str(ticket["id"]), limit=5)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        where = row.get("thread_key") or row.get("thread_id") or ""
+        label = f"Observed in {where} ({row.get('source') or 'thread'}"
+        if row.get("actor"):
+            label += f", {row['actor']}"
+        label += ")"
+        text = f"{label}: {row.get('title') or ''}".strip()
+        if row.get("text"):
+            text += f" — {row['text']}"
+        out.append(
+            _slice(
+                "observation",
+                f"observation:{row['id']}",
+                "thread_observations",
+                row["created_at"],
+                _line(text, 600),
+                {
+                    "observation_id": row["id"],
+                    "trigger_id": row["trigger_id"],
+                    "thread_id": row["thread_id"],
+                    "source": row.get("source") or "",
+                    **{k: v for k, v in (row.get("refs") or {}).items() if k not in ("trigger_id", "thread_id")},
+                },
+            )
+        )
+    return out
 
 
 def _memories(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str, Any]]:
