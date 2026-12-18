@@ -224,7 +224,7 @@ def test_startup_sweeps_executing_actions_and_starts_the_loop_only_when_on(tmp_p
     )
     with off.client:
         assert off.client.get("/health/live").status_code == 200
-        assert len(off.client.app.state.recovery_tasks) == 4
+        assert len(off.client.app.state.recovery_tasks) == 5
     assert off.conn.execute("SELECT state FROM recovery_actions WHERE id = 'act'").fetchone()["state"] == (
         "unknown"
     )
@@ -232,4 +232,4 @@ def test_startup_sweeps_executing_actions_and_starts_the_loop_only_when_on(tmp_p
     observing = _recovery_app(tmp_path, mode="observe", name="observe.db")
     with observing.client:
         assert observing.client.get("/health/live").status_code == 200
-        assert len(observing.client.app.state.recovery_tasks) == 5
+        assert len(observing.client.app.state.recovery_tasks) == 6

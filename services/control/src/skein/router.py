@@ -15,9 +15,10 @@ import sqlite3
 import time
 from typing import Any
 
-from skein import context, db, memory, routing, store, triggers
+from skein import chat_jobs, context, db, memory, routing, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
+from skein.auth import Principal
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
 
@@ -204,6 +205,7 @@ class Router:
         self._notifier = notifier
         self._last_model_tick = 0.0
         self._last_intake_error = 0.0
+        self._job_tasks: dict[str, asyncio.Task] = {}
 
     def _model_ready(self) -> bool:
         return self._model_client is not None and bool(self._model)
@@ -1691,6 +1693,145 @@ class Router:
                 str(exc),
             )
             return []
+
+    # ---------------- full-duplex chat jobs ----------------
+
+    def submit_chat_job(
+        self,
+        principal: Any,
+        session_id: str,
+        message: str,
+        client_message_id: str = "",
+    ) -> dict:
+        session_id = (session_id or "primary").strip()[:64] or "primary"
+        client_message_id = (client_message_id or "").strip()[:64]
+        self._ensure_session(session_id)
+        payload = (
+            dict(principal.as_dict())
+            if hasattr(principal, "as_dict")
+            else {
+                "sub": str(getattr(principal, "sub", "") or ""),
+                "name": str(getattr(principal, "name", "") or ""),
+                "email": str(getattr(principal, "email", "") or ""),
+                "role": getattr(principal, "role", None),
+            }
+        )
+        payload["kind"] = str(getattr(principal, "kind", "session") or "session")
+        payload["provider"] = str(getattr(principal, "provider", "") or "")
+        job, created = chat_jobs.enqueue(
+            self._conn,
+            session_id,
+            payload,
+            message,
+            client_message_id,
+        )
+        return {**job, "replayed": not created}
+
+    def chat_job(self, job_id: str) -> dict | None:
+        return chat_jobs.get(self._conn, job_id)
+
+    def list_chat_jobs(self, *, session_id: str = "", limit: int = 50) -> list[dict]:
+        return chat_jobs.list_jobs(
+            self._conn, session_id=(session_id or "").strip()[:64], limit=limit
+        )
+
+    def cancel_chat_job(self, job_id: str) -> dict | None:
+        job = chat_jobs.request_cancel(self._conn, job_id)
+        if job is None:
+            return None
+        if job.get("state") == "running" or job.get("cancel_requested"):
+            task = self._job_tasks.get(job_id)
+            if task is not None and not task.done():
+                task.cancel()
+        return chat_jobs.get(self._conn, job_id) or job
+
+    def _abort_running_turn(self, session_id: str) -> None:
+        self._conn.execute(
+            "UPDATE router_turns SET state = 'failed', error = 'cancelled', finished_at = ?"
+            " WHERE session_id = ? AND state = 'running'",
+            (time.time(), session_id),
+        )
+
+    @staticmethod
+    def _principal_from_job(job: dict) -> Principal:
+        data = db.json_object(job.get("principal"))
+        groups = data.get("groups")
+        return Principal(
+            sub=str(data.get("sub") or "unknown"),
+            name=str(data.get("name") or ""),
+            email=str(data.get("email") or ""),
+            picture=str(data.get("picture") or ""),
+            groups=tuple(str(item) for item in groups)
+            if isinstance(groups, list)
+            else (),
+            kind=str(data.get("kind") or "session"),
+            role=str(data.get("role")) if data.get("role") is not None else None,
+            provider=str(data.get("provider") or ""),
+        )
+
+    async def process_next_chat_job(self) -> bool:
+        """Claim and run one queued chat job; returns False when the queue is idle."""
+        job = chat_jobs.claim_next(self._conn)
+        if job is None:
+            return False
+        job_id = job["id"]
+        session_id = job["session_id"]
+        try:
+            principal = self._principal_from_job(job)
+        except (TypeError, ValueError) as exc:
+            chat_jobs.finish(
+                self._conn, job_id, "failed", error=f"invalid principal: {exc}"
+            )
+            return True
+        task = asyncio.create_task(
+            self.chat(principal, session_id, job["message"], client_message_id="")
+        )
+        self._job_tasks[job_id] = task
+        try:
+            result = await task
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            self._abort_running_turn(session_id)
+            chat_jobs.mark_cancelled(self._conn, job_id)
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._abort_running_turn(session_id)
+            chat_jobs.finish(
+                self._conn, job_id, "failed", error=f"{type(exc).__name__}: {exc}"
+            )
+            return True
+        finally:
+            self._job_tasks.pop(job_id, None)
+        if result.get("busy"):
+            chat_jobs.finish(self._conn, job_id, "failed", error="session_busy")
+            return True
+        actions = result.get("actions") if isinstance(result.get("actions"), list) else []
+        tools = result.get("tools") if isinstance(result.get("tools"), list) else []
+        chat_jobs.finish(
+            self._conn,
+            job_id,
+            "done",
+            reply=str(result.get("reply") or ""),
+            actions=actions,
+            tools=tools,
+        )
+        return True
+
+    async def run_chat_queue(self) -> None:
+        while True:
+            try:
+                processed = await self.process_next_chat_job()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("router chat queue failed")
+                processed = False
+            if not processed:
+                await asyncio.sleep(1.0)
 
     # ---------------- storage ----------------
 

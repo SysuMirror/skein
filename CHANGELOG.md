@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Full-duplex async Router chat (schema v14): `POST /internal/router/chat/async` stores a
+  durable `router_chat_jobs` row and returns immediately with a job id; the Router
+  background queue runs one job at a time when its session is free and saves
+  reply/actions/tools; `GET /internal/router/jobs[/{id}]` reads jobs and
+  `POST /internal/router/jobs/{id}/stop` cancels queued jobs immediately or cancels the
+  running task and clears the half-written turn; `client_message_id` is idempotent.
+
 - Thread observation subscriptions (schema v13): a ticket can observe additional Threads
   through `thread_bindings` mode `observe` (up to 50 per Thread, write owner untouched);
   `POST/DELETE /internal/tickets/{id}/subscriptions` manage them and

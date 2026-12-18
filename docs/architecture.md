@@ -109,7 +109,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools |
-| `router.py` | Router chat and the proactive dispatcher (rules or model) |
+| `router.py`, `chat_jobs.py` | Router chat and the proactive dispatcher (rules or model), plus the durable full-duplex chat job queue |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
 | `observations.py`, `observations_api.py` | Thread observation subscriptions (`thread_bindings` mode `observe`) and the durable `thread_observations` ledger; `/internal/tickets/{id}/subscriptions` and `/observations` routes |
@@ -388,6 +388,15 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
   child is a staged ticket in its own thread with its own optional acceptance, scope and
   execution, and the original is marked `split`. Ticket detail, the Context Bundle brief
   and the console show the parent and the children.
+
+Full-duplex chat: `POST /internal/router/chat/async` stores a `router_chat_jobs` row and
+returns immediately (`queued`) with a job id; the Router's background queue claims the
+oldest queued job whose session has no running turn, runs the same chat pipeline, and stores
+the reply, actions and tools on the job. `GET /internal/router/jobs[/{id}]` reads the
+durable result. `POST /internal/router/jobs/{id}/stop` cancels a queued job at once or
+cancels the running asyncio task, marks the job `cancelled` and clears the half-written
+running turn so the session can continue. Submitting the same `client_message_id` returns
+the existing job; jobs survive a restart and the startup sweep clears stale turns.
 
 The Router has no shell, no repository write and no merge. It is not the console's old
 administrator Q&A page; that page was removed.

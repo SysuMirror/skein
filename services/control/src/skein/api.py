@@ -527,6 +527,7 @@ def create_app(
             asyncio.create_task(pr_recovery_loop()),
             asyncio.create_task(callback_outbox_loop()),
             asyncio.create_task(control_verification_loop()),
+            asyncio.create_task(router.run_chat_queue()),
         ]
         if recovery_mode in ("observe", "execute"):
             app.state.recovery_tasks.append(asyncio.create_task(recovery_executor_loop()))
@@ -813,6 +814,45 @@ def create_app(
             client_message_id=body.client_message_id.strip()[:64],
         )
         return {"session_id": body.session_id or "primary", **result}
+
+    @app.post("/internal/router/chat/async")
+    async def router_chat_async(
+        body: RouterChatIn, principal: Principal = signed_in
+    ) -> JSONResponse:
+        message = body.message.strip()
+        if not message:
+            raise HTTPException(status_code=400, detail="message_required")
+        job = router.submit_chat_job(
+            principal,
+            body.session_id,
+            message,
+            client_message_id=body.client_message_id.strip()[:64],
+        )
+        return JSONResponse(
+            status_code=200 if job.get("replayed") else 202, content=job
+        )
+
+    @app.get("/internal/router/jobs")
+    def router_jobs(
+        session_id: str = "", limit: int = 50, _: Principal = signed_in
+    ) -> dict:
+        return {
+            "jobs": router.list_chat_jobs(session_id=session_id, limit=limit)
+        }
+
+    @app.get("/internal/router/jobs/{job_id}")
+    def router_job(job_id: str, _: Principal = signed_in) -> dict:
+        job = router.chat_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job_not_found")
+        return job
+
+    @app.post("/internal/router/jobs/{job_id}/stop")
+    def router_job_stop(job_id: str, _: Principal = signed_in) -> dict:
+        job = router.cancel_chat_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job_not_found")
+        return job
 
     @app.get("/internal/routing/decisions")
     def routing_decisions(

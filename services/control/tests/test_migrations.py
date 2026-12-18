@@ -193,6 +193,7 @@ def test_fresh_database_reaches_current_version_with_recorded_steps(tmp_path):
         "v11.watchdog_findings",
         "v12.memories",
         "v13.thread_observations",
+        "v14.router_chat_jobs",
     }
     # The pending-PR partial index exists on the fresh baseline too.
     indexes = {
@@ -309,7 +310,7 @@ def test_upgrade_is_idempotent(tmp_path):
     steps = conn.execute("SELECT name FROM schema_migrations").fetchall()
     assert db.migrate(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT name FROM schema_migrations").fetchall() == steps
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 10
     conn.close()
 
 

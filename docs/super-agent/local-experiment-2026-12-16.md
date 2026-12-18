@@ -283,3 +283,23 @@
     夜结算后按规则摘要追加历史天摘要、推进游标且不重复；450 万 token 预算下完成，合并
     `2282495`。
   合并后目标仓库全量测试 155 passed / 1 skipped，重启线上服务健康。
+
+## 16. 以 Super-agent 原文为纲的迭代 6：全双工异步 Router 对话任务（2026-12-19）
+
+- 新增 `router_chat_jobs`（schema v14）持久队列与 `chat_jobs.py`：
+  `POST /internal/router/chat/async` 立即返回 202 与 job_id（相同 `client_message_id` 幂等），
+  Router 后台队列在会话没有 running turn 时按序消费一个任务并把 reply/actions/tools 写回；
+  `GET /internal/router/jobs[/{id}]` 查询，`POST /internal/router/jobs/{id}/stop` 立即取消排队
+  任务或取消运行中的 asyncio 任务并清理半写的 running turn；启动 sweep 与持久队列使重启后
+  任务可继续。控制面 `recovery_tasks` 纳入队列循环并在 shutdown 取消。
+- 实测：前端的同步 `/internal/router/chat` 保留不变，异步接口提交真实模型任务后返回
+  queued，后台消费为 done 且中文回复正确；同会话排队的第二条任务在运行中被 stop 后状态
+  `cancelled`。
+- 狼人杀功能验证（3 个工单）：
+  - `SK-88C2F344` 投票前 LLM 信念更新接线：补齐 `LlmPipeline` belief-update 方法并写入 trace，
+    `submit_vote` 对非狼 AI 更新并落 `belief_by_seat`，失败静默降级；合并 `ebe64fc`。
+  - `SK-799560CF` 被拒绝的人类夜间行动误报成功：`_apply_night_payload` 检查 `ApplyResult.ok`，
+    拒绝时返回 `success=false` 与原因且仍可继续输入；合并 `dd4ca3a`。
+  - `SK-A7BC1120` 人类预言家验人结果写入私域频道：补 append_private_message，使状态视图、
+    复盘与 `private_messages` 仅对本人可见；合并 `1a8f6be`。
+  合并后目标仓库全量测试 167 passed / 1 skipped，重启线上服务健康。
