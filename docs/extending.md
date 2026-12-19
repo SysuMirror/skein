@@ -1,137 +1,111 @@
 # Extending Skein
 
-These are the places a deployment can plug something in. Each has a small interface and,
-where it exists, a test with a fake; none of them requires touching the core.
+The places a deployment can plug something in. Each has a small interface; the core does not
+change.
 
-| Extension point | Interface | Register in | Selected by |
+| Extension point | Interface | Where | Selected by |
 | --- | --- | --- | --- |
-| Login / identity | `Authenticator` | `skein/auth_providers/` or a `module:` plugin | `SKEIN_AUTH_PROVIDER=http`, `headers`, `module:<module>:<factory>`, or `none` (explicit development opt-out) |
-| Code host (draft PRs) | `ForgeClient` | `forge.py` → `FORGES` | `SKEIN_FORGE` |
-| Model gateway | `ChatModel` | `llm.OpenAICompatModel`; pass a client to `create_app(model_client=…)` | `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` |
-| Connector (any source) | HTTP `POST /api/v1/triggers` and optional callback receiver | — | its own connector credential |
-| Coding agent | a CLI process with the fixed stream-json contract | `services/node-agent` | `CLAUDE_BIN` |
-| Verification backend | `Verifier`; `LocalVerifier` is implemented | `skein/verifier.py` | `SKEIN_VERIFIER=local` |
-
-A `CLAUDE_BIN` path ending in `.js`, `.mjs` or `.cjs` is launched with the same Node runtime
-that runs the node agent, so a JavaScript adapter or a test agent does not need a native
-wrapper. Other values are spawned directly.
+| Login / identity | `Authenticator` (`skein/auth.py`) | `skein/auth_providers/` or a `module:` plugin | `SKEIN_AUTH_PROVIDER=http`, `headers`, `module:<module>:<factory>`, `none` |
+| Model gateway | `ChatModel` (`skein/llm.py`) | `OpenAICompatModel` | `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`, `SKEIN_AGENT_MODEL` |
+| Worker execution plane | `WorkerDriver` (`skein/agent/worker.py`) | `LocalWorktreeWorkerDriver` | `SKEIN_AGENT_WORKER=off\|local` |
+| Coding agent | any CLI command | `SKEIN_AGENT_COMMAND` | JSON argv |
+| Verification | any shell command | `SKEIN_AGENT_VERIFY` | string |
+| Event input | `POST /internal/agent/events` with the master token | — | `source` + `external_id` idempotency |
 
 ## Login method
 
 See [authentication.md](authentication.md) for the plugin protocol. A plugin implements
 `async authenticate(request) -> Principal | None`; it may also expose `login_url`,
-`logout_url`, `session_cookie`, `async logout(request)` and `async aclose()`. An OIDC
-plugin would run the authorization-code flow itself and return a Principal; a GitHub plugin
-would map the provider's subject to a role.
-
-## Code host
-
-```python
-class ForgeClient(Protocol):
-    name: str
-
-    def repo_from_remote(self, remote: str) -> str | None:
-        """The worker's git remote → this host's repository id (None if not ours)."""
-
-    def repo_info(self, repo: str) -> dict | None: ...        # at least {"default_branch": …}
-    def has_branch(self, repo: str, branch: str) -> bool: ...
-    def create(self, repo, head, base, title, body, draft=True) -> PullRequest: ...
-```
-
-`find_open(repo, head) -> PullRequest | None` is optional but recommended: the control
-plane retries draft-PR creation after a crash between the forge call and the SQLite write.
-A forge that can look up an open PR by head branch makes that retry converge on the same
-PR instead of opening a second one.
-
-Register a builder:
-
-```python
-# forge.py
-FORGES["gitlab"] = lambda cfg: GitLabClient(cfg.gitlab_token, api=cfg.gitlab_api) if cfg.gitlab_token else None
-```
-
-`PullRequestService` tries each configured forge's `repo_from_remote` in order (so two hosts
-can coexist), falls back to the configured forge → repository mapping, and resolves the base
-branch as documented in [release-workflow.md](release-workflow.md). New configuration keys
-belong in `config.py`, `.env.example` and [configuration.md](configuration.md) — defaulting
-to "off".
+`logout_url`, `session_cookie`, `async logout(request)` and `async aclose()`. `Principal`
+carries `sub`, `name`, `role` (`owner` / `admin` / `member`) and optional claims. The
+built-in providers are the `http` session-verify client and trusted proxy `headers`.
 
 ## Model gateway
 
-The Router and the Watchdog agent call one small interface:
+The Router calls one small interface:
 
 ```python
 class ChatModel(Protocol):
-    async def complete(self, model: str, messages: list[dict]) -> ChatResult:  # content + token usage
+    async def complete(self, model: str, messages: list[dict]) -> ChatResult: ...
 ```
 
-`OpenAICompatModel` is the default and works with any OpenAI-compatible `/chat/completions`
-gateway; `create_app` builds it from `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`,
-`SKEIN_LLM_MAX_TOKENS` and `SKEIN_LLM_EXTRA_BODY`, and the Watchdog agent uses the same
-client. To use a non-compatible gateway, implement `ChatModel` and swap the construction
-where the Router and Watchdog loop are assembled. Router token usage is stored on
-`router_turns`; `llm_calls` is written only through the trace endpoints described in
-[llm-trace.md](llm-trace.md).
+`OpenAICompatModel` works with any OpenAI-compatible `/chat/completions` gateway and is
+built from `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`, `SKEIN_LLM_MAX_TOKENS` and
+`SKEIN_LLM_EXTRA_BODY`. To use a different protocol, implement `ChatModel` and pass your
+client as `SuperAgent(store, model_client=…)` in `build_agent` (`__main__.py`). Router token
+usage is stored on `turns`.
 
-## Notification channel
-
-`notify.Notifier` turns a ticket status change into a payload and writes a durable outbox
-row in the same transaction. A background drain posts JSON with an HMAC signature through
-the `WebhookChannel`, using the connector's `callback_url` and secret from the credential
-store; failed deliveries retry with backoff and end as `failed` with a manual re-arm route.
-A Slack/Matrix/email channel is a class with a `send` method; register it in `CHANNELS` and
-select it where the notifier is assembled.
-
-## Connectors
-
-A connector is a program outside the repository; there is no in-process connector type. The
-contract is `POST /api/v1/triggers` with a scoped connector key. A chat, a forum, an issue
-tracker, a CI job and a monitoring alert all use the same envelope: `source`, `external_id`,
-`thread_key`, `title`, `text`, `requester`, `labels`, `links`. See
-[connectors.md](connectors.md) for the full contract, idempotency, retries and callbacks.
-
-`/internal/triggers` (master token) is trusted internal automation and the console, not a
-connector API. It supports a thread key and appends follow-ups to the active ticket.
-
-A connector should be small enough to read in one sitting. If it needs repository access,
-it is a worker, not a connector.
-
-## Coding agent
-
-Today the node starts a CLI (Claude Code by default) with a fixed contract:
-`-p <prompt> --output-format stream-json --verbose --resume <session>
---permission-mode acceptEdits --allowedTools …`. The result fields are fixed: `ok`, `branch`,
-`commits`, `diffstat`, `pushed`, `summary`. `pushed` must be true only when `git push` exits
-0; a failed push is an error, not a result.
-
-A second implementation is not shipped. Do not claim "agent-agnostic" until there is one. The
-node-side `CodingAgent` interface is roadmap; until it exists, a new agent is a new CLI
-adapter behind the same flags, not a core change.
-
-## Verification backend
-
-`verifier.Verifier` is implemented with a local backend:
+## WorkerDriver
 
 ```python
-class Verifier(Protocol):
-    name: str
-
-    def verify(
-        self, *, repo_target: str, head_sha: str, command: str = ""
-    ) -> VerificationResult:
-        """Check head_sha in repo_target and return the observed result."""
+class WorkerDriver(Protocol):
+    async def start(self, session, work) -> None: ...
+    async def resume(self, session, work, report, decision, note) -> None: ...
+    async def steer(self, session, work, text) -> None: ...
+    async def release(self, session, work, reason) -> None: ...
 ```
 
-`LocalVerifier` checks out the candidate head in a disposable git worktree on the control
-host with a scrubbed environment and stores a separate `control_verifications` row. It is an
-honesty check, not a sandbox: run it only for repositories whose candidate code is trusted.
-A container or microVM backend can implement the same protocol without changing the review
-gate; `SKEIN_VERIFIER_REPOS`, `SKEIN_VERIFIER_COMMAND` and related keys are in
-[configuration.md](configuration.md).
+The driver receives plain snapshots and calls back into the core it was bound to
+(`driver.bind(core)`):
 
-## What not to do
+- `await core.worker_report(session_id, kind="plan"|"concern"|"proposal"|"blocker",
+  summary=…, proposal=…)` — an upward report waiting for a decision;
+- `await core.worker_submit(session_id, branch=…, head_sha=…, changed_files=[…],
+  verification={"state": "passed"|"failed"|"skipped", "command": …, "exit_code": …,
+  "log_tail": …}, summary=…)` — a reviewable change.
 
+The core turns those callbacks into `report` / `submission` events and owns every status
+transition; a driver never writes the database. A container or remote-node backend would
+implement the same four methods and give each session a worktree and a scoped workspace.
+`LocalWorktreeWorkerDriver` (`agent/local_driver.py`) is the reference implementation.
+
+## Coding agent behind the local driver
+
+`SKEIN_AGENT_COMMAND` is a JSON argv. `{prompt}` in an argument is replaced with the task;
+without it the task is appended as the last argument. The agent runs with the worktree as
+its working directory, a per-session home directory (`HOME` / `USERPROFILE`) and an
+operating-system-only environment plus the variable names listed in `SKEIN_AGENT_ENV`.
+
+Two prompt shapes exist:
+
+- `PLAN_ONLY` — investigate read-only and end the final message with one line
+  `SKEIN_PLAN: {"summary": …, "analysis": …, "steps": […], "files": […], "risks": […],
+  "verification": …}`. The driver resets the worktree afterwards, so a plan leaves no
+  edits behind.
+- `IMPLEMENT` — change the worktree and exit 0. The driver stages and commits whatever is
+  dirty (so the agent may commit itself or not), then runs `SKEIN_AGENT_VERIFY` and submits.
+  The agent does not push.
+
+A non-zero exit is a failed worker run: the core closes open reports, marks the session
+`failed`, returns the work to `open` and posts `worker_failed` with the failure count.
+
+## Verification
+
+`SKEIN_AGENT_VERIFY` is one shell command run in the worktree after the agent returns; exit
+code 0 is `passed`, anything else `failed`, empty skips it. Its command, exit code and the
+last 4000 characters of output are stored with the submission.
+
+## Event input
+
+External automation pushes events with the master token:
+
+```http
+POST /internal/agent/events
+X-Skein-Token: <SKEIN_TOKEN>
+{"source": "ci", "external_id": "run:42", "text": "main is red since #1234", "thread_key": "ci"}
+```
+
+`(source, external_id)` makes the call idempotent; when `external_id` is omitted one is
+generated, so the call is not idempotent. `source='worker'` is reserved and refused. The
+event is stored as a `message` in thread `(source, thread_key)` (default key `default`) and
+the actor is the caller's principal label.
+
+## Rules for a new extension
+
+- New configuration keys go in `config.py`, `.env.example` and
+  [configuration.md](configuration.md); the default must reproduce the previous behaviour.
 - Don't add a role or permission check outside `access.py`; add a row to the matrix.
 - Don't put a provider's host, cookie name or claim names in the core.
-- Don't make the core require a new service to start; if it is needed by one deployment,
-  it is an integration.
+- Don't make the core require a new service to start; if one deployment needs it, it is an
+  integration.
+- Tests must pass without network access; fake the external service.

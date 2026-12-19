@@ -1,81 +1,74 @@
 # What Skein is for
 
-> One sentence, one loop, three work surfaces. Product decisions defer to this page.
+> One sentence, one loop, one manager. Product decisions defer to this page.
 
 ## One sentence
 
 **Turn an event from any source into a reviewed coding-agent change a person can accept.**
 
-Not "another agent platform", and not a ticket tracker. Skein does one thing: starting from a
-real event — a chat message, an issue, a forum post, a monitoring alert — it turns the
-accepted ones into tickets, dispatches isolated coding workers, verifies the result, and
-delivers a draft pull request with evidence back to a human.
+Not "another agent platform", and not a ticket tracker. Skein is a Super Agent control
+plane: a person acts as client/owner, one persistent **Router** acts as manager, and worker
+sessions are the employees. The Router turns what the client says — and what workers report
+back — into work items, plans and submissions; a person makes every acceptance decision.
 
 ## Who it is for
 
 - Maintainers of a small team — typically one to three people.
 - Who answer three questions every day: **what needs me now? who is doing what? where is it
   stuck?**
-- Whose feedback is scattered across a forum, a chat, an issue tracker, CI and monitoring,
-  and who do not want to hand their code or their gate to a hosted agent.
+- Who want an agent to do the work without handing their code, their gate or their identity
+  system to a hosted platform.
 - Without assuming a dedicated SRE, multi-tenancy, or anyone with time to read long logs.
 
 ## The loop
 
 ```text
-event from any source (chat / issue / forum / CI / monitoring / email / webhook)
-      │
-      ▼
-connector (verify, normalize, idempotent external id)
-      │
-      ▼
-trigger → thread → ticket (deduplicated; a thread groups follow-ups)
-      │
-      ▼
-dispatched to an isolated coding-agent worker on a node
-      │
-      ▼
-delivery (branch, commits, diffstat, verification evidence)
-      │
-      ▼
-human acceptance (approve / reject)
+person ◀── chat / decisions / review ──▶ Console
+                                            │
+                                  one event stream
+                                            │
+                                     Router (manager)
+                                   plan · assign · answer
+                                            │
+                          dispatch ──▶ worker session (own worktree, own branch)
+                                            │
+                      plan report (wait) ──▶ implement ──▶ submission (verification)
+                                            │
+                     person: approve / request_changes / reject  (Skein never merges)
 ```
 
-The human gate is hard. The system may collect, judge and execute automatically; it does
-**not** merge code for anyone.
+The human gate is hard. The Router may plan, assign, answer and escalate; the system does
+**not** approve a submission or merge code for anyone. Every step — reply, action, tool
+call, decision — lands in one decision ledger.
 
-**Current state:** connectors submit triggers through `POST /api/v1/triggers` (plus the
-signed GitHub webhook); deterministic admission creates, records or ignores them; Thread
-write bindings route follow-ups to the same worker; and the Router (`off` / `rules` /
-`model`) answers in the console, dispatches staged tickets and, with
-`SKEIN_ROUTER_INTAKE=1`, makes batched intake decisions. See [status.md](status.md) and the
-[roadmap](../ROADMAP.md).
+**Current state:** the Super Agent core is the control plane: one durable event stream,
+one Router loop with read-only planning tools, plan-first work with revisions, background
+worker runs, submission review with `request_changes`, an autonomy budget, and a local
+worktree worker driver. See [status.md](status.md) and the [roadmap](../ROADMAP.md).
 
-## Three work surfaces
+## The workbench
 
-The main navigation has three entries, answering three different questions:
+The console has four working pages plus an about page, each answering one question:
 
-| Surface | Question | Contains |
+| Page | Question | Contains |
 | --- | --- | --- |
-| **Today** | What should I do now? | Awaiting review, stuck dispatches, what is running |
-| **Tickets** | Where did this get to? | Ticket list, detail, dispatch, review, delivery card |
-| **Operations** | Who is running what, where is it stuck? | Overview map, recent dispatches, nodes, worker sessions, event stream, signals |
+| **对话** | What does the manager say, and what needs me? | The Router conversation; core state; open reports waiting for a decision; newest work items |
+| **工作项** | Where is this work, and what do I decide? | List and detail: acceptance, scope, plan decisions, submission review, dispatch/steer/cancel, reports, sessions, the ledger |
+| **记忆** | What does the Router remember? | Scoped memories: recall, add, forget |
+| **流水** | What just happened? | The event stream and the decision ledger |
 
-Internal mechanics (admission policies, Router memory, execution overrides) do not get a
-user-facing page; they are either data or need a more precise entry point than a generic
-settings page.
+Internal mechanics do not get a user-facing settings page; they are either data or need a
+more precise entry point.
 
 ## What it is not
 
-- Not a chatbot: chat is one possible source; the main interface is tickets and state.
-- Not a coding-agent harness or an IDE: the worker is an adapter around an agent you
-  already use.
-- Not CI/CD: it does not merge or release for you.
-- Not a general multi-tenant agent platform.
-- Not tied to one forum, chat, or issue tracker. Those are connectors and deployment
-  profiles, not the core.
-- Not a dashboard: metrics exist only where they point at an action. The Today map is
-  navigation — every point opens the object it represents.
+- Not a chatbot: chat is one way in; the durable objects are work items, reports,
+  submissions and the ledger.
+- Not a coding-agent harness or an IDE: the worker runs an agent CLI you already use.
+- Not CI/CD: it does not push, merge or release for you.
+- Not a general multi-tenant agent platform, and not an org chart of separate agents.
+- Not tied to one forum, chat, issue tracker or repository host. Those are inputs, adapters
+  or deployment choices, not the core.
 
 ## Product principles
 
@@ -84,18 +77,16 @@ settings page.
 3. **The system stays quiet; it speaks when a person needs to act.**
 4. **Human review is the hard gate; buttons state their consequence.**
 5. **An empty state says what to do next, not just "no data".**
-6. **Failures are visible**: failed dispatches and failed PRs say why, on screen and in the
-   audit trail.
-7. **Zero configuration works**: with nothing configured, the core loop still runs.
-8. **A source is an adapter, not a core assumption**: the same product works for a
-   community forum, a GitHub-only team, or an internal monitoring system.
+6. **Failures are visible**: failed workers, refused actions and timeouts say why, on screen
+   and in the ledger.
+7. **The ledger is the truth**: anything the Router did can be traced to an event and a
+   decision.
+8. **A source is an adapter, not a core assumption**.
 
 ## What success looks like
 
 - Time from an event arriving to a human accepting the change.
-- How long accepted-for-review items wait.
-- First-pass acceptance rate.
-- The share of events that should not have been opened as tickets.
-- How many things get stuck (dispatch timeouts, offline nodes).
+- How long submissions wait for review.
+- First-pass acceptance rate (approved before any `request_changes`).
+- How many things get stuck (failed workers, plans waiting, budget exhausted).
 - How many times a day a person has to intervene.
-- Cross-repository change success (once ChangeSets exist).

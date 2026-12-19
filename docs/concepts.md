@@ -1,159 +1,122 @@
 # Core concepts
 
-> Skein is source-agnostic. A forum, a chat, an issue tracker, a CI job and a monitoring
-> alert are all the same shape to the control plane: an event with a source, a thread and an
-> idempotent id. This page defines that shape. Deployment-specific examples live in
-> [deployment-profiles/](deployment-profiles/), not here.
+Skein's vocabulary is small. One process, one event stream, one manager — the **Router** —
+and worker sessions that do the work. This page defines each word as the code uses it.
 
-## The chain
+## Router
 
-```text
-Source → Connector → Trigger → Thread → Ticket → Worker → Verification → Receipt → Human
-```
+The one persistent manager. It reads a batch of events, replies to people and acts through a
+small action vocabulary (`create_work`, `dispatch_work`, `decide_report`, `steer_worker`,
+`cancel_work`, `remember`). It can look things up with read-only tools (`search`, `inspect`,
+`recall`) before answering. It may approve or return a plan, assign work, answer and
+escalate; it never approves a submission, never cancels unless asked or clearly obsolete,
+and never merges. It is not a separate agent per channel: chat, reports and worker outcomes
+all reach the same Router through the same stream.
 
-The Router is the persistent human-facing agent that sits beside this chain: `off` never
-proposes anything, `rules` dispatches deterministically, and `model` can answer questions
-and choose actions in the console; `SKEIN_ROUTER_INTAKE=1` adds batched semantic intake. It
-is not a requirement for using the ticket loop.
+## Event
 
-## Core concepts (today)
+One row in the single durable event stream (`events`), idempotent per
+`(source, external_id)`. Types:
 
-### Source
+| Type | Meaning |
+| --- | --- |
+| `message` | A person's chat message |
+| `report` | A worker's upward report or plan (the details are in `reports`) |
+| `submission` | A worker finished a change; the work waits for review |
+| `worker_failed` | A worker run died; the work is back in `open`, with the consecutive failure count |
+| `work_filed` | A person filed a work item without going through the Router |
+| `notice` | A system message, for example a refused action or an exhausted autonomy budget |
 
-Where an event came from: a forum, a chat, an issue tracker, a CI job, a monitoring system,
-an email thread. A source is a **label and a policy boundary**, not a process. It answers:
-"which trust rules, rate limits and allowlists apply to this event?"
+Events are `pending` → `processing` → `done` (or `ignored` / `failed`). A failed Router turn
+returns them to `pending` with exponential backoff.
 
-**Not** a connector, and not a repository.
+## Thread
 
-### Connector
+Conversation scope, keyed by `(channel, external_key)`. The console uses one thread
+(`console` / `primary`). A thread groups messages, filed work and Router decisions.
 
-A small adapter that receives or observes events from one source, verifies their
-authenticity, normalizes them into a Trigger, and submits them to the control plane. A
-connector has its own scoped credential. It has no repository write access, no control-plane
-database access, and no cluster credentials.
+## Work
 
-Connector credentials are scoped to a source and separate from the control-plane token. See
-[connectors.md](connectors.md).
+The unit a person tracks: a code (`W-XXXXXX`), title, summary, acceptance criteria, scope
+(allow/deny paths) and status. `open` → `active` → `waiting` (a plan is waiting for a
+decision) → `review` (a submission is waiting for review) → `done` / `cancelled`. A failed
+worker returns it to `open`. With `plan_first` the worker must submit a plan before
+implementing. A work item is not a worker and not a branch.
 
-**Not** the control plane, and not a worker.
+## Session and worker
 
-### Trigger
+A **session** is one worker's continuous engagement with a work item: at most one live
+session per work item. A **worker** is the coding agent running inside that session under
+the configured `WorkerDriver` — for the local driver, a CLI process in its own git worktree
+on a branch `agent/<code>-<session>` with its own home directory. A returned submission or a
+steer continues in the same session and worktree. The worker does not talk to people, does
+not merge, and does not approve anything.
 
-One normalized, idempotent event:
+## Report
 
-```json
-{
-  "source": "community",
-  "external_id": "post:42",
-  "thread_key": "post:42",
-  "actor": "user:278",
-  "text": "The sign-in button is off screen on phones",
-  "mentioned": false,
-  "payload": {}
-}
-```
+An upward message from a worker that wants a decision: a `plan` (for plan-first work),
+`concern`, `proposal` or `blocker`. Reports are `open` → `approved` / `rejected` /
+`revising`. At most one open plan per work item. Deciding a plan:
 
-A trigger may be ignored, recorded, or turned into a ticket. `(source, external_id)` is the
-idempotency key. A trigger is **not** a ticket.
+- **approve** — the worker implements the plan and submits;
+- **request_changes** (note required) — the plan is `revising`, the work and session go
+  back to `active`, and the same worker is asked for a new plan;
+- **reject** — the work is cancelled without implementing.
 
-### Thread
+The Router or a signed-in admin/owner may decide it; the autonomy budget bounds Router
+approvals.
 
-The stable identity of a conversation: a forum post and its replies, a pull request and its
-review comments, a chat thread. A Thread groups triggers and tickets so that a follow-up can
-find the work that is already happening. It is **not** a session and not a ticket.
+## Submission
 
-### Ticket
+A reviewable change: branch, head SHA, changed files, the worker's summary, and the
+**verification** result. At most one pending submission per work item. A person (or the
+Router for the initial plan gate, never for a submission) reviews it: `approve` marks the
+work `done` and releases the worktree; `reject` cancels; `request_changes` (note required)
+marks it `revising` and steers the same worker to build a new revision on the same branch.
 
-The unit of work a person tracks: provenance, status, the Thread it belongs to, and what was
-delivered. A ticket moves through `staged → running → review → done / rejected`;
-a staged ticket can also be closed as `rejected` without being dispatched (duplicate or no
-longer wanted).
-A staged ticket that is too big can be split into smaller child tickets (`split`), each
-with its own thread and a link to its parent. It is **not** a worker and not a branch.
+## Verification
 
-### Worker
+The repository's check command run in the worktree before a submission is offered for
+review. Its state (`passed` / `failed` / `skipped`), command, exit code and log tail travel
+with the submission — evidence the reviewer sees, not a claim by the agent. Verification is
+not a shared test environment.
 
-One isolated coding-agent session on a node: one repository, one worktree, one branch. A
-worker edits, commits and pushes a fix branch, and reports progress to the control plane. It
-does not talk to the end user, does not open pull requests, and does not merge. It is **not**
-the Router.
+## Decision ledger
 
-### Verification
+An append-only record of everything the Router and people did: actor, action, arguments and
+result, linked to the work item it concerns. Every chat reply, action, tool call, plan
+decision, review and cancel lands here; it is the audit trail.
 
-A check that runs against a change and produces evidence: a command, an exit code, a log
-tail, a head SHA — later, a disposable preview environment with a URL and a TTL. Verification
-is **not** the shared test environment.
+## Memory
 
-### Receipt
+Durable notes the Router remembers across threads, scoped `global`, `thread` or `work`, with
+tags. The Router writes them with `remember` and reads them with `recall`; people manage
+them over HTTP and in the console under 记忆.
 
-The control-plane-generated evidence bundle attached to a change. The agent never writes its
-own receipt. The first version contains only what the control plane can actually produce:
-the command, its exit code, the log tail and the head SHA. Preview URLs, image digests, cost
-and sandbox attestation are added only when they are real. A receipt is **not** a claim by
-the agent.
+## Autonomy budget
 
-### Human
+One client request (a message or filed work) pays for at most six Router-initiated worker
+launches. Past that the core refuses with `autonomy_budget_exhausted`, posts one `notice`
+and starts nothing automatically until the client writes again. A decision made by a person
+is never capped.
 
-The person who approves or rejects the receipt and the draft pull request. Skein never
-merges and never approves on its own. The human gate is the product boundary, not a
-temporary limitation.
+## Human
 
-## Current behavior
+The client and the only gate that matters. People review every submission and decide plans;
+Skein never merges and never approves a submission on its own. The human gate is the
+product boundary, not a temporary limitation.
 
-- Connectors submit triggers; `(source, external_id)` is the idempotency key and a Thread is
-  keyed by `(source, thread_key)`.
-- Admission is deterministic (`ignore`, `record`, `process`) and runs before any ticket is
-  created. An active write binding carrying a live worker makes a follow-up trigger
-  direct-through; otherwise it joins the Thread's active ticket or creates a new one.
-  Observation bindings record updates on other Threads without taking their write slot.
-- Tickets move through `staged → running → review → done/rejected`. A machine
-  token can dispatch and cancel, but review and Router chat are human-only.
-- The Router is a real, persistent object: it can report state with no model, use
-  deterministic auto-dispatch, or use a model for chat actions, intake, directory search and
-  scoped memory. It never merges.
-- A worker result becomes a receipt: command, exit code, log tail and head SHA. The branch and
-  draft PR are recorded only when the node truthfully reports a push.
-- Not implemented yet: per-PR ephemeral verification, multi-repo ChangeSets, and strong
-  worker isolation by default.
+## WorkerDriver
 
-[status.md](status.md) is the authority for each row.
-
-## Roadmap concepts
-
-These are not implemented today. They are named here so the documentation and the code can
-grow in the same direction.
-
-- **ChangeSet** — a group of repo-target-scoped work items and pull requests that must be
-  reviewed and verified together. It is **not** a branch and not a single pull request.
-
-Deployment profiles are examples and configuration under
-[deployment-profiles/](deployment-profiles/README.md), not core concepts.
-
-## A worked example
-
-A community forum is one deployment profile, not a core concept:
-
-```text
-Source:       community          (a policy label)
-Connector:    community-forum    (a webhook adapter with its own key)
-Trigger:      {source: "community", external_id: "post:42", thread_key: "post:42", ...}
-Thread:       community:post:42
-Ticket:       SK-…              (created only if the trigger is accepted)
-Repo target:  acme/app          (the repository a node serves)
-Worker:       one worktree, one branch, one agent session
-Verification: the repository's test command, run by the control plane
-Receipt:      command + exit code + log tail + head SHA
-Human:        approves or rejects the draft PR
-```
-
-A chat message, a GitHub issue and a monitoring alert use the same chain with a different
-connector and a different source policy. The core does not know which one it is.
+The boundary between the core and the execution plane: `start`, `resume`, `steer`,
+`release`, with callbacks `worker_report` and `worker_submit`. The core owns state and
+decisions; a driver owns processes, worktrees and cleanup. Only `local` ships today.
 
 ## What is deliberately not a concept
 
 - A **model**, an **IDE**, a **CI system**, or a **general workflow builder**.
-- A **session** the user must manage. Sessions are an implementation detail; the ticket and
-  the Thread are the durable objects.
-- A **platform-specific field** such as a forum's parent-post id. The connector normalizes it
-  into `thread_key`; the core never sees it.
+- A **multi-agent org chart**: there is one Router and plain worker sessions.
+- A **platform-specific field** such as a forum's parent-post id or a pull request's review
+  comment — those belong to an adapter, not the core.
+- **Ticket**, **Trigger**, **Connector**, **Node**, **Receipt**, **Forge**: the previous
+  generation's vocabulary, removed in this release.

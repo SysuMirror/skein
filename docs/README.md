@@ -6,63 +6,36 @@ may lag behind and say so.
 ## Start here
 
 1. [../README.md](../README.md) — what Skein is, and the shortest path to seeing it work
-2. [quickstart.md](quickstart.md) — demo, from source, a real node, a connector
-3. [architecture.md](architecture.md) — the three parts, three sources of truth, and what
-   is deliberately not implemented; the maintained visual companion is
-   [architecture-map.html](architecture-map.html)
-4. [product.md](product.md) — who it is for, the loop, the three work surfaces
-5. [status.md](status.md) — what is implemented, prototype, or roadmap
-6. [../ROADMAP.md](../ROADMAP.md) — the public roadmap: what is built and what comes next
-7. [implementation-plan.md](implementation-plan.md) — the current engineering plan
-
-## Experiment log
-
-- [experiment-log-2026-12-16.md](experiment-log-2026-12-16.md) — a local end-to-end run
-  against a real repository with a small model: what broke, what was fixed, what is still
-  open. The current architecture lives in [architecture.md](architecture.md) and
-  [status.md](status.md); old design proposals and ADRs were removed once implemented.
-
-## Concepts and connectors
-
-- [concepts.md](concepts.md) — Source, Connector, Trigger, Thread, Ticket, Worker,
-  Verification, Receipt; the generic chain
-- [connectors.md](connectors.md) — how to connect any source; the public API, idempotency,
-  callbacks, retries
-- [deployment-profiles/](deployment-profiles/README.md) — examples of a specific
-  deployment mapping onto the generic concepts
-
-## Examples
-
-- [examples/auth/http-provider/](../examples/auth/http-provider/README.md) — an HTTP
-  session-verify recipe (SSO-style) for the built-in `http` authenticator
-- [examples/deployments/small-team/](../examples/deployments/small-team/README.md) — a full
-  deployment profile
+2. [quickstart.md](quickstart.md) — compose demo, from source, a real worker, the HTTP API
+3. [concepts.md](concepts.md) — Router, Event, Thread, Work, Session, Report, Submission,
+   Verification, Decision ledger, Memory, Autonomy budget
+4. [architecture.md](architecture.md) — one process, one stream, one Router loop; the
+   maintained visual companion is [architecture-map.html](architecture-map.html)
+5. [product.md](product.md) — who it is for, the loop, the workbench
+6. [status.md](status.md) — what is implemented, and what is roadmap
+7. [../ROADMAP.md](../ROADMAP.md) — the public roadmap
 
 ## Operating it
 
-- [deployment.md](deployment.md) — install (docker / systemd / K8s pod), upgrade and
-  rollback, backup, self-checks
+- [deployment.md](deployment.md) — docker / systemd / a reverse proxy, upgrade, backup,
+  self-checks
 - [configuration.md](configuration.md) — every environment key, its default and meaning
 - [authentication.md](authentication.md) — external identity, roles, the permission matrix,
-  HTTP/header/plugin authenticators
-- [connectors.md](connectors.md) — the public API and how to connect a source
+  http/headers/plugin authenticators
 - [deploy/docker/README.md](../deploy/docker/README.md) — the docker compose demo
-- [deploy/pod/README.md](../deploy/pod/README.md) — the node side
-- [release-workflow.md](release-workflow.md) — `develop` and `main`, what deploys when
-- [examples/deployments/small-team/](../examples/deployments/small-team/README.md) — one
-  example deployment's configuration, with placeholders
+- [deploy/dev/README.md](../deploy/dev/README.md) — local development with mock auth
+- [examples/auth/http-provider/](../examples/auth/http-provider/README.md) — an HTTP
+  session-verify recipe (SSO-style) for the built-in `http` authenticator
+- [release-workflow.md](release-workflow.md) — `develop` and `main`, what ships when
 - [../SECURITY.md](../SECURITY.md) — credentials, boundaries, how to report a problem
 
 ## Internals
 
-- [control-plane.md](control-plane.md) — modules, routes, data tables
-- [schema-migrations.md](schema-migrations.md) — schema versions, upgrade rules, frozen fixtures
-- [console.md](console.md) — pages, live snapshots, sign-in flow, what each role sees
-- [worker-runtime.md](worker-runtime.md) — where a worker runs and how it is isolated
-- [sandbox.md](sandbox.md) — the optional `systemd-run` sandbox around a worker
-- [llm-trace.md](llm-trace.md) — model-call traces
-- [extending.md](extending.md) — the extension points and how to add one
-- [repo-metadata.md](repo-metadata.md) — the repository description and topics, kept in sync with GitHub
+- [control-plane.md](control-plane.md) — modules, routes, error mapping
+- [data.md](data.md) — the single SQLite schema, invariants, fresh-only rule
+- [console.md](console.md) — pages, interactions, what each role sees
+- [extending.md](extending.md) — authenticator, model gateway, worker driver, coding agent
+- [../CHANGELOG.md](../CHANGELOG.md) — what changed in each release
 
 ## Conventions
 

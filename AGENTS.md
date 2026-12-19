@@ -1,7 +1,8 @@
 # Notes for coding agents
 
-You are working on Skein, a control plane that turns tickets into agent-authored pull
-requests. The same rules apply whether a human or a dispatched worker edits this repository.
+You are working on Skein, a control plane that turns requests and events into reviewed
+agent-authored changes. The same rules apply whether a human or a dispatched worker edits
+this repository.
 
 ## Run things
 
@@ -10,7 +11,6 @@ make install        # once: control plane, editable, with dev extras
 make test           # pytest (no network needed)
 make lint           # ruff
 make build-console  # vue-tsc + vite (services/console)
-cd services/node-agent && npm test
 make check-docs     # relative links in Markdown
 ```
 

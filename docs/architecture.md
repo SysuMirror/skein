@@ -48,7 +48,7 @@ turn claims a batch, replies and acts, and records everything in one decision le
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
 | `agent/service.py` | `SuperAgent` facade: ingest/chat, `file_work`, dispatch, tracked background worker runs, worker reports/submissions, Router action execution, `decide_report`/`review`/`cancel_work` gates, steer/memory APIs, autonomy budget, startup `recover`, `run_forever` |
 | `agent/api.py` | HTTP router under `/internal/agent`: state, events, decision ledger, threads, chat, work (file, list, detail, dispatch, steer, cancel, review), open reports and their decisions, memory |
-| `services/console/src/` | Vue 3 + naive-ui console: the 超级代理 workbench (`/core/chat`, `/core/works/:ref?`, `/core/memories`, `/core/activity`) |
+| `services/console/src/` | Vue 3 + naive-ui console: the Super Agent workbench (`/chat`, `/works/:ref?`, `/memories`, `/activity`, `/about`) |
 
 ## The loop
 
@@ -168,9 +168,9 @@ only place roles are interpreted.
 
 ## The console
 
-`services/console` is one Vue 3 + naive-ui single-page app with a 超级代理 section: 对话
-(`/core/chat`), 工作项 (`/core/works/:ref?`), 记忆 (`/core/memories`) and 流水
-(`/core/activity`). It signs in through `/api/session` and drives `/internal/agent/*`,
+`services/console` is one Vue 3 + naive-ui single-page app: 对话 (`/`, `/chat`), 工作项
+(`/works/:ref?`), 记忆 (`/memories`), 流水 (`/activity`) and 这是什么 (`/about`). There
+is no other core. It signs in through `/api/session` and drives `/internal/agent/*`,
 polling a few seconds apart; see [console.md](console.md).
 
 ## Safety boundaries

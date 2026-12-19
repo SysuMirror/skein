@@ -7,8 +7,8 @@
   (`journalctl -u skein-control` or `docker compose logs control`).
 - **Security issues** — privately, per [SECURITY.md](SECURITY.md). Never in a public issue.
 - **Deploying** — start with [docs/deployment.md](docs/deployment.md), then
-  [docs/configuration.md](docs/configuration.md) for every switch. The node side is in
-  [deploy/pod/README.md](deploy/pod/README.md).
+  [docs/configuration.md](docs/configuration.md) for every switch. Local setup is in
+  [docs/quickstart.md](docs/quickstart.md).
 
 Skein is maintained by volunteers; expect a few days before a reply. There is no paid
 support and no hosted service.

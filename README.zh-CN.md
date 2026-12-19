@@ -6,118 +6,122 @@
 
 **每一次 Agent 变更，都交付一个可验收的结果。**
 
-Skein 是一个自托管的编码 Agent 控制面。任何事件——一条聊天消息、一个 issue、一条监控告警——都可以变成一张工单。一个 **Worker** 在隔离的 worktree 里修复它、推送分支；控制面运行仓库检查并把**回执（Receipt）**——执行命令、退出码、日志尾和 head SHA——附在变更上，再打开草稿 PR，带上分支、提交和 diffstat；人决定通过还是驳回。**没有任何东西会自己合入。**
+Skein 是一个自托管的编码 Agent **超级代理（Super Agent）控制面**。人是客户，唯一的
+**Router** 是经理，**Worker 会话**是员工。客户说的话——一条对话消息、一个直接提交的
+工作项、集成推来的事件——都会变成工作。Worker 在独立的 git worktree 里调研，需要时先
+提交方案，再实现并提交分支，附带验证结果。人决定通过、退回修改或驳回。**没有任何东西
+会自己合入**，也没有任何提交会在没有人参与时被接受。
 
-Skein 不假设某一种来源。论坛、聊天、issue tracker、CI、监控告警都通过一个小型 **Connector（连接器）** 接入；核心只看到来源标签、幂等的外部编号、线索键和文本。同一个控制面可以服务社区论坛、只用 GitHub 的团队，或内部监控系统。
-
-> **一个 Router，多个隔离 Worker。** Skein 的 Router（`off` / `rules` / `model`）与工单链并行；统一的 Thread 写绑定把跟进送回同一个 Worker，观察绑定让工单关注其他 Thread。下一步见 [ROADMAP.md](ROADMAP.md)。
+> **一个 Router，多个隔离的 Worker。** 一条持久事件流、一本决策账本：对话、方案、提交
+> 和失败都到达同一个经理。
 
 ## 它是什么，不是什么
 
 | Skein 是 | Skein 不是 |
 | --- | --- |
 | 自托管、单租户的编码 Agent 控制面 | 多租户 SaaS 或托管 Agent 平台 |
-| 来源无关的接入与路由层 | 通用工作流构建器、RPA、cron runner |
-| 基于 git worktree 的隔离 Worker 编排器 | 编码 Agent harness、IDE、编辑器、模型 |
-| 带证据、草稿 PR、人工闸门的交付层 | 自动合入/自动部署系统 |
-| 通过一个 LLM 网关做到模型无关 | 模型网关或推理服务 |
-| 连接器友好：接入你自己的来源 | 绑定某个论坛、聊天或 issue tracker |
+| 把请求和员工汇报变成决策的一个 Router | 多个独立 Agent 的架构图，也不是聊天产品 |
+| 在隔离 git worktree 中运行 Worker 的编排器 | 编码 Agent harness、IDE、编辑器或模型 |
+| 带方案、提交与证据的验收工作台 | 自动合入/自动部署系统 |
+| 通过 OpenAI 兼容网关做到模型无关 | 模型网关或推理服务 |
+| 通过外部鉴权接入自有身份体系 | 密码库或登录服务 |
 
 ## 它怎么工作
 
 ```text
-来源 → Connector → Trigger → Thread → Ticket → Worker → Verification → Receipt → 人
+人 ◀── 对话 / 决策 / 验收 ──▶ 控制台
+                                │
+                            单一事件流
+                                │
+                          Router（经理）
+                        规划 · 派工 · 答复
+                                │
+              派单 ──▶ Worker 会话（独立 worktree、独立分支）
+                                │
+        方案汇报（等待）──▶ 实现 ──▶ 提交（附验证结果）
+                                │
+              人：通过 / 退回修改 / 驳回   （Skein 从不合入）
 ```
 
-- **来源（Source）**——事件从哪来：论坛、聊天、issue tracker、CI、监控、邮件。来源是策略标签，不是进程。
-- **连接器（Connector）**——一个有自己作用域密钥的小适配器：验签、归一化、提交。它没有仓库写权限，也没有控制面主令牌。
-- **触发（Trigger）**——一条幂等事件：`source` + `external_id`，有则带 `thread_key`。准入策略决定忽略、记录还是转成工单；设置 `SKEIN_ROUTER_INTAKE=1` 时，新 Thread 的事件可以等待 Router 的批量模型决策。
-- **线索（Thread）**——对话身份：一个帖子、一个 PR、一个聊天话题。
-- **工单（Ticket）**——人追踪的工作单元：来源、状态、交付。
-- **Worker**——节点上的一个隔离编码会话：一个仓库、一个 worktree、一个分支；不直接对人说话，不合入。
-- **验证 / 回执（Verification / Receipt）**——控制面运行仓库的检查，记录命令、退出码、日志尾和 head SHA；预览 URL 和沙箱证明等真正能产出时再加。
-- **人**——通过或驳回。Skein 从不合入。
+- **Router** —— 唯一的经理。认领一批事件（对话消息、员工汇报、提交、失败、直接提交的
+  工作、系统通知），回复并执行一小组动作；需要时先用只读工具查询。
+- **工作项（Work）** —— 人追踪的单元（`W-XXXXXX`）：验收标准、范围、是否先出方案，
+  状态 `open → active → waiting → review → done / cancelled`。
+- **Worker 会话** —— 一个编码 Agent 在独立的 git worktree、分支和自己的 home 目录中工作；
+  向上汇报方案、提交变更，不直接对人说话，从不合入。
+- **提交（Submission）** —— 分支、head、改动文件、Worker 说明与**验证结果**。人决定通过、
+  退回修改（同一个 Worker 在同一分支上重做）或驳回。
+- **决策账本** —— 每一次回复、动作、工具调用、决定与验收，只增不改。
 
-完整概念见 [docs/concepts.md](docs/concepts.md)，接入来源见 [docs/connectors.md](docs/connectors.md)。
+完整词汇见 [docs/concepts.md](docs/concepts.md)。
 
 ## 五分钟看闭环
 
-**内置 mock 编码 Agent，不需要模型 key：**
+**用假身份服务看控制台**（不需要模型 key 即可登录）：
 
 ```bash
 git clone https://github.com/OWNER/skein.git && cd skein
 docker compose up --build
 # 控制台：http://localhost:7800/console/   登录：在假 SSO 页选一个用户
-docker compose logs -f demo                  # 一张单走完整条流水线
 ```
 
 **或者从源码跑**（Python 3.10+、Node 22+）：
 
 ```bash
 make install && make build-console
-node deploy/dev/mock-auth.mjs &   # 假外部 SSO
-services/control/dev.sh           # 控制台：http://127.0.0.1:7800/console/
+services/control/dev.sh           # 假外部 SSO + 控制面，控制台在 :7800/console/
 ```
 
-**再接一个真正的节点**——一台装了编码 Agent（默认 Claude Code）并克隆了你的仓库的机器：
-
-```bash
-bash deploy/pod/setup.sh                  # 在节点上：环境检查、~/repos、起始环境文件
-bash deploy/pod/install-supervisor.sh     # 让节点代理常驻
-```
-
-完整步骤见 [docs/quickstart.md](docs/quickstart.md)；节点细节见 [deploy/pod/README.md](deploy/pod/README.md)。
-
-## 接入你的来源
-
-Connector 就是任何能用自己凭证 POST JSON 的程序。参考路径是公共 API（[docs/connectors.md](docs/connectors.md)）；第一批连接器示例包括通用签名 webhook、GitHub、聊天、监控和社区论坛。**论坛只是一个示例，不是默认。**
-
-```bash
-skein connector issue --name community-bot --purpose "turns community posts into tickets"
-curl -s -X POST $SKEIN_URL/api/v1/triggers \
-  -H "Authorization: Bearer $SKEIN_CONNECTOR_KEY" -H "Content-Type: application/json" \
-  -d '{"title":"Cannot upload avatars","source":"community","external_id":"post:42","mentioned":true}'
-```
-
-每个连接器有自己的作用域凭证，与控制面令牌分离。见 [docs/connectors.md](docs/connectors.md) 和 [部署配置示例](docs/deployment-profiles/README.md)。
+**再给它一个模型和真实 Worker**：设置 `SKEIN_LLM_BASE`、`SKEIN_LLM_KEY`、
+`SKEIN_AGENT_MODEL`、`SKEIN_AGENT_WORKER=local`、`SKEIN_AGENT_REPO`、
+`SKEIN_AGENT_COMMAND`（见 [`.env.example`](.env.example)）。完整步骤见
+[docs/quickstart.md](docs/quickstart.md)。
 
 ## 核心概念
 
 | 概念 | 是什么 |
 | --- | --- |
-| **来源 Source** | 事件从哪来，以及它的信任策略。不是进程。 |
-| **连接器 Connector** | 有自己密钥、负责验签/归一化/提交的小适配器。 |
-| **触发 Trigger** | 一条幂等事件；可以忽略、只记录，或变成工单。 |
-| **线索 Thread** | 把触发和工单归到一起的对话身份。 |
-| **工单 Ticket** | 人追踪的工作（`staged → assigned → running → review → done / rejected`）。 |
-| **仓库目标 Repo target** | 节点服务的一个仓库：代码托管 slug、基础分支与本地克隆。 |
-| **节点 Node** | 主动拨出连接控制面、运行 Worker 的机器；不需要入站端口。 |
-| **Worker** | 一个隔离的编码会话：一个仓库、一个 worktree、一个分支。 |
-| **验证 / 回执** | 控制面运行的检查，以及附在变更上的证据。 |
-| **人** | 通过或驳回。Skein 从不合入。 |
+| **Router** | 唯一的持久经理；每回合对一批事件输出一个 JSON。 |
+| **事件 Event** | 单一事件流里的一条幂等记录：消息、汇报、提交、失败、建项、通知。 |
+| **线索 Thread** | 对话范围；控制台使用一条主线。 |
+| **工作项 Work** | 人追踪的单元（`W-XXXXXX`），带验收、范围和状态。 |
+| **会话 / Worker** | Worker 与工作项的一次合作：独立 worktree 与分支里的编码 Agent。 |
+| **汇报 Report** | 等待决定的方案、疑虑、提议或阻碍。 |
+| **提交 Submission** | 带验证结果、等待人验收的分支。 |
+| **决策账本** | Router 和人做过的一切的只增不改记录。 |
+| **记忆 Memory** | Router 记住与回忆的作用域笔记。 |
+| **人工闸门** | 人决定方案并验收每一次提交。Skein 从不合入。 |
 
 ## 文档
 
 从 [docs/README.md](docs/README.md) 开始。推荐入口：
 
-- [docs/concepts.md](docs/concepts.md) — 来源、连接器、触发、线索、工单、Worker、验证、回执
-- [docs/connectors.md](docs/connectors.md) — 接入任意来源；公共 API、幂等、回调
-- [docs/quickstart.md](docs/quickstart.md) — 演示、源码、真实节点、连接器
-- [docs/architecture.md](docs/architecture.md) — 各部分的边界
-- [docs/status.md](docs/status.md) — 已实现 / 原型 / 路线图
-- [docs/deployment-profiles/](docs/deployment-profiles/README.md) — 社区论坛、只用 GitHub 的团队
+- [docs/concepts.md](docs/concepts.md) — 核心概念
+- [docs/quickstart.md](docs/quickstart.md) — 演示、源码、真实 Worker、HTTP API
+- [docs/architecture.md](docs/architecture.md) — 架构与边界
+- [docs/console.md](docs/console.md) — 控制台页面与权限
+- [docs/status.md](docs/status.md) — 已实现 / 路线图
+- [docs/authentication.md](docs/authentication.md) — 外部鉴权与权限矩阵
+- [docs/deployment.md](docs/deployment.md) — 部署、升级、备份、自检
+- [docs/configuration.md](docs/configuration.md) — 全部环境变量
+- [docs/extending.md](docs/extending.md) — 鉴权、模型网关、Worker 驱动、编码 Agent
 - [ROADMAP.md](ROADMAP.md) — 公开路线图
-- [docs/implementation-plan.md](docs/implementation-plan.md) — 工程落地计划
 
 英文文档是权威；中文翻译可能滞后。
 
 ## 状态
 
-早期公开版本（`0.1.0`）。工单 → 隔离 Worker → 草稿 PR 闭环已实现，包括连接器触发、Thread 绑定与直通、持久派工、验证回执和人工验收。Super Agent 主干也已实现：Router（`off` / `rules` / `model`）、语义准入（可选开启）、目录检索、Context Bundle、作用域记忆、Thread 观察、Watchdog 简报与发现、异步对话任务、节点能力匹配与排空。仍在路线图上：每变更临时验证、多仓变更集和默认强隔离。能力矩阵见 [docs/status.md](docs/status.md)，计划见 [ROADMAP.md](ROADMAP.md)。
+早期公开版本（`0.1.0`）。超级代理核心即控制面：单一事件流、带只读规划工具的 Router
+回合、可退回修改的方案先行、后台 Worker 运行、支持 `request_changes` 的提交验收、
+自主预算、本地 worktree Worker 驱动、带权限矩阵的 HTTP API，以及围绕它重建的控制台。
+上一代核心（工单、连接器、节点代理、Forge 客户端）已全部移除。仍在路线图上：容器或远程
+Worker 驱动、每变更临时验证、多仓变更。能力矩阵见 [docs/status.md](docs/status.md)，
+计划见 [ROADMAP.md](ROADMAP.md)。
 
 ## 安全
 
-凭据只放在仓库之外的环境文件里。Worker 看不到控制面主令牌；连接器密钥与控制面令牌分离；每个请求都经过权限检查。核心不存密码、不签发登录会话；身份来自部署方配置的外部鉴权。限流、轮换和漏洞报告见 [SECURITY.md](SECURITY.md)；当前隔离级别和限制见 [docs/worker-runtime.md](docs/worker-runtime.md)。
+凭据只放在仓库之外的环境文件里。Worker 从仅含操作系统变量的环境启动并使用独立 home
+目录，不会继承控制面令牌。每个请求都经同一权限矩阵检查。漏洞报告见 [SECURITY.md](SECURITY.md)。
 
 ## 贡献
 

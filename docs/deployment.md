@@ -1,21 +1,21 @@
 # Deployment
 
-Three parts: the control plane (required), execution nodes (needed to run workers), and
-optional integrations (on demand). The smallest useful deployment is the control plane, one
-node, and an external identity system for the console.
+One part: the **control plane** — one process, its SQLite database, the console it serves.
+Workers run on the same host through the local driver (`SKEIN_AGENT_WORKER=local`); on a
+plain server the control plane and its workers are the same unit. People sign in through
+your own identity system.
 
 ## Docker compose
 
-The demo stack in `docker-compose.yml` is a working deployment shape too: `control` (the API
-and the console), `node` (a real node agent), a `mock-auth` service, and a one-shot `demo`.
-Replace the demo tokens and the mock auth with your own environment (an env file with
-`SKEIN_AUTH_*`, a forge token, …), and drop the `demo` and `mock-auth` services. See
-[deploy/docker/README.md](../deploy/docker/README.md).
+`docker-compose.yml` in the repository root is a working demo of that shape: `control` (the
+API and the console) and `mock-auth` (a fake external SSO). Replace the demo tokens and the
+mock auth with your own environment (`SKEIN_AUTH_*`, `SKEIN_LLM_*`, …), and drop
+`mock-auth`. See [deploy/docker/README.md](../deploy/docker/README.md).
 
 ## systemd (recommended for a plain server)
 
-Requirements: Python 3.10+ (either `pip install services/control` or point `PYTHONPATH` at
-`services/control/src`) and Node 22+ to build the console.
+Requirements: Python 3.10+ and Node 22+ to build the console, plus `git` and whatever coding
+agent CLI your workers run.
 
 ```bash
 git clone https://github.com/OWNER/skein.git /opt/skein
@@ -23,51 +23,58 @@ cd /opt/skein/services/console && npm ci && npm run build
 sudo bash /opt/skein/deploy/scripts/install-control.sh
 ```
 
-`install-control.sh` is idempotent and does five things:
+`install-control.sh` is idempotent and:
 
 1. creates the data directory (`/var/lib/skein`, mode 700);
 2. writes the environment file (`/etc/skein/env`, mode 600, previous copy kept as
-   `.bak-<ts>`), generating `SKEIN_TOKEN` and a per-node token for `node-1` if you did not
-   supply them;
-3. installs `skein-control.service` from `deploy/systemd/` and starts it, and installs the
-   management CLI as `/usr/local/bin/skein`;
+   `.bak-<ts>`), generating `SKEIN_TOKEN` if you did not supply one;
+3. installs `skein-control.service` from `deploy/systemd/` and starts it;
 4. adds the daily backup cron (03:17, 7 days kept);
 5. checks `/health/live` and prints the configured authentication provider.
 
-**With no authentication variables the console is closed**: the master token still serves
-machines, but nobody can sign in. To open it, configure an external authenticator in the
-calling environment:
+**A normal deployment sets `SKEIN_REQUIRE_AUTH=1`** (the installer's default) and must
+provide an external authenticator in the calling environment; without one the installer
+refuses to run:
 
 ```bash
 sudo SKEIN_AUTH_PROVIDER=http \
-     SKEIN_AUTH_SESSION_COOKIE=unisso_sid \
-     SKEIN_AUTH_VERIFY_URL=https://sso.example.com/api/oauth/session/verify \
-     SKEIN_AUTH_REVOKE_URL=https://sso.example.com/api/oauth/session/revoke \
+     SKEIN_AUTH_SESSION_COOKIE=sid \
+     SKEIN_AUTH_VERIFY_URL=https://sso.example.com/api/session/verify \
+     SKEIN_AUTH_REVOKE_URL=https://sso.example.com/api/session/revoke \
      SKEIN_AUTH_VERIFY_FORMAT=form \
      SKEIN_AUTH_CLIENT_ID=… SKEIN_AUTH_CLIENT_SECRET=… \
      SKEIN_AUTH_LOGIN_URL=https://sso.example.com/login \
      SKEIN_AUTH_LOGOUT_URL=https://sso.example.com/logout \
+     SKEIN_LLM_BASE=https://llm.example.com/v1 SKEIN_LLM_KEY=… SKEIN_AGENT_MODEL=… \
      bash /opt/skein/deploy/scripts/install-control.sh
 ```
 
 The HTTP provider calls your SSO's session-verify API directly; no login form or user table
 lives in Skein. `headers` and `module:` plugins are the other options. See
-[authentication.md](authentication.md).
+[authentication.md](authentication.md). A closed development install may pass
+`SKEIN_REQUIRE_AUTH=0`.
 
 Not using systemd? Run `python -m skein` yourself with the same variables. The console is
 served by the control plane: if `services/console/dist` exists it is mounted at `/console/`
-(`SKEIN_CONSOLE_DIR` points at it when the layout differs). Behind a reverse proxy, start
-from `deploy/nginx/skein.conf` — SSE must not be buffered and `/api/agent/channel` is a
-WebSocket.
+(`SKEIN_CONSOLE_DIR` points at it when the layout differs).
 
-## Kubernetes pod
+## Behind a reverse proxy
 
-A node is easiest to run as a pod (that is one of the reference deployments): a long-lived
-container with a persistent volume for the repository clones, `node-agent.env`, and
-supervisord starting the agent (`deploy/pod/install-supervisor.sh`). The control plane
-itself needs a single writer — run **one** replica with a persistent volume for `SKEIN_DB`
-and `SKEIN_BLOB_ROOT`; see [deploy/pod/README.md](../deploy/pod/README.md) for the node and
-[control-plane.md](control-plane.md) for why one replica.
+Start from `deploy/nginx/skein.conf`. The only requirement is a long read timeout on the
+chat route: `POST /internal/agent/chat` waits up to 120 seconds for the Router's reply (a
+reply that arrives after the timeout still lands in the thread and the console picks it up
+on its next poll). There are no server-sent events or WebSockets. If you use
+`SKEIN_AUTH_PROVIDER=headers`, the proxy must strip client-supplied identity headers and
+inject the configured ones (and `X-Skein-Auth-Secret` when `SKEIN_AUTH_PROXY_SECRET` is set),
+and the control plane port must not be reachable directly.
+
+## Kubernetes
+
+The control plane needs **one replica** with a persistent volume for `SKEIN_DB` (and the
+worker directory next to it, unless `SKEIN_AGENT_WORKTREES` points elsewhere); SQLite with
+WAL is the single write point. The same pod runs local workers when `SKEIN_AGENT_WORKER=local`
+with a repository clone on the volume; give it `git` and the agent CLI, and forward the
+agent's credentials by name with `SKEIN_AGENT_ENV` from a Secret.
 
 ## Environment variables
 
@@ -86,8 +93,8 @@ curl -s http://127.0.0.1:7800/health/ready
 The control plane creates the current schema only. On startup a fresh data directory is
 initialized; an existing database from another release is refused with a message saying so.
 There is no in-place schema upgrade: discard the old data directory (or restore a backup
-set into a fresh one) and start again. Roll back the code with git; to roll back the
-database, stop the service and restore a backup set with
+into a fresh one) and start again. Roll back the code with git; to roll back the database,
+stop the service and restore a backup with
 [restore-skein.py](../deploy/scripts/restore-skein.py).
 
 Console sign-in is owned by the external identity system, so upgrading Skein does not expire
@@ -96,30 +103,26 @@ anyone's SSO session.
 ## Backup
 
 `deploy/scripts/backup-skein.sh` takes a consistent snapshot through SQLite's online backup
-API (copying the file under WAL can be inconsistent) and archives `SKEIN_BLOB_ROOT` in the
-same run. A fresh install with no database prints a skip message and exits successfully, so
-the timer does not report a failure before the first ticket exists.
+API (copying the file under WAL can be inconsistent). A fresh install with no database
+prints a skip message and exits successfully.
 
 ```bash
-SKEIN_DB=/var/lib/skein/skein.db SKEIN_BLOB_ROOT=/var/lib/skein/blobs \
-  SKEIN_BACKUP_DIR=/var/lib/skein/backups \
+SKEIN_DB=/var/lib/skein/skein.db SKEIN_BACKUP_DIR=/var/lib/skein/backups \
   bash deploy/scripts/backup-skein.sh
 ```
 
-Each run writes `skein-<stamp>.db`, `skein-<stamp>.blobs.tar.gz` (when the blob directory
-exists) and `skein-<stamp>.sha256`. Restore: stop `skein-control` and run
+Each run writes `skein-<stamp>.db` and `skein-<stamp>.sha256`. Restore: stop
+`skein-control` and run
 
 ```bash
 python -I deploy/scripts/restore-skein.py --backup-dir /var/lib/skein/backups
 ```
 
-The script verifies that the manifest covers the selected backup and its checksums, the
-SQLite integrity, and a sample of blobs referenced by transcript turns; it refuses while
-the control plane answers at `--control-url` or while any other process holds the database
-open (the WAL probe catches a running service even without `--control-url`). It then moves
-the current database and its `-wal`/`-shm` aside as `*.pre-restore-<ts>.bak`, restores the
-database and the blob archive, and checks the result. The database rows reference
-transcripts in the blob store, so restoring only the database is incomplete.
+The script verifies the manifest covers the selected backup and its checksum and the SQLite
+integrity, refuses while the control plane answers at `--control-url` or while any other
+process holds the database open (the WAL probe catches a running service even without
+`--control-url`), moves the current database and its `-wal`/`-shm` aside as
+`*.pre-restore-<ts>.bak`, restores the database and checks the result.
 
 ## Self-checks
 
@@ -129,15 +132,7 @@ curl -s http://127.0.0.1:7800/health/ready     # database readable
 curl -s http://127.0.0.1:7800/api/session      # configured auth provider / login URL
 curl -s http://127.0.0.1:7800/metrics | head   # Prometheus counts
 . /etc/skein/env
-curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/summary
-curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes   # online
+curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/agent/state
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" 'http://127.0.0.1:7800/internal/logs?level=warning&limit=20'
-node deploy/scripts/console-smoke.mjs          # console smoke test
-SKEIN_TOKEN=$SKEIN_TOKEN skein connector list   # connector credentials
-SKEIN_TOKEN=$SKEIN_TOKEN skein node list        # per-node tokens (never shows secrets)
+SKEIN_TOKEN=$SKEIN_TOKEN node deploy/scripts/console-smoke.mjs   # console/API smoke test
 ```
-
-## What one real deployment looks like
-
-[deploy-case-study.md](deploy-case-study.md): one control plane and one container node
-serving several repositories, with SSO and draft PRs (all placeholders).
