@@ -1204,6 +1204,43 @@ class AgentStore:
             count += 1
         return count
 
+    def human_activity(self, thread_id: str) -> tuple[str, float]:
+        """The newest person-originated event of a thread: (id, created_at); ("", 0.0) if none."""
+        row = self._conn.execute(
+            "SELECT id, created_at FROM events WHERE thread_id = ?"
+            " AND type IN ('message', 'work_filed')"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            return "", 0.0
+        return str(row["id"]), float(row["created_at"])
+
+    def autonomous_launches(self, thread_id: str) -> int:
+        """Worker launches the Router started in this thread since the last person event."""
+        _, since = self.human_activity(thread_id)
+        rows = self._conn.execute(
+            "SELECT d.action, d.args, d.result FROM decisions AS d"
+            " JOIN works AS w ON w.id = d.work_id"
+            " WHERE w.thread_id = ? AND d.actor = 'router' AND d.created_at > ?"
+            " AND d.action IN ('create_work', 'dispatch_work', 'steer_worker', 'decide_report')"
+            " ORDER BY d.created_at ASC, d.rowid ASC",
+            (thread_id, since),
+        ).fetchall()
+        count = 0
+        for row in rows:
+            result = _json_object(row["result"])
+            if not result.get("ok"):
+                continue
+            action = str(row["action"])
+            if action == "create_work":
+                count += 1 if _json_object(row["args"]).get("dispatch") is True else 0
+            elif action == "decide_report":
+                count += 1 if result.get("resumed") is True else 0
+            else:
+                count += 1
+        return count
+
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM turns WHERE id = ?", (turn_id,)

@@ -56,11 +56,13 @@ SUBMISSION_STATUSES = (SUBMISSION_PENDING, SUBMISSION_APPROVED, SUBMISSION_REJEC
 
 EVENT_MESSAGE = "message"
 # The core's own event types: a worker's upward report, a submission awaiting human
-# review, a worker run that died, and work a person filed without the Router.
+# review, a worker run that died, work a person filed without the Router, and a system
+# notice (for example a refused action or an exhausted autonomy budget).
 EVENT_REPORT = "report"
 EVENT_SUBMISSION = "submission"
 EVENT_WORKER_FAILED = "worker_failed"
 EVENT_WORK_FILED = "work_filed"
+EVENT_NOTICE = "notice"
 
 EVENT_PENDING = "pending"
 EVENT_PROCESSING = "processing"
@@ -76,6 +78,11 @@ EVENT_STATUSES = (
 )
 
 MEMORY_SCOPES = ("global", "thread", "work")
+
+# One client request (a message or filed work in a thread) authorizes this many automatic
+# worker launches — create-and-dispatch, dispatch, plan approval/request_changes and
+# steer. Past it the core refuses further launches and the Router must ask the client.
+MAX_AUTONOMOUS_LAUNCHES = 6
 
 MAX_ACCEPTANCE_ITEMS = 20
 MAX_ACCEPTANCE_CHARS = 500

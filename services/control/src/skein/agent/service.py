@@ -436,6 +436,8 @@ class SuperAgent:
             if event is None:
                 raise ValueError("event_required")
             event_id = str(event["id"])
+        if action.get("dispatch") is True:
+            self._require_autonomy(str(event["thread_id"]), "(new work)", "create_work")
         work = self.store.create_work(
             thread_id=str(event["thread_id"]),
             title=str(action.get("title") or ""),
@@ -452,7 +454,7 @@ class SuperAgent:
         }
         ids = {"event_id": event_id, "work_id": work["id"], "session_id": "", "report_id": ""}
         if action.get("dispatch") is True:
-            dispatched = await self._dispatch_work(work["id"])
+            dispatched = await self._dispatch_work(work["id"], autonomous=True)
             result.update(
                 {
                     "session_id": dispatched["session_id"],
@@ -469,7 +471,7 @@ class SuperAgent:
         work_ref = str(action.get("work") or "").strip()
         if not work_ref:
             raise ValueError("work is required")
-        result = await self._dispatch_work(work_ref)
+        result = await self._dispatch_work(work_ref, autonomous=True)
         return result, {
             "event_id": "",
             "work_id": result["work_id"],
@@ -488,6 +490,7 @@ class SuperAgent:
             str(action.get("decision") or ""),
             actor="router",
             note=str(action.get("note") or ""),
+            autonomous=True,
         )
         report = result.get("report") or {}
         return result, {
@@ -503,7 +506,9 @@ class SuperAgent:
         work_ref = str(action.get("work") or "").strip()
         if not work_ref:
             raise ValueError("work is required")
-        result = await self._steer_worker(work_ref, str(action.get("text") or ""))
+        result = await self._steer_worker(
+            work_ref, str(action.get("text") or ""), autonomous=True
+        )
         return result, {
             "event_id": "",
             "work_id": result["work_id"],
@@ -666,6 +671,42 @@ class SuperAgent:
 
     # ---------------- worker runs ----------------
 
+    def _require_autonomy(self, thread_id: str, work_code: str, kind: str) -> None:
+        """Refuse an automatic worker launch once the request's budget is spent.
+
+        One client request (a message or filed work in the thread) authorizes a bounded
+        number of Router-initiated launches. Past it the Router must stop and ask the
+        client; the notice event tells it so, once per request.
+        """
+        used = self.store.autonomous_launches(thread_id)
+        if used < models.MAX_AUTONOMOUS_LAUNCHES:
+            return
+        human_id, _ = self.store.human_activity(thread_id)
+        _, created = self.store.enqueue_event(
+            source="system",
+            external_id=f"autonomy-budget:{human_id or thread_id}",
+            event_type=models.EVENT_NOTICE,
+            thread_id=thread_id,
+            actor="system",
+            text=(
+                f"Automatic worker launches for this request are used up ({used}/"
+                f"{models.MAX_AUTONOMOUS_LAUNCHES}); {kind} for {work_code} was not"
+                " started. Nothing more starts automatically until the client responds."
+                " Tell the client where things stand, what you tried and what you need"
+                " them to decide; do not claim the work is done."
+            ),
+            payload={
+                "reason": "autonomy_budget_exhausted",
+                "action": kind,
+                "work_code": work_code,
+                "used": used,
+                "limit": models.MAX_AUTONOMOUS_LAUNCHES,
+            },
+        )
+        if created:
+            self.wake()
+        raise ConflictError("autonomy_budget_exhausted")
+
     def _spawn_worker(
         self, session: dict[str, Any], work: dict[str, Any], run: WorkerRun
     ) -> None:
@@ -771,13 +812,17 @@ class SuperAgent:
 
     # ---------------- work / worker orchestration ----------------
 
-    async def _dispatch_work(self, work_ref: str, *, node_id: str = "") -> dict[str, Any]:
+    async def _dispatch_work(
+        self, work_ref: str, *, node_id: str = "", autonomous: bool = False
+    ) -> dict[str, Any]:
         driver = self.driver
         if driver is None:
             raise RuntimeError("worker_driver_not_configured")
         work = self.store.get_work(work_ref)
         if work is None:
             raise ValueError("work_not_found")
+        if autonomous:
+            self._require_autonomy(str(work["thread_id"]), str(work["code"]), "dispatch")
         session = self.store.start_session(str(work["id"]), node_id)
         started = session_snapshot(session)
         work = self.store.get_work(str(work["id"])) or work
@@ -920,6 +965,7 @@ class SuperAgent:
         *,
         actor: str,
         note: str = "",
+        autonomous: bool = False,
     ) -> dict[str, Any]:
         clean_actor = str(actor or "").strip()
         if not clean_actor:
@@ -972,6 +1018,8 @@ class SuperAgent:
         driver = self.driver
         if value != "reject" and driver is None:
             raise RuntimeError("worker_driver_not_configured")
+        if autonomous and value != "reject":
+            self._require_autonomy(str(work["thread_id"]), str(work["code"]), "decide_report")
         resolved = self.store.resolve_report(
             str(report["id"]),
             status=status,
@@ -1060,7 +1108,9 @@ class SuperAgent:
         )
         return result
 
-    async def _steer_worker(self, work_ref: str, text: str) -> dict[str, Any]:
+    async def _steer_worker(
+        self, work_ref: str, text: str, *, autonomous: bool = False
+    ) -> dict[str, Any]:
         clean = str(text or "").strip()[:4000]
         if not clean:
             raise ValueError("steer text is required")
@@ -1073,6 +1123,8 @@ class SuperAgent:
         driver = self.driver
         if driver is None:
             raise RuntimeError("worker_driver_not_configured")
+        if autonomous:
+            self._require_autonomy(str(work["thread_id"]), str(work["code"]), "steer_worker")
         active = session_snapshot(session)
         brief = work_snapshot(work)
         self._spawn_worker(session, work, lambda: driver.steer(active, brief, clean))

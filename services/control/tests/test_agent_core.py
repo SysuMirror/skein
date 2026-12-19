@@ -17,7 +17,7 @@ from agent_helpers import (
     settle,
 )
 
-from skein.agent import AgentStore, SuperAgent
+from skein.agent import AgentStore, SuperAgent, models
 from skein.agent import context as core_context
 from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.agent.store import ConflictError
@@ -1181,3 +1181,113 @@ def test_local_worker_does_not_inherit_control_plane_credentials(tmp_path, monke
         "EXPLICIT": "set-by-driver",
         "PATH": True,
     }
+
+
+def test_router_autonomy_budget_stops_a_revision_loop_and_asks_the_client(tmp_path):
+    store = AgentStore.open(tmp_path / "budget.db")
+    driver = PlanFirstWorker()
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver)
+    driver.core = core
+    seen = {"notices": [], "revisions": 0}
+
+    def handler(messages):
+        ctx = context_of(messages)
+        replies = []
+        actions = []
+        for event in ctx["events"]:
+            if event["type"] == "message":
+                replies.append({"event": event["id"], "text": "先出方案。"})
+                if not ctx["works"]:
+                    actions.append(
+                        {
+                            "type": "create_work",
+                            "event": event["id"],
+                            "title": "反复修订的功能",
+                            "plan_first": True,
+                            "dispatch": True,
+                        }
+                    )
+            elif event["type"] == "report":
+                plan = next(item for item in ctx["open_reports"] if item["kind"] == "plan")
+                seen["revisions"] += 1
+                actions.append(
+                    {
+                        "type": "decide_report",
+                        "report": plan["id"],
+                        "decision": "request_changes",
+                        "note": f"第 {seen['revisions']} 次退回：请补充实现细节。",
+                    }
+                )
+            elif event["type"] == "notice":
+                seen["notices"].append(event["payload"])
+                replies.append(
+                    {
+                        "event": event["id"],
+                        "text": "自动修订次数已用完，请你决定：继续修订、直接实施还是取消。",
+                    }
+                )
+        return {"replies": replies, "actions": actions}
+
+    core.model_client = FunctionModel(handler)
+    try:
+        run(core, core.chat("做这个功能"))
+        turns = settle(core)
+        # Six report turns (five revisions accepted, the sixth refused) and the notice turn.
+        assert len(turns) == 7 and all(turn["ok"] for turn in turns)
+
+        work = core.store.list_works(limit=1)[0]
+        thread_id = work["thread_id"]
+        assert core.store.autonomous_launches(thread_id) == models.MAX_AUTONOMOUS_LAUNCHES
+        # create-and-dispatch plus five accepted revisions used the budget; the sixth was refused.
+        assert len(driver.started) == 1
+        assert [item[2] for item in driver.resumed] == ["request_changes"] * 5
+        assert work["status"] == "waiting"
+        plan = core.store.list_open_reports(limit=5)[0]
+        assert plan["kind"] == "plan" and plan["status"] == "open"
+
+        refused = [
+            item
+            for item in core.store.list_decisions(work_id=work["id"])
+            if item["action"] == "decide_report" and not item["result"].get("ok")
+        ]
+        assert len(refused) == 1
+        assert refused[0]["result"]["error"] == "ConflictError: autonomy_budget_exhausted"
+
+        (notice,) = [item for item in store.recent_events(limit=10) if item["type"] == "notice"]
+        assert notice["payload"] == {
+            "reason": "autonomy_budget_exhausted",
+            "action": "decide_report",
+            "work_code": work["code"],
+            "used": models.MAX_AUTONOMOUS_LAUNCHES,
+            "limit": models.MAX_AUTONOMOUS_LAUNCHES,
+        }
+        assert core.store.reply_for_event(notice["id"]) == (
+            "自动修订次数已用完，请你决定：继续修订、直接实施还是取消。"
+        )
+        assert seen["notices"] == [notice["payload"]]
+
+        # Retrying while the budget is spent is refused again without a second notice.
+        retried = asyncio.run(
+            core.apply_router_action(
+                {
+                    "type": "decide_report",
+                    "report": plan["id"],
+                    "decision": "request_changes",
+                    "note": "再退一次",
+                },
+                [notice],
+                turn_id="turn_manual",
+            )
+        )
+        assert retried["ok"] is False and retried["error"] == "ConflictError: autonomy_budget_exhausted"
+        assert len([item for item in store.recent_events(limit=10) if item["type"] == "notice"]) == 1
+
+        # A new message from the client starts a fresh budget; a person is never capped.
+        core.ingest(source="console", text="继续，按你的建议修订", external_id="client-2", thread_key="primary")
+        assert store.autonomous_launches(thread_id) == 0
+        settled = asyncio.run(core.decide_report(plan["id"], "request_changes", actor="client", note="补上测试"))
+        assert settled["resumed"] is True
+        assert core.store.get_work(work["id"])["status"] == "waiting"
+        assert core.store.list_open_reports(limit=5)[0]["id"] != plan["id"]
+    finally:
+        core.close()

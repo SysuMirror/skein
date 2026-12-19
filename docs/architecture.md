@@ -170,6 +170,16 @@ waits for the reply of its own event whoever claims it. At startup `recover()` r
 events claimed by a turn that never finished and reports sessions that were running when
 the process died.
 
+Autonomy is bounded. One client request (a message or filed work in a thread) pays for at
+most six Router-initiated worker launches — create-and-dispatch, dispatch, plan
+approval/`request_changes` and steer each count once. Past that the core refuses the
+launch with `autonomy_budget_exhausted`, posts one `notice` event ("tell the client where
+things stand and what you need them to decide") and starts nothing automatically until the
+client writes again. This is the hard backstop behind the prompt: a live run showed the
+Router sending a stalled worker's plan back for revision indefinitely, and later
+cancelling and re-creating the work, without ever stopping. A decision made by a person
+through the API is never capped.
+
 ## Three parts
 
 ### Control plane (`services/control`)

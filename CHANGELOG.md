@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — autonomy budget: one client request (a message or filed work in a
+  thread) pays for at most six Router-initiated worker launches (create-and-dispatch,
+  dispatch, plan approval/`request_changes`, steer). Past it the core refuses the launch
+  with `autonomy_budget_exhausted`, posts one `notice` event asking the Router to tell the
+  client where things stand, and starts nothing automatically until the client writes
+  again; decisions made by a person are never capped. The Router prompt now also says that
+  `request_changes` delivers its note itself (no steer in the same turn), how to treat
+  `notice` events and that a failed action must be reported honestly. Found by a live run
+  where the Router kept sending a stalled worker's plan back for revision, then cancelled
+  and re-created the work, without ever stopping.
 - Super Agent core — HTTP surface: `SKEIN_AGENT=1` builds the core (`__main__.build_agent`:
   its own SQLite file, the shared model gateway, an optional `local` worker) and mounts
   `/internal/agent/*` (`agent/api.py`): state, events, decision ledger, Router chat,
