@@ -44,8 +44,6 @@ SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION=1
 SKEIN_FORGE=github
 SKEIN_GITHUB_TOKEN=<pat>
 SKEIN_GITHUB_REPOS={"app":{"slug":"acme/app","base":"main"}}
-# pilot safety net: copy the db before an upgrade
-SKEIN_MIGRATION_BACKUP=1
 ```
 
 Comments in this file must sit on their own line: systemd's `EnvironmentFile` parser only

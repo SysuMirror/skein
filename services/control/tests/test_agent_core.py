@@ -9,6 +9,7 @@ import pytest
 
 from skein.agent import AgentStore, SuperAgent
 from skein.agent import context as core_context
+from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.agent.store import ConflictError
 from skein.agent.worker import WorkerDriver
 from skein.llm import ChatResult, ModelError
@@ -755,6 +756,97 @@ def test_plan_request_changes_revises_then_approves(tmp_path):
         assert driver.resumed[-1][2] == "approve"
         reviewed = asyncio.run(
             core.review(work["code"], "approve", actor="reviewer", note="通过")
+        )
+        assert reviewed["work_status"] == "done"
+    finally:
+        core.close()
+
+
+def test_local_worktree_driver_runs_plan_then_implementation(tmp_path):
+    import subprocess
+    import sys
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.txt").write_text("before\n", encoding="utf-8")
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    subprocess.run([*git, "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+    agent = tmp_path / "fake_agent.py"
+    agent.write_text(
+        """import pathlib, sys
+prompt = sys.argv[1]
+if 'PLAN_ONLY' in prompt:
+    print('investigating')
+    print('SKEIN_PLAN: {"summary":"Add greeting","steps":["edit app.txt"],"files":["src/app.txt"],"verification":"check"}')
+else:
+    pathlib.Path('src/app.txt').write_text('hello from agent\\n', encoding='utf-8')
+    print('implemented')
+""",
+        encoding="utf-8",
+    )
+    verify = tmp_path / "verify.py"
+    verify.write_text(
+        "from pathlib import Path\nassert Path('src/app.txt').read_text().strip() == 'hello from agent'\n",
+        encoding="utf-8",
+    )
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo,
+        worktree_root=tmp_path / "worktrees",
+        agent_command=[sys.executable, "-u", str(agent), "{prompt}"],
+        verify_command=f'"{sys.executable}" "{verify}"',
+    )
+
+    def handler(messages):
+        ctx = _context(messages)
+        replies = []
+        actions = []
+        for event in ctx["events"]:
+            if event["type"] == "message":
+                replies.append({"event": event["id"], "text": "先出方案。"})
+                actions.append(
+                    {
+                        "type": "create_work",
+                        "event": event["id"],
+                        "title": "Add greeting",
+                        "plan_first": True,
+                        "dispatch": True,
+                    }
+                )
+        return {"replies": replies, "actions": actions}
+
+    store = AgentStore.open(tmp_path / "driver.db")
+    core = SuperAgent(store, model_client=FunctionModel(handler), driver=driver)
+    try:
+        asyncio.run(core.chat("add a greeting"))
+        asyncio.run(core.run_until_idle())
+        report = core.store.list_open_reports(limit=5)[0]
+        work = core.store.list_works(limit=5)[0]
+        assert report["kind"] == "plan"
+
+        approved = asyncio.run(
+            core.decide_report(report["id"], "approve", actor="client", note="go")
+        )
+        assert approved["work_status"] == "review"
+        submission = core.store.pending_submission_for_work(work["id"])
+        assert submission is not None
+        assert submission["verification"]["state"] == "passed"
+        assert submission["changed_files"] == ["src/app.txt"]
+        content = subprocess.run(
+            [*git, "show", f"{submission['branch']}:src/app.txt"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert content.strip() == "hello from agent"
+
+        reviewed = asyncio.run(
+            core.review(work["code"], "approve", actor="reviewer", note="ok")
         )
         assert reviewed["work_status"] == "done"
     finally:

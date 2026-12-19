@@ -34,6 +34,8 @@ class SuperAgent:
         self.model = model
         self.driver = driver
         self.router = RouterLoop(self, store, model_client, model)
+        if driver is not None and hasattr(driver, "bind"):
+            driver.bind(self)
         self._wake = asyncio.Event()
         self._running = False
 

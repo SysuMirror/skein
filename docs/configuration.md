@@ -6,9 +6,9 @@ copy-paste version; this page is the reference. Two rules apply:
 
 - **Nothing secret belongs in the repository.** Credentials live in one file the operator can
   read (mode 600), e.g. `/etc/skein/env`.
-- **This release does not migrate old keys.** A key that is not listed here is ignored; a
-  database written by a newer release is rejected, and a database from a supported older
-  schema is upgraded in place by additive, idempotent steps.
+- **This release does not migrate old keys or old databases.** A key that is not listed
+  here is ignored; an existing database from another release is rejected and its data
+  directory must be discarded.
 
 Booleans accept `1/0`, `true/false`, `yes/no`.
 
@@ -22,7 +22,6 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_BLOB_ROOT` | `data/blobs` | Content-addressed transcript and evidence files |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
 | `SKEIN_CONTROL_URL` | empty | The control plane's own address (the Watchdog uses it) |
-| `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies an existing database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade (a fresh data directory makes no backup). The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_CONSOLE_INBOX_LIMIT` | `50` | Cards per group in the「待我处理」inbox (`1`–`200`); the per-group counts stay complete |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |

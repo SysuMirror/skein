@@ -1,0 +1,315 @@
+"""Local worktree WorkerDriver for the Super Agent core.
+
+Runs a coding-agent command in an isolated git worktree, turns its output into either a
+plan report (plan-first) or a reviewable submission, and runs the ticket's verification
+command. The core remains the only owner of state; this driver only executes and reports.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from skein.agent.models import ReportSnapshot, SessionSnapshot, WorkSnapshot
+
+_PLAN_MARKER = "SKEIN_PLAN:"
+
+
+@dataclass
+class AgentRun:
+    exit_code: int
+    stdout: str
+    stderr: str
+
+    @property
+    def text(self) -> str:
+        return (self.stdout + ("\n" + self.stderr if self.stderr else "")).strip()
+
+
+class LocalWorktreeWorkerDriver:
+    def __init__(
+        self,
+        *,
+        repo_path: str | Path,
+        worktree_root: str | Path,
+        agent_command: list[str],
+        verify_command: str = "",
+        env: dict[str, str] | None = None,
+        agent_timeout_s: float = 900.0,
+        verify_timeout_s: float = 300.0,
+    ) -> None:
+        self.core: Any = None
+        self.repo_path = Path(repo_path)
+        self.worktree_root = Path(worktree_root)
+        self.agent_command = list(agent_command)
+        self.verify_command = verify_command
+        self.env = dict(env or {})
+        self.agent_timeout_s = agent_timeout_s
+        self.verify_timeout_s = verify_timeout_s
+        self._sessions: dict[str, dict[str, str]] = {}
+
+    def bind(self, core: Any) -> None:
+        self.core = core
+
+    @property
+    def _base_env(self) -> dict[str, str]:
+        env = {**os.environ, **self.env}
+        env.setdefault("GIT_AUTHOR_NAME", "Skein Worker")
+        env.setdefault("GIT_AUTHOR_EMAIL", "skein-worker@localhost")
+        env.setdefault("GIT_COMMITTER_NAME", env["GIT_AUTHOR_NAME"])
+        env.setdefault("GIT_COMMITTER_EMAIL", env["GIT_AUTHOR_EMAIL"])
+        return env
+
+    async def _git(self, cwd: Path, *args: str) -> str:
+        proc = await asyncio.create_subprocess_exec(
+            "git",
+            *args,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=self._base_env,
+        )
+        out, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)} failed: {err.decode(errors='replace')[-500:]}")
+        return out.decode(errors="replace").strip()
+
+    async def _run_agent(self, worktree: Path, prompt: str) -> AgentRun:
+        command = [part.replace("{prompt}", prompt) for part in self.agent_command]
+        if not any("{prompt}" in part for part in self.agent_command):
+            command.append(prompt)
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=str(worktree),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
+            env=self._base_env,
+        )
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(), timeout=self.agent_timeout_s
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise RuntimeError(f"agent timed out after {self.agent_timeout_s}s")
+        return AgentRun(
+            exit_code=int(proc.returncode or 0),
+            stdout=out.decode(errors="replace"),
+            stderr=err.decode(errors="replace"),
+        )
+
+    async def _run_verify(self, worktree: Path) -> dict[str, Any]:
+        if not self.verify_command:
+            return {"state": "skipped", "command": "", "exit_code": None, "log_tail": ""}
+        proc = await asyncio.create_subprocess_shell(
+            self.verify_command,
+            cwd=str(worktree),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            stdin=asyncio.subprocess.DEVNULL,
+            env=self._base_env,
+        )
+        try:
+            out, _ = await asyncio.wait_for(
+                proc.communicate(), timeout=self.verify_timeout_s
+            )
+            code = int(proc.returncode or 0)
+            return {
+                "state": "passed" if code == 0 else "failed",
+                "command": self.verify_command,
+                "exit_code": code,
+                "log_tail": out.decode(errors="replace")[-4000:],
+            }
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return {
+                "state": "failed",
+                "command": self.verify_command,
+                "exit_code": None,
+                "log_tail": f"verification timed out after {self.verify_timeout_s}s",
+            }
+
+    async def _prepare(self, session: SessionSnapshot, work: WorkSnapshot) -> Path:
+        self.worktree_root.mkdir(parents=True, exist_ok=True)
+        worktree = self.worktree_root / session.id
+        if worktree.exists():
+            shutil.rmtree(worktree, ignore_errors=True)
+        branch = f"agent/{work.code}-{session.id[-8:]}"
+        await self._git(self.repo_path, "worktree", "add", "-b", branch, str(worktree), "HEAD")
+        self._sessions[session.id] = {
+            "worktree": str(worktree),
+            "branch": branch,
+            "base": await self._git(worktree, "rev-parse", "HEAD"),
+        }
+        return worktree
+
+    def _info(self, session_id: str) -> dict[str, str]:
+        info = self._sessions.get(session_id)
+        if info is None:
+            raise RuntimeError("worker session worktree is unknown")
+        return info
+
+    @staticmethod
+    def _plan_from(text: str) -> tuple[str, dict[str, Any]]:
+        marker = text.rfind(_PLAN_MARKER)
+        if marker >= 0:
+            raw = text[marker + len(_PLAN_MARKER) :].strip().lstrip("`")
+            try:
+                start = raw.find("{")
+                if start >= 0:
+                    plan, _ = json.JSONDecoder().raw_decode(raw[start:])
+                    summary = str(plan.get("summary") or "Plan ready")[:500]
+                    return summary, plan
+            except ValueError:
+                pass
+        summary = " ".join(text.split())[:500] or "Plan ready"
+        return summary, {"summary": text.strip()[-2000:]}
+
+    async def _plan(self, session: SessionSnapshot, work: WorkSnapshot, *, note: str = "") -> None:
+        worktree = Path(self._info(session.id)["worktree"])
+        feedback = f"\nManager/client feedback on the previous plan:\n{note}\n" if note else ""
+        prompt = f"""PLAN_ONLY
+Ticket {work.code}: {work.title}
+Summary: {work.summary}
+Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}
+Scope: {json.dumps(work.scope, ensure_ascii=False)}
+{feedback}
+Investigate the repository with read-only tools. Do not edit files, do not commit.
+Produce a concrete implementation plan (analysis, steps, files, risks, verification).
+End your final message with exactly one line:
+SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"files":["..."],"risks":["..."],"verification":"..."}}
+"""
+        run = await self._run_agent(worktree, prompt)
+        if run.exit_code != 0:
+            raise RuntimeError(f"planning agent failed: {run.text[-500:]}")
+        # Planning must not leave implementation changes behind.
+        await self._git(worktree, "reset", "--hard", "HEAD")
+        await self._git(worktree, "clean", "-fd")
+        summary, plan = self._plan_from(run.text)
+        await self.core.worker_report(
+            session.id,
+            kind="plan",
+            summary=summary,
+            proposal=plan,
+        )
+
+    async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
+        info = self._info(session.id)
+        worktree = Path(info["worktree"])
+        run = await self._run_agent(worktree, prompt)
+        if run.exit_code != 0:
+            raise RuntimeError(f"implementation agent failed: {run.text[-500:]}")
+        status = await self._git(worktree, "status", "--porcelain")
+        if status:
+            await self._git(worktree, "add", "-A")
+            await self._git(
+                worktree,
+                "-c",
+                "user.name=Skein Worker",
+                "-c",
+                "user.email=skein-worker@localhost",
+                "commit",
+                "--no-verify",
+                "-q",
+                "-m",
+                f"{work.code}: implement approved work",
+            )
+        head = await self._git(worktree, "rev-parse", "HEAD")
+        changed = await self._git(worktree, "diff", "--name-only", f"{info['base']}..{head}")
+        verification = await self._run_verify(worktree)
+        await self.core.worker_submit(
+            session.id,
+            branch=info["branch"],
+            head_sha=head,
+            changed_files=[line for line in changed.splitlines() if line.strip()],
+            verification=verification,
+            summary=run.text[-2000:],
+        )
+
+    async def start(self, session: SessionSnapshot, work: WorkSnapshot) -> None:
+        await self._prepare(session, work)
+        if work.plan_first:
+            await self._plan(session, work)
+            return
+        await self._submit(
+            session,
+            work,
+            f"""IMPLEMENT
+Ticket {work.code}: {work.title}
+Summary: {work.summary}
+Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}
+Scope: {json.dumps(work.scope, ensure_ascii=False)}
+Implement the ticket in this worktree, run the verification command, commit all changes,
+and stop. Do not push.
+""",
+        )
+
+    async def resume(
+        self,
+        session: SessionSnapshot,
+        work: WorkSnapshot,
+        report: ReportSnapshot,
+        decision: str,
+        note: str,
+    ) -> None:
+        if decision == "request_changes":
+            await self._plan(session, work, note=note)
+            return
+        if decision != "approve":
+            return
+        await self._submit(
+            session,
+            work,
+            f"""IMPLEMENT
+Ticket {work.code}: {work.title}
+Approved plan:
+{json.dumps(report.proposal, ensure_ascii=False)}
+Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}
+Scope: {json.dumps(work.scope, ensure_ascii=False)}
+Manager/client note: {note or '-'}
+Implement the approved plan in this worktree, run the verification command, commit all
+changes, and stop. Do not push.
+""",
+        )
+
+    async def steer(
+        self, session: SessionSnapshot, work: WorkSnapshot, text: str
+    ) -> None:
+        await self._submit(
+            session,
+            work,
+            f"""IMPLEMENT
+Ticket {work.code}: {work.title}
+New instruction from the manager/client:
+{text}
+Implement it in this worktree, run the verification command, commit all changes, and stop.
+Do not push.
+""",
+        )
+
+    async def release(
+        self, session: SessionSnapshot, work: WorkSnapshot, reason: str
+    ) -> None:
+        info = self._sessions.pop(session.id, None)
+        if info is None:
+            return
+        worktree = Path(info["worktree"])
+        try:
+            await self._git(self.repo_path, "worktree", "remove", "--force", str(worktree))
+        except RuntimeError:
+            shutil.rmtree(worktree, ignore_errors=True)
+        try:
+            await self._git(self.repo_path, "worktree", "prune")
+        except RuntimeError:
+            pass
+
+
+__all__ = ["AgentRun", "LocalWorktreeWorkerDriver"]

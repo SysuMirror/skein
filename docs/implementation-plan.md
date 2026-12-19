@@ -7,7 +7,7 @@
 
 ## Current state
 
-Skein is one control-plane process (FastAPI + SQLite WAL, schema v17), a dial-out Node
+Skein is one control-plane process (FastAPI + SQLite WAL, fresh-only schema v1), a dial-out Node
 agent and a Vue console. The implemented loop covers:
 
 - **Intake** — connectors submit idempotent triggers through `/api/v1/triggers`, the signed
@@ -60,8 +60,8 @@ agent and a Vue console. The implemented loop covers:
 - Authorization lives in `skein/access.py`; every route declares `require(...)`.
 - Every new configuration key is documented in `.env.example` and
   [configuration.md](configuration.md) and defaults to the previous behaviour.
-- Schema changes are idempotent additive steps with frozen upgrade fixtures and an entry in
-  [schema-migrations.md](schema-migrations.md).
+- Schema changes edit the fresh baseline in `db.py`; there are no in-place upgrades, and an
+  existing database from another release is refused ([schema-migrations.md](schema-migrations.md)).
 - Tests run offline with external services faked; UI claims must match code or be marked
   roadmap in [status.md](status.md).
 - One logical change per commit; keep refactors separate from behaviour changes.

@@ -60,7 +60,6 @@ class Config:
     control_url: str = ""
     # Copy the database to <db>.pre-v<N>-<ts>.bak before an in-place schema upgrade.
     # Off by default (the previous behaviour); the pilot profile turns it on.
-    migration_backup: bool = False
 
     # Router: off / rules / model
     router_mode: str = "off"
@@ -369,7 +368,6 @@ class Config:
             host=source.get("SKEIN_HOST", base.host),
             port=int(source.get("SKEIN_PORT", base.port)),
             control_url=source.get("SKEIN_CONTROL_URL", base.control_url),
-            migration_backup=_flag(source, "SKEIN_MIGRATION_BACKUP", False),
             router_mode=mode,
             router_model=router_model,
             router_intake=router_intake,

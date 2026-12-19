@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — local execution driver: `LocalWorktreeWorkerDriver` creates an
+  isolated git worktree per worker session, runs a coding-agent command, parses
+  `SKEIN_PLAN:` for plan-first work, commits implementation changes, runs the configured
+  verification command and reports plans/submissions. Covered by an offline fake-agent
+  test and a real Claude/qwen smoke test.
 - Super Agent core — plan revision: `decide_report` accepts `request_changes` for plan
   reports; the old plan becomes `revising`, the work/session return to active, and the
   worker is resumed to submit a new plan report that waits for another decision.
@@ -26,6 +31,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Removed
 
+- In-place schema migrations: the control plane now creates one fresh baseline
+  (`db.CURRENT_SCHEMA`, `SCHEMA_VERSION = 1`) and refuses any existing database from
+  another release; migration steps, `schema_migrations`, `SKEIN_MIGRATION_BACKUP`, upgrade
+  fixtures and migration tests are gone. Old data directories are discarded.
 - Schema v16 drops the legacy P2 operations tables and the unused `tickets.service_id`
   column left by the removed subsystems; the fresh schema no longer creates them.
 - Legacy P2 operations subsystems from the old core: service catalogue and incidents,

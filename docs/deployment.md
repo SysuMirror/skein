@@ -83,15 +83,11 @@ sudo systemctl restart skein-control
 curl -s http://127.0.0.1:7800/health/ready
 ```
 
-The database schema is upgraded in place. On startup a database from a supported older
-schema (v3 through v14) is brought to the current version inside one transaction; a database
-from an unknown older or newer release is rejected with a message saying so. Set
-`SKEIN_MIGRATION_BACKUP=1` to keep a consistent copy at `<db>.pre-v<N>-<ts>.bak` before
-the first change (the pilot profile sets it; the default keeps the previous behaviour and
-relies on your own backups — a fresh data directory makes no backup because there is
-nothing to roll back to). Roll back the code with git; to roll back the database, stop the
-service and either replace `SKEIN_DB` with the pre-upgrade `.bak` and remove the
-`-wal`/`-shm` files next to it, or restore a backup set with
+The control plane creates the current schema only. On startup a fresh data directory is
+initialized; an existing database from another release is refused with a message saying so.
+There is no in-place schema upgrade: discard the old data directory (or restore a backup
+set into a fresh one) and start again. Roll back the code with git; to roll back the
+database, stop the service and restore a backup set with
 [restore-skein.py](../deploy/scripts/restore-skein.py).
 
 Console sign-in is owned by the external identity system, so upgrading Skein does not expire

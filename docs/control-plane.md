@@ -8,7 +8,7 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), schema v17, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
+| `db.py` | SQLite (WAL), fresh-only schema v1 (`CURRENT_SCHEMA`; old databases are refused), transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `states.py` | Canonical v1 lifecycle state sets and SQL `IN` predicates shared by the old core |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
@@ -113,27 +113,15 @@ candidate), and approval of a restricted ticket is refused with `scope_violation
 `triggers`, `threads`, `tickets`, `workers`, `dispatches`, `verifications`,
 `control_verifications`, `candidates`, `router_sessions`, `router_messages`, `router_turns`,
 `outbox`, `audit`, `kv`, `nodes`, `node_tokens`, `llm_calls`, `transcript_turns`,
-`connectors`, the v6 ledgers `thread_links`, `thread_bindings` (with `worker_id` for the live writer since v15),
+`connectors`, the v6 ledgers `thread_links`, `thread_bindings` (with `worker_id` for the live writer),
 `authorization_decisions` and `routing_decisions`, plus the newer
 tables `repo_baselines`, `watchdog_findings`, `memories`, `thread_observations` and
 `router_chat_jobs`.
 
-The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v17). A database from v3–v14 is
-upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
-`control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
-columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
-indexes and the cleanup/backfill that makes legacy rows satisfy them, v7 added
-`outbox.updated_at`, v8 added the ticket fields `reproduction` and `acceptance` (its P2
-tables and `service_id` were later removed by v16), v9 added `tickets.scope` plus `triggers.outcome` and
-`outcome_note`, v10 added `tickets.execution`, `tickets.parent_ticket_id` and the
-`repo_baselines` table, v11 added `watchdog_findings`, v12 added `memories`, v13 added
-`thread_observations`, v14 added `router_chat_jobs`, v15 unified the legacy `subscriptions`
-table into `thread_bindings.worker_id` and dropped it, v16 removed the legacy P2
-operations tables and `tickets.service_id`, and v17 merged the redundant `assigned`
-ticket state into `running`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
-`<db>.pre-v<N>-<ts>.bak` is written first. Unknown older versions (v1–v2) and databases from
-a newer release are rejected at startup with a message saying so. The rules for adding a
-version are in [schema-migrations.md](schema-migrations.md).
+The schema is one fresh baseline (`SCHEMA_VERSION = 1` in `db.py`). A fresh data directory
+is initialized on startup; an existing database with any other `PRAGMA user_version` is
+refused with a message saying so. There are no in-place upgrades, migration steps or
+schema backups: discard the old data directory and start again.
 
 ## Known limitations
 
