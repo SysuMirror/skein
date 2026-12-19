@@ -14,11 +14,14 @@ from pathlib import Path
 import uvicorn
 
 from skein import __version__, cli, db, logbuf
+from skein.agent import AgentStore, SuperAgent
+from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.api import create_app
 from skein.auth_providers import build as build_authenticator
 from skein.config import Config
 from skein.connectors import ConnectorStore
 from skein.forge import PullRequestService, build_forges
+from skein.llm import OpenAICompatModel
 from skein.node_tokens import NodeTokenStore
 from skein.notify import ForgeReplyChannel, Notifier
 from skein.verifier import LocalVerifier
@@ -41,6 +44,45 @@ def build_verifier(cfg: Config) -> LocalVerifier | None:
         cfg.verifier_command,
         timeout_s=cfg.verifier_timeout_s,
         fetch=cfg.verifier_fetch,
+    )
+
+
+def build_agent(cfg: Config) -> SuperAgent | None:
+    """The Super Agent core, or None while SKEIN_AGENT is off."""
+    if not cfg.agent:
+        return None
+    db_path = Path(
+        cfg.agent_db
+        or Path(cfg.db_path).with_name(f"{Path(cfg.db_path).stem}-agent.db")
+    )
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    driver = None
+    if cfg.agent_worker == "local":
+        driver = LocalWorktreeWorkerDriver(
+            repo_path=cfg.agent_repo,
+            worktree_root=cfg.agent_worktrees or db_path.parent / "worktrees",
+            agent_command=cfg.agent_command,
+            verify_command=cfg.agent_verify,
+            pass_through=cfg.agent_env,
+            agent_timeout_s=cfg.agent_timeout_s,
+            verify_timeout_s=cfg.agent_verify_timeout_s,
+        )
+    log = logging.getLogger("skein")
+    log.info(
+        "super agent core: db=%s worker=%s",
+        db_path,
+        cfg.agent_worker,
+    )
+    return SuperAgent(
+        AgentStore.open(db_path),
+        model_client=OpenAICompatModel(
+            cfg.llm_base,
+            cfg.llm_key,
+            max_tokens=cfg.llm_max_tokens,
+            extra_body=cfg.llm_extra_body,
+        ),
+        model=cfg.router_model,
+        driver=driver,
     )
 
 
@@ -138,6 +180,7 @@ def build(cfg: Config | None = None) -> tuple:
         github_trusted_associations=cfg.github_trusted_associations,
         github_webhook_rate_limit=cfg.github_webhook_rate_limit,
         github_repos=cfg.github_repos,
+        agent=build_agent(cfg),
     )
     return app, cfg, conn
 

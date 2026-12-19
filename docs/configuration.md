@@ -120,6 +120,30 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 | `SKEIN_WORKER_RETAIN` | `1` | Retain a worker's worktree/HOME through review so a follow-up reaches the same worker; `0` releases on result |
 | `SKEIN_RESUME_CONTEXT_ITEMS` | `5` | How many past authorization decisions travel with a resume (ledger ids plus display-only context lines; `1`–`20`) |
 
+## Super Agent core
+
+The Super Agent core (`skein/agent`) is a second, smaller loop next to the v1 Router: one
+event stream, one Router turn, work items carried out by worker sessions, and human gates
+for plans and submissions. It is off until `SKEIN_AGENT=1`; when on, its routes live under
+`/internal/agent/*` with the same permissions as the rest of the internal API.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_AGENT` | `0` | `1` mounts `/internal/agent/*` and starts the core's event loop; requires `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY` and `SKEIN_ROUTER_MODEL` |
+| `SKEIN_AGENT_DB` | empty | SQLite file of the agent core; empty = next to `SKEIN_DB` as `<SKEIN_DB name>-agent.db` |
+| `SKEIN_AGENT_WORKER` | `off` | `off` or `local`. Without a worker the Router can chat, plan and remember but cannot execute work. `local` runs a coding agent in an isolated git worktree on the control host; requires `SKEIN_AGENT=1` |
+| `SKEIN_AGENT_REPO` | empty | Repository the local workers change; required for `local` |
+| `SKEIN_AGENT_COMMAND` | `[]` | JSON argv of the coding-agent command; required for `local`. `{prompt}` receives the task, otherwise the task is appended as the last argument |
+| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded from the control plane's environment to the agent. Nothing else is: the agent starts from an operating-system-only environment and never inherits the control plane's credentials |
+| `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree before a submission is offered for review; its result is recorded with the submission. Empty skips verification |
+| `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees are created; empty = `worktrees/` next to the agent database |
+| `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree) and reported as a failed worker |
+| `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
+
+`local` is hygiene, not isolation, like the local verifier: the coding agent runs as the
+control process's user and can read what that user can read. Point it only at trusted
+repositories; a container or microVM backend would implement the same `WorkerDriver`.
+
 ## Review
 
 | Key | Default | Meaning |

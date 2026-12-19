@@ -45,7 +45,7 @@ connectors and configuration.
 | `metrics.py`, `ratelimit.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, rate limits, log ring, no-buffering middleware |
 | `config.py` | Every environment key, read in one place |
 | `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
-| `agent/` | New Super Agent core vertical slice (parallel to v1, not yet wired to HTTP/Console): single event stream, one Router loop, minimal work/session/report/submission state, plan-first plans with request_changes revision and `WorkerDriver` boundary (`agent/store.py`, `agent/router.py`, `agent/service.py`, etc.) |
+| `agent/` | Super Agent core, built next to v1 and mounted only with `SKEIN_AGENT=1`: single event stream, one Router loop, minimal work/session/report/submission state, plan-first plans with `request_changes` revision, background worker runs behind the `WorkerDriver` boundary, the local worktree driver and the `/internal/agent` routes (`agent/store.py`, `agent/router.py`, `agent/service.py`, `agent/local_driver.py`, `agent/api.py`). See the Super Agent core section of [architecture.md](architecture.md) |
 
 ## Routes
 
@@ -93,6 +93,14 @@ connectors and configuration.
 | GET/POST | `/internal/watchdog/brief`, `/internal/watchdog/findings*` | `read` / `ops.ingest` | Bounded Watchdog brief, durable findings (open-dedup), resolve/ignore |
 | POST | `/internal/nodes/{id}/drain`, `/internal/nodes/{id}/resume` | `node.manage` | Exclude a node from new placement or return it to `online` without touching in-flight work |
 | POST | `/internal/outbox/{id}/retry` | `connector.manage` | Re-arm one failed outbox row (connector callbacks and thread replies) |
+| GET | `/internal/reports` | `read` | List worker reports/escalations newest first; `?state=` and `?ticket_id=` filter and `?limit=` caps the list |
+| POST | `/internal/reports/{report_id}/decision` | `ticket.review` (signed-in) | Resolve an escalated worker report: body `{decision: approve\|reject, note?}`. Sends the instruction to the worker as a follow-up and marks the report resolved; 409 `report_already_resolved` when already decided |
+| GET | `/internal/agent/state`, `/internal/agent/events`, `/internal/agent/decisions`, `/internal/agent/works`, `/internal/agent/works/{ref}`, `/internal/agent/reports`, `/internal/agent/threads/{id}/messages`, `/internal/agent/memories` | `read` | Super Agent core reads (only mounted with `SKEIN_AGENT=1`): loop and worker state, newest events, decision ledger, work with its sessions/reports/submission, open worker reports and plans, a thread's conversation, memory recall |
+| POST | `/internal/agent/events`, `/internal/agent/works` | `ticket.file` | Put a message on the core Router's inbox (idempotent per `source` + `external_id`; `source='worker'` is refused) or file work directly, plan-first unless `plan_first=false`; the caller is always the actor |
+| POST | `/internal/agent/chat` | `router.chat` (signed-in) | Talk to the core Router; waits up to 120 s for its reply, then answers 503 `router_reply_timeout` while the reply still lands in the thread |
+| POST | `/internal/agent/works/{ref}/dispatch`, `/steer`, `/cancel` | `ticket.operate` | Start a worker session (409 unless the work is `open`), instruct a running worker (409 `no_active_worker` or `worker_busy`), or cancel work and stop its run |
+| POST | `/internal/agent/works/{ref}/review`, `/internal/agent/reports/{id}/decision` | `ticket.review` (signed-in) | Approve or reject a submission, or decide an open worker report or plan (`approve`/`reject`/`request_changes`) |
+| POST, DELETE | `/internal/agent/memories`, `/internal/agent/memories/{id}` | `memory.manage` | Remember or forget a durable memory of the core |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
 Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one
@@ -160,6 +168,3 @@ schema backups: discard the old data directory and start again.
   single write point by design.
 - Backups: `deploy/scripts/backup-skein.sh` (SQLite online backup, keeps 7 days by default).
   Back up `SKEIN_BLOB_ROOT` with it.
-
-| GET | `/internal/reports` | `read` | List worker reports/escalations newest first; `?state=` and `?ticket_id=` filter and `?limit=` caps the list |
-| POST | `/internal/reports/{report_id}/decision` | `ticket.review, human` | Resolve an escalated worker report: body `{decision: approve\|reject, note?}`. Sends the instruction to the worker as a follow-up and marks the report resolved; 409 `report_already_resolved` when already decided |

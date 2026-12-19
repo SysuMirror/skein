@@ -44,11 +44,13 @@ class SuperAgent:
         model_client: ChatModel | None = None,
         model: str = "router",
         driver: WorkerDriver | None = None,
+        chat_timeout: float = 120.0,
     ) -> None:
         self.store = store
         self.model_client = model_client
         self.model = model
         self.driver = driver
+        self.chat_timeout = chat_timeout
         self.router = RouterLoop(self, store, model_client, model)
         if driver is not None and hasattr(driver, "bind"):
             driver.bind(self)
@@ -123,19 +125,20 @@ class SuperAgent:
             event = {**event, "duplicate": True}
         return event
 
-    async def chat(
+    async def converse(
         self,
         text: str,
         *,
         actor: str = "user",
         thread_key: str = "primary",
-        timeout: float = 120.0,
-    ) -> str:
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Send one message and wait for the Router's reply.
 
-        The background loop may claim the event instead of this caller, so the reply is
-        read from the thread once the event is done. An empty string means the Router
-        stayed silent or the event was still waiting when ``timeout`` passed.
+        Returns ``{"event": <event>, "reply": <text>}``. The background loop may claim
+        the event instead of this caller, so the reply is read from the thread once the
+        event is done. ``reply`` is empty when the Router stayed silent or the event was
+        still waiting when ``chat_timeout`` passed; a late reply still lands in the thread.
         """
         event = self.ingest(
             source="console",
@@ -146,13 +149,12 @@ class SuperAgent:
             thread_title="Console",
         )
         event_id = str(event["id"])
-        deadline = time.monotonic() + max(0.0, float(timeout))
+        current = event
+        wait = self.chat_timeout if timeout is None else timeout
+        deadline = time.monotonic() + max(0.0, float(wait))
         while True:
-            current = self.store.get_event(event_id)
-            if (
-                current is None
-                or current["status"] not in (models.EVENT_PENDING, models.EVENT_PROCESSING)
-            ):
+            current = self.store.get_event(event_id) or current
+            if current["status"] not in (models.EVENT_PENDING, models.EVENT_PROCESSING):
                 break
             if time.monotonic() >= deadline:
                 break
@@ -160,7 +162,73 @@ class SuperAgent:
                 # Without the background loop this caller drives the turn itself.
                 await self.run_once()
             await asyncio.sleep(0.05)
-        return self.store.reply_for_event(event_id)
+        return {"event": current, "reply": self.store.reply_for_event(event_id)}
+
+    async def chat(
+        self,
+        text: str,
+        *,
+        actor: str = "user",
+        thread_key: str = "primary",
+        timeout: float | None = None,
+    ) -> str:
+        """`converse` as the reply text alone."""
+        result = await self.converse(
+            text, actor=actor, thread_key=thread_key, timeout=timeout
+        )
+        return str(result["reply"])
+
+    def file_work(
+        self,
+        *,
+        title: str,
+        actor: str,
+        summary: str = "",
+        acceptance: list[str] | None = None,
+        scope: dict[str, Any] | None = None,
+        plan_first: bool = True,
+        thread_key: str = "work",
+    ) -> dict[str, Any]:
+        """A person files work directly, without the Router: the model-free fallback.
+
+        The work starts `open` and a `work_filed` event asks the Router to assign it.
+        """
+        clean_actor = str(actor or "").strip()
+        if not clean_actor:
+            raise ValueError("actor is required")
+        key = str(thread_key or "").strip()[:200] or "work"
+        thread = self.store.ensure_thread("console", key)
+        work = self.store.create_work(
+            thread_id=str(thread["id"]),
+            title=title,
+            summary=summary,
+            acceptance=acceptance,
+            scope=scope,
+            plan_first=plan_first,
+        )
+        event = self.ingest(
+            source="console",
+            text=f"{clean_actor} filed work {work['code']}: {work['title']}",
+            external_id=f"work-filed:{work['id']}",
+            actor=clean_actor,
+            thread_key=key,
+            event_type=models.EVENT_WORK_FILED,
+            payload={"work_id": str(work["id"]), "work_code": str(work["code"])},
+        )
+        self.store.record_decision(
+            actor=clean_actor,
+            action="file_work",
+            args={"title": title, "plan_first": plan_first},
+            result={
+                "ok": True,
+                "work_id": str(work["id"]),
+                "work_code": str(work["code"]),
+                "event_id": str(event["id"]),
+            },
+            event_id=str(event["id"]),
+            work_id=str(work["id"]),
+        )
+        return {**work, "event_id": str(event["id"])}
 
     def state(self) -> dict[str, Any]:
         """A compact read of the core for operators: loop, workers, queue and work counts."""

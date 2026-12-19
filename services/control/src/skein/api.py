@@ -2,8 +2,8 @@
 
 Every route declares its permission with ``require(...)``; the matrix lives in
 ``skein.access``. The public connector API is in ``skein.public_api``. There is no chat
-proxy, no in-process job runner, and no administrator Agent: the Router is the only
-human-facing agent.
+proxy and no administrator Agent: the Router is the only human-facing agent. The Super
+Agent core (``skein.agent``) is mounted and looped only when one is passed in.
 """
 
 from __future__ import annotations
@@ -57,6 +57,8 @@ from skein.access import (
     TICKET_REVIEW,
     TRIGGER_INGEST,
 )
+from skein.agent import SuperAgent
+from skein.agent.api import create_agent_router
 from skein.auth import (
     CURRENT_PRINCIPAL,
     Authenticator,
@@ -243,6 +245,7 @@ def create_app(
     github_trusted_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR"),
     github_webhook_rate_limit: int = 600,
     github_repos: dict[str, Any] | None = None,
+    agent: SuperAgent | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -274,6 +277,7 @@ def create_app(
         resume_context_items=resume_context_items,
     )
     app.state.hub = hub
+    app.state.agent = agent
     pr_enabled = pr_service is not None
     model = (
         OpenAICompatModel(llm_base, llm_key, max_tokens=llm_max_tokens, extra_body=llm_extra_body)
@@ -479,12 +483,23 @@ def create_app(
         supervisor.spawn(router.run_chat_queue(), name="router-chat-jobs")
         if router_mode != "off":
             supervisor.spawn(router.run_forever(), name="router-proactive")
+        if agent is not None:
+            recovered = await agent.recover()
+            if recovered["events"] or recovered["sessions"]:
+                log.info(
+                    "agent core recovered %s interrupted event(s), %s lost worker session(s)",
+                    recovered["events"],
+                    recovered["sessions"],
+                )
+            supervisor.spawn(agent.run_forever(), name="agent-loop")
 
     async def shutdown() -> None:
         await supervisor.shutdown()
         close = getattr(authenticator, "aclose", None)
         if callable(close):
             await close()
+        if agent is not None:
+            await agent.aclose()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -510,6 +525,8 @@ def create_app(
     app.include_router(create_watchdog_router(conn, require))
     app.include_router(create_memory_router(conn, require))
     app.include_router(create_observations_router(conn, require))
+    if agent is not None:
+        app.include_router(create_agent_router(agent, require))
     public_api.install(
         app,
         conn,

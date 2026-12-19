@@ -56,10 +56,11 @@ SUBMISSION_STATUSES = (SUBMISSION_PENDING, SUBMISSION_APPROVED, SUBMISSION_REJEC
 
 EVENT_MESSAGE = "message"
 # The core's own event types: a worker's upward report, a submission awaiting human
-# review, and a worker run that died.
+# review, a worker run that died, and work a person filed without the Router.
 EVENT_REPORT = "report"
 EVENT_SUBMISSION = "submission"
 EVENT_WORKER_FAILED = "worker_failed"
+EVENT_WORK_FILED = "work_filed"
 
 EVENT_PENDING = "pending"
 EVENT_PROCESSING = "processing"

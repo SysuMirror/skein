@@ -18,6 +18,7 @@ _TRUE = ("1", "true", "yes")
 ROUTER_MODES = ("off", "rules", "model")
 VERIFIER_MODES = ("off", "local")
 AUTH_BUILTINS = ("http", "headers")
+AGENT_WORKERS = ("off", "local")
 
 
 def _flag(source: dict[str, str], key: str, default: bool) -> bool:
@@ -58,8 +59,6 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 7800
     control_url: str = ""
-    # Copy the database to <db>.pre-v<N>-<ts>.bak before an in-place schema upgrade.
-    # Off by default (the previous behaviour); the pilot profile turns it on.
 
     # Router: off / rules / model
     router_mode: str = "off"
@@ -166,6 +165,25 @@ class Config:
     # Ask the Watchdog agent model to review the brief and report durable findings.
     watchdog_agent: bool = False
     watchdog_model: str = ""
+
+    # Super Agent core: mount /internal/agent and run its single Router loop.
+    agent: bool = False
+    # SQLite file of the agent core; empty = <SKEIN_DB directory>/<SKEIN_DB name>-agent.db.
+    agent_db: str = ""
+    # Worker execution plane for the agent core: off, or local (a coding agent in an
+    # isolated git worktree on the control host).
+    agent_worker: str = "off"
+    agent_repo: str = ""
+    # Where worker worktrees are created; empty = worktrees/ next to the agent database.
+    agent_worktrees: str = ""
+    # JSON argv of the coding-agent command; "{prompt}" receives the task.
+    agent_command: list[str] = field(default_factory=list)
+    # Command run in the worktree before a submission is offered for review.
+    agent_verify: str = ""
+    # Environment variables forwarded by name from the control plane to the worker.
+    agent_env: tuple[str, ...] = ()
+    agent_timeout_s: float = 900.0
+    agent_verify_timeout_s: float = 300.0
 
 
     @classmethod
@@ -360,6 +378,45 @@ class Config:
         upload_limit = int(
             source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
         )
+        agent = _flag(source, "SKEIN_AGENT", False)
+        if agent and not (
+            source.get("SKEIN_LLM_BASE", base.llm_base)
+            and source.get("SKEIN_LLM_KEY", base.llm_key)
+            and str(source.get("SKEIN_ROUTER_MODEL", base.router_model) or "").strip()
+        ):
+            raise ValueError(
+                "SKEIN_AGENT requires SKEIN_LLM_BASE, SKEIN_LLM_KEY and SKEIN_ROUTER_MODEL"
+            )
+        agent_worker = (
+            source.get("SKEIN_AGENT_WORKER", base.agent_worker) or "off"
+        ).strip().lower()
+        if agent_worker not in AGENT_WORKERS:
+            raise ValueError(f"SKEIN_AGENT_WORKER must be one of {', '.join(AGENT_WORKERS)}")
+        agent_repo = (source.get("SKEIN_AGENT_REPO", "") or "").strip()
+        try:
+            agent_command = json.loads(source.get("SKEIN_AGENT_COMMAND", "") or "[]")
+        except json.JSONDecodeError:
+            agent_command = None
+        if not (
+            isinstance(agent_command, list)
+            and all(isinstance(part, str) and part.strip() for part in agent_command)
+        ):
+            raise ValueError("SKEIN_AGENT_COMMAND must be a JSON array of non-empty strings")
+        if agent_worker == "local":
+            if not agent:
+                raise ValueError("SKEIN_AGENT_WORKER requires SKEIN_AGENT=1")
+            if not (agent_repo and agent_command):
+                raise ValueError(
+                    "SKEIN_AGENT_WORKER=local requires SKEIN_AGENT_REPO and SKEIN_AGENT_COMMAND"
+                )
+        agent_timeout = float(source.get("SKEIN_AGENT_TIMEOUT", base.agent_timeout_s) or 0)
+        if agent_timeout <= 0:
+            raise ValueError("SKEIN_AGENT_TIMEOUT must be greater than zero")
+        agent_verify_timeout = float(
+            source.get("SKEIN_AGENT_VERIFY_TIMEOUT", base.agent_verify_timeout_s) or 0
+        )
+        if agent_verify_timeout <= 0:
+            raise ValueError("SKEIN_AGENT_VERIFY_TIMEOUT must be greater than zero")
         return cls(
             db_path=source.get("SKEIN_DB", base.db_path),
             blob_root=source.get("SKEIN_BLOB_ROOT", base.blob_root),
@@ -472,4 +529,14 @@ class Config:
             watchdog_tickets=_flag(source, "SKEIN_WATCHDOG_TICKETS", False),
             watchdog_agent=watchdog_agent,
             watchdog_model=watchdog_model,
+            agent=agent,
+            agent_db=(source.get("SKEIN_AGENT_DB", "") or "").strip(),
+            agent_worker=agent_worker,
+            agent_repo=agent_repo,
+            agent_worktrees=(source.get("SKEIN_AGENT_WORKTREES", "") or "").strip(),
+            agent_command=[part for part in agent_command],
+            agent_verify=(source.get("SKEIN_AGENT_VERIFY", "") or "").strip(),
+            agent_env=_csv(source.get("SKEIN_AGENT_ENV", "")),
+            agent_timeout_s=agent_timeout,
+            agent_verify_timeout_s=agent_verify_timeout,
         )

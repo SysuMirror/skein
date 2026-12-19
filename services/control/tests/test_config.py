@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from skein.__main__ import build_verifier
+from skein.__main__ import build_agent, build_verifier
+from skein.agent import SuperAgent
+from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.auth_providers import build as build_login
 from skein.config import Config
 from skein.verifier import LocalVerifier
@@ -246,3 +248,92 @@ def test_model_budget_and_request_extras_come_from_the_environment():
     )
     assert cfg.llm_max_tokens == 3000
     assert cfg.llm_extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_agent_core_is_off_by_default_and_checks_its_dependencies():
+    cfg = Config.from_env({})
+    assert cfg.agent is False
+    assert cfg.agent_worker == "off"
+    assert cfg.agent_command == []
+    assert cfg.agent_env == ()
+    gateway = {
+        "SKEIN_LLM_BASE": "https://gateway.example.invalid/v1",
+        "SKEIN_LLM_KEY": "k",
+        "SKEIN_ROUTER_MODEL": "router-model",
+    }
+    with pytest.raises(ValueError, match="SKEIN_AGENT requires"):
+        Config.from_env({"SKEIN_AGENT": "1"})
+    cfg = Config.from_env({**gateway, "SKEIN_AGENT": "1"})
+    assert cfg.agent is True and cfg.agent_worker == "off"
+    local = {
+        **gateway,
+        "SKEIN_AGENT_WORKER": "local",
+        "SKEIN_AGENT_REPO": "/srv/repos/app",
+        "SKEIN_AGENT_COMMAND": '["agent-cli", "run", "{prompt}"]',
+    }
+    with pytest.raises(ValueError, match="SKEIN_AGENT_WORKER requires SKEIN_AGENT"):
+        Config.from_env(local)
+    with pytest.raises(ValueError, match="SKEIN_AGENT_WORKER must be one of"):
+        Config.from_env({**gateway, "SKEIN_AGENT": "1", "SKEIN_AGENT_WORKER": "cloud"})
+    with pytest.raises(ValueError, match="requires SKEIN_AGENT_REPO and SKEIN_AGENT_COMMAND"):
+        Config.from_env({**local, "SKEIN_AGENT": "1", "SKEIN_AGENT_COMMAND": "[]"})
+    with pytest.raises(ValueError, match="SKEIN_AGENT_COMMAND must be a JSON array"):
+        Config.from_env({**gateway, "SKEIN_AGENT": "1", "SKEIN_AGENT_COMMAND": '"agent"'})
+    with pytest.raises(ValueError, match="SKEIN_AGENT_TIMEOUT"):
+        Config.from_env({**gateway, "SKEIN_AGENT": "1", "SKEIN_AGENT_TIMEOUT": "0"})
+    with pytest.raises(ValueError, match="SKEIN_AGENT_VERIFY_TIMEOUT"):
+        Config.from_env({**gateway, "SKEIN_AGENT": "1", "SKEIN_AGENT_VERIFY_TIMEOUT": "0"})
+    cfg = Config.from_env(
+        {
+            **local,
+            "SKEIN_AGENT": "1",
+            "SKEIN_AGENT_ENV": "WORKER_MODEL_BASE, WORKER_MODEL_KEY",
+            "SKEIN_AGENT_TIMEOUT": "60",
+        }
+    )
+    assert cfg.agent_worker == "local"
+    assert cfg.agent_command == ["agent-cli", "run", "{prompt}"]
+    assert cfg.agent_env == ("WORKER_MODEL_BASE", "WORKER_MODEL_KEY")
+    assert cfg.agent_timeout_s == 60.0 and cfg.agent_verify_timeout_s == 300.0
+
+
+def test_build_agent_follows_the_config(tmp_path):
+    gateway = {
+        "SKEIN_LLM_BASE": "https://gateway.example.invalid/v1",
+        "SKEIN_LLM_KEY": "k",
+        "SKEIN_ROUTER_MODEL": "router-model",
+        "SKEIN_DB": str(tmp_path / "data" / "skein.db"),
+    }
+    assert build_agent(Config.from_env(gateway)) is None
+
+    core = build_agent(Config.from_env({**gateway, "SKEIN_AGENT": "1"}))
+    try:
+        assert isinstance(core, SuperAgent)
+        assert core.driver is None and core.model == "router-model"
+        # The agent keeps its own database next to the control plane's.
+        assert (tmp_path / "data" / "skein-agent.db").exists()
+    finally:
+        core.close()
+
+    core = build_agent(
+        Config.from_env(
+            {
+                **gateway,
+                "SKEIN_AGENT": "1",
+                "SKEIN_AGENT_WORKER": "local",
+                "SKEIN_AGENT_REPO": str(tmp_path / "repo"),
+                "SKEIN_AGENT_COMMAND": '["agent-cli", "{prompt}"]',
+                "SKEIN_AGENT_VERIFY": "python -m pytest -q",
+                "SKEIN_AGENT_ENV": "WORKER_MODEL_KEY",
+                "SKEIN_AGENT_DB": str(tmp_path / "core" / "agent.db"),
+            }
+        )
+    )
+    try:
+        assert isinstance(core.driver, LocalWorktreeWorkerDriver)
+        assert core.driver.agent_command == ["agent-cli", "{prompt}"]
+        assert core.driver.verify_command == "python -m pytest -q"
+        assert core.driver.pass_through == ("WORKER_MODEL_KEY",)
+        assert core.driver.worktree_root == tmp_path / "core" / "worktrees"
+    finally:
+        core.close()

@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — HTTP surface: `SKEIN_AGENT=1` builds the core (`__main__.build_agent`:
+  its own SQLite file, the shared model gateway, an optional `local` worker) and mounts
+  `/internal/agent/*` (`agent/api.py`): state, events, decision ledger, Router chat,
+  filing work without the Router, work detail/dispatch/steer/cancel/review, open reports
+  and their decisions, memory. Every route declares an existing permission with
+  `require(...)`; chat and both human gates stay signed-in only. The loop runs as a
+  supervised lifespan task with `recover()` at startup and `aclose()` at shutdown. New
+  keys: `SKEIN_AGENT`, `SKEIN_AGENT_DB`, `SKEIN_AGENT_WORKER`, `SKEIN_AGENT_REPO`,
+  `SKEIN_AGENT_COMMAND`, `SKEIN_AGENT_ENV`, `SKEIN_AGENT_VERIFY`,
+  `SKEIN_AGENT_WORKTREES`, `SKEIN_AGENT_TIMEOUT`, `SKEIN_AGENT_VERIFY_TIMEOUT`. The
+  default (off) leaves the control plane unchanged.
 - Super Agent core — background worker runs: dispatch, an approved/revised plan and a
   steer start a tracked background task instead of awaiting the worker, so the Router
   loop keeps answering while employees work. Outcomes return as events: a `submission`
@@ -35,7 +46,7 @@ All notable changes to this project are documented here. The format follows
   idempotent event stream, minimal work/session/report/submission schema, bounded Router
   context and single model loop, plan-first worker reports with Router/human approval,
   `WorkerDriver` execution boundary and offline end-to-end tests; runs in parallel to v1
-  and is not wired into HTTP/Console yet.
+  and changes no v1 route or table.
 
 ### Removed
 

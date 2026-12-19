@@ -512,6 +512,14 @@ class AgentStore:
         ).fetchone()
         return int(row[0])
 
+    def recent_events(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """The newest events first, for operators watching the stream."""
+        rows = self._conn.execute(
+            "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),),
+        ).fetchall()
+        return [self._event(row) for row in rows]
+
     def requeue_processing_events(self) -> int:
         """Return events claimed by a turn that never finished (a crash); startup only."""
         now = time.time()
@@ -576,6 +584,16 @@ class AgentStore:
             (event_id,),
         ).fetchone()
         return str(row["content"]) if row is not None else ""
+
+    def thread_messages(self, thread_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        """One thread's conversation, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM (SELECT rowid AS _rid, * FROM messages WHERE thread_id = ?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT ?)"
+            " ORDER BY created_at ASC, _rid ASC",
+            (thread_id, max(1, min(int(limit), 500))),
+        ).fetchall()
+        return [self._message(row) for row in rows]
 
     # ---------------- works and sessions ----------------
 
@@ -1256,6 +1274,11 @@ class AgentStore:
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
+
+    def forget(self, memory_id: str) -> bool:
+        with self.tx() as tx:
+            cursor = tx.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        return cursor.rowcount == 1
 
     def recall_memories(
         self, query: str, *, scope: str = "", limit: int = 5

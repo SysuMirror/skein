@@ -135,7 +135,8 @@ is wired and shadow-tested.
 | `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`) and record replies/actions/tool results in the ledger |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and any execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: creates an isolated git worktree per session, runs a coding-agent command, parses `SKEIN_PLAN:` for plan-first work, commits implementation changes, runs the verification command and reports plans/submissions; a state file beside each worktree lets a waiting session resume after a restart, a timed-out or cancelled run is terminated with its whole process tree, and the agent/verification start from an operating-system-only environment (the control plane's credentials are forwarded only by name) |
-| `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review`/`cancel_work` gates, steer/memory APIs, startup `recover` and the persistent `run_forever` loop woken by new events; worker runs are tracked background tasks |
+| `agent/service.py` | `SuperAgent` facade: ingest/chat, `file_work` (a person files work without the Router), work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review`/`cancel_work` gates, steer/memory APIs, startup `recover` and the persistent `run_forever` loop woken by new events; worker runs are tracked background tasks |
+| `agent/api.py` | HTTP router under `/internal/agent`: loop and worker state, events, decision ledger, chat, work (file, list, detail, dispatch, steer, cancel, review), open reports and their decisions, memory. Every route declares its permission with `require(...)`; mounted by `create_app(agent=…)` only when `SKEIN_AGENT=1` |
 
 Flow: **Event stream → one Router turn → Work/Session → Worker report/submission → human review**.
 All entry points (chat, external triggers, worker reports/plans) use the same `events`
@@ -148,8 +149,12 @@ plan cancels the work without implementation; `request_changes` marks the plan `
 returns the work/session to active and asks the worker to investigate/revise and submit a
 new plan report, which waits again. The slice is offline-tested with a fake
 model, fake worker driver and SQLite; `LocalWorktreeWorkerDriver` can run a real coding
-agent in a worktree and was smoke-tested against a temporary git repository. The core is
-not yet exposed over HTTP/Console and no v1 route or table is modified. `run_forever` drains the event queue continuously, sleeps on an
+agent in a worktree and was smoke-tested against a temporary git repository. With
+`SKEIN_AGENT=1` the control plane builds the core (`__main__.build_agent`: its own SQLite
+file, the shared model gateway, an optional `local` worker), mounts `/internal/agent/*`
+and runs the loop as a supervised lifespan task — startup calls `recover()`, shutdown
+calls `aclose()`. No v1 route or table is modified, and the console has no page for the
+core yet. `run_forever` drains the event queue continuously, sleeps on an
 async wake event, and new ingested events call `wake()`; `stop()` ends it cleanly.
 
 Worker runs never block their caller. Dispatch, an approved or revised plan and a steer
@@ -175,7 +180,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | Module | Responsibility |
 | --- | --- |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
-| `api.py`, `background.py` | HTTP surface and composition root; supervised background loops with lifespan startup/shutdown |
+| `api.py`, `background.py` | HTTP surface and composition root; supervised background loops with lifespan startup/shutdown; mounts the Super Agent core's router and loop when one is configured |
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422; canonical trigger field names and aliases |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |

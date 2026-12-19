@@ -19,7 +19,7 @@ beside that ticket chain.
 - **Safe, durable ticket delivery** — connector credentials and `/api/v1/triggers`,
   signed GitHub ingress, deterministic admission, durable dispatch with reconnect
   reconciliation, isolated worktrees, node and control-host verification, receipts, scope
-  and execution overrides, draft PRs, external PR review and a hard human gate.
+  and execution overrides, draft PRs and a hard human gate.
 - **Continuity** — unified `thread_bindings` (schema v15): one active write binding per
   Thread carrying the live worker when attached, direct-through, follow-up and resume,
   plus observe bindings and a durable `thread_observations` ledger.
@@ -28,14 +28,15 @@ beside that ticket chain.
   (`remember` / `recall` / `forget`), opt-in batched semantic intake and durable
   full-duplex chat jobs.
 - **Operations** — capability-aware placement and node drain, Watchdog brief and durable
-  findings (opt-in model loop), incidents/recovery, service catalogue, durable outbox with
-  callbacks and in-place thread replies.
+  findings (opt-in model loop), durable outbox with callbacks and in-place thread replies.
 
 ## Now — hardening the working spine
 
+- **Super Agent core** (`skein/agent`, opt-in with `SKEIN_AGENT=1`) — a console page over
+  `/internal/agent`, a node adapter for its `WorkerDriver`, `request_changes` on submitted
+  work, and a shadow run beside v1 before any part of v1 is retired.
 - Release engineering: English-first console copy with Chinese as a locale, a wheel that
   ships the built console, tagged releases with checksums, a real security contact.
-- Runbook authoring surface over the existing `runbooks` / `runbook_versions` tables.
 - An evaluation harness for semantic intake and Router decisions; keep improving memory,
   Context Bundles and Watchdog findings from dogfooding runs.
 - Containerized standalone connector examples; keep public docs deployment-agnostic.
