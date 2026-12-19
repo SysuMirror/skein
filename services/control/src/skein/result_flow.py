@@ -119,7 +119,7 @@ class ResultFlow:
         moved = store.transition_ticket(
             conn,
             str(dispatch["ticket_id"]),
-            ("assigned", "running", "revising"),
+            states.WORKER_RUNNING_TICKET_STATES,
             "review",
         )
         if moved:

@@ -123,7 +123,7 @@ const mode = computed<"review" | "revising" | "dispatch" | "cancel" | "none">(()
   if (status.value === "review") return "review";
   if (status.value === "revising") return "revising";
   if (status.value === "staged") return "dispatch";
-  if (status.value === "assigned" || status.value === "running") return "cancel";
+  if (status.value === "running") return "cancel";
   return "none";
 });
 const canOperate = computed(() => store.can("ticket.operate"));

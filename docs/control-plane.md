@@ -8,7 +8,7 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), schema v16, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
+| `db.py` | SQLite (WAL), schema v17, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `states.py` | Canonical v1 lifecycle state sets and SQL `IN` predicates shared by the old core |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
@@ -45,7 +45,7 @@ connectors and configuration.
 | `metrics.py`, `ratelimit.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, rate limits, log ring, no-buffering middleware |
 | `config.py` | Every environment key, read in one place |
 | `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
-| `agent/` | New Super Agent core vertical slice (parallel to v1, not yet wired to HTTP/Console): single event stream, one Router loop, minimal work/session/report/submission state, plan-first plans and `WorkerDriver` boundary (`agent/store.py`, `agent/router.py`, `agent/service.py`, etc.) |
+| `agent/` | New Super Agent core vertical slice (parallel to v1, not yet wired to HTTP/Console): single event stream, one Router loop, minimal work/session/report/submission state, plan-first plans with request_changes revision and `WorkerDriver` boundary (`agent/store.py`, `agent/router.py`, `agent/service.py`, etc.) |
 
 ## Routes
 
@@ -118,7 +118,7 @@ candidate), and approval of a restricted ticket is refused with `scope_violation
 tables `repo_baselines`, `watchdog_findings`, `memories`, `thread_observations` and
 `router_chat_jobs`.
 
-The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v16). A database from v3–v14 is
+The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v17). A database from v3–v14 is
 upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
 `control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
 columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
@@ -128,8 +128,9 @@ tables and `service_id` were later removed by v16), v9 added `tickets.scope` plu
 `outcome_note`, v10 added `tickets.execution`, `tickets.parent_ticket_id` and the
 `repo_baselines` table, v11 added `watchdog_findings`, v12 added `memories`, v13 added
 `thread_observations`, v14 added `router_chat_jobs`, v15 unified the legacy `subscriptions`
-table into `thread_bindings.worker_id` and dropped it, and v16 removed the legacy P2
-operations tables and `tickets.service_id`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
+table into `thread_bindings.worker_id` and dropped it, v16 removed the legacy P2
+operations tables and `tickets.service_id`, and v17 merged the redundant `assigned`
+ticket state into `running`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
 `<db>.pre-v<N>-<ts>.bak` is written first. Unknown older versions (v1–v2) and databases from
 a newer release are rejected at startup with a message saying so. The rules for adding a
 version are in [schema-migrations.md](schema-migrations.md).

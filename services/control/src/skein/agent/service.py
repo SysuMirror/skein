@@ -603,8 +603,8 @@ class SuperAgent:
         if not clean_actor:
             raise ValueError("actor is required")
         value = str(decision or "").strip().lower()
-        if value not in ("approve", "reject"):
-            raise ValueError("decision must be approve or reject")
+        if value not in ("approve", "reject", "request_changes"):
+            raise ValueError("decision must be approve, reject or request_changes")
         report = self.store.get_report(str(report_ref).strip())
         if report is None:
             raise ValueError("report_not_found")
@@ -614,11 +614,17 @@ class SuperAgent:
         session = self.store.get_session(str(report["session_id"]))
         if work is None or session is None:
             raise RuntimeError("report_subject_missing")
-        status = models.REPORT_APPROVED if value == "approve" else models.REPORT_REJECTED
+        status = (
+            models.REPORT_APPROVED
+            if value == "approve"
+            else models.REPORT_REJECTED
+            if value == "reject"
+            else models.REPORT_REVISING
+        )
         if report["kind"] == models.REPORT_PLAN:
             if work["status"] != models.WORK_WAITING or session["status"] != models.SESSION_WAITING:
                 raise ConflictError("plan_subject_not_waiting")
-            if value == "approve" and self.driver is None:
+            if value in ("approve", "request_changes") and self.driver is None:
                 raise RuntimeError("worker_driver_not_configured")
             awaiting_session = session_snapshot(session)
             resolved = self.store.resolve_report(
@@ -630,6 +636,36 @@ class SuperAgent:
             )
             if resolved is None:
                 raise ConflictError("report_already_resolved")
+            if value == "request_changes":
+                if not self.store.update_work_status(
+                    str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_WAITING,)
+                ) or not self.store.update_session_status(
+                    str(session["id"]),
+                    models.SESSION_ACTIVE,
+                    from_states=(models.SESSION_WAITING,),
+                ):
+                    raise ConflictError("plan_subject_not_waiting")
+                work_now = self.store.get_work(str(work["id"])) or work
+                session_now = self.store.get_session(str(session["id"])) or session
+                await self.driver.resume(  # type: ignore[union-attr]
+                    session_snapshot(session_now),
+                    work_snapshot(work_now),
+                    report_snapshot(resolved),
+                    value,
+                    note,
+                )
+                refreshed_work = self.store.get_work(str(work["id"])) or work_now
+                refreshed_session = self.store.get_session(str(session["id"])) or session_now
+                return {
+                    "ok": True,
+                    "report": self.store.get_report(str(report["id"])) or resolved,
+                    "work_id": str(work["id"]),
+                    "work_code": str(refreshed_work["code"]),
+                    "work_status": str(refreshed_work["status"]),
+                    "session_id": str(session["id"]),
+                    "session_status": str(refreshed_session["status"]),
+                    "resumed": True,
+                }
             if value == "approve":
                 if not self.store.update_work_status(
                     str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_WAITING,)
@@ -686,6 +722,8 @@ class SuperAgent:
                 "session_status": str(session_now["status"]),
                 "resumed": False,
             }
+        if value == "request_changes":
+            raise ValueError("request_changes is only supported for plan reports")
         resolved = self.store.resolve_report(
             str(report["id"]),
             status=status,
@@ -781,8 +819,8 @@ class SuperAgent:
         if not clean_actor:
             raise ValueError("actor is required")
         value = str(decision or "").strip().lower()
-        if value not in ("approve", "reject"):
-            raise ValueError("decision must be approve or reject")
+        if value not in ("approve", "reject", "request_changes"):
+            raise ValueError("decision must be approve, reject or request_changes")
         work = self.store.get_work(str(work_ref).strip())
         if work is None:
             raise ValueError("work_not_found")

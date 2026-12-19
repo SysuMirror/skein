@@ -847,7 +847,6 @@ function ticketTone(status: string): { label: string; color: string } {
     case "running":
     case "done":
     case "rejected":
-    case "assigned":
       return { label: ticketStatusLabel(value), color };
     case "pending":
       return { label: statusLabel(value), color };

@@ -587,7 +587,7 @@ def test_dispatch_is_persisted_before_send(rig):
     worker = conn.execute("SELECT * FROM workers WHERE id = ?", (result["worker_id"],)).fetchone()
     assert worker["state"] == "creating"
     ticket = conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
-    assert ticket["status"] == "assigned"
+    assert ticket["status"] == "running"
 
 
 def test_worker_created_creates_a_write_binding_and_sends_dispatch(rig):
@@ -1066,7 +1066,7 @@ def test_late_steer_does_not_rewrite_a_final_dispatch(rig):
         " FROM tickets WHERE id = ?",
         (result["worker_id"], now, now, ticket_id),
     )
-    # A done dispatch with a ticket still assigned is not a reviewable pairing.
+    # A done dispatch with a ticket still running is not a reviewable pairing.
     conn.execute("UPDATE dispatches SET state = 'done', head_sha = 'old' WHERE id = ?", (result["dispatch_id"],))
     apply_steer(hub, result["worker_id"], "trg-late", steer_result("new"))
     trigger = conn.execute("SELECT state, reason FROM triggers WHERE id = 'trg-late'").fetchone()

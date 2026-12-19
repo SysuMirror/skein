@@ -23,7 +23,8 @@ served half-migrated.
 | v13 | `thread_observations` (per-ticket durable observations of observed Threads; unique per trigger and ticket, ticket/thread indexes) | frozen upgrade source |
 | v14 | `router_chat_jobs` (durable full-duplex Router chat queue with client-message unique index and state/work indexes) | frozen upgrade source |
 | v15 | `thread_bindings.worker_id` (live writer attached to the active write binding), `idx_thread_bindings_worker`; legacy `subscriptions` copied into bindings and dropped | additive step |
-| v16 | Drops the legacy P2 operations tables (`services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`) and the unused `tickets.service_id` column; their runtime code was removed earlier | current |
+| v16 | Drops the legacy P2 operations tables (`services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`) and the unused `tickets.service_id` column; their runtime code was removed earlier | additive step |
+| v17 | Merges the redundant `assigned` ticket state into `running` (both meant "worker active") | current |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps
 (`_apply_v5_dispatch_pr_retry`, `_apply_v6_bindings_and_ledgers`, …). This page describes

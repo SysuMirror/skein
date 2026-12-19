@@ -530,7 +530,7 @@ class ChannelHub:
         dispatch_id = "d-" + db.new_id()[:8]
         now = time.time()
         with db.write_transaction(self._conn) as tx:
-            if not store.transition_ticket(tx, str(ticket["id"]), ("staged",), "assigned"):
+            if not store.transition_ticket(tx, str(ticket["id"]), ("staged",), "running"):
                 return {"ok": False, "reason": "not_staged"}
             tx.execute(
                 "INSERT INTO workers"
@@ -883,9 +883,6 @@ class ChannelHub:
         if dispatch is None or str(dispatch["state"]) in scheduler.FINAL_STATES:
             return
         scheduler.update_dispatch(self._conn, str(dispatch["id"]), state="dispatched", keep_final=True)
-        store.transition_ticket(
-            self._conn, str(dispatch["ticket_id"]), ("assigned",), "running"
-        )
         self._conn.execute(
             "UPDATE workers SET state = 'busy', updated_at = ? WHERE id = ?",
             (time.time(), worker["id"]),
@@ -905,9 +902,6 @@ class ChannelHub:
             "UPDATE dispatches SET progress = ?, updated_at = ? WHERE id = ?"
             f" AND state {states.NON_FINAL_DISPATCH_SQL}",
             (json.dumps(progress, ensure_ascii=False), time.time(), dispatch["id"]),
-        )
-        store.transition_ticket(
-            self._conn, str(dispatch["ticket_id"]), ("assigned",), "running"
         )
         self._conn.execute(
             "UPDATE workers SET state = 'busy', last_seen = ?, updated_at = ? WHERE id = ?",
@@ -938,7 +932,7 @@ class ChannelHub:
             # A crash after the receipt transaction but before the forge call leaves a
             # done, pushed dispatch without a PR. A replayed result must finish that
             # external step instead of only acknowledging the frame. A result that was
-            # ignored because the ticket left ``assigned``/``running`` is not a replay
+            # ignored because the ticket left ``running`` is not a replay
             # and must not open a PR for work the control plane already discarded.
             fresh = self._conn.execute(
                 "SELECT * FROM dispatches WHERE id = ?", (dispatch["id"],)

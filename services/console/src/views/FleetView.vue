@@ -27,7 +27,7 @@ const byStatus = computed<Record<string, number>>(
 );
 const reviewCount = computed(() => byStatus.value.review ?? 0);
 const stagedCount = computed(() => byStatus.value.staged ?? 0);
-const runningCount = computed(() => (byStatus.value.assigned ?? 0) + (byStatus.value.running ?? 0));
+const runningCount = computed(() => byStatus.value.running ?? 0);
 const workerCount = computed(() =>
   Object.values(summary.value?.workers.by_state ?? {}).reduce((total, value) => total + value, 0),
 );

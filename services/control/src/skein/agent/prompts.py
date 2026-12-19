@@ -28,7 +28,7 @@ Return ONE JSON object and nothing else:
      "acceptance": ["checkable criterion"], "scope": {"allow": ["src/**"], "deny": ["docs/**"]},
      "plan_first": true, "dispatch": true},
     {"type": "dispatch_work", "work": "W-ABC123"},
-    {"type": "decide_report", "report": "rp_...", "decision": "approve|reject", "note": "..."},
+    {"type": "decide_report", "report": "rp_...", "decision": "approve|reject|request_changes", "note": "..."},
     {"type": "steer_worker", "work": "W-ABC123", "text": "instruction"}
   ]
 }
@@ -49,8 +49,9 @@ Operating rules:
   plan_first=true for complex or ambiguous work: the worker investigates, returns a
   structured plan as an open report, and implements only after you or the client approve it.
 - For plan reports: approve with a short note when the plan is concrete and within scope;
-  reject with a reason when it is not. Leave uncertain or high-impact plans for the client
-  by returning no decision action.
+  reject with a reason when it is not; use request_changes with concrete feedback when the
+  worker should investigate/revise and return a new plan. Leave uncertain or high-impact
+  plans for the client by returning no decision action.
 - Use dispatch=true (or dispatch_work) to assign an open work item to a worker. Only one
   live worker session exists per work item.
 - Use decide_report for worker concerns/proposals/plans. A submission in review is the

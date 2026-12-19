@@ -7,7 +7,7 @@
 
 ## Current state
 
-Skein is one control-plane process (FastAPI + SQLite WAL, schema v16), a dial-out Node
+Skein is one control-plane process (FastAPI + SQLite WAL, schema v17), a dial-out Node
 agent and a Vue console. The implemented loop covers:
 
 - **Intake** — connectors submit idempotent triggers through `/api/v1/triggers`, the signed

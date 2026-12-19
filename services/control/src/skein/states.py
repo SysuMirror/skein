@@ -9,7 +9,6 @@ from __future__ import annotations
 
 TICKET_STATES = (
     "staged",
-    "assigned",
     "running",
     "review",
     "revising",
@@ -17,10 +16,10 @@ TICKET_STATES = (
     "rejected",
     "split",
 )
-ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
+ACTIVE_TICKET_STATES = ("staged", "running", "review", "revising")
 CLOSED_TICKET_STATES = ("done", "rejected", "split")
 RESUMABLE_TICKET_STATES = ("review", "revising")
-WORKER_RUNNING_TICKET_STATES = ("assigned", "running", "revising")
+WORKER_RUNNING_TICKET_STATES = ("running", "revising")
 
 DISPATCH_ACTIVE_STATES = ("pending", "created", "dispatched")
 DISPATCH_FINAL_STATES = ("done", "failed", "cancelled")

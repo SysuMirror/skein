@@ -114,7 +114,7 @@ Each connector has its own scoped credential, separate from the control-plane to
 | **Connector** | A small adapter with its own key that verifies, normalizes and submits events. |
 | **Trigger** | One idempotent event. It may be ignored, recorded, or turned into a ticket. |
 | **Thread** | The conversation identity that groups triggers and tickets. |
-| **Ticket** | The work a person tracks (`staged → assigned → running → review → done / rejected`). |
+| **Ticket** | The work a person tracks (`staged → running → review → done / rejected`). |
 | **Repo target** | A repository a node serves: forge slug, base branch and local clone. |
 | **Node** | A machine that dials out to the control plane and runs workers. No inbound port required. |
 | **Worker** | One isolated coding-agent session: one repo, one worktree, one branch. |

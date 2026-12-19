@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — plan revision: `decide_report` accepts `request_changes` for plan
+  reports; the old plan becomes `revising`, the work/session return to active, and the
+  worker is resumed to submit a new plan report that waits for another decision.
 - Super Agent core — persistent loop: `SuperAgent.run_forever` drains pending events
   continuously, sleeps on an async wake event, and `ingest`/`worker_report` call `wake()`;
   `stop()` exits cleanly. Covered by an offline loop test.
@@ -33,6 +36,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Old-core lifecycle cleanup: removed the redundant `assigned` ticket state; dispatch now
+  moves a ticket directly to `running`, and schema v17 migrates existing `assigned` rows.
 - Old-core cleanup: extracted canonical lifecycle state sets/SQL predicates into `states.py`
   and replaced duplicated literals across channel, steer/result flow, inbox, watchdog,
   repair, router, scheduler and db; unified failed-dispatch marking and ticket destination

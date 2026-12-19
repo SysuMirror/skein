@@ -66,7 +66,7 @@ find the work that is already happening. It is **not** a session and not a ticke
 ### Ticket
 
 The unit of work a person tracks: provenance, status, the Thread it belongs to, and what was
-delivered. A ticket moves through `staged → assigned → running → review → done / rejected`;
+delivered. A ticket moves through `staged → running → review → done / rejected`;
 a staged ticket can also be closed as `rejected` without being dispatched (duplicate or no
 longer wanted).
 A staged ticket that is too big can be split into smaller child tickets (`split`), each
@@ -107,7 +107,7 @@ temporary limitation.
   created. An active write binding carrying a live worker makes a follow-up trigger
   direct-through; otherwise it joins the Thread's active ticket or creates a new one.
   Observation bindings record updates on other Threads without taking their write slot.
-- Tickets move through `staged → assigned → running → review → done/rejected`. A machine
+- Tickets move through `staged → running → review → done/rejected`. A machine
   token can dispatch and cancel, but review and Router chat are human-only.
 - The Router is a real, persistent object: it can report state with no model, use
   deterministic auto-dispatch, or use a model for chat actions, intake, directory search and

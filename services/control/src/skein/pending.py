@@ -15,7 +15,7 @@ from typing import Any
 from skein import db, routing
 
 STAGED = "staged"
-LIVE_DISPATCH_TICKET_STATES = ("staged", "assigned", "running")
+LIVE_DISPATCH_TICKET_STATES = ("staged", "running")
 
 _PREFIX_MODEL = "model_unavailable:"
 _PREFIX_ASK_HUMAN = "ask_human:"

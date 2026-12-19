@@ -99,11 +99,10 @@ def test_ticket_transition_guard(tmp_path):
         source="community",
         external_id="post:1",
     )
-    assert store.transition_ticket(conn, ticket_id, ("staged",), "assigned")
+    assert store.transition_ticket(conn, ticket_id, ("staged",), "running")
     assert not store.transition_ticket(conn, ticket_id, ("staged",), "review")
-    assert store.transition_ticket(conn, ticket_id, ("assigned",), "running")
     assert store.transition_ticket(conn, ticket_id, ("running",), "review")
-    assert not store.transition_ticket(conn, ticket_id, ("assigned",), "staged")
+    assert not store.transition_ticket(conn, ticket_id, ("running",), "staged")
     conn.close()
 
 

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from skein import states
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -949,6 +949,14 @@ def _apply_v16_drop_legacy_p2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v17_collapse_assigned(conn: sqlite3.Connection) -> None:
+    """v17: ``assigned`` and ``running`` both meant "worker active"; keep only running."""
+    if _step_applied(conn, "v17.collapse_assigned"):
+        return
+    conn.execute("UPDATE tickets SET status = 'running' WHERE status = 'assigned'")
+    _record_step(conn, "v17.collapse_assigned", "merge assigned tickets into running")
+
+
 _V9_COLUMNS = (
     (
         "tickets",
@@ -1551,6 +1559,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v14_router_chat_jobs(tx)
         _apply_v15_unified_bindings(tx)
         _apply_v16_drop_legacy_p2(tx)
+        _apply_v17_collapse_assigned(tx)
         tx.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

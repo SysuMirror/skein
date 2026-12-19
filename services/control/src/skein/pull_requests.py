@@ -41,7 +41,7 @@ class PullRequestFlow:
             "SELECT status FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
         ).fetchone()
         # Only a delivery waiting for a person is recoverable. A result ignored
-        # because the ticket had already left assigned/running must stay undelivered.
+        # because the ticket had already left running must stay undelivered.
         return ticket is not None and str(ticket["status"]) == "review"
 
     async def recover_pending(self, limit: int = 50) -> int:

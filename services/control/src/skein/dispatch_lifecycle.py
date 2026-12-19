@@ -82,7 +82,7 @@ def fail_active_dispatch(
             conn, ticket_id, states.WORKER_RUNNING_TICKET_STATES, "review"
         )
     else:
-        store.transition_ticket(conn, ticket_id, ("assigned", "running"), "staged")
+        store.transition_ticket(conn, ticket_id, ("running",), "staged")
     store.release_writer(conn, worker_id=str(dispatch["worker_id"]))
     return {
         "dispatch": dispatch,

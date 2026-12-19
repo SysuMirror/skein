@@ -87,6 +87,18 @@ class PlanFirstWorker(WorkerDriver):
 
     async def resume(self, session, work, report, decision, note):
         self.resumed.append((session.id, report.id, decision, note, work.code))
+        if decision == "request_changes":
+            await self.core.worker_report(  # type: ignore[union-attr]
+                session.id,
+                kind="plan",
+                summary="Revised implementation plan",
+                proposal={
+                    "analysis": "Added the missing test and rollback steps.",
+                    "steps": ["Add API", "Add tests", "Add rollback"],
+                    "verification": "pytest -q",
+                },
+            )
+            return
         submission = await self.core.worker_submit(  # type: ignore[union-attr]
             session.id,
             branch=f"fix/{work.code}",
@@ -677,5 +689,73 @@ def test_background_loop_wakes_on_ingest_and_stops(tmp_path):
 
     try:
         asyncio.run(scenario())
+    finally:
+        core.close()
+
+
+def test_plan_request_changes_revises_then_approves(tmp_path):
+    store = AgentStore.open(tmp_path / "revise.db")
+    driver = PlanFirstWorker()
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver)
+    driver.core = core
+
+    def handler(messages):
+        ctx = _context(messages)
+        replies = []
+        actions = []
+        for event in ctx["events"]:
+            if event["type"] == "message":
+                replies.append({"event": event["id"], "text": "先出方案。"})
+                actions.append(
+                    {
+                        "type": "create_work",
+                        "event": event["id"],
+                        "title": "需要修订的复杂功能",
+                        "plan_first": True,
+                        "dispatch": True,
+                    }
+                )
+        # Leave every plan report for a human decision.
+        return {"replies": replies, "actions": actions}
+
+    core.model_client = FunctionModel(handler)
+    try:
+        asyncio.run(core.chat("做这个复杂功能"))
+        asyncio.run(core.run_until_idle())
+        first = core.store.list_open_reports(limit=5)[0]
+        work = core.store.list_works(limit=5)[0]
+        session = core.store.live_session_for_work(work["id"])
+
+        revised = asyncio.run(
+            core.decide_report(
+                first["id"], "request_changes", actor="client", note="补上测试和回滚步骤"
+            )
+        )
+        assert revised["report"]["status"] == "revising"
+        # The fake worker reports the revised plan immediately, so it is already waiting.
+        assert revised["work_status"] == "waiting"
+        assert revised["session_status"] == "waiting"
+        assert driver.resumed[-1][2] == "request_changes"
+        assert core.store.pending_event_count() == 1
+
+        # The revised plan arrives as a new open report and waits again.
+        asyncio.run(core.run_until_idle())
+        open_reports = core.store.list_open_reports(limit=5)
+        assert len(open_reports) == 1
+        second = open_reports[0]
+        assert second["id"] != first["id"]
+        assert second["kind"] == "plan"
+        assert core.store.get_work(work["id"])["status"] == "waiting"
+        assert core.store.get_session(session["id"])["status"] == "waiting"
+
+        approved = asyncio.run(
+            core.decide_report(second["id"], "approve", actor="client", note="可以实施")
+        )
+        assert approved["work_status"] == "review"
+        assert driver.resumed[-1][2] == "approve"
+        reviewed = asyncio.run(
+            core.review(work["code"], "approve", actor="reviewer", note="通过")
+        )
+        assert reviewed["work_status"] == "done"
     finally:
         core.close()

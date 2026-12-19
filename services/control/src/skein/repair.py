@@ -1,6 +1,6 @@
 """Recover work that has no live owner.
 
-A dispatch is an in-flight promise: tickets in ``assigned``/``running`` are not dispatchable
+A dispatch is an in-flight promise: tickets in ``running`` are not dispatchable
 and the node's capacity counts it. If the node goes away, the promise has to be broken
 explicitly. This module is the single place that turns an orphaned dispatch back into a
 ``staged`` ticket and frees the worker slot.

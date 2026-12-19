@@ -21,7 +21,7 @@ def make_dispatch(tmp_path, *, state="dispatched", updated_at=None, node_status=
         source="community",
         external_id="event-1",
     )
-    store.transition_ticket(conn, ticket_id, ("staged",), "assigned")
+    store.transition_ticket(conn, ticket_id, ("staged",), "running")
     now = time.time()
     conn.execute(
         "INSERT INTO workers"
@@ -70,7 +70,7 @@ def test_stale_dispatch_on_a_live_node_times_out(tmp_path):
 
 def test_orphan_recovery_keeps_the_current_candidate(tmp_path):
     conn, ticket_id = make_dispatch(tmp_path)
-    store.transition_ticket(conn, ticket_id, ("assigned",), "review")
+    store.transition_ticket(conn, ticket_id, ("running",), "review")
     candidate_id, _ = store.create_candidate(
         conn,
         ticket_id=ticket_id,
@@ -100,6 +100,6 @@ def test_repair_is_atomic_when_a_later_update_fails(tmp_path):
     with pytest.raises(sqlite3.IntegrityError):
         repair.converge(conn, now=time.time() + repair.NODE_GRACE_S + 1)
     assert conn.execute("SELECT state FROM dispatches WHERE id = 'd-1'").fetchone()[0] == "dispatched"
-    assert conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()[0] == "assigned"
+    assert conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()[0] == "running"
     assert conn.execute("SELECT state FROM workers WHERE id = 'w-1'").fetchone()[0] == "busy"
     conn.close()

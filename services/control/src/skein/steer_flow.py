@@ -61,7 +61,7 @@ class SteerFlow:
         """Claim and apply one ``steer_applied`` frame without awaiting.
 
         A frame may only touch a delivering trigger owned by this worker and the single
-        eligible dispatch: in flight with an assigned/running/revising ticket, or done
+        eligible dispatch: in flight with a running/revising ticket, or done
         with its ticket in review or revising. Replays, unknown ids and other workers'
         deliveries change nothing; a late owned delivery becomes ``steer_late`` and a
         failed turn ``steer_failed``.

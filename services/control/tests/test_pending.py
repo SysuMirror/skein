@@ -133,7 +133,7 @@ def test_sweep_clears_holds_when_tickets_move_on(tmp_path):
         assert pending.confirmation_pending(conn, "dispatch", first, "primary")
         assert pending.conflict_held_tickets(conn) == {first, second}
 
-        store.transition_ticket(conn, first, ("staged",), "assigned")
+        store.transition_ticket(conn, first, ("staged",), "running")
         cleared = pending.sweep_stale_holds(conn)
 
         assert cleared == 2

@@ -196,6 +196,7 @@ def test_fresh_database_reaches_current_version_with_recorded_steps(tmp_path):
         "v14.router_chat_jobs",
         "v15.unified_bindings",
         "v16.drop_legacy_p2",
+        "v17.collapse_assigned",
     }
     # The pending-PR partial index exists on the fresh baseline too.
     indexes = {
@@ -311,7 +312,7 @@ def test_upgrade_is_idempotent(tmp_path):
     steps = conn.execute("SELECT name FROM schema_migrations").fetchall()
     assert db.migrate(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT name FROM schema_migrations").fetchall() == steps
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 12
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 13
     conn.close()
 
 

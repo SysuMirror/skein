@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS reports (
     proposal      TEXT NOT NULL DEFAULT '{}',
     needs_decision INTEGER NOT NULL DEFAULT 0,
     status        TEXT NOT NULL DEFAULT 'open'
-                  CHECK (status IN ('open', 'approved', 'rejected')),
+                  CHECK (status IN ('open', 'approved', 'rejected', 'revising')),
     decision      TEXT NOT NULL DEFAULT '',
     decision_note TEXT NOT NULL DEFAULT '',
     decided_by    TEXT NOT NULL DEFAULT '',
@@ -904,7 +904,11 @@ class AgentStore:
         actor: str,
         note: str = "",
     ) -> dict[str, Any] | None:
-        if status not in (models.REPORT_APPROVED, models.REPORT_REJECTED):
+        if status not in (
+            models.REPORT_APPROVED,
+            models.REPORT_REJECTED,
+            models.REPORT_REVISING,
+        ):
             raise ValueError(f"invalid report status: {status}")
         now = time.time()
         with self.tx() as tx:

@@ -263,7 +263,7 @@ def test_review_ties_break_on_rowid_desc(conn):
 
 def test_review_excludes_other_statuses(conn):
     kept = _review_ticket(conn, 1, updated_at=2.0)
-    others = ("staged", "assigned", "running", "revising", "done", "rejected")
+    others = ("staged", "running", "revising", "done", "rejected")
     for offset, status in enumerate(others):
         _review_ticket(conn, offset + 2, status=status, updated_at=9.0)
     group = inbox.build(conn)["review"]
