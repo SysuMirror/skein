@@ -7,6 +7,7 @@ JSON envelope. Replies and actions are recorded against the same turn and event 
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from skein.agent.service import SuperAgent
 
 log = logging.getLogger("skein.agent.router")
+
+READ_TOOLS = frozenset({"inspect", "search", "recall"})
 
 
 class RouterLoop:
@@ -46,7 +49,39 @@ class RouterLoop:
         try:
             bundle = context.build_router_context(self._store, events)
             messages = prompts.router_messages(context.render_for_prompt(bundle))
-            parsed, prompt_tokens, completion_tokens = await self._complete_json(messages)
+            parsed, content, prompt_tokens, completion_tokens = await self._complete_json(
+                messages
+            )
+            read_rounds = 0
+            while read_rounds < 2:
+                read_actions = self._read_actions(parsed)
+                if not read_actions:
+                    break
+                tool_results: list[dict[str, Any]] = []
+                for action in read_actions[:4]:
+                    result = self._core.read_tool(action)
+                    tool_results.append(result)
+                    self._store.record_decision(
+                        actor="router",
+                        action=self._action_type(action),
+                        args=action,
+                        result=result,
+                        turn_id=turn_id,
+                    )
+                parsed, content, used_prompt, used_completion = await self._complete_json(
+                    [
+                        *messages,
+                        {"role": "assistant", "content": content},
+                        {
+                            "role": "user",
+                            "content": "Read-only tool results:\n"
+                            + json.dumps(tool_results, ensure_ascii=False),
+                        },
+                    ]
+                )
+                prompt_tokens += used_prompt
+                completion_tokens += used_completion
+                read_rounds += 1
         except Exception as exc:  # noqa: BLE001 - any failure returns events to queue
             error = f"{type(exc).__name__}: {exc}"
             log.warning("router turn %s failed: %s", turn_id, error)
@@ -62,6 +97,19 @@ class RouterLoop:
         if isinstance(raw_actions, list):
             for action in raw_actions[:20]:
                 if not isinstance(action, dict):
+                    continue
+                action_type = self._action_type(action)
+                if action_type in READ_TOOLS:
+                    self._store.record_decision(
+                        actor="router",
+                        action=action_type,
+                        args=action,
+                        result={"ok": False, "error": "read_round_limit"},
+                        turn_id=turn_id,
+                    )
+                    action_results.append(
+                        {"ok": False, "error": "read_round_limit", "tool": action_type}
+                    )
                     continue
                 action_results.append(
                     await self._core.apply_router_action(
@@ -82,6 +130,7 @@ class RouterLoop:
             "actions": action_results,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
+            "read_rounds": read_rounds,
             "context_truncated": bool(bundle.get("truncated")),
         }
 
@@ -89,9 +138,23 @@ class RouterLoop:
     def _model_client(self) -> ChatModel | None:
         return getattr(self._core, "model_client", None)
 
+    @staticmethod
+    def _action_type(action: dict[str, Any]) -> str:
+        return str(action.get("type") or action.get("tool") or "").strip().lower()
+
+    def _read_actions(self, parsed: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = parsed.get("actions")
+        if not isinstance(raw, list):
+            return []
+        return [
+            action
+            for action in raw
+            if isinstance(action, dict) and self._action_type(action) in READ_TOOLS
+        ]
+
     async def _complete_json(
         self, messages: list[dict[str, str]]
-    ) -> tuple[dict[str, Any], int, int]:
+    ) -> tuple[dict[str, Any], str, int, int]:
         client = self._model_client
         assert client is not None
         model = str(getattr(self._core, "model", "") or self._fallback_model)
@@ -127,9 +190,11 @@ class RouterLoop:
                 prompt_tokens += int(corrected.prompt_tokens or 0)
                 completion_tokens += int(corrected.completion_tokens or 0)
                 parsed = parse_json_object(corrected.content)
+                if parsed is not None:
+                    result = corrected
         if parsed is None:
             raise ValueError("model did not return a JSON object")
-        return parsed, prompt_tokens, completion_tokens
+        return parsed, str(result.content or ""), prompt_tokens, completion_tokens
 
     def _record_replies(
         self,

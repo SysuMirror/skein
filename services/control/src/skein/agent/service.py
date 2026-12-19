@@ -321,6 +321,116 @@ class SuperAgent:
         )
         return {"memory": memory}, {"event_id": "", "work_id": "", "session_id": "", "report_id": ""}
 
+    # ---------------- read-only Router tools ----------------
+
+    @staticmethod
+    def _bounded_limit(raw: Any, default: int, maximum: int) -> int:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = default
+        return max(1, min(value, maximum))
+
+    @staticmethod
+    def _work_brief(work: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
+        brief: dict[str, Any] = {
+            "id": str(work["id"]),
+            "code": str(work["code"]),
+            "thread_id": str(work["thread_id"]),
+            "title": str(work["title"]),
+            "status": str(work["status"]),
+            "plan_first": bool(work["plan_first"]),
+            "summary": str(work.get("summary") or "")[: (1000 if full else 300)],
+        }
+        if full:
+            brief["acceptance"] = list(work.get("acceptance") or [])
+            brief["scope"] = dict(work.get("scope") or {})
+        return brief
+
+    def read_tool(self, action: dict[str, Any]) -> dict[str, Any]:
+        """Execute one read-only Router tool (search / inspect / recall)."""
+        kind = str(action.get("type") or action.get("tool") or "").strip().lower()
+        try:
+            if kind == "search":
+                query = str(action.get("query") or "")
+                status = str(action.get("status") or "").strip()
+                limit = self._bounded_limit(action.get("limit"), 5, 10)
+                works = self.store.search_works(query, status=status, limit=limit)
+                return {
+                    "ok": True,
+                    "tool": "search",
+                    "query": query,
+                    "results": [self._work_brief(work) for work in works],
+                }
+            if kind == "inspect":
+                ref = str(action.get("work") or action.get("ref") or "").strip()
+                work = self.store.get_work(ref)
+                if work is None:
+                    return {"ok": False, "tool": "inspect", "error": "work_not_found", "work": ref}
+                reports = [
+                    {
+                        "id": str(report["id"]),
+                        "session_id": str(report["session_id"]),
+                        "kind": str(report["kind"]),
+                        "summary": str(report["summary"])[:500],
+                        "needs_decision": bool(report["needs_decision"]),
+                        "status": str(report["status"]),
+                        "decision": str(report["decision"]),
+                        "decision_note": str(report["decision_note"])[:300],
+                    }
+                    for report in self.store.list_reports_for_work(str(work["id"]), limit=10)
+                ]
+                submission = self.store.latest_submission_for_work(str(work["id"]))
+                if submission is not None:
+                    submission = {
+                        "id": str(submission["id"]),
+                        "status": str(submission["status"]),
+                        "branch": str(submission["branch"]),
+                        "head_sha": str(submission["head_sha"]),
+                        "changed_files": list(submission["changed_files"]),
+                        "verification": submission["verification"],
+                        "summary": str(submission["summary"])[:500],
+                    }
+                decisions = [
+                    {
+                        "actor": str(item["actor"]),
+                        "action": str(item["action"]),
+                        "created_at": item["created_at"],
+                    }
+                    for item in self.store.list_decisions(work_id=str(work["id"]), limit=10)
+                ]
+                return {
+                    "ok": True,
+                    "tool": "inspect",
+                    "work": self._work_brief(work, full=True),
+                    "reports": reports,
+                    "latest_submission": submission,
+                    "recent_decisions": decisions,
+                }
+            if kind == "recall":
+                query = str(action.get("query") or "")
+                scope = str(action.get("scope") or "").strip().lower()
+                limit = self._bounded_limit(action.get("limit"), 5, 10)
+                memories = self.store.recall_memories(query, scope=scope, limit=limit)
+                return {
+                    "ok": True,
+                    "tool": "recall",
+                    "query": query,
+                    "memories": [
+                        {
+                            "id": str(memory["id"]),
+                            "scope": str(memory["scope"]),
+                            "scope_id": str(memory["scope_id"]),
+                            "content": str(memory["content"])[:800],
+                            "tags": list(memory["tags"]),
+                        }
+                        for memory in memories
+                    ],
+                }
+            return {"ok": False, "tool": kind or "unknown", "error": "unknown_read_tool"}
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "tool": kind, "error": str(exc)}
+
     # ---------------- work / worker orchestration ----------------
 
     async def _dispatch_work(self, work_ref: str) -> dict[str, Any]:

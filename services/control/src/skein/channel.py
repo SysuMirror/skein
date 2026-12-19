@@ -22,7 +22,17 @@ from dataclasses import dataclass
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from skein import context, db, dispatch_lifecycle, observations, routing, scheduler, store, triggers
+from skein import (
+    context,
+    db,
+    dispatch_lifecycle,
+    observations,
+    routing,
+    scheduler,
+    states,
+    store,
+    triggers,
+)
 from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.control_verification import ControlVerificationService
@@ -287,7 +297,7 @@ class ChannelHub:
             if not item.get("busy"):
                 dispatch = self._conn.execute(
                     "SELECT id FROM dispatches WHERE worker_id = ?"
-                    " AND state IN ('pending', 'created', 'dispatched')"
+                    f" AND state IN {states.ACTIVE_DISPATCH_SQL}"
                     " ORDER BY updated_at DESC LIMIT 1",
                     (worker_id,),
                 ).fetchone()
@@ -893,7 +903,7 @@ class ChannelHub:
         }
         self._conn.execute(
             "UPDATE dispatches SET progress = ?, updated_at = ? WHERE id = ?"
-            " AND state NOT IN ('done', 'failed', 'cancelled')",
+            f" AND state {states.NON_FINAL_DISPATCH_SQL}",
             (json.dumps(progress, ensure_ascii=False), time.time(), dispatch["id"]),
         )
         store.transition_ticket(
@@ -975,9 +985,6 @@ class ChannelHub:
     @staticmethod
     def _stored_result(dispatch: sqlite3.Row) -> dict:
         return db.json_object(dispatch["result"])
-
-    def _has_candidate(self, conn: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
-        return self._results.has_candidate(conn, dispatch)
 
     def _record_candidate(
         self, conn: sqlite3.Connection, dispatch: sqlite3.Row, result: dict
@@ -1092,7 +1099,7 @@ class ChannelHub:
             exhausted = attempts >= self.RESUME_ATTEMPT_CAP
             tx.execute(
                 "UPDATE dispatches SET state = 'failed', detail = ?, updated_at = ?"
-                " WHERE id = ? AND state NOT IN ('done', 'failed', 'cancelled')",
+                f" WHERE id = ? AND state {states.NON_FINAL_DISPATCH_SQL}",
                 (f"{reason} (attempt {attempts})", now, dispatch_id),
             )
             tx.execute(
@@ -1441,7 +1448,7 @@ class ChannelHub:
     def _orphan_worker(self, worker_id: str, reason: str) -> None:
         dispatch = self._conn.execute(
             "SELECT id FROM dispatches WHERE worker_id = ?"
-            " AND state IN ('pending', 'created', 'dispatched')"
+            f" AND state IN {states.ACTIVE_DISPATCH_SQL}"
             " ORDER BY updated_at DESC LIMIT 1",
             (worker_id,),
         ).fetchone()
@@ -1517,7 +1524,7 @@ class ChannelHub:
     def active_dispatch(self, ticket_id: str) -> sqlite3.Row | None:
         return self._conn.execute(
             "SELECT * FROM dispatches WHERE ticket_id = ?"
-            " AND state IN ('pending', 'created', 'dispatched')"
+            f" AND state IN {states.ACTIVE_DISPATCH_SQL}"
             " ORDER BY updated_at DESC LIMIT 1",
             (ticket_id,),
         ).fetchone()

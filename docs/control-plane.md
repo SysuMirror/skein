@@ -10,6 +10,7 @@ connectors and configuration.
 | --- | --- |
 | `db.py` | SQLite (WAL), schema v15, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
+| `states.py` | Canonical v1 lifecycle state sets and SQL `IN` predicates shared by the old core |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through/resume |

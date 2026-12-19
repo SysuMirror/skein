@@ -14,7 +14,7 @@ import time
 
 from fastapi import WebSocket
 
-from skein import db, store
+from skein import db, states, store
 
 log = logging.getLogger("skein.channel")
 STEER_ACCEPTED_REASON = "steer_accepted"
@@ -170,12 +170,12 @@ class SteerFlow:
             " WHERE d.worker_id = ?"
             "  AND tr.state = 'delivering' AND tr.worker_id = w.id"
             "  AND tr.ticket_id = d.ticket_id"
-            "  AND w.state IN ('idle', 'busy')"
+            f"  AND w.state IN {states.LIVE_WORKER_SQL}"
             "  AND w.ticket_id = d.ticket_id AND w.thread_id = t.thread_id"
             "  AND ("
-            "       (d.state IN ('pending', 'created', 'dispatched')"
-            "        AND t.status IN ('assigned', 'running', 'revising'))"
-            "    OR (d.state = 'done' AND t.status IN ('review', 'revising'))"
+            f"       (d.state IN {states.ACTIVE_DISPATCH_SQL}"
+            f"        AND t.status IN {states.sql_in(states.WORKER_RUNNING_TICKET_STATES)})"
+            f"    OR (d.state = 'done' AND t.status IN {states.sql_in(states.RESUMABLE_TICKET_STATES)})"
             "  )"
             "  AND d.id = ("
             "       SELECT newer.id FROM dispatches AS newer"

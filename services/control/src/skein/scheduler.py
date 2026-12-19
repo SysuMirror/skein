@@ -11,11 +11,11 @@ import json
 import sqlite3
 import time
 
-from skein import db
+from skein import db, states
 
 ONLINE_WINDOW_S = 60.0
-ACTIVE_STATES = ("pending", "created", "dispatched")
-FINAL_STATES = ("done", "failed", "cancelled")
+ACTIVE_STATES = states.DISPATCH_ACTIVE_STATES
+FINAL_STATES = states.DISPATCH_FINAL_STATES
 
 
 def upsert_node(

@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from skein import db, dispatch_lifecycle
+from skein import db, dispatch_lifecycle, states
 
 NODE_GRACE_S = 60.0
 DISPATCH_MAX_AGE_S = 2 * 3600
@@ -25,7 +25,7 @@ def orphaned(conn: sqlite3.Connection, now: float | None = None) -> list[sqlite3
             "       n.status, n.last_seen"
             " FROM dispatches AS d"
             " JOIN nodes AS n ON n.id = d.node_id"
-            " WHERE d.state IN ('pending', 'created', 'dispatched')"
+            f" WHERE d.state IN {states.ACTIVE_DISPATCH_SQL}"
             "   AND (n.last_seen < ? OR d.updated_at < ?)"
             " ORDER BY d.updated_at",
             (current - NODE_GRACE_S, current - DISPATCH_MAX_AGE_S),

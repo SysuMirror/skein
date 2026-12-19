@@ -14,7 +14,7 @@ import sqlite3
 import time
 from typing import Any
 
-from skein import chat_jobs, db, pending, router_turn, routing, store, triggers
+from skein import chat_jobs, db, pending, router_turn, routing, states, store, triggers
 from skein.auth import Principal
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
@@ -468,7 +468,7 @@ class Router:
     def _active_dispatches(self) -> int:
         row = self._conn.execute(
             "SELECT COUNT(*) FROM dispatches"
-            " WHERE state IN ('pending', 'created', 'dispatched')"
+            f" WHERE state IN {states.ACTIVE_DISPATCH_SQL}"
         ).fetchone()
         return int(row[0])
 

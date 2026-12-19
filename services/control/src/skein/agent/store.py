@@ -640,6 +640,32 @@ class AgentStore:
         ).fetchall()
         return [self._work(row) for row in rows]
 
+    def search_works(
+        self, query: str, *, status: str = "", limit: int = 5
+    ) -> list[dict[str, Any]]:
+        terms = [" ".join(part.split()) for part in str(query or "").split() if part.strip()][:8]
+        if status and status not in models.WORK_STATUSES:
+            raise ValueError(f"invalid work status: {status}")
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        for term in terms:
+            escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append(
+                "lower(code || ' ' || title || ' ' || summary || ' ' || acceptance"
+                " || ' ' || scope) LIKE ? ESCAPE '\\'"
+            )
+            params.append(f"%{escaped}%")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(max(1, min(int(limit or 5), 20)))
+        rows = self._conn.execute(
+            "SELECT * FROM works" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [self._work(row) for row in rows]
+
     def update_work_status(
         self,
         work_id: str,
@@ -858,6 +884,17 @@ class AgentStore:
         ).fetchall()
         return [self._report(row) for row in rows]
 
+    def list_reports_for_work(
+        self, work_id: str, *, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT r.*, w.code AS work_code FROM reports AS r"
+            " JOIN works AS w ON w.id = r.work_id"
+            " WHERE r.work_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
+            (work_id, max(1, min(int(limit or 10), 50))),
+        ).fetchall()
+        return [self._report(row) for row in rows]
+
     def resolve_report(
         self,
         report_id: str,
@@ -965,6 +1002,14 @@ class AgentStore:
     def pending_submission_for_work(self, work_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM submissions WHERE work_id = ? AND status = 'pending'"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (work_id,),
+        ).fetchone()
+        return self._submission(row) if row is not None else None
+
+    def latest_submission_for_work(self, work_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM submissions WHERE work_id = ?"
             " ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (work_id,),
         ).fetchone()
@@ -1145,6 +1190,35 @@ class AgentStore:
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
+
+    def recall_memories(
+        self, query: str, *, scope: str = "", limit: int = 5
+    ) -> list[dict[str, Any]]:
+        if scope and scope not in models.MEMORY_SCOPES:
+            raise ValueError(f"invalid memory scope: {scope}")
+        terms = [part.strip().lower() for part in str(query or "").split() if part.strip()][:8]
+        limit = max(1, min(int(limit or 5), 20))
+        if scope:
+            rows = self._conn.execute(
+                "SELECT * FROM memories WHERE scope = ?"
+                " ORDER BY updated_at DESC, rowid DESC LIMIT 200",
+                (scope,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM memories ORDER BY updated_at DESC, rowid DESC LIMIT 200"
+            ).fetchall()
+        memories = [self._memory(row) for row in rows]
+        if not terms:
+            return memories[:limit]
+        scored: list[tuple[int, float, dict[str, Any]]] = []
+        for memory in memories:
+            haystack = (memory["content"] + " " + " ".join(memory["tags"])).lower()
+            score = sum(1 for term in terms if term in haystack)
+            if score:
+                scored.append((score, memory["updated_at"], memory))
+        scored.sort(key=lambda item: (-item[0], -item[1]))
+        return [item[2] for item in scored[:limit]]
 
     def list_memories(self, *, limit: int = 10) -> list[dict[str, Any]]:
         rows = self._conn.execute(

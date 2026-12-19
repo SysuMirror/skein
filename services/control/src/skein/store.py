@@ -11,12 +11,12 @@ import json
 import sqlite3
 import time
 
-from skein import db, pending, routing
+from skein import db, pending, routing, states
 from skein import execution as change_execution
 from skein import scope as change_scope
 
-ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
-CLOSED_TICKET_STATES = ("done", "rejected", "split")
+ACTIVE_TICKET_STATES = states.ACTIVE_TICKET_STATES
+CLOSED_TICKET_STATES = states.CLOSED_TICKET_STATES
 
 
 def kv_get(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
@@ -561,7 +561,7 @@ def active_writer_for_ticket(
         " FROM thread_bindings AS b JOIN workers AS w ON w.id = b.worker_id"
         " WHERE b.work_kind = 'ticket' AND b.work_id = ?"
         "   AND b.state = 'active' AND b.mode = 'write' AND b.worker_id <> ''"
-        "   AND w.state IN ('idle', 'busy')"
+        f"   AND w.state IN {states.LIVE_WORKER_SQL}"
         " ORDER BY b.created_at DESC, b.thread_id LIMIT 1",
         (ticket_id,),
     ).fetchone()

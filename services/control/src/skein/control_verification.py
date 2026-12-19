@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 
-from skein import db, routing, store
+from skein import db, routing, states, store
 from skein import execution as change_execution
 from skein.verifier import VerificationResult
 
@@ -251,7 +251,7 @@ class ControlVerificationService:
             errors = self._conn.execute(
                 "SELECT c.dispatch_id, c.ticket_id FROM control_verifications AS c"
                 " JOIN tickets AS t ON t.id = c.ticket_id"
-                " WHERE c.state = 'error' AND t.status IN ('review', 'revising')"
+                f" WHERE c.state = 'error' AND t.status IN {states.sql_in(states.RESUMABLE_TICKET_STATES)}"
                 " AND NOT EXISTS (SELECT 1 FROM control_verifications AS n"
                 "  WHERE n.dispatch_id = c.dispatch_id AND n.head_sha = c.head_sha"
                 "  AND n.rowid > c.rowid)"
@@ -267,7 +267,7 @@ class ControlVerificationService:
             "SELECT c.dispatch_id, c.ticket_id FROM candidates AS c"
             " JOIN tickets AS t ON t.id = c.ticket_id"
             " WHERE c.state = 'ready' AND c.head_sha != ''"
-            " AND t.status IN ('review', 'revising')"
+            f" AND t.status IN {states.sql_in(states.RESUMABLE_TICKET_STATES)}"
             " AND NOT EXISTS (SELECT 1 FROM control_verifications AS v"
             "  WHERE v.dispatch_id = c.dispatch_id AND v.head_sha = c.head_sha)"
         ).fetchall()

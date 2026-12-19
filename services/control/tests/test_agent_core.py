@@ -562,3 +562,78 @@ def test_human_gates_and_store_invariants(tmp_path):
             asyncio.run(core.review(work["code"], "approve", actor="client"))
     finally:
         core.close()
+
+
+def test_router_read_tools_chain_search_inspect_and_recall(tmp_path):
+    store = AgentStore.open(tmp_path / "tools.db")
+    driver = PlanFirstWorker()
+    model = ScriptedModel([])
+    core = SuperAgent(store, model_client=model, driver=driver)
+    driver.core = core
+    try:
+        thread = store.ensure_thread("console", "main")
+        work = store.create_work(
+            thread_id=thread["id"],
+            title="API upgrade",
+            summary="Move the endpoint to v2",
+            acceptance=["v2 works"],
+        )
+        store.create_work(
+            thread_id=thread["id"], title="UI cleanup", summary="Unrelated UI work"
+        )
+        store.remember(scope="global", content="Client prefers v2 API and small changes")
+        event = core.ingest(
+            source="console",
+            text="找一下 API 工单和之前约定",
+            external_id="tools-1",
+            thread_key="main",
+        )
+        seen = {"calls": 0, "tool_text": ""}
+
+        def handler(messages):
+            seen["calls"] += 1
+            if seen["calls"] == 1:
+                ctx = _context(messages)
+                seen["event_id"] = ctx["events"][0]["id"]
+                return {
+                    "replies": [],
+                    "actions": [
+                        {"type": "search", "query": "API"},
+                        {"type": "inspect", "work": work["code"]},
+                        {"type": "recall", "query": "v2"},
+                    ],
+                }
+            seen["tool_text"] = messages[-1]["content"]
+            return {
+                "replies": [
+                    {
+                        "event": seen["event_id"],
+                        "text": "找到 API 升级工单，并记起 v2 偏好。",
+                    }
+                ],
+                "actions": [
+                    {
+                        "type": "remember",
+                        "scope": "global",
+                        "content": "已确认 API v2 偏好",
+                    }
+                ],
+            }
+
+        core.model_client = FunctionModel(handler)
+        turn = asyncio.run(core.run_once())
+
+        assert turn is not None and turn["ok"] is True
+        assert turn["read_rounds"] == 1
+        assert seen["calls"] == 2
+        assert "Read-only tool results:" in seen["tool_text"]
+        assert work["code"] in seen["tool_text"]
+        assert "v2 API and small changes" in seen["tool_text"]
+        assert core.store.reply_for_event(event["id"]) == "找到 API 升级工单，并记起 v2 偏好。"
+        actions = [item["action"] for item in core.store.list_decisions(limit=20)]
+        for expected in ("search", "inspect", "recall", "remember", "reply"):
+            assert expected in actions
+        recalled = core.store.recall_memories("v2", limit=10)
+        assert any("已确认 API v2 偏好" in item["content"] for item in recalled)
+    finally:
+        core.close()

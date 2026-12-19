@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 
-from skein import db, routing, scheduler, store
+from skein import db, dispatch_lifecycle, routing, scheduler, states, store
 from skein import scope as change_scope
 
 
@@ -57,22 +57,19 @@ class ResultFlow:
         result: dict,
         now: float,
     ) -> None:
-        conn.execute(
-            "UPDATE dispatches SET state = 'failed', result = ?, detail = ?, updated_at = ?"
-            " WHERE id = ?",
-            (
-                json.dumps(result, ensure_ascii=False),
-                str(result.get("summary") or "worker failed")[:500],
-                now,
-                dispatch["id"],
-            ),
+        dispatch_lifecycle.mark_dispatch_failed(
+            conn,
+            dispatch,
+            detail=str(result.get("summary") or "worker failed"),
+            now=now,
+            result=result,
         )
         self.record_verification(dispatch, result, conn=conn)
         store.transition_ticket(
             conn,
             str(dispatch["ticket_id"]),
-            ("assigned", "running", "revising"),
-            "review" if self.has_candidate(conn, dispatch) else "staged",
+            states.WORKER_RUNNING_TICKET_STATES,
+            dispatch_lifecycle.failed_ticket_destination(conn, dispatch),
         )
         self.settle_worker(
             conn,
@@ -170,14 +167,6 @@ class ResultFlow:
         )
 
 
-    def has_candidate(self, conn: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
-        row = conn.execute(
-            "SELECT current_candidate_id FROM tickets WHERE id = ?",
-            (dispatch["ticket_id"],),
-        ).fetchone()
-        return bool(row is not None and row["current_candidate_id"])
-
-
     def _report_scope_problem(
         self,
         conn: sqlite3.Connection,
@@ -235,7 +224,7 @@ class ResultFlow:
             " FROM tickets AS t"
             " JOIN candidates AS c ON c.id = t.current_candidate_id"
             " JOIN dispatches AS d ON d.id = c.dispatch_id AND d.ticket_id = t.id"
-            " WHERE t.id != ? AND t.status IN ('staged', 'assigned', 'running', 'review', 'revising')"
+            f" WHERE t.id != ? AND t.status IN {states.ACTIVE_TICKET_SQL}"
             " ORDER BY t.updated_at DESC, t.rowid DESC LIMIT 20",
             (dispatch["ticket_id"],),
         ).fetchall()

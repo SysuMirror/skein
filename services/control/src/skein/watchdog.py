@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from skein import db, routing
+from skein import db, routing, states
 from skein.text import redact
 
 
@@ -152,7 +152,7 @@ def brief(
         " FROM dispatches AS d"
         " LEFT JOIN tickets AS t ON t.id = d.ticket_id"
         " LEFT JOIN nodes AS n ON n.id = d.node_id"
-        " WHERE d.state IN ('pending', 'created', 'dispatched')"
+        f" WHERE d.state IN {states.ACTIVE_DISPATCH_SQL}"
         " ORDER BY d.updated_at ASC, d.rowid ASC LIMIT ?",
         (size,),
     ):

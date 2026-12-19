@@ -134,13 +134,15 @@ is wired and shadow-tested.
 | `agent/store.py` | Standalone SQLite schema and repository: idempotent `events` stream, `works`, `sessions`, `reports` (including plan reports), `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work |
 | `agent/context.py` | On-demand bounded Router context bundle (`events`, `works`, `open_reports`, `messages`, `memories`, `recent_decisions`) with deterministic clipping/budget |
 | `agent/prompts.py` | The single Router prompt: company roles, one JSON envelope (`replies` + `actions`) and the small action vocabulary |
-| `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, record replies/actions in the ledger |
+| `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`) and record replies/actions/tool results in the ledger |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and any execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
 | `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review` gates and steer/memory APIs |
 
 Flow: **Event stream → one Router turn → Work/Session → Worker report/submission → human review**.
 All entry points (chat, external triggers, worker reports/plans) use the same `events`
-table; there is no separate chat/intake/tick loop. Complex work can set `plan_first=True`:
+table; there is no separate chat/intake/tick loop. When a Router turn needs more than
+the preloaded context it can first call read-only `search`, `inspect` and `recall` tools
+(up to two tool-result rounds; each call and result is recorded in the decision ledger). Complex work can set `plan_first=True`:
 the worker investigates and submits a `kind='plan'` report, the work/session wait, and only
 after Router or human approval does `WorkerDriver.resume` implement and submit. A rejected
 plan cancels the work without implementation. The slice is offline-tested with a fake
@@ -169,6 +171,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `admission.py` | Deterministic admission policies (`kv` data, no model call) |
 | `routing.py` | Router decision ledger, idempotent chat turns, deterministic commands |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
+| `states.py` | Canonical v1 lifecycle state sets and SQL predicates shared by store, scheduler, channel, steer/result flow, inbox, watchdog, repair and Router |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
 | `router.py`, `router_prompts.py`, `router_actions.py`, `router_commands.py`, `router_turn.py`, `chat_jobs.py` | Router chat and proactive dispatcher (rules or model), prompt/action/command collaborators, the shared model-turn engine (`router_turn.py`: completion retry, JSON repair and read-only planning rounds used by chat/intake/tick), conflict holds (`flag_conflict`), stalled-tick feedback, and the durable full-duplex chat job queue with startup recovery |

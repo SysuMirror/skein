@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — read-only planning tools: the Router can request `search`, `inspect`
+  and `recall` before replying or acting; tool results are fed back for up to two rounds
+  and recorded in the decision ledger. Store gains bounded work search, work inspection
+  and keyword memory recall (`agent/store.py`, `agent/router.py`, `agent/service.py`).
 - Super Agent core vertical slice (`skein/agent/`): standalone SQLite store with one
   idempotent event stream, minimal work/session/report/submission schema, bounded Router
   context and single model loop, plan-first worker reports with Router/human approval,
@@ -16,6 +20,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Old-core cleanup: extracted canonical lifecycle state sets/SQL predicates into `states.py`
+  and replaced duplicated literals across channel, steer/result flow, inbox, watchdog,
+  repair, router, scheduler and db; unified failed-dispatch marking and ticket destination
+  logic in `dispatch_lifecycle.py` (shared by result flow) and removed the now-unused
+  candidate helper methods.
 - Agent-native cleanup: centralized Router pending-hold state in `pending.py` (confirmations,
   repeated-failure holds, conflicts, tick stalls, model outages, sweeps); introduced
   `router_turn.py` so chat, semantic intake and proactive ticks share one completion/retry/

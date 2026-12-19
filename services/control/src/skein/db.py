@@ -17,6 +17,8 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
+from skein import states
+
 SCHEMA_VERSION = 15
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
@@ -857,7 +859,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_router_turns_client_message
 """
 
 # Ticket states that keep a Thread binding: anything still in flight or awaiting a person.
-_ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
+_ACTIVE_TICKET_STATES = states.ACTIVE_TICKET_STATES
 
 
 def _apply_v6_bindings_and_ledgers(conn: sqlite3.Connection) -> None:

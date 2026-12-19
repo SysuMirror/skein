@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from skein import db, store
+from skein import db, states, store
 
 INBOX_GROUPS = ("review", "changes", "decision", "blocked", "disclosure")
 
@@ -120,7 +120,7 @@ def _revision_active(conn: sqlite3.Connection, ticket_id: str) -> bool:
     """True while a worker or a resume dispatch is working on the requested change."""
     dispatch = conn.execute(
         "SELECT 1 FROM dispatches WHERE ticket_id = ?"
-        " AND state IN ('pending', 'created', 'dispatched') LIMIT 1",
+        f" AND state IN {states.ACTIVE_DISPATCH_SQL} LIMIT 1",
         (ticket_id,),
     ).fetchone()
     if dispatch is not None:
