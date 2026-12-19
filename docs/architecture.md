@@ -109,7 +109,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
-| `router.py`, `router_prompts.py`, `router_actions.py`, `router_commands.py`, `chat_jobs.py` | Router chat and proactive dispatcher (rules or model), prompt/action/command collaborators, and the durable full-duplex chat job queue with startup recovery |
+| `router.py`, `router_prompts.py`, `router_actions.py`, `router_commands.py`, `chat_jobs.py` | Router chat and proactive dispatcher (rules or model), prompt/action/command collaborators, conflict holds (`flag_conflict`), stalled-tick feedback, and the durable full-duplex chat job queue with startup recovery |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `text.py` | Shared text helpers: secret redaction, SQL LIKE escaping and stored trigger titles |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
@@ -361,7 +361,13 @@ The Router is the one human-facing agent. Its decomposition is internal, not a s
 multiple agents: `router.py` keeps the single super-agent loop (chat turns, semantic
 intake, proactive ticks, context/memory calls and the decision ledger), while
 `router_prompts.py` holds prompt rendering, `router_actions.py` owns the tool executor and
-`router_commands.py` owns the deterministic slash-command fast path. It has a `primary`
+`router_commands.py` owns the deterministic slash-command fast path. Proactive ticks see
+each staged ticket's summary, acceptance and scope; a tick that finds contradictory
+requirements records a `flag_conflict` pending decision and holds the affected tickets
+instead of dispatching them, and an empty/ignored model reply records a deduplicated
+`tick_stalled` pending decision. A person resolves a conflict by cancelling/rejecting one
+ticket (or dispatching one explicitly), which clears the hold; chat turns can also call
+`flag_conflict` after search/inspect. It has a `primary`
 session, saves its messages in
 `router_messages`, and records turns in `router_turns`.
 

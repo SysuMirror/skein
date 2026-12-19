@@ -19,8 +19,9 @@ Answer briefly and concretely. If the person asks for work, you may create a tic
 dispatch it. Never claim that something was merged.
 
 Reply with one JSON object:
-{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect|search|recall|remember|forget", "args": {...}}]}
+{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect|search|recall|remember|forget|flag_conflict", "args": {...}}]}
 Use an empty actions list when no action is needed.
+Before dispatching or creating work that may contradict existing staged, review, or done tickets, use search/inspect to check related tickets. If requirements conflict, do not dispatch the conflicting tickets: explain the conflict, call flag_conflict, and ask the person which requirement wins.
 Tools:
 - search {"query": "words from a title, summary, code or message", "status": "optional ticket status", "limit": 5} (search the ticket directory across threads; returns compact entries with thread/related ticket codes that you can inspect next)
 - inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
@@ -31,6 +32,7 @@ Tools:
 - split_ticket {"ticket": "SK-... or id (a staged ticket)", "parts": [{"title": "...", "summary": "...", "acceptance": ["..."], "scope": {...}, "execution": {...}}, ...]} (split a staged ticket that is too big into 2 to 8 smaller tickets; the original becomes split and every part is its own staged ticket with its own thread)
 - dispatch {"ticket": "SK-... or id", "repo_target": "..."}
 - cancel {"ticket": "SK-... or id"}
+- flag_conflict {"tickets": ["SK-...", "SK-..."], "reason": "what contradicts what"} (record a pending human decision for conflicting requirements instead of dispatching them)
 """
 
 MODEL_TICK_INTERVAL = 30.0
@@ -42,8 +44,13 @@ MAX_SPLIT_PARTS = 8
 
 PROACTIVE_INSTRUCTION = """\
 This is a proactive tick, not a chat turn. No person is waiting for a reply, so the
-"reply" field is only an internal note. Only the dispatch and cancel tools are allowed
-here; do not create tickets.
+"reply" field is only an internal note. Only the dispatch, cancel and flag_conflict
+tools are allowed here; do not create tickets or inspect.
+Staged tickets include their summary, acceptance and scope. Compare them before
+dispatching: if two or more staged tickets demand contradictory changes or conflicting
+outcomes, call flag_conflict with their codes and a short reason instead of dispatching
+them. Unrelated tickets may still be dispatched. If you have no safe action, explain why
+in "reply" and return an empty actions list.
 """
 
 INTAKE_SYSTEM = """You are Skein's Router performing semantic intake on a batch of inbound

@@ -994,6 +994,9 @@ def apply_review(
             routing.resolve_ticket_holds(
                 review_conn, ticket_id, note=f"ticket {to_state}"
             )
+            routing.resolve_conflicts_for_ticket(
+                review_conn, ticket_id, note=f"ticket {to_state}"
+            )
         return ""
 
 def close_staged_ticket(

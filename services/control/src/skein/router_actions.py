@@ -154,7 +154,9 @@ class RouterActions:
         )
         decision_id = str(recorded["decision"]["id"])
         try:
-            item = await self.execute(action, principal)
+            item = await self.execute(
+                action, principal, scope=scope, session_id=session_id, turn_id=turn_id
+            )
         except asyncio.CancelledError:
             routing.finish_decision(
                 self._conn,
@@ -192,12 +194,79 @@ class RouterActions:
                 keys.append(f"dispatch_blocked:{ticket['id']}")
             for key in keys:
                 routing.resolve_pending(self._conn, replay_key=key, note="ticket acted on")
+            if name in ("dispatch", "cancel", "split_ticket"):
+                routing.resolve_conflicts_for_ticket(
+                    self._conn, str(ticket["id"]), note="ticket acted on"
+                )
         return item, finished if finished is not None else recorded["decision"]
 
 
-    async def execute(self, action: dict, principal: Any) -> dict:
+    async def execute(
+        self,
+        action: dict,
+        principal: Any,
+        *,
+        scope: str = "",
+        session_id: str = "",
+        turn_id: str = "",
+    ) -> dict:
         name, args = tool_call(action)
         try:
+            if name == "flag_conflict":
+                raw_tickets = args.get("tickets")
+                if isinstance(raw_tickets, str):
+                    raw_tickets = [raw_tickets]
+                if not isinstance(raw_tickets, list) or len(raw_tickets) < 2:
+                    return {
+                        "tool": name,
+                        "error": "flag_conflict needs at least two tickets",
+                    }
+                resolved: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                for ref in raw_tickets[:8]:
+                    ticket = store.ticket_ref(self._conn, str(ref))
+                    if ticket is None:
+                        return {
+                            "tool": name,
+                            "error": f"unknown ticket reference: {ref}",
+                        }
+                    ticket_id = str(ticket["id"])
+                    if ticket_id in seen:
+                        continue
+                    seen.add(ticket_id)
+                    resolved.append(dict(ticket))
+                if len(resolved) < 2:
+                    return {
+                        "tool": name,
+                        "error": "flag_conflict needs at least two different tickets",
+                    }
+                resolved.sort(key=lambda item: str(item.get("id") or ""))
+                reason = (
+                    str(args.get("reason") or "").strip()
+                    or "conflicting requirements"
+                )[:500]
+                pending = routing.record_conflict(
+                    self._conn,
+                    resolved,
+                    reason,
+                    scope=scope,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    mode=self._mode,
+                )
+                staged_ids = [
+                    str(item["id"])
+                    for item in resolved
+                    if str(item.get("status") or "") == "staged"
+                ]
+                return {
+                    "tool": name,
+                    "tickets": [str(item["code"]) for item in resolved],
+                    "ticket_ids": [str(item["id"]) for item in resolved],
+                    "staged_ids": staged_ids,
+                    "reason": reason,
+                    "pending_state": pending["decision"].get("state", ""),
+                }
             if name == "create_ticket":
                 title = str(args.get("title") or "").strip()
                 if not title:

@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Conflict-aware Router feedback: proactive model ticks now receive each staged ticket's
+  summary, acceptance and scope; the new `flag_conflict` tool records a deduplicated
+  `pending_human` decision and holds the affected staged tickets instead of dispatching
+  contradictory work. Empty or ignored proactive model replies record a `tick_stalled`
+  pending decision instead of spinning silently; resolving/acting on a held ticket clears
+  the hold. Chat turns can use `flag_conflict` after search/inspect as well. Regression
+  tests cover conflict holds, stall feedback, and the enriched tick prompt.
 - P2 review follow-ups: serialized `db.database_path` PRAGMA reads to remove a rare
   `IndexError` under concurrent writers; removed the legacy dispatch fallback from
   `store.review_evidence` so review evidence is always anchored to the current candidate;

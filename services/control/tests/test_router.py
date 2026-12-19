@@ -253,6 +253,191 @@ def test_model_tick_dispatches_a_ticket_chosen_by_the_model(conn):
     assert row["batch_size"] == 1
 
 
+def test_model_tick_sends_summary_acceptance_and_scope_to_the_model(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    conn.execute(
+        "UPDATE tickets SET summary = 'A staged ticket with rich context' WHERE id = ?",
+        (ticket_id,),
+    )
+    store.set_ticket_acceptance(conn, ticket_id, ["always reject self-votes"])
+    store.set_ticket_scope(conn, ticket_id, {"allow": ["backend/**"], "deny": ["docs/**"]})
+    model = FakeModel(
+        {
+            "reply": "Dispatching.",
+            "actions": [{"tool": "dispatch", "args": {"ticket": code, "repo_target": "app"}}],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    asyncio.run(router.tick())
+
+    user_text = model.requests[0][1]["content"]
+    staged = json.loads(user_text.split("Staged tickets:\n", 1)[1])
+    assert staged[0]["code"] == code
+    assert staged[0]["summary"]
+    assert staged[0]["acceptance"] == ["always reject self-votes"]
+    assert staged[0]["scope"] == {"allow": ["backend/**"], "deny": ["docs/**"]}
+
+
+def test_model_tick_flag_conflict_holds_both_tickets_and_skips_dispatch(conn):
+    first = make_ticket(conn, "event-1")
+    second = make_ticket(conn, "event-2")
+    codes = {
+        row["id"]: row["code"]
+        for row in conn.execute("SELECT id, code FROM tickets").fetchall()
+    }
+    hub = FakeHub()
+    model = FakeModel(
+        {
+            "reply": "These two demand opposite rules.",
+            "actions": [
+                {
+                    "tool": "dispatch",
+                    "args": {"ticket": codes[first], "repo_target": "app"},
+                },
+                {
+                    "tool": "flag_conflict",
+                    "args": {
+                        "tickets": [codes[first], codes[second]],
+                        "reason": "allow self-vote vs forbid self-vote",
+                    },
+                },
+            ],
+        }
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    pending = conn.execute(
+        "SELECT action, state, reason, args FROM routing_decisions"
+        " WHERE state = 'pending_human'"
+    ).fetchall()
+    assert len(pending) == 1
+    assert pending[0]["action"] == "flag_conflict"
+    assert pending[0]["reason"] == "allow self-vote vs forbid self-vote"
+    args = json.loads(pending[0]["args"])
+    assert set(args["tickets"]) == {codes[first], codes[second]}
+    assert set(args["staged_ids"]) == {first, second}
+
+    # Next tick: both are held, so the model is not even asked to dispatch them.
+    router._last_model_tick = 0.0
+    model.payload = {
+        "reply": "Dispatch both.",
+        "actions": [
+            {"tool": "dispatch", "args": {"ticket": codes[first], "repo_target": "app"}},
+            {"tool": "dispatch", "args": {"ticket": codes[second], "repo_target": "app"}},
+        ],
+    }
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    assert model.calls == 1
+
+    # A person resolves it by rejecting one ticket; the remaining one is released.
+    conn.execute("UPDATE tickets SET status = 'rejected' WHERE id = ?", (first,))
+    router._last_model_tick = 0.0
+    model.payload = {
+        "reply": "Dispatch the remaining ticket.",
+        "actions": [
+            {"tool": "dispatch", "args": {"ticket": codes[second], "repo_target": "app"}},
+        ],
+    }
+    assert asyncio.run(router.tick())
+    assert hub.dispatched == [(second, "app")]
+    hold = conn.execute(
+        "SELECT state FROM routing_decisions WHERE action = 'flag_conflict'"
+    ).fetchone()
+    assert hold["state"] == "done"
+
+
+def test_model_tick_records_no_action_as_pending_stall_and_resolves_after_act(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = FakeModel(
+        {
+            "reply": "I cannot decide between these staged tickets yet.",
+            "actions": [{"tool": "inspect", "args": {"ticket": code}}],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+    assert asyncio.run(router.tick()) == []
+    assert hub.dispatched == []
+    rows = conn.execute(
+        "SELECT action, reason, args FROM routing_decisions WHERE state = 'pending_human'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["action"] == "tick_stalled"
+    assert "model_no_action" in rows[0]["reason"]
+    assert "cannot decide" in rows[0]["reason"]
+    args = json.loads(rows[0]["args"])
+    assert args["ticket_ids"] == [ticket_id]
+    assert args["ignored_tools"] == ["inspect"]
+
+    # The same stalled batch does not create a second pending card.
+    router._last_model_tick = 0.0
+    asyncio.run(router.tick())
+    assert conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE state = 'pending_human'"
+    ).fetchone()[0] == 1
+
+    # A later tick that actually dispatches clears the stall card.
+    router._last_model_tick = 0.0
+    model.payload = {
+        "reply": "Dispatching now.",
+        "actions": [{"tool": "dispatch", "args": {"ticket": code, "repo_target": "app"}}],
+    }
+    assert asyncio.run(router.tick())
+    assert hub.dispatched == [(ticket_id, "app")]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE state = 'pending_human'"
+    ).fetchone()[0] == 0
+
+
+def test_chat_flag_conflict_records_pending_human_decision(conn):
+    first = make_ticket(conn, "event-1")
+    second = make_ticket(conn, "event-2")
+    codes = [
+        conn.execute("SELECT code FROM tickets WHERE id = ?", (tid,)).fetchone()["code"]
+        for tid in (first, second)
+    ]
+    model = FakeModel(
+        {
+            "reply": "这两个需求互相冲突，请确认保留哪一个。",
+            "actions": [
+                {
+                    "tool": "flag_conflict",
+                    "args": {
+                        "tickets": codes,
+                        "reason": "opposite self-vote rules",
+                    },
+                }
+            ],
+        }
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    result = asyncio.run(
+        router.chat(
+            Principal(sub="u1"),
+            "primary",
+            "这两张冲突，请判断 " + " ".join(codes),
+        )
+    )
+    assert "冲突" in result["reply"]
+    pending = conn.execute(
+        "SELECT action, state, reason, args FROM routing_decisions"
+        " WHERE state = 'pending_human'"
+    ).fetchall()
+    assert len(pending) == 1
+    assert pending[0]["action"] == "flag_conflict"
+    assert pending[0]["reason"] == "opposite self-vote rules"
+    assert set(json.loads(pending[0]["args"])["tickets"]) == set(codes)
+
+
 def test_model_tick_with_no_staged_tickets_never_calls_the_model(conn):
     model = ExplodingModel()
     router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")

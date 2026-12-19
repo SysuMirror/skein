@@ -905,6 +905,9 @@ class Router:
                 "code": str(row["code"]),
                 "title": str(row["title"]),
                 "source": str(row["source"]),
+                "summary": str(row["summary"] or "")[:600],
+                "acceptance": db.json_list(row["acceptance"]),
+                "scope": db.json_object(row["scope"]),
             }
             for row in self._auto_dispatch_candidates(blocked_sources)
         ]
@@ -941,23 +944,52 @@ class Router:
             parsed = parse_json_object(result.content) or {}
             actions = parsed.get("actions")
             actions = actions if isinstance(actions, list) else []
-            # A proactive tick may only move existing work. Do not let the model
-            # create tickets or inspect arbitrary state outside this contract.
-            allowed = {"dispatch", "cancel"}
+            # A proactive tick may only move existing work or flag a conflict. Do not
+            # let the model create tickets or inspect arbitrary state outside this contract.
+            allowed = {"dispatch", "cancel", "flag_conflict"}
             candidates = [
                 action
-                for action in actions[:4]
+                for action in actions[: max(8, self._max_batch)]
                 if isinstance(action, dict)
                 and str(action.get("tool") or action.get("name") or "") in allowed
             ]
             batch_ids = {str(row["id"]) for row in staged} | {
                 str(row["code"]) for row in staged
             }
-            for action in candidates:
+            # Process conflict flags first and never dispatch a ticket in this tick
+            # once a conflict touching it has been recorded.
+            conflict_candidates = [
+                action
+                for action in candidates
+                if tool_call(action)[0] == "flag_conflict"
+            ]
+            regular_candidates = [
+                action
+                for action in candidates
+                if tool_call(action)[0] != "flag_conflict"
+            ]
+            blocked_ticket_ids: set[str] = set()
+            acted_ticket_ids: set[str] = set()
+            for action in conflict_candidates:
+                item, _decision = await self._recorded_execute(
+                    action, None, turn_id, "primary", "", batch=batch_ids, scope="tick"
+                )
+                executed.append(item)
+                if not item.get("error"):
+                    for ticket_id in item.get("ticket_ids") or []:
+                        blocked_ticket_ids.add(str(ticket_id))
+                        acted_ticket_ids.add(str(ticket_id))
+            for action in regular_candidates:
                 name, args = tool_call(action)
                 ref = str(args.get("ticket") or "")
+                ticket = store.ticket_ref(self._conn, ref) if ref else None
+                if (
+                    name == "dispatch"
+                    and ticket is not None
+                    and str(ticket["id"]) in blocked_ticket_ids
+                ):
+                    continue
                 if name == "dispatch":
-                    ticket = store.ticket_ref(self._conn, ref)
                     if ticket is not None:
                         source = str(ticket["source"])
                         if (
@@ -974,9 +1006,15 @@ class Router:
                     action, None, turn_id, "primary", "", batch=batch_ids, scope="tick"
                 )
                 executed.append(item)
+                if not item.get("error") and ticket is not None:
+                    acted_ticket_ids.add(str(ticket["id"]))
                 if name == "dispatch" and not item.get("error"):
                     payload = {key: value for key, value in item.items() if key != "tool"}
                     dispatched.append({"ticket": ref, **payload})
+            if acted_ticket_ids:
+                self._resolve_stall_holds(acted_ticket_ids)
+            if not candidates:
+                self._record_tick_stall(staged, parsed.get("reply"), actions)
             routing.resolve_pending(
                 self._conn, replay_key="model_unavailable:tick", note="model tick succeeded"
             )
@@ -1354,14 +1392,17 @@ class Router:
                     (json.dumps(args, ensure_ascii=False), replay_key),
                 )
         self._release_resolved_holds()
+        conflict_held = routing.conflict_held_tickets(self._conn)
         rows: list[sqlite3.Row] = []
         for row in self._conn.execute(
-            "SELECT id, code, title, source, status FROM tickets"
-            " WHERE status = 'staged' AND source != 'watchdog'"
+            "SELECT id, code, title, source, status, summary, acceptance, scope"
+            " FROM tickets WHERE status = 'staged' AND source != 'watchdog'"
             " ORDER BY created_at"
         ).fetchall():
             ticket_id = str(row["id"])
             if ticket_id in {str(item["id"]) for item in held}:
+                continue
+            if ticket_id in conflict_held:
                 continue
             if str(row["source"]) in blocked_sources:
                 continue
@@ -1380,15 +1421,105 @@ class Router:
         ).fetchone()
         return int(row[0])
 
+    def _record_tick_stall(
+        self,
+        staged: list[dict],
+        reply: object,
+        actions: list[object],
+    ) -> None:
+        ordered = sorted(staged, key=lambda item: str(item.get("id") or ""))
+        ids = [str(item.get("id") or "") for item in ordered]
+        codes = [str(item.get("code") or "") for item in ordered]
+        note = str(reply or "").strip()[:500]
+        reason = "model_no_action" + (f": {note}" if note else "")
+        ignored = []
+        for action in actions[:8]:
+            if not isinstance(action, dict):
+                continue
+            name = str(action.get("tool") or action.get("name") or "")
+            if name and name not in ("dispatch", "cancel", "flag_conflict"):
+                ignored.append(name)
+        args = {
+            "ticket_ids": ids,
+            "tickets": codes,
+            "reply": note,
+            "ignored_tools": ignored,
+        }
+        key = "tick_stalled:" + ":".join(ids)
+        recorded = routing.record_decision(
+            self._conn,
+            action="tick_stalled",
+            scope="tick",
+            args=args,
+            state="pending_human",
+            replay_key=key,
+            reason=reason[:500],
+            refs=[*codes, *ids],
+            ticket_id=ids[0] if ids else "",
+            mode=self._mode,
+            input_text=note,
+        )
+        if recorded["duplicate"]:
+            self._conn.execute(
+                "UPDATE routing_decisions SET args = ?, reason = ?"
+                " WHERE replay_key = ? AND state = 'pending_human'",
+                (json.dumps(args, ensure_ascii=False), reason[:500], key),
+            )
+
+    def _resolve_stall_holds(self, ticket_ids: set[str]) -> None:
+        rows = self._conn.execute(
+            "SELECT replay_key, args FROM routing_decisions"
+            " WHERE state = 'pending_human' AND replay_key LIKE 'tick_stalled:%'"
+        ).fetchall()
+        for row in rows:
+            args = db.json_object(row["args"])
+            referenced = {str(item) for item in args.get("ticket_ids") or []}
+            if referenced & ticket_ids:
+                routing.resolve_pending(
+                    self._conn,
+                    replay_key=str(row["replay_key"]),
+                    note="router acted on staged tickets",
+                )
+
     def _release_resolved_holds(self) -> None:
         rows = self._conn.execute(
-            "SELECT replay_key, ticket_id FROM routing_decisions"
+            "SELECT replay_key, ticket_id, args FROM routing_decisions"
             " WHERE state = 'pending_human' AND ("
             " replay_key LIKE 'dispatch_blocked:%'"
-            " OR replay_key LIKE '%_confirm:%')"
+            " OR replay_key LIKE '%_confirm:%'"
+            " OR replay_key LIKE 'conflict:%'"
+            " OR replay_key LIKE 'tick_stalled:%')"
         ).fetchall()
         for row in rows:
             key = str(row["replay_key"])
+            args = db.json_object(row["args"])
+            if key.startswith("conflict:"):
+                staged_ids = [str(item) for item in args.get("staged_ids") or []]
+                if not staged_ids:
+                    continue
+                still_staged = []
+                for ticket_id in staged_ids:
+                    ticket = store.ticket_ref(self._conn, ticket_id)
+                    if ticket is not None and str(ticket["status"]) == "staged":
+                        still_staged.append(ticket_id)
+                if len(still_staged) < len(staged_ids):
+                    routing.resolve_pending(
+                        self._conn, replay_key=key, note="conflict resolved"
+                    )
+                continue
+            if key.startswith("tick_stalled:"):
+                ids = [str(item) for item in args.get("ticket_ids") or []]
+                still_staged = False
+                for ticket_id in ids:
+                    ticket = store.ticket_ref(self._conn, ticket_id)
+                    if ticket is not None and str(ticket["status"]) == "staged":
+                        still_staged = True
+                        break
+                if ids and not still_staged:
+                    routing.resolve_pending(
+                        self._conn, replay_key=key, note="no staged ticket remains"
+                    )
+                continue
             ticket = store.ticket_ref(self._conn, str(row["ticket_id"]))
             status = str(ticket["status"]) if ticket is not None else ""
             if key.startswith(("dispatch_blocked:", "dispatch_confirm:", "split_ticket_confirm:")):
