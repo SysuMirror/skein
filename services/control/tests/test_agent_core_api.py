@@ -38,7 +38,7 @@ def eventually(fetch, check, timeout: float = 5.0):
 
 @pytest.fixture()
 def agent(tmp_path):
-    driver = PlanFirstWorker()
+    driver = PlanFirstWorker(revise_on_steer=True)
     core = SuperAgent(
         AgentStore.open(tmp_path / "agent.db"),
         model_client=ScriptedModel([]),
@@ -405,3 +405,58 @@ def test_startup_recovers_the_core_and_shutdown_stops_its_workers(rigs, tmp_path
         assert reopened.get_work(filed["id"])["status"] == "open"
     finally:
         reopened.close()
+
+
+def test_review_request_changes_over_http_resumes_the_worker(rigs, agent):
+    with rigs(agent=agent).client as client:
+        filed = client.post(
+            f"{BASE}/works",
+            json={"title": "修复登录超时", "plan_first": False},
+            headers=MEMBER,
+        ).json()
+        code = filed["code"]
+        dispatched = client.post(f"{BASE}/works/{code}/dispatch", headers=machine())
+        assert dispatched.status_code == 200
+
+        def detail():
+            return client.get(f"{BASE}/works/{code}", headers=MEMBER).json()
+
+        waiting = eventually(detail, lambda item: item["work"]["status"] == "review")
+        first = waiting["latest_submission"]
+        assert first["status"] == "pending" and first["head_sha"] == "sha-initial"
+
+        missing_note = client.post(
+            f"{BASE}/works/{code}/review",
+            json={"decision": "request_changes"},
+            headers=ADMIN,
+        )
+        assert missing_note.status_code == 422
+        assert detail()["latest_submission"]["status"] == "pending"
+
+        revised = client.post(
+            f"{BASE}/works/{code}/review",
+            json={"decision": "request_changes", "note": "补一个失败路径测试"},
+            headers=ADMIN,
+        )
+        assert revised.status_code == 200
+        body = revised.json()
+        assert body["work_status"] == "active" and body["resumed"] is True
+        assert body["submission"]["status"] == "revising"
+        assert body["submission"]["review_note"] == "补一个失败路径测试"
+
+        again = eventually(detail, lambda item: item["work"]["status"] == "review")
+        second = again["latest_submission"]
+        assert second["id"] != first["id"] and second["head_sha"] == "sha-revised"
+        assert [item["status"] for item in again["sessions"]] == ["submitted"]
+        review_rows = [item for item in again["decisions"] if item["action"] == "review"]
+        assert [item["args"].get("decision") for item in review_rows] == [
+            "request_changes"
+        ]
+        assert review_rows[0]["result"]["resumed"] is True
+
+        approved = client.post(
+            f"{BASE}/works/{code}/review",
+            json={"decision": "approve", "note": "ok"},
+            headers=ADMIN,
+        )
+        assert approved.status_code == 200 and approved.json()["work_status"] == "done"

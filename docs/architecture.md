@@ -129,7 +129,7 @@ is wired and shadow-tested.
 | Module | Responsibility |
 | --- | --- |
 | `agent/models.py` | Minimal domain vocabulary and snapshots: `Work`, `Session`, `Report`, status sets, bounded acceptance/scope cleaners |
-| `agent/store.py` | Standalone SQLite schema and repository: idempotent `events` stream, `works`, `sessions`, `reports` (including plan reports), `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work |
+| `agent/store.py` | Standalone SQLite schema and repository: idempotent `events` stream, `works`, `sessions`, `reports` (including plan reports), `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; fresh-only schema (`SCHEMA_VERSION = 2`), a database file from another release is refused |
 | `agent/context.py` | On-demand bounded Router context bundle (`events`, `works`, `open_reports`, `messages`, `memories`, `recent_decisions`) with deterministic clipping/budget |
 | `agent/prompts.py` | The single Router prompt: company roles, one JSON envelope (`replies` + `actions`) and the small action vocabulary |
 | `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`) and record replies/actions/tool results in the ledger |
@@ -147,7 +147,11 @@ the worker investigates and submits a `kind='plan'` report, the work/session wai
 after Router or human approval does `WorkerDriver.resume` implement and submit. A rejected
 plan cancels the work without implementation; `request_changes` marks the plan `revising`,
 returns the work/session to active and asks the worker to investigate/revise and submit a
-new plan report, which waits again. The slice is offline-tested with a fake
+new plan report, which waits again. A submitted change is reviewed by a person:
+`approve` marks the work done and releases the session, `reject` cancels the work, and
+`request_changes` (note required) marks the submission `revising`, returns the
+work/session to active and steers the same worker with the note to submit a new
+revision on the same branch, which waits for review again. The slice is offline-tested with a fake
 model, fake worker driver and SQLite; `LocalWorktreeWorkerDriver` can run a real coding
 agent in a worktree and was smoke-tested against a temporary git repository. With
 `SKEIN_AGENT=1` the control plane builds the core (`__main__.build_agent`: its own SQLite

@@ -65,7 +65,7 @@ class NoteIn(StrictModel):
 
 
 class ReviewIn(StrictModel):
-    decision: Literal["approve", "reject"]
+    decision: Literal["approve", "reject", "request_changes"]
     note: str = Field(default="", max_length=2000)
 
 

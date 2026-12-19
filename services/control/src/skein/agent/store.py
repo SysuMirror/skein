@@ -19,7 +19,7 @@ from typing import Any
 
 from skein.agent import models
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_meta (
@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     verification  TEXT NOT NULL DEFAULT '{}',
     summary       TEXT NOT NULL DEFAULT '',
     status        TEXT NOT NULL DEFAULT 'pending'
-                  CHECK (status IN ('pending', 'approved', 'rejected')),
+                  CHECK (status IN ('pending', 'revising', 'approved', 'rejected')),
     reviewed_by   TEXT NOT NULL DEFAULT '',
     review_note   TEXT NOT NULL DEFAULT '',
     reviewed_at   REAL,
@@ -221,6 +221,20 @@ class AgentStore:
         self._conn.close()
 
     def migrate(self) -> None:
+        # Fresh-only, like the control plane's own database: a file written by another
+        # release is refused instead of being altered in place.
+        has_meta = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_meta'"
+        ).fetchone()
+        if has_meta is not None:
+            row = self._conn.execute(
+                "SELECT value FROM agent_meta WHERE key = 'schema_version'"
+            ).fetchone()
+            if row is not None and str(row["value"]) != str(SCHEMA_VERSION):
+                raise RuntimeError(
+                    f"agent database schema {row['value']} is from another release;"
+                    f" discard it (this release creates schema {SCHEMA_VERSION})"
+                )
         # executescript commits implicitly, so keep it outside the explicit transaction.
         self._conn.executescript(_SCHEMA)
         with self.tx() as tx:
@@ -1095,6 +1109,12 @@ class AgentStore:
         ).fetchone()
         return self._submission(row) if row is not None else None
 
+    def get_submission(self, submission_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM submissions WHERE id = ?", (submission_id,)
+        ).fetchone()
+        return self._submission(row) if row is not None else None
+
     def latest_submission_for_work(self, work_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM submissions WHERE work_id = ?"
@@ -1111,7 +1131,11 @@ class AgentStore:
         actor: str,
         note: str = "",
     ) -> dict[str, Any] | None:
-        if status not in (models.SUBMISSION_APPROVED, models.SUBMISSION_REJECTED):
+        if status not in (
+            models.SUBMISSION_APPROVED,
+            models.SUBMISSION_REJECTED,
+            models.SUBMISSION_REVISING,
+        ):
             raise ValueError(f"invalid submission status: {status}")
         now = time.time()
         with self.tx() as tx:

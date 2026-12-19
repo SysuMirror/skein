@@ -219,6 +219,8 @@ function submissionLabel(status: string): string {
   switch (status) {
     case "pending":
       return "待验收";
+    case "revising":
+      return "待修订";
     case "approved":
       return "已通过";
     case "rejected":
@@ -342,13 +344,24 @@ function cancelWork(work: AgentWork) {
   });
 }
 
-async function reviewWork(decision: "approve" | "reject") {
+async function reviewWork(decision: "approve" | "reject" | "request_changes") {
   const work = detail.value?.work;
   if (!work || busy.value) return;
+  const note = reviewNote.value.trim();
+  if (decision === "request_changes" && !note) {
+    message.warning("退回修改需要写清楚要改什么");
+    return;
+  }
   busy.value = `review:${work.code}`;
   try {
-    await reviewAgentWork(work.code, decision, reviewNote.value.trim());
-    message.success(decision === "approve" ? "已通过验收（分支仍由你合并）" : "已驳回提交");
+    await reviewAgentWork(work.code, decision, note);
+    message.success(
+      decision === "approve"
+        ? "已通过验收（分支仍由你合并）"
+        : decision === "request_changes"
+          ? "已退回修改，员工会按意见重新提交"
+          : "已驳回提交",
+    );
     reviewNote.value = "";
     await refreshAll();
   } catch (err) {
@@ -619,10 +632,7 @@ onBeforeUnmount(() => {
           <section v-if="submission" class="block submission">
             <h4>
               提交验收
-              <status-tag
-                :status="submission.status === 'approved' ? 'approved' : submission.status === 'rejected' ? 'rejected' : 'pending'"
-                :label="submissionLabel(submission.status)"
-              />
+              <status-tag :status="submission.status" :label="submissionLabel(submission.status)" />
             </h4>
             <p class="muted sub-meta">
               分支 <span class="mono">{{ submission.branch || "—" }}</span>
@@ -655,7 +665,7 @@ onBeforeUnmount(() => {
               <textarea
                 v-model="reviewNote"
                 rows="2"
-                placeholder="验收意见（驳回时说明原因；通过时说明合并安排）"
+                placeholder="验收意见（退回修改必填：写清楚要改什么；驳回时说明原因）"
                 :disabled="busy === `review:${workCode}`"
               ></textarea>
               <div class="decide__actions">
@@ -669,6 +679,14 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
+                  class="ghost"
+                  :disabled="busy === `review:${workCode}`"
+                  @click="reviewWork('request_changes')"
+                >
+                  退回修改
+                </button>
+                <button
+                  type="button"
                   class="ghost danger"
                   :disabled="busy === `review:${workCode}`"
                   @click="reviewWork('reject')"
@@ -676,10 +694,18 @@ onBeforeUnmount(() => {
                   驳回
                 </button>
               </div>
-              <p class="muted hint-inline">通过验收只记录结论，不会自动合并分支。</p>
+              <p class="muted hint-inline">
+                通过验收只记录结论，不会自动合并分支；退回修改会让同一个员工按你的意见重新提交。
+              </p>
             </div>
             <p v-else-if="submission.status !== 'pending'" class="muted resolved-line">
-              {{ submission.status === "approved" ? "已通过验收" : "已驳回" }}
+              {{
+                submission.status === "approved"
+                  ? "已通过验收"
+                  : submission.status === "rejected"
+                    ? "已驳回"
+                    : "已退回修改，员工正在按意见修改并会重新提交"
+              }}
               <template v-if="submission.reviewed_by"> · {{ submission.reviewed_by }}</template>
               <template v-if="submission.reviewed_at"> · {{ formatShort(submission.reviewed_at) }}</template>
               <template v-if="submission.review_note"> · {{ submission.review_note }}</template>

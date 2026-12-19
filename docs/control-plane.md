@@ -99,7 +99,7 @@ connectors and configuration.
 | POST | `/internal/agent/events`, `/internal/agent/works` | `ticket.file` | Put a message on the core Router's inbox (idempotent per `source` + `external_id`; `source='worker'` is refused) or file work directly, plan-first unless `plan_first=false`; the caller is always the actor |
 | POST | `/internal/agent/chat` | `router.chat` (signed-in) | Talk to the core Router; waits up to 120 s for its reply, then answers 503 `router_reply_timeout` while the reply still lands in the thread |
 | POST | `/internal/agent/works/{ref}/dispatch`, `/steer`, `/cancel` | `ticket.operate` | Start a worker session (409 unless the work is `open`), instruct a running worker (409 `no_active_worker` or `worker_busy`), or cancel work and stop its run |
-| POST | `/internal/agent/works/{ref}/review`, `/internal/agent/reports/{id}/decision` | `ticket.review` (signed-in) | Approve or reject a submission, or decide an open worker report or plan (`approve`/`reject`/`request_changes`) |
+| POST | `/internal/agent/works/{ref}/review`, `/internal/agent/reports/{id}/decision` | `ticket.review` (signed-in) | Review a submission (`approve` / `reject`, or `request_changes` with a required note: the submission becomes `revising`, work and session return to `active` and the same worker is steered with the note to submit a new revision), or decide an open worker report or plan (`approve`/`reject`/`request_changes`) |
 | POST, DELETE | `/internal/agent/memories`, `/internal/agent/memories/{id}` | `memory.manage` | Remember or forget a durable memory of the core |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 

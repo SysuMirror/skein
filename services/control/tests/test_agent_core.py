@@ -1306,3 +1306,113 @@ def test_router_autonomy_budget_stops_a_revision_loop_and_asks_the_client(tmp_pa
         assert core.store.list_open_reports(limit=5)[0]["id"] != plan["id"]
     finally:
         core.close()
+
+
+def test_review_request_changes_resumes_the_same_session_for_a_new_submission(tmp_path):
+    store = AgentStore.open(tmp_path / "review-revise.db")
+    driver = PlanFirstWorker(revise_on_steer=True)
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver)
+    driver.core = core
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="修复登录超时")
+    try:
+        run(core, core.dispatch_work(work["code"], actor="router"))
+        first = store.pending_submission_for_work(work["id"])
+        assert first is not None and first["status"] == "pending"
+        assert first["head_sha"] == "sha-initial"
+
+        with pytest.raises(ValueError):
+            asyncio.run(
+                core.review(work["code"], "request_changes", actor="reviewer", note="   ")
+            )
+        assert store.pending_submission_for_work(work["id"])["id"] == first["id"]
+
+        revised = run(
+            core,
+            core.review(
+                work["code"], "request_changes", actor="reviewer", note="补一个失败路径的测试"
+            ),
+        )
+        assert revised["work_status"] == "active"
+        assert revised["session_status"] == "active"
+        assert revised["resumed"] is True
+        assert revised["submission"]["status"] == "revising"
+        assert revised["submission"]["review_note"] == "补一个失败路径的测试"
+        assert driver.steered == [(revised["session_id"], "补一个失败路径的测试")]
+
+        # The same session stays active and submits a new pending revision.
+        assert store.get_submission(first["id"])["status"] == "revising"
+        second = store.pending_submission_for_work(work["id"])
+        assert second is not None and second["id"] != first["id"]
+        assert second["head_sha"] == "sha-revised"
+        assert store.get_work(work["id"])["status"] == "review"
+        assert store.get_session(revised["session_id"])["status"] == "submitted"
+        assert driver.released == []
+
+        reviewed = asyncio.run(
+            core.review(work["code"], "approve", actor="reviewer", note="可以了")
+        )
+        assert reviewed["work_status"] == "done"
+        review_rows = [
+            item
+            for item in store.list_decisions(work_id=work["id"])
+            if item["action"] == "review"
+        ]
+        assert [item["args"]["decision"] for item in review_rows] == [
+            "request_changes",
+            "approve",
+        ]
+        assert review_rows[0]["result"]["submission_status"] == "revising"
+        assert review_rows[0]["result"]["resumed"] is True
+        assert driver.released == [(revised["session_id"], "review approve")]
+    finally:
+        core.close()
+
+
+def test_review_request_changes_needs_a_worker_driver(tmp_path):
+    store = AgentStore.open(tmp_path / "no-driver.db")
+    core = SuperAgent(store, model_client=ScriptedModel([]))
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="没有执行器")
+    session = store.start_session(work["id"])
+    asyncio.run(
+        core.worker_submit(
+            session["id"],
+            branch="fix/x",
+            head_sha="sha-1",
+            changed_files=["src/a.py"],
+            verification={"state": "passed"},
+            summary="done",
+        )
+    )
+    try:
+        with pytest.raises(RuntimeError, match="worker_driver_not_configured"):
+            asyncio.run(
+                core.review(work["code"], "request_changes", actor="reviewer", note="再改")
+            )
+        # Nothing moved: the submission still waits for a person.
+        pending = store.pending_submission_for_work(work["id"])
+        assert pending is not None and pending["status"] == "pending"
+        assert store.get_work(work["id"])["status"] == "review"
+        assert store.list_decisions(work_id=work["id"])[-1]["action"] == "worker_submit"
+    finally:
+        core.close()
+
+
+def test_agent_store_refuses_a_database_from_another_release(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "older.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE agent_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "INSERT INTO agent_meta (key, value) VALUES ('schema_version', '1');"
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(RuntimeError, match="from another release"):
+        AgentStore.open(path)
+    fresh = AgentStore.open(tmp_path / "fresh.db")
+    fresh.close()
+    reopened = AgentStore.open(tmp_path / "fresh.db")
+    reopened.close()

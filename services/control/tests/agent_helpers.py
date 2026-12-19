@@ -54,8 +54,9 @@ def context_of(messages):
 class PlanFirstWorker(WorkerDriver):
     """Offline worker: plans first when asked, otherwise submits immediately."""
 
-    def __init__(self):
+    def __init__(self, *, revise_on_steer: bool = False):
         self.core: SuperAgent | None = None
+        self.revise_on_steer = revise_on_steer
         self.started = []
         self.resumed = []
         self.steered = []
@@ -113,6 +114,17 @@ class PlanFirstWorker(WorkerDriver):
 
     async def steer(self, session, work, text):
         self.steered.append((session.id, text))
+        if not self.revise_on_steer:
+            return
+        submission = await self.core.worker_submit(  # type: ignore[union-attr]
+            session.id,
+            branch=f"fix/{work.code}",
+            head_sha="sha-revised",
+            changed_files=["src/api.py", "src/tests.py"],
+            verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
+            summary="Revised after review",
+        )
+        self.submitted.append(submission["id"])
 
     async def release(self, session, work, reason):
         self.released.append((session.id, reason))

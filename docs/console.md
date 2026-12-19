@@ -62,7 +62,8 @@ Interaction conventions:
 - **A plan decision reaches the worker; a submission approval does not merge.** Approving or
   asking for changes on a plan report resumes the worker in the core; approving a submission
   records the verdict and releases the session's worktree, while the branch stays for a
-  person to merge.
+  person to merge. Sending a submission back (退回修改, note required) marks it 待修订 and
+  the same worker posts a new revision of the branch, which appears on the same card.
 - Deep links work for tickets, workers and nodes, and for a core work item
   (`/core/works/W-XXXXXX`).
 

@@ -239,7 +239,7 @@ export function cancelAgentWork(ref: string, note = ""): Promise<AgentActionAck>
 
 export function reviewAgentWork(
   ref: string,
-  decision: "approve" | "reject",
+  decision: "approve" | "reject" | "request_changes",
   note = "",
 ): Promise<{
   ok: boolean;
@@ -247,6 +247,7 @@ export function reviewAgentWork(
   work_code: string;
   work_status: string;
   submission: AgentSubmission;
+  resumed?: boolean;
 }> {
   return request(`/internal/agent/works/${encodeURIComponent(ref)}/review`, {
     method: "POST",

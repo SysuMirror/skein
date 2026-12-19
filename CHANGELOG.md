@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — submission `request_changes`: a reviewer can send a submitted change
+  back with a required note. The submission becomes `revising`, the work and session
+  return to `active`, and the same worker is steered with the note to submit a new
+  revision on the same branch, which waits for review again (`review`, HTTP review route,
+  console card with 退回修改 / 待修订). The agent store schema is now `SCHEMA_VERSION = 2`
+  and refuses a database from another release, like the control plane's own database.
 - Console — 超级代理 section (`/core`): when the control plane runs the Super Agent core
   (`SKEIN_AGENT=1`) the console adds a navigation entry with four tabs: **对话** (chat
   with the core Router and a state strip: loop, model, driver, workers, queued events,

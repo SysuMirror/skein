@@ -1157,12 +1157,21 @@ class SuperAgent:
         actor: str,
         note: str = "",
     ) -> dict[str, Any]:
+        """A person's verdict on a submitted change: approve, reject, or send it back.
+
+        ``request_changes`` keeps the session and its worktree: the submission becomes
+        ``revising``, the work and session return to ``active``, and the worker is steered
+        with the reviewer's note to build a new submission on the same branch.
+        """
         clean_actor = str(actor or "").strip()
         if not clean_actor:
             raise ValueError("actor is required")
         value = str(decision or "").strip().lower()
-        if value not in ("approve", "reject"):
-            raise ValueError("decision must be approve or reject")
+        if value not in ("approve", "reject", "request_changes"):
+            raise ValueError("decision must be approve, reject or request_changes")
+        clean_note = str(note or "").strip()[:2000]
+        if value == "request_changes" and not clean_note:
+            raise ValueError("note is required for request_changes")
         work = self.store.get_work(str(work_ref).strip())
         if work is None:
             raise ValueError("work_not_found")
@@ -1171,18 +1180,68 @@ class SuperAgent:
         submission = self.store.pending_submission_for_work(str(work["id"]))
         if submission is None:
             raise ConflictError("no_pending_submission")
+        driver = self.driver
+        if value == "request_changes" and driver is None:
+            raise RuntimeError("worker_driver_not_configured")
         session = self.store.get_session(str(submission["session_id"]))
-        status = (
-            models.SUBMISSION_APPROVED if value == "approve" else models.SUBMISSION_REJECTED
-        )
+        status = {
+            "approve": models.SUBMISSION_APPROVED,
+            "reject": models.SUBMISSION_REJECTED,
+            "request_changes": models.SUBMISSION_REVISING,
+        }[value]
         resolved = self.store.resolve_submission(
             str(submission["id"]),
             status=status,
             actor=clean_actor,
-            note=note,
+            note=clean_note,
         )
         if resolved is None:
             raise ConflictError("submission_already_resolved")
+        if value == "request_changes":
+            if not self.store.update_work_status(
+                str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_REVIEW,)
+            ) or not self.store.update_session_status(
+                str(submission["session_id"]),
+                models.SESSION_ACTIVE,
+                from_states=(models.SESSION_SUBMITTED,),
+            ):
+                raise ConflictError("submission_subject_not_review")
+            work_now = self.store.get_work(str(work["id"])) or work
+            session_now = self.store.get_session(str(submission["session_id"])) or session
+            if session_now is None:
+                raise RuntimeError("session_not_found")
+            result = {
+                "ok": True,
+                "work_id": str(work["id"]),
+                "work_code": str(work_now["code"]),
+                "work_status": str(work_now["status"]),
+                "submission": resolved,
+                "session_id": str(submission["session_id"]),
+                "session_status": str(session_now["status"]),
+                "resumed": True,
+            }
+            self.store.record_decision(
+                actor=clean_actor,
+                action="review",
+                args={"work": work_ref, "decision": value, "note": clean_note},
+                result={
+                    "ok": True,
+                    "work_status": result["work_status"],
+                    "submission_id": resolved["id"],
+                    "submission_status": resolved["status"],
+                    "resumed": True,
+                },
+                work_id=str(work["id"]),
+                session_id=str(submission["session_id"]),
+            )
+            active_session = session_snapshot(session_now)
+            active_work = work_snapshot(work_now)
+            self._spawn_worker(
+                session_now,
+                work_now,
+                lambda: driver.steer(active_session, active_work, clean_note),
+            )
+            return result
         work_target = models.WORK_DONE if value == "approve" else models.WORK_CANCELLED
         if not self.store.update_work_status(
             str(work["id"]), work_target, from_states=(models.WORK_REVIEW,)
@@ -1207,7 +1266,7 @@ class SuperAgent:
         self.store.record_decision(
             actor=clean_actor,
             action="review",
-            args={"work": work_ref, "decision": value, "note": note},
+            args={"work": work_ref, "decision": value, "note": clean_note},
             result={
                 "ok": True,
                 "work_status": result["work_status"],
