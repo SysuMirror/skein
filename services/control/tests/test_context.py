@@ -28,26 +28,11 @@ def _seed_full(conn) -> dict:
         (now, now),
     )
     conn.execute(
-        "INSERT INTO services"
-        " (id, name, owner, environment, deploy_ref, repo_target, health_check,"
-        "  dependencies, created_at, updated_at)"
-        " VALUES ('svc1', 'forum', 'team', 'prod', 'deploy:1', 'app', 'GET /health',"
-        "         '[]', ?, ?)",
-        (now, now),
-    )
-    conn.execute(
-        "INSERT INTO incidents"
-        " (id, service_id, environment, fingerprint, state, title, ticket_id,"
-        "  opened_at, updated_at)"
-        " VALUES ('inc1', 'svc1', 'prod', 'upload', 'open', 'Upload fails', '', ?, ?)",
-        (now, now),
-    )
-    conn.execute(
         "INSERT INTO tickets"
         " (id, code, thread_id, title, summary, source, external_id, requester, status,"
-        "  origin_trigger_id, service_id, reproduction, acceptance, created_at, updated_at)"
+        "  origin_trigger_id, reproduction, acceptance, created_at, updated_at)"
         " VALUES ('tk1', 'SK-0001', 'th1', 'Fix upload', ?, 'community', 'event-1', 'user:1',"
-        "         'review', 'trg-old', 'svc1', 'open the upload page', ?, ?, ?)",
+        "         'review', 'trg-old', 'open the upload page', ?, ?, ?)",
         (
             "Upload crashes",
             json.dumps(["upload succeeds"]),
@@ -136,10 +121,10 @@ def test_bundle_lists_sourced_slices_in_priority_order(conn):
     assert bundle["thread"]["thread_key"] == "issue:42"
     kinds = [item["kind"] for item in bundle["slices"]]
     assert kinds[0] == "brief"
-    for kind in ("brief", "decision", "delivery", "service", "incident", "link", "routing"):
+    for kind in ("brief", "decision", "delivery", "link", "routing"):
         assert kind in kinds
-    assert kinds.index("decision") < kinds.index("delivery") < kinds.index("incident")
-    assert kinds.index("incident") < kinds.index("link") < kinds.index("routing")
+    assert kinds.index("decision") < kinds.index("delivery") < kinds.index("link")
+    assert kinds.index("link") < kinds.index("routing")
     assert kinds.index("routing") < kinds.index("discussion")
 
     for item in bundle["slices"]:

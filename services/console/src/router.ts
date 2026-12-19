@@ -11,7 +11,6 @@ import WorkersView from "./views/WorkersView.vue";
 import NodesView from "./views/NodesView.vue";
 import EventsView from "./views/EventsView.vue";
 import CallsView from "./views/CallsView.vue";
-import ExternalPrView from "./views/ExternalPrView.vue";
 
 export const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
@@ -32,6 +31,5 @@ export const router = createRouter({
     { path: "/events", component: EventsView },
     { path: "/calls", component: CallsView },
     { path: "/connectors", component: ConnectorsView },
-    { path: "/external-prs", component: ExternalPrView },
   ],
 });

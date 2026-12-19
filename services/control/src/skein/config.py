@@ -18,8 +18,6 @@ _TRUE = ("1", "true", "yes")
 ROUTER_MODES = ("off", "rules", "model")
 VERIFIER_MODES = ("off", "local")
 AUTH_BUILTINS = ("http", "headers")
-RECOVERY_MODES = ("off", "observe", "execute")
-PR_REVIEW_MODES = ("off", "read")
 
 
 def _flag(source: dict[str, str], key: str, default: bool) -> bool:
@@ -49,14 +47,6 @@ def _json(source: dict[str, str], key: str) -> dict:
 
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in (value or "").split(",") if item.strip())
-
-
-def _forge_configured(forge: str, github_token: str) -> bool:
-    """True when SKEIN_FORGE names a forge this process can authenticate."""
-    name = (forge or "").strip().lower()
-    if name == "github":
-        return bool((github_token or "").strip())
-    return False
 
 
 @dataclass(frozen=True)
@@ -171,10 +161,6 @@ class Config:
     console_dir: str = ""
     # Console inbox: how many cards each group returns (counts stay full).
     console_inbox_limit: int = 50
-    # External PR review (P2). off leaves the routes unregistered (404).
-    pr_review_mode: str = "off"
-    # 1 queues one public comment after a verdict, and only with SKEIN_GITHUB_REPLY.
-    pr_review_comment: bool = False
     watchdog: bool = False
     watchdog_interval: int = 300
     watchdog_tickets: bool = False
@@ -182,16 +168,6 @@ class Config:
     watchdog_agent: bool = False
     watchdog_model: str = ""
 
-    # Recovery (P2). off leaves the routes unregistered and starts no recovery loop.
-    recovery: str = "off"
-    recovery_adapter: str = "command"
-    recovery_command: str = ""
-    recovery_targets: dict = field(default_factory=dict)
-    recovery_timeout: float = 300.0
-    # Service catalogue and incident routes (P2). Off leaves them unregistered.
-    incidents_enabled: bool = False
-    # Read-only pilot aggregates. Off leaves GET /internal/metrics/pilot unregistered.
-    pilot_metrics_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -379,44 +355,8 @@ class Config:
         )
         if not 1 <= inbox_limit <= 200:
             raise ValueError("SKEIN_CONSOLE_INBOX_LIMIT must be between 1 and 200")
-        recovery = (source.get("SKEIN_RECOVERY", base.recovery) or "off").strip().lower()
-        if recovery not in RECOVERY_MODES:
-            raise ValueError(f"SKEIN_RECOVERY must be one of {', '.join(RECOVERY_MODES)}")
-        raw_adapter = source.get("SKEIN_RECOVERY_ADAPTER")
-        recovery_adapter = (
-            base.recovery_adapter if raw_adapter is None else raw_adapter.strip()
-        )
-        if not recovery_adapter:
-            raise ValueError("SKEIN_RECOVERY_ADAPTER must not be empty")
-        recovery_command = (
-            source.get("SKEIN_RECOVERY_COMMAND", base.recovery_command) or ""
-        ).strip()
-        recovery_targets = _json(source, "SKEIN_RECOVERY_TARGETS")
-        if not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in recovery_targets.items()
-        ):
-            raise ValueError("SKEIN_RECOVERY_TARGETS must be a JSON object of strings")
-        recovery_timeout = float(
-            source.get("SKEIN_RECOVERY_TIMEOUT", base.recovery_timeout) or 0
-        )
-        if not 1 <= recovery_timeout <= 3600:
-            raise ValueError("SKEIN_RECOVERY_TIMEOUT must be between 1 and 3600")
-        pr_review_mode = (
-            source.get("SKEIN_PR_REVIEW", base.pr_review_mode) or "off"
-        ).strip().lower()
-        if pr_review_mode not in PR_REVIEW_MODES:
-            raise ValueError(
-                f"SKEIN_PR_REVIEW must be one of {', '.join(PR_REVIEW_MODES)}"
-            )
-        pr_review_comment = _flag(source, "SKEIN_PR_REVIEW_COMMENT", False)
         forge_name = (source.get("SKEIN_FORGE", base.forge) or "").strip()
         github_token = source.get("SKEIN_GITHUB_TOKEN", base.github_token) or ""
-        if pr_review_mode == "read" and not _forge_configured(forge_name, github_token):
-            raise ValueError(
-                "SKEIN_PR_REVIEW=read requires a configured forge"
-                " (SKEIN_FORGE and a token)"
-            )
         body_limit = int(source.get("SKEIN_API_BODY_LIMIT", base.api_body_limit) or 0)
         upload_limit = int(
             source.get("SKEIN_UPLOAD_BODY_LIMIT", base.upload_body_limit) or 0
@@ -451,8 +391,6 @@ class Config:
             retain_workers=_flag(source, "SKEIN_WORKER_RETAIN", True),
             resume_context_items=resume_context_items,
             console_inbox_limit=inbox_limit,
-            pr_review_mode=pr_review_mode,
-            pr_review_comment=pr_review_comment,
             review_require_verification=_flag(
                 source, "SKEIN_REVIEW_REQUIRE_VERIFICATION", True
             ),
@@ -536,11 +474,4 @@ class Config:
             watchdog_tickets=_flag(source, "SKEIN_WATCHDOG_TICKETS", False),
             watchdog_agent=watchdog_agent,
             watchdog_model=watchdog_model,
-            recovery=recovery,
-            recovery_adapter=recovery_adapter,
-            recovery_command=recovery_command,
-            recovery_targets={str(key): value for key, value in recovery_targets.items()},
-            recovery_timeout=recovery_timeout,
-            incidents_enabled=_flag(source, "SKEIN_INCIDENTS", False),
-            pilot_metrics_enabled=_flag(source, "SKEIN_PILOT_METRICS", False),
         )

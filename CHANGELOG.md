@@ -18,6 +18,14 @@ All notable changes to this project are documented here. The format follows
   `WorkerDriver` execution boundary and offline end-to-end tests; runs in parallel to v1
   and is not wired into HTTP/Console yet.
 
+### Removed
+
+- Legacy P2 operations subsystems from the old core: service catalogue and incidents,
+  recovery executor/runbooks, external PR review, and the pilot metrics snapshot. Their
+  modules, routes, permissions, console page, config keys, installer entries, tests and
+  docs are gone; the v8 schema tables/columns remain only for upgrade compatibility and
+  have no runtime code.
+
 ### Fixed
 
 - Old-core cleanup: extracted canonical lifecycle state sets/SQL predicates into `states.py`

@@ -36,23 +36,14 @@ def test_admin_can_operate_and_manage_connectors():
     assert access.allows(access.MACHINE, None, access.NODE_MANAGE)
 
 
-def test_binding_and_incident_management_are_admin_actions():
-    for permission in (access.BINDING_MANAGE, access.INCIDENT_MANAGE):
+def test_binding_management_is_an_admin_action():
+    for permission in (access.BINDING_MANAGE,):
         assert access.ROLE_GRANTS[permission] == access.ADMIN
         assert access.allows(access.SESSION, access.ADMIN, permission)
         assert access.allows(access.SESSION, access.OWNER, permission)
         assert not access.allows(access.SESSION, access.MEMBER, permission)
         # Machines may run the plumbing; only the human-only actions stay closed.
         assert access.allows(access.MACHINE, None, permission)
-
-
-def test_recovery_and_pr_review_are_human_only():
-    for permission in (access.RECOVERY_OPERATE, access.PR_REVIEW):
-        assert access.ROLE_GRANTS[permission] == access.ADMIN
-        assert access.allows(access.SESSION, access.ADMIN, permission)
-        assert access.allows(access.SESSION, access.OWNER, permission)
-        assert not access.allows(access.SESSION, access.MEMBER, permission)
-        assert not access.allows(access.MACHINE, None, permission)
 
 
 def test_owner_has_everything():
@@ -67,8 +58,6 @@ def test_machine_cannot_review_or_chat():
     assert access.HUMAN_ONLY == {
         access.TICKET_REVIEW,
         access.ROUTER_CHAT,
-        access.RECOVERY_OPERATE,
-        access.PR_REVIEW,
     }
 
 

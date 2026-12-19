@@ -20,7 +20,7 @@ agent and a Vue console. The implemented loop covers:
   worker (or resume a retained one), and `thread_observations` records what observers saw.
 - **Delivery** — durable dispatch, candidate evidence, node and control-host verification,
   receipts, scope and per-ticket execution overrides, capability-aware placement and node
-  drain, draft PRs and external PR review. Human approval/rejection is a hard gate; Skein
+  drain and draft PRs. Human approval/rejection is a hard gate; Skein
   never merges.
 - **Router and memory** — `SKEIN_ROUTER=off|rules|model`, deterministic slash commands,
   proactive dispatch with budgets and confirmations, directory search, Context Bundles,

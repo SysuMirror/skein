@@ -128,9 +128,6 @@ def build(cfg: Config | None = None) -> tuple:
         retain_workers=cfg.retain_workers,
         resume_context_items=cfg.resume_context_items,
         console_inbox_limit=cfg.console_inbox_limit,
-        pr_review_mode=cfg.pr_review_mode,
-        pr_review_comment=cfg.pr_review_comment,
-        forge_reader=pr_service.github_client() if pr_service is not None else None,
         review_require_verification=cfg.review_require_verification,
         review_require_delivery=cfg.review_require_delivery,
         verifier=build_verifier(cfg),
@@ -141,13 +138,6 @@ def build(cfg: Config | None = None) -> tuple:
         github_trusted_associations=cfg.github_trusted_associations,
         github_webhook_rate_limit=cfg.github_webhook_rate_limit,
         github_repos=cfg.github_repos,
-        recovery_mode=cfg.recovery,
-        recovery_adapter_command=cfg.recovery_command,
-        recovery_adapter_kind=cfg.recovery_adapter,
-        recovery_targets=cfg.recovery_targets,
-        recovery_timeout=cfg.recovery_timeout,
-        incidents_enabled=cfg.incidents_enabled,
-        pilot_metrics_enabled=cfg.pilot_metrics_enabled,
     )
     return app, cfg, conn
 
@@ -170,12 +160,6 @@ def serve() -> None:
         )
     if not app.state.node_tokens.list():
         log.warning("no node token exists: issue one with `skein node issue --node-id …`")
-    if cfg.recovery == "off":
-        log.info("recovery is off")
-    else:
-        log.info("recovery mode %s (%s)", cfg.recovery, cfg.recovery_adapter)
-    log.info("incidents %s", "on" if cfg.incidents_enabled else "off")
-    log.info("pilot metrics %s", "on" if cfg.pilot_metrics_enabled else "off")
     if cfg.router_mode == "off":
         log.info("router is off; tickets must be dispatched by a person")
     elif not (cfg.llm_base and cfg.llm_key):

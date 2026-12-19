@@ -38,16 +38,11 @@ connectors and configuration.
 | `inbox.py` | Operator inbox（「待我处理」）read model |
 | `summary.py` | Control-plane overview |
 | `forge.py` | Draft PRs through a pluggable code-hosting client |
-| `pr_review.py` | External PR register, diff/CI read and human verdicts |
 | `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters (see [connectors.md](connectors.md)) |
 | `notify.py`, `replies.py` | Durable callbacks and in-place replies through the outbox |
 | `watchdog.py` / `watchdog_agent.py` / `watchdog_api.py` | Facts, durable findings, brief API and the optional external control loop (HTTP only) |
-| `services.py` | Service catalogue |
-| `incidents.py`, `incidents_api.py` | Incident records, merge/state machine and routes |
-| `recovery.py` | Recovery actions, the observation window, reconcile and escalation |
-| `recovery_api.py` | Recovery HTTP routes; unregistered while `SKEIN_RECOVERY=off` |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
-| `metrics.py`, `ratelimit.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, pilot snapshot, rate limits, log ring, no-buffering middleware |
+| `metrics.py`, `ratelimit.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, rate limits, log ring, no-buffering middleware |
 | `config.py` | Every environment key, read in one place |
 | `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
 | `agent/` | New Super Agent core vertical slice (parallel to v1, not yet wired to HTTP/Console): single event stream, one Router loop, minimal work/session/report/submission state, plan-first plans and `WorkerDriver` boundary (`agent/store.py`, `agent/router.py`, `agent/service.py`, etc.) |
@@ -73,10 +68,10 @@ connectors and configuration.
 | POST | `/internal/triggers` | `trigger.ingest` | Trusted automation submits a trigger |
 | GET/POST | `/internal/admission/policies` | `read` / `trigger.ingest` | Read the source admission policies; replace them whole |
 | POST | `/internal/tickets` | `ticket.file` | A person files a manual ticket; source is always `manual` |
-| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `service_id`, `reproduction`, `acceptance`, `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns) and `execution` (`verify_command`, `task_timeout_ms`, `verify_timeout_ms` within the node ceiling, `token_budget`, `strict_tools`, `required_capabilities`). 404 missing ticket, 409 `ticket_closed` on a `done`/`rejected`/`split` ticket, 422 empty body, a malformed scope/execution or unknown service. Registered even when `SKEIN_INCIDENTS` is off |
+| PATCH | `/internal/tickets/{id}` | `ticket.operate` | Set `reproduction`, `acceptance`, `scope` (`{"allow": [...], "deny": [...]}` of repo-relative path patterns) and `execution` (`verify_command`, `task_timeout_ms`, `verify_timeout_ms` within the node ceiling, `token_budget`, `strict_tools`, `required_capabilities`). 404 missing ticket, 409 `ticket_closed` on a `done`/`rejected`/`split` ticket, 422 empty body or a malformed scope/execution |
 | POST | `/internal/tickets/{id}/dispatch` | `ticket.operate` | Dispatch to a repo target (`repo_target` in the query string or a JSON body); an unknown ticket, a live dispatch or a ticket past staging is reported before a missing target |
 | GET | `/internal/tickets/{id}/decisions` | `read` | Authorization decision timeline for the ticket |
-| GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, repository baseline, memory, decisions, delivery, service/incident, links, routing, observation, discussion |
+| GET | `/internal/tickets/{id}/context` | `read` | Context Bundle for the ticket (`max_items` 1–100, `max_chars` 1–50000): brief, repository baseline, memory, decisions, delivery, links, routing, observation, discussion |
 | GET | `/internal/repos/baselines` | `read` | Latest repository baseline probe per repo target: base commit, verify state, full-test state and duration, probe time |
 | POST | `/internal/repos/{repo_target}/probe` | `ticket.operate` | Ask a connected node with the `baseline` capability to re-probe that target; the node reports a `baseline` frame |
 | GET | `/internal/inbox` | `read` | The「待我处理」read model: review / changes / decision / blocked / disclosure groups, each with a complete count and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); decision cards carry the ticket code and hold `args` |
@@ -98,20 +93,6 @@ connectors and configuration.
 | GET/POST | `/internal/watchdog/brief`, `/internal/watchdog/findings*` | `read` / `ops.ingest` | Bounded Watchdog brief, durable findings (open-dedup), resolve/ignore |
 | POST | `/internal/nodes/{id}/drain`, `/internal/nodes/{id}/resume` | `node.manage` | Exclude a node from new placement or return it to `online` without touching in-flight work |
 | POST | `/internal/outbox/{id}/retry` | `connector.manage` | Re-arm one failed outbox row (connector callbacks and thread replies) |
-| GET | `/internal/services` | `read` | Service catalogue. 404 while `SKEIN_INCIDENTS` is off |
-| POST | `/internal/services` | `incident.manage` | Create or update a service by unique name. 422 when the name is missing |
-| PATCH | `/internal/services/{id}` | `incident.manage` | Update one service by id. 404 when it does not exist. 404 while `SKEIN_INCIDENTS` is off |
-| GET | `/internal/incidents` | `read` | List incidents. `?service=` and `?state=` filter. 404 while `SKEIN_INCIDENTS` is off |
-| POST | `/internal/incidents` | `incident.manage` | Open an incident by hand. 404 when the service does not exist |
-| PATCH | `/internal/incidents/{id}` | `incident.manage` | Set `state` and/or the root-cause `ticket_id`. 404 missing, 409 illegal transition |
-| POST | `/internal/incidents/{id}/events` | `incident.manage` | Record an event for the incident's service. Merge, ambiguity and idempotency follow the incident rules. 404 when the incident does not exist |
-| GET | `/internal/incidents/{id}/recovery` | `incident.manage` | Recovery actions for one incident, with attempt summaries. 404 when recovery is off or the incident does not exist |
-| POST | `/internal/incidents/{id}/recovery` | `recovery.operate` (signed-in) | Authorize one runbook action. Idempotent on `idempotency_key`. 404 unknown incident, 409 target busy, 422 otherwise |
-| POST | `/internal/recovery/{id}/reconcile` | `recovery.operate` (signed-in) | Settle an `unknown` action as failed, then re-authorize or escalate. 404 missing, 409 when the action is not `unknown` |
-| POST | `/internal/recovery/{id}/escalate` | `recovery.operate` (signed-in) | Escalate the action and its incident. Body `{reason}` |
-| GET | `/internal/external-prs` | `read` | List external pull requests. `?repo=` and `?state=` filter; `?detail=1` also batches the per-PR diff/CI readings so the console makes one request instead of N+1. Each item includes the latest review and a stale mark. 404 while `SKEIN_PR_REVIEW` is `off` |
-| GET | `/internal/external-prs/{id}` | `read` | Diff summary (file count and changed lines) and CI checks. A forge read failure returns empty fields and `read_error` instead of 5xx. 404 while off, or when the id is unknown |
-| POST | `/internal/external-prs/{id}/reviews` | `pr.review, human` | Body `{verdict: approve\|reject, note?}`. Records a verdict for the current head (`actor` is the signed-in principal). Optional `head_sha` must match that head. 409 `stale_head` when the head is stale; 409 `review_exists` when that head already has a verdict. 404 while off, or when the id is unknown |
 | WS | `/api/agent/channel` | node token in the first message | Node channel |
 
 Ticket detail reads the candidate, receipt, verification history and pending follow-ups from one
@@ -133,9 +114,7 @@ candidate), and approval of a restricted ticket is refused with `scope_violation
 `control_verifications`, `candidates`, `router_sessions`, `router_messages`, `router_turns`,
 `outbox`, `audit`, `kv`, `nodes`, `node_tokens`, `llm_calls`, `transcript_turns`,
 `connectors`, the v6 ledgers `thread_links`, `thread_bindings` (with `worker_id` for the live writer since v15),
-`authorization_decisions` and `routing_decisions`, the v8 tables `services`,
-`service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`,
-`recovery_actions`, `recovery_attempts`, `external_prs` and `pr_reviews`, plus the newer
+`authorization_decisions` and `routing_decisions`, plus the newer
 tables `repo_baselines`, `watchdog_findings`, `memories`, `thread_observations` and
 `router_chat_jobs`.
 
@@ -144,8 +123,9 @@ upgraded in place inside one transaction on startup: v3 added `candidates`, v4 a
 `control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
 columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
 indexes and the cleanup/backfill that makes legacy rows satisfy them, v7 added
-`outbox.updated_at`, v8 added the P2 tables and the ticket fields `service_id`,
-`reproduction` and `acceptance`, v9 added `tickets.scope` plus `triggers.outcome` and
+`outbox.updated_at`, v8 added the legacy P2 operations tables and the ticket fields
+`service_id`, `reproduction` and `acceptance` (the P2 runtime code was removed; the
+tables remain for upgrade compatibility), v9 added `tickets.scope` plus `triggers.outcome` and
 `outcome_note`, v10 added `tickets.execution`, `tickets.parent_ticket_id` and the
 `repo_baselines` table, v11 added `watchdog_findings`, v12 added `memories`, v13 added
 `thread_observations`, v14 added `router_chat_jobs`, and v15 unified the legacy `subscriptions`

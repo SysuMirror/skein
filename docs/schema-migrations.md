@@ -15,7 +15,7 @@ served half-migrated.
 | v5 | `schema_migrations`, the additive-step framework, and the `dispatches` draft-PR retry columns (`pr_error`, `pr_retry_count`, `pr_next_attempt_at`) plus `idx_dispatches_pr_pending` | frozen upgrade source |
 | v6 | `thread_links`, `thread_bindings`, `authorization_decisions`, `routing_decisions`; additive columns on `triggers`, `tickets`, `dispatches`, `audit`, `router_turns`; the single-writer and single-ready-candidate partial unique indexes; cleanup and backfill of legacy rows | frozen upgrade source |
 | v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | frozen upgrade source |
-| v8 | `services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`, and `tickets.service_id` / `reproduction` / `acceptance` | frozen upgrade source |
+| v8 | Legacy P2 tables (`services`, `incidents`, `runbooks`, `recovery`, `external_prs`, `pr_reviews`) and the ticket fields `service_id` / `reproduction` / `acceptance`. The P2 runtime code has been removed; the tables remain only for upgrade compatibility | frozen upgrade source |
 | v9 | `tickets.scope` (ticket scope rules) and `triggers.outcome` / `outcome_note` (per-follow-up result) | frozen upgrade source |
 | v10 | `tickets.execution` / `parent_ticket_id` (per-ticket execution overrides, split parent), the `repo_baselines` table and `idx_tickets_parent` | frozen upgrade source |
 | v11 | `watchdog_findings` (durable external Watchdog findings with open-dedup unique index, state and target indexes) | frozen upgrade source |

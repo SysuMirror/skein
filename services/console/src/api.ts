@@ -25,7 +25,6 @@ export interface Ticket {
   scope?: { allow?: string[]; deny?: string[] };
   execution?: Record<string, unknown> | string | null;
   current_candidate_id?: string | null;
-  service_id?: string;
   reproduction?: string;
   parent_ticket_id?: string;
   created_at: number;
@@ -644,17 +643,12 @@ export interface SessionUser {
   role?: string | null;
 }
 
-export interface SessionFeatures {
-  pr_review: boolean;
-}
-
 export interface SessionInfo {
   provider: string;
   login_url: string;
   logout_url: string;
   user?: SessionUser;
   permissions?: string[];
-  features?: Partial<SessionFeatures>;
 }
 
 export async function probeSession(): Promise<SessionInfo> {

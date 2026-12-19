@@ -1,7 +1,7 @@
 # Deployment profile: GitHub only
 
 The smallest deployment that uses GitHub for inbound events and outbound draft pull
-requests. It does not use a forum connector, Kubernetes, or the recovery executor.
+requests. It does not use a forum connector or Kubernetes.
 
 Every host below is a placeholder. Nothing in this profile is a real domain, account
 or credential.
@@ -33,19 +33,13 @@ SKEIN_GITHUB_API=https://github.example.com/api/v3
 SKEIN_GITHUB_REPOS={"app":{"slug":"acme/app","base":"main"}}
 SKEIN_GITHUB_WEBHOOK_SECRET=<a placeholder webhook secret>
 SKEIN_GITHUB_REPLY=0
-SKEIN_PR_REVIEW=off
-SKEIN_PR_REVIEW_COMMENT=0
-SKEIN_INCIDENTS=0
-SKEIN_RECOVERY=off
 ```
 
 `SKEIN_REQUIRE_AUTH=0` keeps this profile closed to browsers until you add an external
 authenticator. The master token the installer generates still authenticates machines.
-Meanings of every key are in [configuration.md](../configuration.md). `SKEIN_PR_REVIEW`
-stays `off` here: external-PR review is optional and is not required for the smoke
-below. Turning it to `read` needs the forge token above or the process refuses to start.
+Meanings of every key are in [configuration.md](../configuration.md).
 
-Do not set a forum connector, a recovery command, or a Kubernetes address.
+Do not set a forum connector or a Kubernetes address.
 
 ## 3. Installer
 
@@ -88,7 +82,6 @@ curl -fsS -X POST http://127.0.0.1:7800/internal/triggers \
 ```
 
 `/health/live` returns `{"status":"ok"}`. `/api/session` returns the signed-out payload
-when no authenticator is configured (`features.pr_review` is false while
-`SKEIN_PR_REVIEW=off`). The trigger call returns a trigger id. A later signed
+when no authenticator is configured. The trigger call returns a trigger id. A later signed
 `pull_request` delivery from `github.example.com` is the real inbound path; the curl
 above does not need GitHub to be reachable.

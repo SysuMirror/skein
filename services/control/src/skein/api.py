@@ -14,10 +14,8 @@ import binascii
 import json
 import logging
 import sqlite3
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
@@ -43,9 +41,6 @@ from skein import (
 )
 from skein import (
     execution as change_execution,
-)
-from skein import (
-    recovery as recovery_exec,
 )
 from skein import (
     scope as change_scope,
@@ -74,7 +69,6 @@ from skein.channel import ChannelHub
 from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
 from skein.github_webhook_api import install_github_webhook
-from skein.incidents_api import create_incidents_router
 from skein.llm import OpenAICompatModel
 from skein.memory_api import create_memory_router
 from skein.middlewares import BodyLimit, SameSiteOnly
@@ -82,11 +76,8 @@ from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier, retry_failed_outbox
 from skein.observations_api import create_observations_router
-from skein.pr_review import create_pr_review_router
-from skein.recovery_api import create_recovery_router
 from skein.router import Router
 from skein.schemas import StrictModel
-from skein.services import get_service
 from skein.session_store import TranscriptStore, TurnConflict
 from skein.summary import summary as build_summary
 from skein.ui_api import create_ui_router, repo_baseline_rows, ticket_detail, ticket_rows
@@ -203,7 +194,6 @@ class ManualTicketIn(StrictModel):
 class TicketPatchIn(StrictModel):
     """Fields a ticket can gain after it is filed. Omitted keys are left unchanged."""
 
-    service_id: str | None = None
     reproduction: str | None = None
     acceptance: list[str] | None = None
     scope: dict | None = None
@@ -243,9 +233,6 @@ def create_app(
     retain_workers: bool = True,
     resume_context_items: int = 5,
     console_inbox_limit: int = 50,
-    pr_review_mode: str = "off",
-    pr_review_comment: bool = False,
-    forge_reader: Any | None = None,
     review_require_verification: bool = True,
     review_require_delivery: bool = False,
     verifier: Verifier | None = None,
@@ -256,13 +243,6 @@ def create_app(
     github_trusted_associations: tuple[str, ...] = ("OWNER", "MEMBER", "COLLABORATOR"),
     github_webhook_rate_limit: int = 600,
     github_repos: dict[str, Any] | None = None,
-    recovery_mode: str = "off",
-    recovery_adapter_command: str = "",
-    recovery_adapter_kind: str = "command",
-    recovery_targets: dict | None = None,
-    recovery_timeout: float = 300.0,
-    incidents_enabled: bool = False,
-    pilot_metrics_enabled: bool = False,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -352,8 +332,6 @@ def create_app(
 
     node_only = Depends(authenticate_node)
 
-    pr_review_enabled = pr_review_mode == "read"
-
     def session_payload(principal: Principal) -> dict:
         return {
             "provider": getattr(authenticator, "name", ""),
@@ -361,7 +339,6 @@ def create_app(
             "logout_url": getattr(authenticator, "logout_url", ""),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
-            "features": {"pr_review": pr_review_enabled},
         }
 
     @app.get("/health/live")
@@ -384,7 +361,6 @@ def create_app(
             "login_url": getattr(authenticator, "login_url", ""),
             "logout_url": getattr(authenticator, "logout_url", ""),
             # Deployment-level feature flags hold for signed-out visitors too.
-            "features": {"pr_review": pr_review_enabled},
         }
         principal = getattr(request.state, "principal", None)
         if principal is None:
@@ -488,39 +464,6 @@ def create_app(
                 log.exception("control verification recovery failed")
             await asyncio.sleep(60)
 
-    recovery_target_map = {
-        str(key): str(value) for key, value in (recovery_targets or {}).items()
-    }
-    recovery_adapter_config = SimpleNamespace(
-        recovery_adapter=recovery_adapter_kind,
-        recovery_command=recovery_adapter_command,
-        recovery_timeout=recovery_timeout,
-        recovery_targets=recovery_target_map,
-    )
-
-    def build_recovery_adapter() -> Any:
-        return recovery_exec.build_adapter(recovery_adapter_config)
-
-    async def recovery_executor_loop() -> None:
-        # observe records eligibility only, so sweep_attempts stays on execute.
-        # observation_tick is a no-op until an execute action is actually observing.
-        while True:
-            try:
-                adapter = await asyncio.to_thread(build_recovery_adapter)
-                now = time.time()
-                if recovery_mode == "execute":
-                    await asyncio.to_thread(
-                        recovery_exec.sweep_attempts, conn, adapter, now=now
-                    )
-                await asyncio.to_thread(
-                    recovery_exec.observation_tick, conn, adapter, now=time.time()
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("recovery executor failed")
-            await asyncio.sleep(15)
-
     async def startup() -> None:
         recovered = await asyncio.to_thread(
             hub.recover_control_verifications, stale_after_s=0, retry_errors=True
@@ -529,14 +472,11 @@ def create_app(
             log.info("recovered or scheduled %s control verification(s)", recovered)
         # A chat job/turn left running by a crash must not block the session forever.
         await asyncio.to_thread(router.recover_startup)
-        await asyncio.to_thread(recovery_exec.restart_sweep, conn, now=time.time())
         supervisor.spawn(recovery_loop(), name="dispatch-recovery")
         supervisor.spawn(pr_recovery_loop(), name="pr-recovery")
         supervisor.spawn(callback_outbox_loop(), name="callback-outbox")
         supervisor.spawn(control_verification_loop(), name="control-verification")
         supervisor.spawn(router.run_chat_queue(), name="router-chat-jobs")
-        if recovery_mode in ("observe", "execute"):
-            supervisor.spawn(recovery_executor_loop(), name="recovery-executor")
         if router_mode != "off":
             supervisor.spawn(router.run_forever(), name="router-proactive")
 
@@ -570,31 +510,6 @@ def create_app(
     app.include_router(create_watchdog_router(conn, require))
     app.include_router(create_memory_router(conn, require))
     app.include_router(create_observations_router(conn, require))
-    if recovery_mode != "off":
-        app.include_router(
-            create_recovery_router(
-                conn,
-                require,
-                mode=recovery_mode,
-                adapter_factory=build_recovery_adapter,
-                targets=recovery_target_map,
-            )
-        )
-    if incidents_enabled:
-        app.include_router(create_incidents_router(conn, require))
-    if pr_review_enabled:
-        app.include_router(
-            create_pr_review_router(
-                conn,
-                notifier,
-                forge_reader,
-                require,
-                mode=pr_review_mode,
-                allow_comment=pr_review_comment,
-            )
-        )
-    if pilot_metrics_enabled:
-        app.include_router(metrics.create_pilot_metrics_router(conn, require))
     public_api.install(
         app,
         conn,
@@ -616,7 +531,6 @@ def create_app(
         trusted_associations=github_trusted_associations,
         rate_limit=github_webhook_rate_limit,
         github_repos=github_repos,
-        pr_review_enabled=pr_review_enabled,
         router_intake=intake_enabled,
     )
 
@@ -796,11 +710,8 @@ def create_app(
 
     @app.patch("/internal/tickets/{ticket_id}")
     def patch_ticket(ticket_id: str, body: TicketPatchIn, _: Principal = operate) -> dict:
-        # This route stays registered when incidents are off. The catalogue lookup
-        # is a local read; it does not require the incidents router.
         if (
-            body.service_id is None
-            and body.reproduction is None
+            body.reproduction is None
             and body.acceptance is None
             and body.scope is None
             and body.execution is None
@@ -823,16 +734,6 @@ def create_app(
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         changes: dict[str, str] = {}
-        if body.service_id is not None:
-            ref = body.service_id.strip()
-            if ref:
-                service = get_service(conn, ref)
-                if service is None:
-                    raise HTTPException(status_code=422, detail="service_not_found")
-                stored_service = str(service["id"])
-            else:
-                stored_service = ""
-            changes["service_id"] = stored_service
         if body.reproduction is not None:
             changes["reproduction"] = body.reproduction
         if body.acceptance is not None:

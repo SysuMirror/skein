@@ -191,7 +191,7 @@ def set_ticket_execution(
 
 
 _PATCHABLE_TICKET_COLUMNS = frozenset(
-    {"service_id", "reproduction", "acceptance", "scope", "execution"}
+    {"reproduction", "acceptance", "scope", "execution"}
 )
 
 

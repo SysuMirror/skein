@@ -49,7 +49,7 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Per-ticket budgets and wrap-up reminder | Implemented | The node stops an agent turn when its gateway-reported token usage (completed per-message usage from the CLI transcript, merged with the partial streaming usage by message id) exceeds the ticket's `execution.token_budget` and reports `tokens_used` on the receipt; with `WORKER_WRAPUP=1` (off by default) a turn at about 75% of its task timeout is stopped and the same session is resumed once with a short commit-and-verify wrap-up prompt inside the remaining time (`budget.mjs`, `node-agent.mjs`; `services/node-agent/test/budget.test.mjs`) |
 | Cumulative candidate evidence | Implemented | The node keeps the ticket's baseline (the first candidate's base), carries it across turns and resumes, and reports `commits`, `diffstat`, `base_commit` and `changed_files` relative to it, so a follow-up receipt shows the whole candidate rather than only its last turn (`node-agent.mjs`, `result-evidence.mjs`, `channel.py`; `services/node-agent/test/interrupted.test.mjs`, `tests/test_channel.py`) |
 | Node drain and capability-aware placement | Implemented | Online nodes advertise capabilities (`steer`/`reuse`/`verify` plus `baseline` and `sandbox` when enabled); `scheduler.pick_node` filters by ticket `execution.required_capabilities` and returns `no_capable_node` when online nodes exist but lack them; `POST /internal/nodes/{id}/drain` and `/resume` (`node.manage`) exclude/include a node from new placement while keeping its connection and in-flight work, and heartbeats/re-registration preserve `draining` (`scheduler.py`, `execution.py`, `channel.py`, `node-agent.mjs`, `api.py`; `tests/test_scheduler.py`, `tests/test_execution.py`, `tests/test_channel.py`, `tests/test_api.py`) |
-| Context Bundle | Implemented | On-demand, bounded, sourced and redacted context from durable rows (brief, repo, memory, decisions, delivery, service/incident, links, routing, observation, discussion); served by `GET /internal/tickets/{id}/context`, included in the Router's `inspect` result, and backed by a bounded keyword directory search (`search_directory`) for the Router's `search` tool (`context.py`, `ui_api.py`, `router.py`; `tests/test_context.py`, `tests/test_router.py`) |
+| Context Bundle | Implemented | On-demand, bounded, sourced and redacted context from durable rows (brief, repo, memory, decisions, delivery, links, routing, observation, discussion); served by `GET /internal/tickets/{id}/context`, included in the Router's `inspect` result, and backed by a bounded keyword directory search (`search_directory`) for the Router's `search` tool (`context.py`, `ui_api.py`, `router.py`; `tests/test_context.py`, `tests/test_router.py`) |
 | Thread observation subscriptions | Implemented | `thread_bindings` mode `observe` lets many tickets observe a Thread without changing its single write owner (cap 50); every non-ignored trigger records a durable `thread_observations` row per observer in the ingest transaction; `/internal/tickets/{id}/subscriptions` and `/observations` manage/read it, Context Bundles add an `observation` slice and dispatch prompts include up to five observations (`observations.py`, `observations_api.py`, `triggers.py`, `context.py`, `channel.py`, `node-agent.mjs`; `tests/test_observations.py`, `tests/test_channel.py`) |
 | Router durable memory | Implemented | `memories` holds explicit scoped notes (global/thread/ticket) with redaction, keyed upsert, tags, refs, confidence and optional TTL; Router tools `remember`/`recall`/`forget` and `/internal/memories` routes expose it, `recall` ranks partial multi-word matches and joins the bounded read-only chain, and context bundles inline up to five relevant memories (`memory.py`, `memory_api.py`, `router.py`, `context.py`, `access.py`; `tests/test_memory.py`, `tests/test_memory_api.py`, `tests/test_router.py`, `tests/test_context.py`) |
 | Cross-node resume | Implemented | A pushed candidate with a branch resumes on any node (the node fetches the exact head); an unpushed one only on its original node — elsewhere `candidate_unavailable`, and the trigger stays resume. The resume frame carries the latest authorization decisions (`SKEIN_RESUME_CONTEXT_ITEMS` ids + display-only context lines); a head the node cannot materialize fails visibly (`resume_sha_unavailable`/`resume_checkout_failed`) and retries up to `resume_attempts` 5 before `resume_unavailable` (`channel.py`, `scheduler.py`, `node-agent.mjs`; `tests/test_resume_handover.py`, `services/node-agent/test/resume.test.mjs`) |
@@ -112,37 +112,6 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Container/Kubernetes worker by default | Roadmap | No gVisor or Kubernetes Job backend yet |
 | Host egress allowlist | Roadmap | No proxy or nftables enforcement in the agent |
 
-## Incidents and services (P2)
-
-| Capability | Status | Notes |
-|---|---|---|
-| Service catalogue | Implemented | `GET/POST/PATCH /internal/services` upsert a unique name, owner, environment, deploy ref, repo target, health check and dependency list. `SKEIN_INCIDENTS=0` (default) leaves the routes unregistered (`services.py`; `tests/test_services.py`) |
-| Incident merge | Implemented | An active incident joins on `(service, environment, fingerprint)`. An empty fingerprint stays separate. The same external id on one incident is idempotent. An external id that already belongs to another active incident of the service opens a separate record and writes `ambiguous` on both. A recovered or closed incident leaves the fingerprint free to open again (`incidents.py`; `tests/test_incidents.py`) |
-| Incident states | Implemented | `open → recovering → recovered`; `open`, `recovering` or `escalated → escalated`; `open`, `recovering`, `escalated` and `recovered` can close. Any other move is rejected (`incidents.py`; `tests/test_incidents.py`) |
-| Ticket linkage | Implemented | `PATCH /internal/tickets/{id}` sets `service_id`, `reproduction` and `acceptance` whether or not incidents are enabled. An incident stores its root-cause ticket (`api.py`, `incidents.py`; `tests/test_incidents.py`) |
-
-## Recovery (P2)
-
-| Capability | Status | Notes |
-|---|---|---|
-| Runbook authoring | Roadmap | The v8 schema keeps `runbooks` / `runbook_versions` and the recovery executor reads enabled versions, but there is no authoring API or command yet; rows are provisioned out of band (`db.py`, `recovery.py`) |
-| Recovery executor | Implemented | `SKEIN_RECOVERY=off` (default) registers no routes and starts no loop. `observe` records eligibility and never runs. `execute` runs the configured adapter for test-environment drills. One unsettled action per target; an idempotency key replays the existing action (`recovery.py`; `tests/test_recovery.py`) |
-| Observation, reconcile, escalate | Implemented | A successful execute action is `recovered` only after the observation window stays green; a failure resets the window; a window that elapses still failing escalates. Restart moves `executing` to `unknown`, which must be reconciled before another attempt. `recovery.operate` is signed-in only |
-
-## External PR review (P2)
-
-| Capability | Status | Notes |
-|---|---|---|
-| External PR register | Implemented | A signed `pull_request` webhook upserts `external_prs` while `SKEIN_PR_REVIEW=read`, and only for a mapped repository. A new head marks that PR's `pr_reviews` stale. `off` (default) registers no routes (`pr_review.py`) |
-| Diff and CI read | Implemented | `GET /internal/external-prs/{id}` summarizes files and checks through the forge HTTP API. Nothing is cloned, checked out or executed. A read failure returns empty fields and `read_error` |
-| Human verdict and one public comment | Implemented | `POST /internal/external-prs/{id}/reviews` requires `pr.review` (signed-in). A stale head is 409 `stale_head`; the same head again is 409 `review_exists`. `SKEIN_PR_REVIEW_COMMENT=1` together with `SKEIN_GITHUB_REPLY=1` queues one public `thread.reply`. The note stays inside Skein |
-
-## Pilot metrics (P2)
-
-| Capability | Status | Notes |
-|---|---|---|
-| Pilot read-only metrics（试点只读指标） | Implemented | `GET /internal/metrics/pilot` (`read`) aggregates sample sizes, feedback-to-progress, channel switches, ambiguous merges, recovery escalations, reopened incidents and impact-to-probe. A small sample is marked explicitly（小样本显式标注） and a ratio is only an observation. `SKEIN_PILOT_METRICS=0` (default) leaves the route unregistered (`metrics.py`; `tests/test_metrics.py`; [pilot-metrics.md](pilot-metrics.md)) |
-
 ## Verification and delivery
 
 | Capability | Status | Notes |
@@ -160,11 +129,11 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Capability | Status | Notes |
 |---|---|---|
 | Docker compose demo with a mock agent | Implemented | `docker-compose.yml`; `deploy/docker/*` |
-| Console on the current API | Implemented | Inbox, Agent (Router conversations), Tickets, Fleet, Nodes, Workers, Events, Calls, Signals, Connectors, External PRs and About all use triggers, dispatches, receipts, decisions and verifications |
+| Console on the current API | Implemented | Inbox, Agent (Router conversations), Tickets, Fleet, Nodes, Workers, Events, Calls, Signals, Connectors and About all use triggers, dispatches, receipts, decisions and verifications |
 | Operator inbox（「待我处理」） | Implemented | `GET /internal/inbox` builds five groups — review / changes / decision / blocked / disclosure — with complete counts and capped cards (`SKEIN_CONSOLE_INBOX_LIMIT`); decision cards carry the ticket code and hold details (`args`); the SSE snapshot embeds the same read model, and cards carry stable timestamps only so the digest does not churn (`inbox.py`; `tests/test_inbox.py`) |
 | Ticket dossier | Implemented | `/internal/tickets/{id}` carries thread links, bindings, the authorization decision timeline and same-thread tickets/triggers next to the existing receipt, so one page shows the Thread's whole story |
 | Console follow-up | Implemented | `POST /internal/tickets/{id}/followup` (`ticket.operate`) turns an operator note into a console-source trigger on the ticket's thread and steers the worker; idempotent per `client_id`, closed tickets answer `409 ticket_closed`, an unreachable worker answers `503 steer_pending` with the trigger still recorded |
-| Router state surfaced in console | Implemented | AgentView banners `effective_mode`/`degraded_reason`/`last_model_error` with a pending-decision link to the inbox; EventsView renders trigger payloads (severity/labels/links); the external-PR review page (`/external-prs`) is shown when `features.pr_review` is on (`SKEIN_PR_REVIEW=read`) and posts verdicts to `/internal/external-prs/{id}/reviews` |
+| Router state surfaced in console | Implemented | AgentView banners `effective_mode`/`degraded_reason`/`last_model_error` with a pending-decision link to the inbox; EventsView renders trigger payloads (severity/labels/links); |
 | External login by default | Implemented | No built-in login; configure `SKEIN_AUTH_PROVIDER`; `SKEIN_REQUIRE_AUTH=1` (the installer default) refuses to start without one; mock SSO in the demo |
 | Wheel that includes the console | Roadmap | The console is served from `services/console/dist` today |
 | Tagged release with checksums | Roadmap | No release tag exists yet |

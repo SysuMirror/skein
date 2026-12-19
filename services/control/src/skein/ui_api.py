@@ -29,7 +29,7 @@ log = logging.getLogger("skein.ui_api")
 
 _TICKET_FIELDS = (
     "id, code, thread_id, title, summary, source, external_id, requester, status,"
-    " public_status, current_candidate_id, service_id, reproduction, acceptance, scope,"
+    " public_status, current_candidate_id, reproduction, acceptance, scope,"
     " execution, parent_ticket_id, created_at, updated_at"
 )
 _TRIGGER_FIELDS = (

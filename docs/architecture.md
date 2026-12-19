@@ -46,11 +46,10 @@ flowchart TB
     router[Router<br/>off · rules · model]
     dispatch[Dispatch<br/>durable]
     verify[Verification<br/>node + control]
-    forge_p[PRs · external PR review]
-    incidents[Services · incidents<br/>recovery executor]
+    forge_p[Draft PRs]
     outbox[Outbox<br/>signed callbacks + replies]
     inbox[Inbox · read API · SSE]
-    dom[("Domain store (SQLite v15)<br/>threads · tickets · workers · dispatches<br/>candidates · bindings · memories · observations<br/>decisions · incidents · outbox · repo baselines")]
+    dom[("Domain store (SQLite v15)<br/>threads · tickets · workers · dispatches<br/>candidates · bindings · memories · observations<br/>decisions · outbox · repo baselines")]
   end
   subgraph node [Node · dials out]
     na[node-agent]
@@ -76,7 +75,6 @@ flowchart TB
   verify --> outbox
   forge_p --> outbox
   conn --> outbox
-  incidents --> dom
   tickets <--> dom
   dispatch <--> dom
   router <--> dom
@@ -188,23 +186,16 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `verifier.py` | Independent verification of a candidate head on the control host |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
 | `forge.py` | Draft PRs and forge HTTP client through a pluggable code-hosting adapter |
-| `pr_review.py` | External PR register, diff/CI read, human verdicts and the optional public comment |
 | `notify.py`, `replies.py` | Durable connector callbacks and in-place thread replies (outbox, retries, markers) |
 | `ui_api.py` | Console read API, snapshots and SSE (one shared snapshot poller across all subscribers) |
 | `inbox.py` | Operator inbox（「待我处理」）read model: review / changes / decision / blocked / disclosure; `/internal/reports` lists/filters worker reports and escalations |
 | `summary.py` | Control-plane overview for the console and troubleshooting |
 | `watchdog.py`, `watchdog_agent.py`, `watchdog_api.py` | Deterministic signals, bounded agent brief (including redacted open worker reports/escalations), durable findings and the optional external control loop (HTTP only) |
-| `services.py` | Service catalogue (name, owner, environment, deploy ref, repo target, health check, dependencies) |
-| `incidents.py`, `incidents_api.py` | Incident merge, state machine, event dedup, root-cause ticket link, routes |
-| `recovery.py`, `recovery_api.py` | Bounded recovery executor: action authorization, attempts, observation window, reconcile, escalation |
-| `metrics.py` | Prometheus counts and the read-only pilot aggregate |
 | `ratelimit.py` | Sliding-window rate limits (public API, login) |
+| `metrics.py` | Prometheus counts |
 | `logbuf.py`, `middlewares.py` | Log ring / JSON log format, no-buffering ASGI middleware |
 | `node_tokens.py`, `node_tokens_api.py` | Per-node revocable tokens bound to one node id |
 | `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
-
-There is no runbook authoring module or route; the recovery executor reads enabled
-`runbook_versions` rows that are seeded out of band (see "Recovery" below).
 
 ## Node placement, capabilities and drain
 
@@ -286,7 +277,7 @@ node:
 Vue 3 single-page app, served by the control plane at `/console/`. Pages are documented in
 [console.md](console.md): the inbox, Router conversations (`/agent/:session`), Tickets and
 the ticket review workspace, Fleet, Nodes, Workers, Events, Calls, Signals, Connectors,
-External PRs and About. Data arrives as SSE snapshots (`/internal/stream`, one shared
+and About. Data arrives as SSE snapshots (`/internal/stream`, one shared
 poller per app so connected consoles do not multiply snapshot queries) with polling as
 the fallback. The console is still Chinese-only; English is roadmap.
 
@@ -374,7 +365,7 @@ Conventions:
 
 | Source | Content | Where |
 | --- | --- | --- |
-| Domain | triggers, threads, tickets, candidates, workers, dispatches, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews, repo_baselines, watchdog_findings, memories, thread_observations, router_chat_jobs | SQLite (one file) |
+| Domain | triggers, threads, tickets, candidates, workers, dispatches, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, repo_baselines, watchdog_findings, memories, thread_observations, router_chat_jobs | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
 | Code | fix branches | the code host; Skein reads state and opens PRs, never merges |
 
@@ -387,8 +378,9 @@ Thread, whether it may write), `authorization_decisions` (versioned human approv
 history, appended live by every review and follow-up verdict) and `routing_decisions`
 (replayable Router decisions); it also added single-writer and single-ready-candidate
 partial unique indexes. v7 added `outbox.updated_at` so the disclosure inbox orders by last
-change. v8 added the service catalogue, incidents, runbooks, recovery actions/attempts,
-external PR reviews and the ticket fields `service_id`, `reproduction` and `acceptance`.
+change. v8 added the ticket fields `service_id`, `reproduction` and `acceptance`; its
+service/incident/runbook/recovery/external-PR tables are legacy and retained only for
+upgrade compatibility (their runtime code has been removed).
 v9 added the ticket field `scope` (allow/deny path rules) and the trigger columns `outcome`
 and `outcome_note`. v10 added `tickets.execution` (per-ticket verify command, timeouts, token budget and
 strict tool policy), `tickets.parent_ticket_id` (split parent) and `repo_baselines`. v11–v14
@@ -573,7 +565,7 @@ records, without copying transcripts or keeping a second conversation store:
   `repo_baselines`), `memory` (up to five active memories scoped global, to the ticket or
   to its Thread), `decision`
   (latest authorization decisions), `delivery` (current candidate, dispatch, PR and both
-  verification states), `service`, `incident`, `link` (thread links), `report` (recent
+  verification states), `link` (thread links), `report` (recent
   worker upward reports/proposals stored in `routing_decisions` as `worker_report`),
   `routing` (routing decisions), `observation` (recent triggers on observed Threads) and
   `discussion` (recent triggers on the Thread);
@@ -649,33 +641,6 @@ approval is refused while `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is on. The
 backend is an honesty and reproducibility check, not a sandbox; use a container or microVM
 backend before checking untrusted candidate code.
 
-## Services, incidents and recovery
-
-- **Service catalogue** (`services.py`): manual upsert by unique name with owner,
-  environment, deploy ref, repo target, health check and dependency list.
-- **Incidents** (`incidents.py`): an event joins the active incident for
-  `(service, environment, fingerprint)`; an empty fingerprint stays separate; the same
-  external id is idempotent; an external id claimed by another active incident of the same
-  service marks both `ambiguous`. States: `open → recovering → recovered`, active states may
-  escalate, any recorded state may close.
-- **Recovery** (`recovery.py`): off by default. `observe` records an authorized action and
-  never runs it; `execute` runs the configured adapter for test-environment drills only. One
-  unsettled action per target, an idempotency key replays the existing action, an attempt
-  left `executing` by a crash becomes `unknown` and requires reconcile, and a successful
-  execute action is `recovered` only after the observation window stays green. The command
-  adapter runs with an allowlist environment.
-- Runbook tables (`runbooks`, `runbook_versions`) are read by the executor; there is no
-  authoring API or command yet, so runbook rows are provisioned out of band.
-
-## External PR review
-
-A signed GitHub `pull_request` webhook records an `external_prs` row while
-`SKEIN_PR_REVIEW=read`, only for mapped repositories. Reading the diff/CI is HTTP-only
-through the forge client; nothing is cloned or executed. A new head marks existing reviews
-stale. A signed-in reviewer records a verdict for the current head; when both
-`SKEIN_PR_REVIEW_COMMENT=1` and `SKEIN_GITHUB_REPLY=1` are set, one public `thread.reply` is
-queued through the outbox.
-
 ## Watchdog
 
 The Watchdog is a separate process. It never opens the domain database; all reads and
@@ -711,8 +676,6 @@ writes go through HTTP.
 ## Prototyped, not implemented
 
 - **Runbook authoring** — tables and executor exist, no HTTP/CLI surface.
-- **Automatic recovery eligibility** — recovery actions are authorized by a signed-in person;
-  a probe-less observation window passes by default.
 - **Per-PR ephemeral verification** — the node runs one command; there is no preview backend.
 - **Multi-repo ChangeSets** — one ticket is one repository.
 - **Strong worker isolation** — the node/container is the default boundary; the

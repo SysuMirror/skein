@@ -31,10 +31,7 @@ OPS_INGEST = "ops.ingest"
 CONNECTOR_MANAGE = "connector.manage"
 NODE_MANAGE = "node.manage"
 BINDING_MANAGE = "binding.manage"
-INCIDENT_MANAGE = "incident.manage"
 MEMORY_MANAGE = "memory.manage"
-RECOVERY_OPERATE = "recovery.operate"
-PR_REVIEW = "pr.review"
 
 # Public API (connector key)
 API_TRIGGER_CREATE = "api.trigger.create"
@@ -52,14 +49,11 @@ ROLE_GRANTS: dict[str, str] = {
     CONNECTOR_MANAGE: ADMIN,
     NODE_MANAGE: ADMIN,
     BINDING_MANAGE: ADMIN,
-    INCIDENT_MANAGE: ADMIN,
     MEMORY_MANAGE: ADMIN,
-    RECOVERY_OPERATE: ADMIN,
-    PR_REVIEW: ADMIN,
 }
 
 # Actions a machine token may never perform on a person's behalf.
-HUMAN_ONLY = frozenset({TICKET_REVIEW, ROUTER_CHAT, RECOVERY_OPERATE, PR_REVIEW})
+HUMAN_ONLY = frozenset({TICKET_REVIEW, ROUTER_CHAT})
 
 CONNECTOR_GRANTS = frozenset({API_TRIGGER_CREATE, API_TICKET_READ, API_TRACE_WRITE})
 
@@ -74,10 +68,7 @@ DESCRIPTIONS = {
     CONNECTOR_MANAGE: "Issue, rotate and revoke connector credentials",
     NODE_MANAGE: "Issue, rotate and revoke per-node tokens",
     BINDING_MANAGE: "Bind or release Thread ↔ work records by hand",
-    INCIDENT_MANAGE: "Create and advance incidents and the service catalogue",
     MEMORY_MANAGE: "Remember or forget durable Router memories",
-    RECOVERY_OPERATE: "Authorize, reconcile, escalate and run recovery actions (signed-in only)",
-    PR_REVIEW: "Record a review verdict on an external PR (signed-in only)",
 }
 
 

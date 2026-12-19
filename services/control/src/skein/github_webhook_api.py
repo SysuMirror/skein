@@ -10,7 +10,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from skein import db, github_webhook, store, triggers
-from skein.pr_review import record_webhook_pull_request
 from skein.ratelimit import RateLimiter
 
 
@@ -25,7 +24,6 @@ def install_github_webhook(
     trusted_associations: tuple[str, ...],
     rate_limit: int,
     github_repos: dict[str, Any] | None,
-    pr_review_enabled: bool,
     router_intake: bool,
 ) -> None:
     # Signed GitHub ingress (WP-2). No secret configured: the route does not exist.
@@ -90,8 +88,6 @@ def install_github_webhook(
                 status_code=202, content={"delivered": True, "ignored": "malformed_payload"}
             )
         event_name = request.headers.get("x-github-event", "")
-        if pr_review_enabled and event_name == "pull_request":
-            record_webhook_pull_request(conn, payload, allowed_repos)
         normalized = github_webhook.normalize(
             event_name,
             str(payload.get("action") or ""),

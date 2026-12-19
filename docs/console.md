@@ -20,7 +20,6 @@
 | `/calls` | Operations · sessions | `/internal/llm/sessions`, `/internal/llm/calls` | Each model call: prompt, response, tokens, latency |
 | `/signals` | Operations · signals | `/internal/signals` | Dispatch failures, stalled and timed-out dispatches, and offline nodes that still hold work |
 | `/connectors` | Operations · connectors | `/internal/connectors` | Issue, rotate, revoke credentials; set callbacks |
-| `/external-prs` | External PRs | `/internal/external-prs` | Review verdicts for external pull requests; shown when `SKEIN_PR_REVIEW=read` |
 | `/about` | About | — | What this is |
 
 Interaction conventions:

@@ -25,8 +25,6 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_MIGRATION_BACKUP` | `0` | `1` copies an existing database to `<db>.pre-v<N>-<ts>.bak` before an in-place schema upgrade (a fresh data directory makes no backup). The pilot profile sets `1`; a normal deployment keeps `0` and relies on its own backups |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_CONSOLE_INBOX_LIMIT` | `50` | Cards per group in the「待我处理」inbox (`1`–`200`); the per-group counts stay complete |
-| `SKEIN_PR_REVIEW` | `off` | `off` (default) leaves the external-PR routes unregistered (404). `read` lists external pull requests and records human verdicts. `read` requires a configured forge (`SKEIN_FORGE` plus a token) or the process refuses to start |
-| `SKEIN_PR_REVIEW_COMMENT` | `0` | `1` queues one public GitHub comment after a verdict, and only when `SKEIN_GITHUB_REPLY=1`. Off keeps the verdict visible in Skein and posts nothing |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 
 ## Authentication
@@ -176,40 +174,6 @@ never opens the database.
 | `SKEIN_WATCHDOG_MODEL` | (empty) | Model for the Watchdog agent; falls back to `SKEIN_ROUTER_MODEL` |
 
 ## Recovery
-
-Recovery stays off unless a deployment turns it on. `observe` records whether an incident
-is eligible for an enabled runbook action and does not run anything. `execute` runs the
-configured adapter and is meant for test-environment drills only. The child process
-receives an allowlist environment (`PATH`, `SYSTEMROOT`, `SYSTEMDRIVE`, `COMSPEC`, `TMP`,
-`TEMP`, `HOME`), so control-plane credentials are not inherited.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_RECOVERY` | `off` | `off`, `observe`, or `execute`. `off` leaves the recovery routes unregistered and starts no recovery loop. `observe` records eligibility only. `execute` runs the adapter |
-| `SKEIN_RECOVERY_ADAPTER` | `command` | `command` runs `SKEIN_RECOVERY_COMMAND`. `module:<module>:<factory>` loads a factory that receives the config and returns an object with `run` and `observe` |
-| `SKEIN_RECOVERY_COMMAND` | empty | Command template. `{target}` and `{action}` are replaced with the authorized target and action name. Required when the adapter is `command` and recovery is not `off` |
-| `SKEIN_RECOVERY_TARGETS` | `{}` | JSON map of target name → address the executor is allowed to touch. A target outside this map is rejected |
-| `SKEIN_RECOVERY_TIMEOUT` | `300` | Seconds before a recovery command is killed and recorded as `timeout` (`1`–`3600`) |
-
-## Incidents and services
-
-The service catalogue and incident routes stay unregistered unless a deployment turns
-them on. `PATCH /internal/tickets/{id}` and the ticket fields `service_id`,
-`reproduction` and `acceptance` stay available either way.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_INCIDENTS` | `0` | `1` registers `/internal/services` and `/internal/incidents`. `0` leaves those routes unregistered (404) |
-
-## Pilot metrics
-
-The pilot aggregate stays unregistered unless a deployment turns it on. It only reads.
-Definitions, the small-sample mark and the worked example are in
-[pilot-metrics.md](pilot-metrics.md).
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_PILOT_METRICS` | `0` | `1` registers `GET /internal/metrics/pilot` (`read`). `0` leaves that route unregistered (404). A sample below 20 is marked and is not a conclusion |
 
 ## Node agent
 

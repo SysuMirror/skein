@@ -21,15 +21,6 @@ def test_health_and_session_probe(rig):
     session = rig.client.get("/api/session").json()
     assert session["provider"] == "headers"
     assert "user" not in session
-    # Feature flags travel with the session; the external-PR page is off by default.
-    assert session["features"] == {"pr_review": False}
-
-
-def test_session_carries_the_pr_review_feature_flag(tmp_path):
-    rig = make_app(tmp_path, pr_review_mode="read")
-    session = rig.client.get("/api/session").json()
-    assert session["features"] == {"pr_review": True}
-
 
 def test_header_identity_is_resolved(rig):
     session = rig.client.get("/api/session", headers=signed_in("u9", "owner")).json()

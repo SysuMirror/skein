@@ -2,8 +2,8 @@
 
 Skein does not keep a second copy of the conversation. A context bundle is assembled on
 demand for one ticket from the authoritative tables (ticket brief, authorization and
-routing decisions, current candidate and delivery evidence, linked service and incidents,
-thread links, recent discussion). Every slice names its source and revision, secret-shaped
+routing decisions, current candidate and delivery evidence, thread links,
+recent discussion). Every slice names its source and revision, secret-shaped
 strings are redacted, and a fixed item/character budget keeps the result bounded. The
 bundle is internal-audience only: the Router and the console read the same projection
 instead of scraping raw rows.
@@ -111,7 +111,6 @@ def _brief(conn: sqlite3.Connection, ticket: sqlite3.Row) -> list[dict[str, Any]
             {
                 "ticket_id": str(ticket["id"]),
                 "thread_id": str(ticket["thread_id"]),
-                "service_id": str(ticket["service_id"] or ""),
             },
         )
     ]
@@ -212,60 +211,6 @@ def _delivery(
             refs,
         )
     ]
-
-
-def _service_and_incidents(
-    conn: sqlite3.Connection, service_id: str
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    if not service_id:
-        return [], []
-    service = conn.execute("SELECT * FROM services WHERE id = ?", (service_id,)).fetchone()
-    if service is None:
-        return [], []
-    service_slices = [
-        _slice(
-            "service",
-            service["id"],
-            "services",
-            float(service["updated_at"] or 0),
-            (
-                f"Service {service['name']} owner={service['owner'] or '-'}"
-                f" environment={service['environment'] or '-'}"
-                f" repo_target={service['repo_target'] or '-'}"
-                f" health_check={_line(service['health_check'], 120) or '-'}"
-            ),
-            {"service_id": str(service["id"]), "name": str(service["name"])},
-        )
-    ]
-    incidents = conn.execute(
-        "SELECT * FROM incidents WHERE service_id = ?"
-        " ORDER BY CASE WHEN state IN ('open','recovering','escalated') THEN 0 ELSE 1 END,"
-        " updated_at DESC, id LIMIT 3",
-        (service_id,),
-    ).fetchall()
-    incident_slices = []
-    for incident in incidents:
-        text = (
-            f"Incident {incident['id']} [{incident['state']}]"
-            f" {_line(incident['title'], 160) or '(untitled)'}"
-            f" environment={incident['environment'] or '-'}"
-        )
-        incident_slices.append(
-            _slice(
-                "incident",
-                incident["id"],
-                "incidents",
-                float(incident["updated_at"] or 0),
-                text,
-                {
-                    "incident_id": str(incident["id"]),
-                    "service_id": str(incident["service_id"]),
-                    "state": str(incident["state"]),
-                    "ticket_id": str(incident["ticket_id"] or ""),
-                },
-            )
-        )
-    return service_slices, incident_slices
 
 
 def _links(conn: sqlite3.Connection, thread_id: str) -> list[dict[str, Any]]:
@@ -486,17 +431,12 @@ def build_ticket_context(
     max_items = max(1, min(int(max_items or DEFAULT_MAX_ITEMS), MAX_ITEMS_LIMIT))
     max_chars = max(1, min(int(max_chars or DEFAULT_MAX_CHARS), MAX_CHARS_LIMIT))
 
-    service_slices, incident_slices = _service_and_incidents(
-        conn, str(ticket["service_id"] or "")
-    )
     groups: list[tuple[str, list[dict[str, Any]]]] = [
         ("brief", _brief(conn, ticket)),
         ("repo", _repos(conn)),
         ("memory", _memories(conn, ticket)),
         ("decision", _decisions(conn, ticket_id)),
         ("delivery", _delivery(conn, ticket_id, ticket["scope"])),
-        ("service", service_slices),
-        ("incident", incident_slices),
         ("link", _links(conn, str(ticket["thread_id"]))),
         ("report", _agent_reports(conn, ticket_id)),
         ("routing", _routing(conn, ticket_id, str(ticket["origin_trigger_id"] or ""))),
@@ -536,7 +476,6 @@ def build_ticket_context(
             "title": redact(ticket["title"]),
             "status": str(ticket["status"]),
             "thread_id": str(ticket["thread_id"]),
-            "service_id": str(ticket["service_id"] or ""),
         },
         "thread": (
             {
