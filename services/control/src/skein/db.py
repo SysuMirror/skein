@@ -19,7 +19,7 @@ from pathlib import Path
 
 from skein import states
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -324,7 +324,6 @@ CREATE TABLE IF NOT EXISTS tickets (
     origin_trigger_id TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
-    service_id  TEXT NOT NULL DEFAULT '',
     reproduction TEXT NOT NULL DEFAULT '',
     acceptance  TEXT NOT NULL DEFAULT '[]',
     scope       TEXT NOT NULL DEFAULT '{}',
@@ -491,7 +490,6 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox (state, next_attempt_at);
 
-""" + _V8_TABLES + """
 CREATE TABLE IF NOT EXISTS audit (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     actor       TEXT NOT NULL,
@@ -918,6 +916,36 @@ def _apply_v8_p2_tables(conn: sqlite3.Connection) -> None:
         conn,
         "v8.p2_tables",
         "P2 tables (services/incidents/runbooks/recovery/external-prs) + ticket columns",
+    )
+
+
+_V16_LEGACY_TABLES = (
+    "pr_reviews",
+    "external_prs",
+    "recovery_attempts",
+    "recovery_actions",
+    "runbook_versions",
+    "runbooks",
+    "incident_events",
+    "incidents",
+    "service_events",
+    "services",
+)
+
+
+def _apply_v16_drop_legacy_p2(conn: sqlite3.Connection) -> None:
+    """v16: drop the P2 operations tables and ticket column left by the old core."""
+    if _step_applied(conn, "v16.drop_legacy_p2"):
+        return
+    for table in _V16_LEGACY_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(tickets)")}
+    if "service_id" in columns:
+        conn.execute("ALTER TABLE tickets DROP COLUMN service_id")
+    _record_step(
+        conn,
+        "v16.drop_legacy_p2",
+        "drop legacy P2 operations tables and tickets.service_id",
     )
 
 
@@ -1522,6 +1550,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v13_thread_observations(tx)
         _apply_v14_router_chat_jobs(tx)
         _apply_v15_unified_bindings(tx)
+        _apply_v16_drop_legacy_p2(tx)
         tx.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — persistent loop: `SuperAgent.run_forever` drains pending events
+  continuously, sleeps on an async wake event, and `ingest`/`worker_report` call `wake()`;
+  `stop()` exits cleanly. Covered by an offline loop test.
 - Super Agent core — read-only planning tools: the Router can request `search`, `inspect`
   and `recall` before replying or acting; tool results are fed back for up to two rounds
   and recorded in the decision ledger. Store gains bounded work search, work inspection
@@ -20,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Removed
 
+- Schema v16 drops the legacy P2 operations tables and the unused `tickets.service_id`
+  column left by the removed subsystems; the fresh schema no longer creates them.
 - Legacy P2 operations subsystems from the old core: service catalogue and incidents,
   recovery executor/runbooks, external PR review, and the pilot metrics snapshot. Their
   modules, routes, permissions, console page, config keys, installer entries, tests and

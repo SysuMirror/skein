@@ -8,6 +8,7 @@ in AgentStore.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -33,6 +34,8 @@ class SuperAgent:
         self.model = model
         self.driver = driver
         self.router = RouterLoop(self, store, model_client, model)
+        self._wake = asyncio.Event()
+        self._running = False
 
     @classmethod
     def open(
@@ -94,6 +97,8 @@ class SuperAgent:
                 channel=channel,
                 event_id=str(event["id"]),
             )
+        if created and status == models.EVENT_PENDING:
+            self.wake()
         if not created:
             event = {**event, "duplicate": True}
         return event
@@ -138,6 +143,31 @@ class SuperAgent:
                 break
             turns.append(turn)
         return turns
+
+    def wake(self) -> None:
+        """Wake the background loop after a new event was enqueued."""
+        self._wake.set()
+
+    def stop(self) -> None:
+        """Ask run_forever to exit after the current turn."""
+        self._running = False
+        self._wake.set()
+
+    async def run_forever(self, *, poll_interval: float = 0.5) -> None:
+        """Continuously drain pending events until stop() is called."""
+        self._running = True
+        try:
+            while self._running:
+                turn = await self.run_once()
+                if turn is not None:
+                    continue
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=poll_interval)
+                except asyncio.TimeoutError:
+                    pass
+                self._wake.clear()
+        finally:
+            self._running = False
 
     # ---------------- Router action execution ----------------
 
@@ -518,6 +548,7 @@ class SuperAgent:
             session_id=str(session_id),
             report_id=str(report["id"]),
         )
+        self.wake()
         return self.store.get_report(str(report["id"])) or report
 
     async def worker_submit(

@@ -15,14 +15,15 @@ served half-migrated.
 | v5 | `schema_migrations`, the additive-step framework, and the `dispatches` draft-PR retry columns (`pr_error`, `pr_retry_count`, `pr_next_attempt_at`) plus `idx_dispatches_pr_pending` | frozen upgrade source |
 | v6 | `thread_links`, `thread_bindings`, `authorization_decisions`, `routing_decisions`; additive columns on `triggers`, `tickets`, `dispatches`, `audit`, `router_turns`; the single-writer and single-ready-candidate partial unique indexes; cleanup and backfill of legacy rows | frozen upgrade source |
 | v7 | `outbox.updated_at` (stamped on insert and every retry/settle; legacy rows backfilled from `created_at`) so the disclosure inbox orders by last change | frozen upgrade source |
-| v8 | Legacy P2 tables (`services`, `incidents`, `runbooks`, `recovery`, `external_prs`, `pr_reviews`) and the ticket fields `service_id` / `reproduction` / `acceptance`. The P2 runtime code has been removed; the tables remain only for upgrade compatibility | frozen upgrade source |
+| v8 | Ticket fields `reproduction` / `acceptance`; its legacy P2 tables and `service_id` column are removed again by v16 | frozen upgrade source |
 | v9 | `tickets.scope` (ticket scope rules) and `triggers.outcome` / `outcome_note` (per-follow-up result) | frozen upgrade source |
 | v10 | `tickets.execution` / `parent_ticket_id` (per-ticket execution overrides, split parent), the `repo_baselines` table and `idx_tickets_parent` | frozen upgrade source |
 | v11 | `watchdog_findings` (durable external Watchdog findings with open-dedup unique index, state and target indexes) | frozen upgrade source |
 | v12 | `memories` (durable scoped Router memory, active-key unique index, scope and updated indexes) | frozen upgrade source |
 | v13 | `thread_observations` (per-ticket durable observations of observed Threads; unique per trigger and ticket, ticket/thread indexes) | frozen upgrade source |
 | v14 | `router_chat_jobs` (durable full-duplex Router chat queue with client-message unique index and state/work indexes) | frozen upgrade source |
-| v15 | `thread_bindings.worker_id` (live writer attached to the active write binding), `idx_thread_bindings_worker`; legacy `subscriptions` copied into bindings and dropped | current |
+| v15 | `thread_bindings.worker_id` (live writer attached to the active write binding), `idx_thread_bindings_worker`; legacy `subscriptions` copied into bindings and dropped | additive step |
+| v16 | Drops the legacy P2 operations tables (`services`, `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`, `recovery_actions`, `recovery_attempts`, `external_prs`, `pr_reviews`) and the unused `tickets.service_id` column; their runtime code was removed earlier | current |
 
 The exact DDL is `db.py`'s `SCHEMA` (the fresh baseline) plus the version steps
 (`_apply_v5_dispatch_pr_retry`, `_apply_v6_bindings_and_ledgers`, …). This page describes

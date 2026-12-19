@@ -49,7 +49,7 @@ flowchart TB
     forge_p[Draft PRs]
     outbox[Outbox<br/>signed callbacks + replies]
     inbox[Inbox · read API · SSE]
-    dom[("Domain store (SQLite v15)<br/>threads · tickets · workers · dispatches<br/>candidates · bindings · memories · observations<br/>decisions · outbox · repo baselines")]
+    dom[("Domain store (SQLite v16)<br/>threads · tickets · workers · dispatches<br/>candidates · bindings · memories · observations<br/>decisions · outbox · repo baselines")]
   end
   subgraph node [Node · dials out]
     na[node-agent]
@@ -134,7 +134,7 @@ is wired and shadow-tested.
 | `agent/prompts.py` | The single Router prompt: company roles, one JSON envelope (`replies` + `actions`) and the small action vocabulary |
 | `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`) and record replies/actions/tool results in the ledger |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and any execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
-| `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review` gates and steer/memory APIs |
+| `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review` gates, steer/memory APIs and the persistent `run_forever` loop woken by new events |
 
 Flow: **Event stream → one Router turn → Work/Session → Worker report/submission → human review**.
 All entry points (chat, external triggers, worker reports/plans) use the same `events`
@@ -145,7 +145,8 @@ the worker investigates and submits a `kind='plan'` report, the work/session wai
 after Router or human approval does `WorkerDriver.resume` implement and submit. A rejected
 plan cancels the work without implementation. The slice is offline-tested with a fake
 model, fake worker driver and SQLite; it is not yet exposed over HTTP/Console and no v1
-route or table is modified.
+route or table is modified. `run_forever` drains the event queue continuously, sleeps on an
+async wake event, and new ingested events call `wake()`; `stop()` ends it cleanly.
 
 ## Three parts
 
@@ -161,7 +162,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422; canonical trigger field names and aliases |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |
-| `db.py` | SQLite (WAL), schema v15, idempotent in-place upgrades, short-lived serialized write transactions (`write_transaction`), audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
+| `db.py` | SQLite (WAL), schema v16, idempotent in-place upgrades, short-lived serialized write transactions (`write_transaction`), audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
 | `connectors.py`, `connectors_api.py` | Connector credentials and management endpoints |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `github_webhook.py`, `github_webhook_api.py` | Signed GitHub ingress: HMAC check, event normalization, filters, and the webhook route installer |
@@ -372,22 +373,22 @@ Conventions:
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
 
-The schema is versioned and currently **v15**. v6 added the four ledgers `thread_links`
+The schema is versioned and currently **v16**. v6 added the four ledgers `thread_links`
 (canonical issue/PR references for a Thread), `thread_bindings` (which work record owns a
 Thread, whether it may write), `authorization_decisions` (versioned human approval
 history, appended live by every review and follow-up verdict) and `routing_decisions`
 (replayable Router decisions); it also added single-writer and single-ready-candidate
 partial unique indexes. v7 added `outbox.updated_at` so the disclosure inbox orders by last
-change. v8 added the ticket fields `service_id`, `reproduction` and `acceptance`; its
-service/incident/runbook/recovery/external-PR tables are legacy and retained only for
-upgrade compatibility (their runtime code has been removed).
+change. v8 added the ticket fields `service_id`, `reproduction` and `acceptance`; v16
+drops the legacy service/incident/runbook/recovery/external-PR tables and the unused
+`tickets.service_id` column (their runtime code was removed earlier).
 v9 added the ticket field `scope` (allow/deny path rules) and the trigger columns `outcome`
 and `outcome_note`. v10 added `tickets.execution` (per-ticket verify command, timeouts, token budget and
 strict tool policy), `tickets.parent_ticket_id` (split parent) and `repo_baselines`. v11–v14
 added `watchdog_findings`, `memories`, `thread_observations` and `router_chat_jobs`. v15
 unified the old worker `subscriptions` table into `thread_bindings.worker_id` (the table is
 dropped; an active write binding owns a Thread and carries the live worker when one is
-attached). Two invariants are database constraints rather than conventions — **one active
+attached). v16 removes the legacy P2 operations tables and `tickets.service_id`. Two invariants are database constraints rather than conventions — **one active
 write binding per Thread** and **one ready candidate per Ticket** — enforced by partial
 unique indexes. See [schema-migrations.md](schema-migrations.md).
 

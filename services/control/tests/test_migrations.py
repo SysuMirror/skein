@@ -195,6 +195,7 @@ def test_fresh_database_reaches_current_version_with_recorded_steps(tmp_path):
         "v13.thread_observations",
         "v14.router_chat_jobs",
         "v15.unified_bindings",
+        "v16.drop_legacy_p2",
     }
     # The pending-PR partial index exists on the fresh baseline too.
     indexes = {
@@ -237,13 +238,10 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
         "idx_thread_bindings_worker",
         "idx_routing_decisions_replay",
         "idx_router_turns_client_message",
-        "idx_incidents_active_fingerprint",
-        "idx_runbook_versions_one_enabled",
-        "idx_recovery_one_unsettled_per_target",
     } <= indexes
     assert "subscriptions" not in tables
     assert "worker_id" in _columns(conn, "thread_bindings")
-    assert {
+    assert not {
         "services",
         "service_events",
         "incidents",
@@ -254,8 +252,9 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
         "recovery_attempts",
         "external_prs",
         "pr_reviews",
-    } <= tables
-    assert {"service_id", "reproduction", "acceptance", "scope"} <= _columns(conn, "tickets")
+    } & tables
+    assert "service_id" not in _columns(conn, "tickets")
+    assert {"reproduction", "acceptance", "scope"} <= _columns(conn, "tickets")
     assert {"outcome", "outcome_note"} <= _columns(conn, "triggers")
     conn.close()
 
@@ -312,7 +311,7 @@ def test_upgrade_is_idempotent(tmp_path):
     steps = conn.execute("SELECT name FROM schema_migrations").fetchall()
     assert db.migrate(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT name FROM schema_migrations").fetchall() == steps
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 11
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 12
     conn.close()
 
 
@@ -345,8 +344,8 @@ def test_v6_outbox_rows_get_updated_at_backfilled(tmp_path):
 def test_v7_database_gets_the_p2_tables(tmp_path):
     conn = db.connect(tmp_path / "v7.db")
     db.migrate(conn)
-    # Rewind a fresh database to v7: drop the step, the new tables and the new columns.
-    conn.execute("DELETE FROM schema_migrations WHERE name = 'v8.p2_tables'")
+    # Rewind a fresh database to v7: forget the legacy-table steps and the ticket columns.
+    conn.execute("DELETE FROM schema_migrations WHERE name IN ('v8.p2_tables', 'v16.drop_legacy_p2')")
     conn.execute("PRAGMA foreign_keys = OFF")
     for table in (
         "pr_reviews",
@@ -360,9 +359,8 @@ def test_v7_database_gets_the_p2_tables(tmp_path):
         "service_events",
         "services",
     ):
-        conn.execute(f"DROP TABLE {table}")
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("ALTER TABLE tickets DROP COLUMN service_id")
     conn.execute("ALTER TABLE tickets DROP COLUMN reproduction")
     conn.execute("ALTER TABLE tickets DROP COLUMN acceptance")
     conn.execute("PRAGMA user_version = 7")
@@ -382,7 +380,7 @@ def test_v7_database_gets_the_p2_tables(tmp_path):
     conn.commit()
 
     assert db.migrate(conn) == db.SCHEMA_VERSION
-    assert {
+    assert not {
         "services",
         "service_events",
         "incidents",
@@ -393,11 +391,12 @@ def test_v7_database_gets_the_p2_tables(tmp_path):
         "recovery_attempts",
         "external_prs",
         "pr_reviews",
-    } <= _tables(conn)
+    } & _tables(conn)
+    assert "service_id" not in _columns(conn, "tickets")
     row = conn.execute(
-        "SELECT service_id, reproduction, acceptance FROM tickets WHERE id = 'tk1'"
+        "SELECT reproduction, acceptance FROM tickets WHERE id = 'tk1'"
     ).fetchone()
-    assert tuple(row) == ("", "", "[]")
+    assert tuple(row) == ("", "[]")
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     conn.close()
 

@@ -637,3 +637,45 @@ def test_router_read_tools_chain_search_inspect_and_recall(tmp_path):
         assert any("已确认 API v2 偏好" in item["content"] for item in recalled)
     finally:
         core.close()
+
+
+def test_background_loop_wakes_on_ingest_and_stops(tmp_path):
+    store = AgentStore.open(tmp_path / "loop.db")
+
+    def handler(messages):
+        ctx = _context(messages)
+        return {
+            "replies": [
+                {"event": event["id"], "text": "loop reply"}
+                for event in ctx["events"]
+                if event["type"] == "message"
+            ],
+            "actions": [],
+        }
+
+    core = SuperAgent(store, model_client=FunctionModel(handler))
+
+    async def scenario():
+        task = asyncio.create_task(core.run_forever(poll_interval=0.02))
+        await asyncio.sleep(0)
+        event = core.ingest(
+            source="console",
+            text="wake up",
+            external_id="loop-1",
+            thread_key="main",
+        )
+        for _ in range(200):
+            current = core.store.get_event(event["id"])
+            if current is not None and current["status"] == "done":
+                break
+            await asyncio.sleep(0.01)
+        assert core.store.get_event(event["id"])["status"] == "done"
+        assert core.store.reply_for_event(event["id"]) == "loop reply"
+        core.stop()
+        await asyncio.wait_for(task, timeout=1)
+        assert task.done()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        core.close()
