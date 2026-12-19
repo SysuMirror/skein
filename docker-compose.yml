@@ -1,5 +1,5 @@
-# The full loop in one command: control plane + a node with a mock coding agent + a demo
-# connector. Everything here is demo-only (the tokens are public on purpose); read
+# A local demo: the control plane with the console, plus a mock external identity provider.
+# Everything here is demo-only (the tokens are public on purpose); read
 # deploy/docker/README.md before reusing any of it for a real deployment.
 name: skein-demo
 
@@ -34,9 +34,6 @@ services:
     environment:
       # demo credentials — replace before exposing anything
       SKEIN_TOKEN: demo-master-token
-      SKEIN_NODE_TOKENS: '{"demo-node":"demo-node-token"}'
-      SKEIN_PUBLIC_URL: http://localhost:7800
-      SKEIN_ROUTER: off
       # Human login is external; this demo calls the mock-auth service.
       SKEIN_AUTH_PROVIDER: http
       SKEIN_AUTH_SESSION_COOKIE: dev_sid
@@ -45,22 +42,15 @@ services:
       SKEIN_AUTH_LOGIN_URL: http://localhost:13099/login
       SKEIN_AUTH_LOGOUT_URL: http://localhost:13099/logout
       SKEIN_AUTH_DEFAULT_ROLE: member
-      # The demo node pushes, so the control plane must have independent verification
-      # and the review gate. It re-runs the trusted calculator check in a disposable
-      # worktree of the shared demo repository.
-      SKEIN_VERIFIER: local
-      SKEIN_VERIFIER_REPOS: '{"demo":"/srv/repos/app"}'
-      SKEIN_VERIFIER_COMMAND: "python3 -c 'import calculator; assert calculator.add(2, 3) == 5'"
-      SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION: "1"
-      # A connector is declared here instead of issued from the console.
-      SKEIN_CONNECTORS: '[{"name":"demo","purpose":"the docker compose demo","source":"demo","key":"skein_ct_demo0000000000000000000000000000000000000000"}]'
-    # The verifier needs to write a worktree into the node's demo repository volume.
-    user: "0:0"
+      # Optional: the Router's model gateway. Without it the console works read-only
+      # and the Router reports that it is not configured.
+      SKEIN_LLM_BASE: ${SKEIN_LLM_BASE:-}
+      SKEIN_LLM_KEY: ${SKEIN_LLM_KEY:-}
+      SKEIN_AGENT_MODEL: ${SKEIN_AGENT_MODEL:-}
     ports:
       - "7800:7800"
     volumes:
       - control-data:/data
-      - node-repos:/srv/repos
     depends_on:
       mock-auth:
         condition: service_healthy
@@ -74,44 +64,5 @@ services:
       timeout: 3s
       retries: 30
 
-  node:
-    build:
-      context: .
-      dockerfile: deploy/docker/Dockerfile.node
-      args:
-        APT_MIRROR: ${APT_MIRROR:-}
-    environment:
-      SKEIN_CONTROL_URL: http://control:7800
-      NODE_TOKEN: demo-node-token
-      NODE_ID: demo-node
-      NODE_NAME: demo node
-      REPO_TARGETS: demo
-      REPO_MAP: '{"demo":"/srv/repos/app"}'
-      MAX_WORKERS: '1'
-      # Allowed because the demo control has SKEIN_VERIFIER and the review gate above.
-      PUSH_BRANCH: '1'
-      VERIFY_COMMAND: "python3 -c 'import calculator; assert calculator.add(2, 3) == 5; assert calculator.add(-1, 4) == 3; assert calculator.add(5, -2) == 3; assert calculator.add(0, 0) == 0'"
-    volumes:
-      - node-repos:/srv/repos
-    depends_on:
-      control:
-        condition: service_healthy
-
-  demo:
-    image: node:22-alpine
-    working_dir: /demo
-    volumes:
-      - ./deploy/docker/demo.mjs:/demo/demo.mjs:ro
-    environment:
-      CONTROL_URL: http://control:7800
-      SKEIN_TOKEN: demo-master-token
-      SKEIN_CONNECTOR_KEY: skein_ct_demo0000000000000000000000000000000000000000
-      REPO_TARGET: demo
-    command: ["node", "/demo/demo.mjs"]
-    depends_on:
-      control:
-        condition: service_healthy
-
 volumes:
   control-data:
-  node-repos:

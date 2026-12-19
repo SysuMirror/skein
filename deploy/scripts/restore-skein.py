@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Restore a Skein control-plane database (and its blobs) from a backup-skein.sh backup.
+"""Restore a Skein control-plane database from a backup-skein.sh backup.
 
-A backup set is ``skein-<stamp>.db``, optional ``skein-<stamp>.blobs.tar.gz`` and the
-``skein-<stamp>.sha256`` manifest. Restore refuses to run while the control plane answers
-at ``--control-url`` or while any other process holds the target database open, verifies
-that the manifest covers every file of the selected backup and its checksums, checks the
-SQLite integrity of the backup, samples blobs referenced by transcript turns, and only
-then moves any existing target aside as ``<name>.pre-restore-<ts>.bak`` before copying.
+A backup set is ``skein-<stamp>.db`` and the ``skein-<stamp>.sha256`` manifest. Restore
+refuses to run while the control plane answers at ``--control-url`` or while any other
+process holds the target database open, verifies that the manifest covers the selected
+backup and its checksum, checks the SQLite integrity of the backup, and only then moves
+any existing target aside as ``<name>.pre-restore-<ts>.bak`` before copying.
 
 Standard library only, so it runs under ``python -I`` with no Skein install, on the
 oldest interpreter the project supports (3.10).
@@ -22,14 +21,11 @@ import os
 import shutil
 import sqlite3
 import sys
-import tarfile
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import NoReturn
-
-BLOB_SAMPLE_LIMIT = 20
 
 
 def fail(code: int, message: str) -> NoReturn:
@@ -42,11 +38,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--backup-dir", required=True, help="directory written by backup-skein.sh")
     parser.add_argument("--stamp", help="backup timestamp to restore (default: newest)")
     parser.add_argument("--db", default=None, help="target database (default: $SKEIN_DB or data/skein.db)")
-    parser.add_argument(
-        "--blob-root",
-        default=None,
-        help="target blob directory (default: $SKEIN_BLOB_ROOT or <db dir>/blobs)",
-    )
     parser.add_argument(
         "--control-url",
         default=None,
@@ -134,32 +125,6 @@ def check_integrity(backup_db: Path) -> dict[str, int]:
         conn.close()
 
 
-def sample_blobs(backup_db: Path, blobs_tar: Path | None) -> list[str]:
-    conn = sqlite3.connect(f"file:{backup_db}?mode=ro", uri=True)
-    try:
-        rows = conn.execute(
-            "SELECT DISTINCT sha256 FROM transcript_turns ORDER BY created_at LIMIT ?",
-            (BLOB_SAMPLE_LIMIT,),
-        ).fetchall()
-    finally:
-        conn.close()
-    shas = [str(row[0]) for row in rows]
-    if not shas:
-        print("sample: no transcript blobs recorded; nothing to sample")
-        return shas
-    if blobs_tar is None:
-        print(f"sample: {len(shas)} blob(s) referenced but this backup has no blob tarball")
-        return shas
-    with tarfile.open(blobs_tar, "r:gz") as tar:
-        members = {member.name for member in tar.getmembers() if member.isfile()}
-    for sha in shas:
-        member = f"blobs/{sha[:2]}/{sha[2:]}"
-        if member not in members:
-            fail(3, f"blob tarball is missing {member} referenced by transcript_turns")
-    print(f"sample: all {len(shas)} sampled blob(s) present in the tarball")
-    return shas
-
-
 def database_in_use(target_db: Path) -> str:
     """A reason string when another process has the database open, else ``""``.
 
@@ -222,70 +187,16 @@ def move_aside(path: Path, label: str) -> Path | None:
     return kept
 
 
-# ``filter=`` reached TarFile.extractall in 3.10.12 / 3.11.4 / 3.12. The project supports
-# 3.10+, and e.g. Debian 12 ships 3.11.2, where passing it raises TypeError.
-_EXTRACT_FILTER_SUPPORTED = hasattr(tarfile, "data_filter")
-
-
-def _data_filter_mode(member: tarfile.TarInfo) -> int:
-    """The permissions the ``data`` filter leaves on a plain file or directory.
-
-    Directories ignore the archived mode (they are created with the process default);
-    files drop the high bits and group/other write, keep the owner execute bit only
-    when the owner had it, and always get owner read/write.
-    """
-    if member.isdir():
-        return 0o755
-    mode = member.mode & 0o755
-    if not mode & 0o100:
-        mode &= ~0o111
-    return mode | 0o600
-
-
-def extract_blobs(tar: tarfile.TarFile, dest: Path) -> None:
-    """Extract a blob tarball after proving every member is a plain file or directory.
-
-    The member check is what the ``data`` filter would enforce; it runs on every
-    interpreter, so old Pythons without the filter parameter are no less safe.
-    Those old interpreters also lack the filter's permission rules, so the fallback
-    normalizes every member's mode itself: an archived directory without owner
-    execute would otherwise make extracting its children fail on POSIX.
-    """
-    for member in tar.getmembers():
-        name = member.name
-        if (
-            name.startswith(("/", "\\"))
-            or Path(name).is_absolute()
-            or ".." in Path(name).parts
-            or not (member.isfile() or member.isdir())
-        ):
-            fail(3, f"blob tarball member is not a plain file or directory: {name!r}")
-    if _EXTRACT_FILTER_SUPPORTED:
-        tar.extractall(dest, filter="data")
-    else:
-        for member in tar.getmembers():
-            member.mode = _data_filter_mode(member)
-        tar.extractall(dest)
-
-
 def restore(args: argparse.Namespace) -> None:
     backup_dir = Path(args.backup_dir)
     stamp, backup_db, manifest = pick_backup(backup_dir, args.stamp)
-    blobs_tar = backup_dir / f"skein-{stamp}.blobs.tar.gz"
-    if not blobs_tar.exists():
-        blobs_tar = None
-    print(f"select: skein-{stamp}.db{' + blobs tarball' if blobs_tar else ' (database only)'}")
+    print(f"select: skein-{stamp}.db")
 
-    required = {backup_db.name}
-    if blobs_tar is not None:
-        required.add(blobs_tar.name)
-    verify_manifest(backup_dir, manifest, required)
+    verify_manifest(backup_dir, manifest, {backup_db.name})
     counts = check_integrity(backup_db)
     print("counts: " + ", ".join(f"{name}={count}" for name, count in counts.items()))
-    sample_blobs(backup_db, blobs_tar)
 
     db_path = Path(args.db or _from_env("SKEIN_DB") or "data/skein.db")
-    blob_root = Path(args.blob_root or _from_env("SKEIN_BLOB_ROOT") or (db_path.parent / "blobs"))
     control_url = args.control_url or _from_env("SKEIN_CONTROL_URL") or ""
     refuse_when_running(control_url, db_path)
 
@@ -305,15 +216,6 @@ def restore(args: argparse.Namespace) -> None:
             print(f"aside: removed stale {stale.name}")
     shutil.copyfile(backup_db, db_path)
     print(f"restore: database -> {db_path}")
-
-    if blobs_tar is not None:
-        move_aside(blob_root, "blob directory")
-        with tarfile.open(blobs_tar, "r:gz") as tar:
-            top = {member.name.split("/")[0] for member in tar.getmembers()}
-            if top != {blob_root.name}:
-                fail(3, f"blob tarball contains {sorted(top)}, expected only {blob_root.name!r}")
-            extract_blobs(tar, blob_root.parent)
-        print(f"restore: blobs -> {blob_root}")
 
     verify_restored(db_path)
     print("restore: done")

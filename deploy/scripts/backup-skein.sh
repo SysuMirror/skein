@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# 控制面备份：SQLite 在线快照 + blob 目录，保留最近 N 天。
+# 控制面备份：SQLite 在线快照，保留最近 N 天。
 #
-# 没有数据库时（新装、还没有第一张工单）只打印跳过并成功退出，避免定时任务报错。
-# 数据库和 blob 必须一起恢复；转录正文在 blob 目录里。
+# 没有数据库时（新装、还没有数据）只打印跳过并成功退出，避免定时任务报错。
+# 全部状态都在这个数据库文件里：工作项、事件、提交、决策账本、记忆。
 set -euo pipefail
 DB=${SKEIN_DB:-/srv/skein/skein.db}
 DEST=${SKEIN_BACKUP_DIR:-$(dirname "$DB")/backups}
-BLOBS=${SKEIN_BLOB_ROOT:-$(dirname "$DB")/blobs}
 KEEP_DAYS=${SKEIN_BACKUP_DAYS:-7}
 if [ ! -f "$DB" ]; then
   echo "skip backup: no database at $DB yet" >&2
@@ -33,27 +32,11 @@ PY
 chmod 600 "$TMP_DB"
 mv "$TMP_DB" "$OUT_DB"
 
-OUT_BLOBS=""
-if [ -d "$BLOBS" ]; then
-  OUT_BLOBS="$DEST/skein-$STAMP.blobs.tar.gz"
-  TMP_BLOBS="$OUT_BLOBS.tmp"
-  tar -czf "$TMP_BLOBS" -C "$(dirname "$BLOBS")" "$(basename "$BLOBS")"
-  chmod 600 "$TMP_BLOBS"
-  mv "$TMP_BLOBS" "$OUT_BLOBS"
-else
-  echo "warning: no blob directory at $BLOBS; backing up the database only" >&2
-fi
-
 MANIFEST="$DEST/skein-$STAMP.sha256"
-{
-  sha256sum "$OUT_DB" | sed "s|$DEST/||"
-  if [ -n "$OUT_BLOBS" ]; then sha256sum "$OUT_BLOBS" | sed "s|$DEST/||"; fi
-} > "$MANIFEST"
+sha256sum "$OUT_DB" | sed "s|$DEST/||" > "$MANIFEST"
 chmod 600 "$MANIFEST"
 
 find "$DEST" -name 'skein-*.db' -mtime +"$KEEP_DAYS" -delete
 find "$DEST" -name 'skein-*.db.tmp' -mtime +"$KEEP_DAYS" -delete
-find "$DEST" -name 'skein-*.blobs.tar.gz' -mtime +"$KEEP_DAYS" -delete
-find "$DEST" -name 'skein-*.blobs.tar.gz.tmp' -mtime +"$KEEP_DAYS" -delete
 find "$DEST" -name 'skein-*.sha256' -mtime +"$KEEP_DAYS" -delete
-echo "backup $OUT_DB${OUT_BLOBS:+ $OUT_BLOBS} $MANIFEST"
+echo "backup $OUT_DB $MANIFEST"

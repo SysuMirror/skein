@@ -17,8 +17,7 @@ Terminal 2 — the control plane, pointed at it:
 ```bash
 cd services/control
 PYTHONPATH=src \
-SKEIN_DB=data/dev.db SKEIN_BLOB_ROOT=data/blobs SKEIN_TOKEN=dev-token \
-SKEIN_NODE_TOKENS='{"node-local":"dev-node"}' \
+SKEIN_DB=data/dev.db SKEIN_TOKEN=dev-token \
 SKEIN_AUTH_PROVIDER=http \
 SKEIN_AUTH_SESSION_COOKIE=dev_sid \
 SKEIN_AUTH_VERIFY_URL=http://127.0.0.1:13099/session/verify \
@@ -33,7 +32,8 @@ outsider in the mock SSO, and you are back in the console. The mock has no real 
 is only for local development.
 
 `services/control/dev.sh` (Linux/macOS) and `services/control/preview.bat` (Windows) start
-both processes for you.
+both processes for you. Export `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY` and `SKEIN_AGENT_MODEL`
+before running them to give the Router a model.
 
 ## Option 2: trusted proxy headers
 
@@ -43,20 +43,22 @@ optional email/name/groups/role headers). Do not enable this mode on a port that
 reach directly; anyone could spoof the headers. Set `SKEIN_AUTH_PROXY_SECRET` and have the
 proxy send `X-Skein-Auth-Secret` as defense in depth.
 
-## Local node (optional)
+## A local worker (optional)
 
-To have tickets actually worked on, run a node agent on the same machine:
+To have work items actually executed on this machine, point the local worktree driver at a
+git repository and a coding-agent CLI:
 
 ```bash
-CONTROLLER_URL=ws://127.0.0.1:7800/api/agent/channel \
-NODE_TOKEN=dev-node SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
-NODE_ID=node-local REPO_TARGETS=demo REPO_MAP='{"demo":"/path/to/your/repo"}' \
-node services/node-agent/node-agent.mjs
+SKEIN_AGENT_WORKER=local \
+SKEIN_AGENT_REPO=/path/to/your/repo \
+SKEIN_AGENT_COMMAND='["claude","-p","{prompt}","--permission-mode","acceptEdits","--allowedTools","Bash,Edit,Write,Read,Glob,Grep"]' \
+SKEIN_AGENT_ENV=ANTHROPIC_BASE_URL,ANTHROPIC_AUTH_TOKEN \
+SKEIN_AGENT_VERIFY="make test" \
+python -m skein
 ```
 
-The rest of a node's preparation (model gateway configuration, a deploy key with push
-access) is in [pod/README.md](../pod/README.md). The node token is separate from the master
-token and is never a human login.
+Each session gets its own worktree, branch and home directory under `worktrees/` next to
+the database. See [docs/configuration.md](../../docs/configuration.md) for every worker key.
 
 ## The console bundle
 
@@ -67,8 +69,11 @@ app:
 cd services/console && npm ci && npm run build
 ```
 
-For a separate static dev server, `node deploy/dev/preview-proxy.mjs <dist> http://127.0.0.1:7800 5173`
-proxies the API and forwards the `dev_sid` cookie.
+For hot reload run `cd services/console && npm run dev`: vite serves
+<http://localhost:5173/console/> and proxies `/internal`, `/api` and `/health` to the
+control plane on :7800. For a static preview of the built bundle,
+`node deploy/dev/preview-proxy.mjs <dist> http://127.0.0.1:7800 5173` proxies the API and
+forwards the `dev_sid` cookie.
 
 ## Notes
 

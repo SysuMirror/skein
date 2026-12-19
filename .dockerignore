@@ -13,4 +13,3 @@
 **/*.log
 .claude
 **/.legacy
-services/node-agent/test

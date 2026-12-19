@@ -173,12 +173,37 @@ async function checkAssets(html) {
   }
 }
 
-async function checkTicketsAnonymous() {
-  const name = "工单列表（无令牌）";
-  const res = await get("/internal/tickets");
+async function checkAnonymous() {
+  const name = "核心接口（无令牌）";
+  const res = await get("/internal/agent/state");
   if (res.error) report("FAIL", name, res.error);
   else if (res.status !== 401) report("FAIL", name, `HTTP ${res.status}`);
   else report("PASS", name);
+}
+
+async function checkSession() {
+  const name = "会话接口";
+  const res = await get("/api/session");
+  if (res.error) report("FAIL", name, res.error);
+  else if (res.status !== 200) report("FAIL", name, `HTTP ${res.status}`);
+  else if (readJson(res.text).error) report("FAIL", name, readJson(res.text).error);
+  else report("PASS", name);
+}
+
+async function checkObject(name, path, fields) {
+  if (!token) {
+    report("FAIL", name, "未设置 SKEIN_TOKEN");
+    return null;
+  }
+  const res = await get(path, { withToken: true });
+  if (res.error) return report("FAIL", name, res.error);
+  if (res.status !== 200) return report("FAIL", name, `HTTP ${res.status}`);
+  const json = readJson(res.text);
+  if (json.error) return report("FAIL", name, json.error);
+  const missing = gaps(json.value, fields);
+  if (missing.length) return report("FAIL", name, `缺少 ${missing.join("/")}`);
+  report("PASS", name);
+  return json.value;
 }
 
 async function checkCollection(name, path, key, fields) {
@@ -216,47 +241,12 @@ async function checkCollection(name, path, key, fields) {
   return list;
 }
 
-async function checkDetail(id) {
-  const res = await get(`/internal/tickets/${encodeURIComponent(String(id))}`, { withToken: true });
-  if (res.error) return report("FAIL", "工单详情", res.error);
-  if (res.status !== 200) return report("FAIL", "工单详情", `HTTP ${res.status}`);
-  return report("PASS", "工单详情");
-}
-
-async function checkStream() {
-  const name = "实时推送";
-  const root = origin();
-  if (root.error) return report("FAIL", name, root.error);
-  if (!token) return report("FAIL", name, "未设置 SKEIN_TOKEN");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(new URL("/internal/stream", `${root.href}/`), {
-      headers: { "X-Skein-Token": token },
-      signal: controller.signal,
-    });
-    if (res.status !== 200) return report("FAIL", name, `HTTP ${res.status}`);
-    if (!(res.headers.get("content-type") || "").includes("text/event-stream")) {
-      return report("FAIL", name, "content-type 不是 text/event-stream");
-    }
-    const reader = res.body?.getReader();
-    if (!reader) return report("FAIL", name, "响应没有可读流");
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (!buffer.includes("event: snapshot") && buffer.length < 65536) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-    }
-    await reader.cancel();
-    if (!buffer.includes("event: snapshot")) return report("FAIL", name, "未收到首帧 snapshot");
-    return report("PASS", name);
-  } catch (err) {
-    return report("FAIL", name, netError(err));
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
+async function checkWorkDetail(ref) {
+  const path = `/internal/agent/works/${encodeURIComponent(String(ref))}`;
+  const res = await get(path, { withToken: true });
+  if (res.error) return report("FAIL", "工作项详情", res.error);
+  if (res.status !== 200) return report("FAIL", "工作项详情", `HTTP ${res.status}`);
+  return report("PASS", "工作项详情");
 }
 
 try {
@@ -266,16 +256,19 @@ try {
     await checkHealth();
     const html = await checkHome();
     await checkAssets(html);
-    await checkTicketsAnonymous();
-    const tickets = await checkCollection(
-      "工单列表",
-      "/internal/tickets?limit=5",
-      "tickets",
-      ["id", "code", "status"],
-    );
-    await checkCollection("信号列表", "/internal/signals", "signals", ["kind", "id"]);
-    await checkStream();
-    if (tickets?.length) await checkDetail(tickets[0].id);
+    await checkSession();
+    await checkAnonymous();
+    await checkObject("核心状态", "/internal/agent/state", ["running", "model", "driver", "workers"]);
+    const works = await checkCollection("工作项列表", "/internal/agent/works?limit=5", "works", [
+      "code",
+      "status",
+      "title",
+    ]);
+    await checkCollection("事件列表", "/internal/agent/events?limit=5", "events", ["id", "type", "status"]);
+    await checkCollection("待决定上报", "/internal/agent/reports", "reports", ["id", "kind", "status"]);
+    await checkCollection("记忆列表", "/internal/agent/memories", "memories", ["id", "content"]);
+    await checkCollection("决策账本", "/internal/agent/decisions?limit=5", "decisions", ["id", "action"]);
+    if (works?.length) await checkWorkDetail(works[0].code);
   }
   finish();
 } catch (err) {

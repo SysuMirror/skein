@@ -16,8 +16,7 @@ node deploy/dev/mock-auth.mjs          # http://localhost:13099/login
 ```bash
 cd services/control
 PYTHONPATH=src \
-SKEIN_DB=data/dev.db SKEIN_BLOB_ROOT=data/blobs SKEIN_TOKEN=dev-token \
-SKEIN_NODE_TOKENS='{"node-local":"dev-node"}' \
+SKEIN_DB=data/dev.db SKEIN_TOKEN=dev-token \
 SKEIN_AUTH_PROVIDER=http \
 SKEIN_AUTH_SESSION_COOKIE=dev_sid \
 SKEIN_AUTH_VERIFY_URL=http://127.0.0.1:13099/session/verify \
@@ -31,7 +30,8 @@ python -m skein
 admin / member / outsider 即可。假服务没有真实密码，只用于本地联调。
 
 `services/control/dev.sh`（Linux/macOS）和 `services/control/preview.bat`（Windows）
-会同时启动这两个进程。
+会同时启动这两个进程。运行前导出 `SKEIN_LLM_BASE`、`SKEIN_LLM_KEY`、
+`SKEIN_AGENT_MODEL` 即可让 Router 调模型。
 
 ## 方式二：反向代理身份头
 
@@ -40,20 +40,21 @@ admin / member / outsider 即可。假服务没有真实密码，只用于本地
 「客户端无法直接访问控制面端口」时开启，否则任何人都能伪造身份。可再加
 `SKEIN_AUTH_PROXY_SECRET`，让代理同时发送 `X-Skein-Auth-Secret`。
 
-## 一个本地节点（可选）
+## 本地 Worker（可选）
 
-要让工单真的被处理，还得有执行节点。最简单的办法是在同一台机器上再起一个 node-agent，
-指向本机控制面，并准备一个本地仓库：
+要让工作项在这台机器上真正执行，把本地 worktree 驱动指向一个 git 仓库和编码 Agent CLI：
 
 ```bash
-CONTROLLER_URL=ws://127.0.0.1:7800/api/agent/channel \
-NODE_TOKEN=dev-node SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
-NODE_ID=node-local REPO_TARGETS=demo REPO_MAP='{"demo":"/path/to/your/repo"}' \
-node services/node-agent/node-agent.mjs
+SKEIN_AGENT_WORKER=local \
+SKEIN_AGENT_REPO=/path/to/your/repo \
+SKEIN_AGENT_COMMAND='["claude","-p","{prompt}","--permission-mode","acceptEdits","--allowedTools","Bash,Edit,Write,Read,Glob,Grep"]' \
+SKEIN_AGENT_ENV=ANTHROPIC_BASE_URL,ANTHROPIC_AUTH_TOKEN \
+SKEIN_AGENT_VERIFY="make test" \
+python -m skein
 ```
 
-节点需要的其余准备（编码 Agent 的模型网关配置、可推送的 deploy key）见
-[deploy/pod/README.md](../pod/README.md)。节点令牌与主令牌是两把不同的凭据。
+每个会话在数据库旁的 `worktrees/` 下拥有独立的 worktree、分支与 home 目录。全部 Worker
+配置见 [docs/configuration.md](../../docs/configuration.md)。
 
 ## 控制台
 
@@ -63,8 +64,11 @@ node services/node-agent/node-agent.mjs
 cd services/console && npm ci && npm run build
 ```
 
-需要用独立静态服务器时，`node deploy/dev/preview-proxy.mjs <dist> http://127.0.0.1:7800 5173`
-会代理 API 并转发 `dev_sid` Cookie。
+需要热更新时运行 `cd services/console && npm run dev`：vite 在
+<http://localhost:5173/console/> 提供页面，并把 `/internal`、`/api`、`/health` 代理到
+:7800 的控制面。用静态产物预览时，
+`node deploy/dev/preview-proxy.mjs <dist> http://127.0.0.1:7800 5173` 会代理 API 并转发
+`dev_sid` Cookie。
 
 ## 说明
 

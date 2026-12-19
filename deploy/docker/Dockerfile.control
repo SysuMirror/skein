@@ -2,7 +2,7 @@
 #
 #   docker build -f deploy/docker/Dockerfile.control -t skein-control .
 #   docker run -p 7800:7800 -v skein-data:/data -e SKEIN_TOKEN=change-me skein-control
-# (docker-compose.yml at the repository root wires up the full demo.)
+# (docker-compose.yml at the repository root wires up the demo with a mock identity provider.)
 
 FROM node:22-alpine AS console
 # Some regions reach the default npm registry slowly. Pass a registry host (without the
@@ -19,7 +19,6 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     SKEIN_DB=/data/skein.db \
-    SKEIN_BLOB_ROOT=/data/blobs \
     SKEIN_HOST=0.0.0.0 \
     SKEIN_PORT=7800 \
     SKEIN_CONSOLE_DIR=/app/console
@@ -27,8 +26,8 @@ WORKDIR /app
 # Optional PyPI index URL, same idea as NPM_REGISTRY:
 #   --build-arg PIP_INDEX_URL=https://pypi.example.com/simple
 ARG PIP_INDEX_URL=""
-# Independent verification runs git in a disposable worktree; the demo mounts the node's
-# repository volume so the check reads the candidate commit.
+# Local workers use git worktrees; a deployment that runs them on this container also
+# needs its coding-agent CLI in the image (mount or extend this image).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
