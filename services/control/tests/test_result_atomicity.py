@@ -105,7 +105,7 @@ def acks(ws):
     return [item for item in ws.sent if item.get("t") == "result.ack"]
 
 
-def subscription(conn, worker_id):
+def write_binding_state(conn, worker_id):
     row = conn.execute(
         "SELECT 1 FROM thread_bindings"
         " WHERE worker_id = ? AND mode = 'write' AND state = 'active' LIMIT 1",
@@ -138,7 +138,7 @@ def test_initial_success_rolls_back_and_replays_to_one_receipt(rig, retain):
     assert ticket_row(conn, ticket_id)["status"] == "running"
     worker = worker_row(conn, worker_id)
     assert (worker["state"], worker["branch"], worker["head_sha"]) == ("busy", "", "")
-    assert subscription(conn, worker_id)["state"] == "active"
+    assert write_binding_state(conn, worker_id)["state"] == "active"
     assert verifications(conn, ticket_id) == []
     assert acks(ws) == []
     assert pr.calls == []
@@ -158,10 +158,10 @@ def test_initial_success_rolls_back_and_replays_to_one_receipt(rig, retain):
     if retain:
         assert worker_row(conn, worker_id)["state"] == "idle"
         assert worker_row(conn, worker_id)["head_sha"] == "abc1234"
-        assert subscription(conn, worker_id)["state"] == "active"
+        assert write_binding_state(conn, worker_id)["state"] == "active"
     else:
         assert worker_row(conn, worker_id)["state"] == "released"
-        assert subscription(conn, worker_id)["state"] == "released"
+        assert write_binding_state(conn, worker_id)["state"] == "released"
 
     # A terminal duplicate is ACKed but changes nothing and opens no second PR.
     apply_result(conn, hub, worker_id, FIRST_RESULT)
@@ -192,7 +192,7 @@ def test_initial_failure_rolls_back_and_replays_to_one_receipt(rig, retain):
     assert ticket_row(conn, ticket_id)["status"] == "running"
     worker = worker_row(conn, worker_id)
     assert (worker["state"], worker["branch"], worker["head_sha"]) == ("busy", "", "")
-    assert subscription(conn, worker_id)["state"] == "active"
+    assert write_binding_state(conn, worker_id)["state"] == "active"
     assert verifications(conn, ticket_id) == []
     assert acks(ws) == []
     assert pr.calls == []
@@ -211,10 +211,10 @@ def test_initial_failure_rolls_back_and_replays_to_one_receipt(rig, retain):
     assert pr.calls == []
     if retain:
         assert worker_row(conn, worker_id)["state"] == "idle"
-        assert subscription(conn, worker_id)["state"] == "active"
+        assert write_binding_state(conn, worker_id)["state"] == "active"
     else:
         assert worker_row(conn, worker_id)["state"] == "released"
-        assert subscription(conn, worker_id)["state"] == "released"
+        assert write_binding_state(conn, worker_id)["state"] == "released"
 
     # A terminal duplicate is ACKed but changes nothing and adds no receipt.
     apply_result(conn, hub, worker_id, FAILURE)

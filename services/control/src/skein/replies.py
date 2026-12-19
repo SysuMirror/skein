@@ -13,7 +13,6 @@ EVENTS = (
     "review.approved",
     "review.rejected",
     "review.changes_requested",
-    "release.confirmed",
 )
 
 
@@ -95,9 +94,4 @@ def compose(
         if verdict:
             text += f" Verification: {verdict}."
         return text
-    text = f"{ticket} was released."
-    if state:
-        text += f" Status: {state}."
-    if verdict:
-        text += f" Verification: {verdict}."
-    return text
+    raise AssertionError(f"unhandled event: {event}")

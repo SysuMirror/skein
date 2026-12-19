@@ -103,7 +103,6 @@ def test_ticket_detail_reports_the_review_policy_and_candidate(rig):
     assert detail["review"]["require_verification"] is True
     assert detail["review"]["pending_followup"] is False
     assert detail["review"]["verification_state"] == "passed"
-    assert detail["review"]["subscription"] is None
     assert detail["review"]["candidate"] == {
         "ticket_id": ticket_id,
         "candidate_id": "",
@@ -143,24 +142,6 @@ def test_ticket_detail_uses_one_snapshot_during_a_followup(tmp_path, monkeypatch
         assert detail["dispatches"][0]["head_sha"] == expected
         assert detail["verifications"][0]["head_sha"] == expected
         assert detail["review"]["candidate"]["head_sha"] == detail["receipt"]["head_sha"] == expected
-
-
-def test_ticket_detail_reports_the_active_subscription_for_the_ticket(rig):
-    ticket_id = _ticket_id(rig)
-    thread_id = rig.conn.execute("SELECT thread_id FROM tickets").fetchone()["thread_id"]
-    store.bind_thread(rig.conn, thread_id, "ticket", ticket_id)
-    store.claim_writer(
-        rig.conn, thread_id=thread_id, ticket_id=ticket_id, worker_id="w-1"
-    )
-
-    assert _detail(rig)["review"]["subscription"] == {
-        "worker_id": "w-1",
-        "ticket_id": ticket_id,
-        "thread_id": thread_id,
-        "mode": "write",
-        "state": "active",
-        "worker_state": "idle",
-    }
 
 
 def test_ticket_detail_reports_a_pending_followup_for_this_ticket(rig):

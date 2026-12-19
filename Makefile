@@ -10,7 +10,7 @@ help:
 	@echo "test-agent      node agent tests"
 	@echo "build-console   typecheck and build the console"
 	@echo "smoke-console   console smoke test (control plane running, console built)"
-	@echo "cli             management CLI, e.g. make cli ARGS='user list'"
+	@echo "cli             management CLI, e.g. make cli ARGS='connector list'"
 
 install:
 	cd services/control && python -m pip install -e '.[dev]'

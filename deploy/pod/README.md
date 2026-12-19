@@ -25,17 +25,17 @@ its defaults.
 
 ### 1. Clone the repositories the node serves
 
-Each platform is a local directory. Create one **writable** deploy key per repository and
-select it in the clone — with several keys you must, or git falls back to the default
-`id_ed25519`:
+Each repository target is a local directory. Create one **writable** deploy key per
+repository and select it in the clone — with several keys you must, or git falls back to
+the default `id_ed25519`:
 
 ```bash
-ssh-keygen -t ed25519 -N '' -f ~/.ssh/<platform>_deploy -C "skein-node <platform> rw"
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/<target>_deploy -C "skein-node <target> rw"
 # add the public key to that repository's Deploy keys, with "Allow write access"
-git clone git@github.com:<org>/<repo>.git ~/repos/<platform>
-git -C ~/repos/<platform> config core.sshCommand \
-  "ssh -i $HOME/.ssh/<platform>_deploy -o IdentitiesOnly=yes"
-git -C ~/repos/<platform> push --dry-run origin HEAD:refs/heads/_pushcheck   # verify write access
+git clone git@github.com:<org>/<repo>.git ~/repos/<target>
+git -C ~/repos/<target> config core.sshCommand \
+  "ssh -i $HOME/.ssh/<target>_deploy -o IdentitiesOnly=yes"
+git -C ~/repos/<target> push --dry-run origin HEAD:refs/heads/_pushcheck   # verify write access
 ```
 
 A worker branches off whatever branch the clone is on. For "PR → develop" flows, check the
@@ -123,7 +123,7 @@ After editing `~/node-agent.env`:
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes
 ```
 
-You should see your `NODE_ID`, `status=online` and the platforms matching `REPO_TARGETS`.
+You should see your `NODE_ID`, `status=online` and `repo_targets` matching `REPO_TARGETS`.
 
 ## After a container restart or rebuild
 

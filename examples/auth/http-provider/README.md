@@ -1,4 +1,4 @@
-# Example: calling a UniSSO-style auth API
+# Example: calling an HTTP session-verify auth API
 
 > **Status: example. Not the core contract.** The core ships no login protocol and no UniSSO
 > code. The built-in `http` authenticator calls your own session-verify API; this page shows

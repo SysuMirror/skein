@@ -44,7 +44,7 @@ worker 的子进程用独立进程组启动（`spawn(..., {detached: true})`）�
 | 层 | 边界 | 启用条件 | 对恶意仓库 |
 | --- | --- | --- | --- |
 | **L0 节点/容器** | worker 直接以节点用户运行 | 默认 | 不是安全边界；靠「节点专用、只跑可信仓库」保证 |
-| **L1 进程沙箱** | `systemd-run` 瞬态 service：文件系统只读 + cgroup 资源上限 + 系统调用/能力收紧 | `SANDBOX_ENABLED=1`，且宿主完成了 [sandbox.md](sandbox.md) 的一次性准备 | 不够（仍共享宿主内核） |
+| **L1 进程沙箱** | `systemd-run` 瞬态 service：文件系统只读 + cgroup 资源上限 + 能力/命名空间收紧 | `SANDBOX_ENABLED=1`，且宿主完成了 [sandbox.md](sandbox.md) 的一次性准备 | 不够（仍共享宿主内核） |
 | **L2 gVisor / 容器级** | 用户态内核，拦系统调用 | 未实现；node-agent 目前只会 `systemd-run` | 够 |
 
 很多容器环境不允许 `unshare` / `bubblewrap` / mount namespace，L1 在那里开不起来——
@@ -62,8 +62,8 @@ L1 实际加了什么（`sandbox.mjs`）：
 
 ### 已知缺口
 
-1. **网络白名单没有接进 node-agent**：[sandbox.md](sandbox.md) 里的 nft 规则要手工在宿主上配，
-   node-agent 不负责。不配的话 worker 能访问节点能访问的一切网络。
+1. **网络白名单没有接进 node-agent**：没有 nftables 或代理集成；需要限制时请在宿主防火墙或
+   网络策略侧配置，否则 worker 能访问节点能访问的一切网络。
 2. **没有 L2**：仓库不完全可信时，当前没有更强的隔离档位可选。
 3. **凭据不是 secretless**：worker 继承节点的 deploy key 和经白名单转发的模型网关环境变量——它能推分支、能花额度。
    这是按「仓库可信」的前提做的取舍；不要把高权限的私钥放到节点上。

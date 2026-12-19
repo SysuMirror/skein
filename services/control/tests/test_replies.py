@@ -21,7 +21,7 @@ _SHA = "abc1234deadbeef"
 _VERDICT = "pass"
 _LONG_STATUS = "internal-evidence-" + ("abcdefghij" * 30)
 _LEAKS = ("summary", "log", "dispatch_id", "worker_id")
-_STATUS_EVENTS = frozenset({"ticket.received", "release.confirmed"})
+_STATUS_EVENTS = frozenset({"ticket.received"})
 
 
 @pytest.mark.parametrize(
@@ -63,21 +63,15 @@ _STATUS_EVENTS = frozenset({"ticket.received", "release.confirmed"})
             {"verification": _VERDICT},
             "SK-1234 was rejected in review. Verification: pass.",
         ),
-        ("release.confirmed", {}, "SK-1234 was released."),
         (
-            "release.confirmed",
-            {"status": "live"},
-            "SK-1234 was released. Status: live.",
+            "review.changes_requested",
+            {},
+            "SK-1234 needs changes before it can be approved.",
         ),
         (
-            "release.confirmed",
+            "review.changes_requested",
             {"verification": _VERDICT},
-            "SK-1234 was released. Verification: pass.",
-        ),
-        (
-            "release.confirmed",
-            {"status": "live", "verification": _VERDICT},
-            "SK-1234 was released. Status: live. Verification: pass.",
+            "SK-1234 needs changes before it can be approved. Verification: pass.",
         ),
     ],
 )
@@ -95,7 +89,6 @@ def test_events_are_the_public_set() -> None:
         "review.approved",
         "review.rejected",
         "review.changes_requested",
-        "release.confirmed",
     )
 
 
@@ -122,8 +115,8 @@ def test_compose_keeps_only_fields_that_belong_to_the_event() -> None:
         == "SK-1234 was rejected in review. Verification: pass."
     )
     assert (
-        compose("release.confirmed", **common)
-        == "SK-1234 was released. Status: QUEUED. Verification: pass."
+        compose("review.changes_requested", **common)
+        == "SK-1234 needs changes before it can be approved. Verification: pass."
     )
 
 
@@ -144,10 +137,6 @@ def test_blank_optional_fields_are_omitted() -> None:
     )
     assert compose("pr.opened", code=_CODE, pr_url="  ") == "Draft pull request opened for SK-1234."
     assert compose("review.approved", code=_CODE, verification=" ") == "SK-1234 was approved."
-    assert (
-        compose("release.confirmed", code=_CODE, status="\t", verification=" ")
-        == "SK-1234 was released."
-    )
 
 
 @pytest.mark.parametrize("event", ["", "nope", "ticket.closed", "Ticket.received"])

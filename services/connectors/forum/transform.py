@@ -16,10 +16,9 @@ _NOTES = {
     "ticket.received": "已收到，排队处理",
     "candidate.ready": "已有修复提案，等待审阅",
     "pr.opened": "已提交修复草稿",
-    "review.approved": "修复已合并",
-    "release.confirmed": "发布已确认",
-    "proposed_fix": "已有修复提案，等待审阅",
-    "merged": "修复已合并",
+    "review.approved": "已通过验收",
+    "review.rejected": "验收未通过",
+    "review.changes_requested": "需要修改",
 }
 
 

@@ -94,7 +94,7 @@ Use `https://` for the verify and revoke URLs outside local development: the cli
 travels in that request. Successful identities are cached for `SKEIN_AUTH_CACHE_TTL` seconds;
 revoking the browser session upstream takes effect at the next cache miss.
 
-See [examples/auth/legacy-provider/README.md](../examples/auth/legacy-provider/README.md)
+See [examples/auth/http-provider/README.md](../examples/auth/http-provider/README.md)
 for the complete recipe and the security notes.
 
 ### `headers`: terminate authentication at the proxy

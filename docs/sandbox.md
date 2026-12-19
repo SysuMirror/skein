@@ -1,85 +1,58 @@
-# Sandbox: keeping a worker from taking the machine down
+# Sandbox: limiting what a worker can do on a node
 
-> Measured on a host (systemd 249.11, cgroup v2 unified, Ubuntu 22.04). Implementation:
-> `services/node-agent/sandbox.mjs`. **Off by default** (`SANDBOX_ENABLED=1` plus the
-> one-time preparation below); without it a worker runs as the node's user, and the
-> isolation boundary is the node/container itself.
+> Implementation: `services/node-agent/sandbox.mjs`. **Off by default**; enabled with
+> `SANDBOX_ENABLED=1` on Linux when `systemd-run` is available. Without it a worker runs as
+> the node's user, and the node/container itself is the isolation boundary.
 
-## Approach
+## What it does
 
-A dedicated low-privilege user, a `systemd-run` transient **service**, cgroup v2, mount
-protection and an nftables port allow list.
+For each agent run, the node agent wraps the coding agent in a `systemd-run` transient unit
+named `agent-<node-id>-<worker-id>` (sanitized) with:
 
-- Use `systemd-run --unit` (a service), **not `--scope`**: sandboxing options such as
-  `ProtectSystem` only apply to services.
-- The worker runs as `agent`, with its working directory under `/srv/agent/jobs/<job>`.
-- Four layers of limits — resources, filesystem, syscalls, network — see the quotas below.
-- Higher-assurance alternative: if the host's docker has `runsc` registered, run the agent
-  with `docker run --runtime=runsc` or `runsc do` outside Kubernetes.
+- **Identity** — `--uid=agent --gid=agent`; the working directory is the worker's git
+  worktree and `HOME` is the worker's HOME directory.
+- **Resources** — `MemoryMax=3G`, `MemoryHigh=2500M`, `MemorySwapMax=0`, `CPUQuota=150%`,
+  `TasksMax=384`, `RuntimeMaxSec=3600`, `TimeoutStopSec=30`, `KillMode=control-group`.
+- **Filesystem** — `ProtectSystem=strict`, `ProtectHome=yes`, only the worktree and worker
+  HOME are `ReadWritePaths`; `/tmp` is a 1 GiB tmpfs; `PrivateDevices=yes`, `PrivateIPC=yes`.
+- **Privileges and kernel surface** — `NoNewPrivileges=yes`, empty
+  `CapabilityBoundingSet=`, `RestrictNamespaces=yes`, `LockPersonality=yes`, `UMask=0077`,
+  `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectControlGroups`, `ProtectClock`,
+  `ProtectHostname`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`.
 
-## One-time preparation (on the node)
+Arguments are built by `buildSandboxArgs` and tested in
+`services/node-agent/test/sandbox.test.mjs`.
 
-```bash
-useradd -r -m -d /srv/agent -s /bin/bash agent
-install -d -o agent -g agent -m 700 /srv/agent/jobs
-install -d -o agent -g agent -m 700 /srv/agent/jobs/<job>/{.home,.npm}
-```
+## Host preparation
 
-**Do not put the work directory on the root disk.** Keep it on a separate volume, a loop
-image or an XFS project quota; filling the root disk takes production services down with it.
+- A Linux host with systemd, cgroup v2 and `systemd-run` on `PATH`. The node agent probes
+  `systemd-run --version`; when it is missing, `SANDBOX_ENABLED=1` has no effect and workers
+  run directly (and the node does not advertise the `sandbox` capability).
+- A systemd service user named `agent` (`--uid=agent --gid=agent`). The clone, worktree,
+  worker HOME and any config/cache directories the agent writes must be writable by that
+  user — running the node as `agent`, or giving it ownership of the clone tree, is the
+  simplest setup. The node process must also be allowed to start transient units for that
+  user.
+- Keep clones on a volume with enough room. The sandbox does not enforce a disk quota.
+- No network allow list is built in: if workers must be restricted, apply host firewall,
+  nftables or network-policy rules outside Skein.
 
-Network allow list (nftables, matched by cgroup):
+## What it does not do
 
-```bash
-nft add table inet agent
-nft add chain inet agent out '{ type filter hook output priority 0; }'
-nft add chain inet agent job
-nft add rule inet agent out socket cgroupv2 level 2 "system.slice/agent-<job>.service" jump job
-nft add rule inet agent job oifname "lo" tcp dport 8080 accept
-nft add rule inet agent job udp dport 53 accept
-nft add rule inet agent job tcp dport {80,443} ip daddr != {10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8} accept
-nft add rule inet agent job drop
-```
-
-## Default quotas
-
-| Item | Value |
-| --- | --- |
-| Memory | hard 3G, soft 2.5G, swap 0 |
-| CPU | 150% (1.5 cores), weight 50 |
-| PIDs | 384 |
-| `/tmp` | 1G tmpfs (counts as memory) |
-| One run | 1 hour, 30 s to wind down |
-| I/O | read 50 MB/s, write 20 MB/s |
-| Concurrency per host | 1 (the host is mostly busy with production) |
-
-## What it cannot do
-
-1. It shares the kernel (no gVisor); a kernel/LSM bug can escape.
-2. World-readable files (`/etc`, `/var/log`, …) stay readable; `ProtectHome` only hides home
-   directories.
-3. On an allow-listed port any HTTP request is possible; nftables does not understand
-   application layers.
-4. No disk capacity/inode quota — filling the work volume takes down whatever shares it.
-5. Once outbound 443 is open, anything read can be exfiltrated; side channels are out of
-   scope.
-6. If `SystemCallFilter` conflicts with Node, drop it first to locate the problem; **do not
-   enable `MemoryDenyWriteExecute`** — it kills V8's JIT.
-
-Only `runsc` defends against kernel bugs, and that needs images pulled — make room on the
-root disk first if it is tight.
-
-## Three moves when something goes wrong
-
-1. Freeze and inspect: `systemctl freeze agent-<job>`, `systemd-cgtop -m` for memory/CPU/tasks.
-2. Kill the group: `systemctl kill -s KILL --kill-who=all agent-<job>`, then `stop`,
-   `reset-failed`.
-3. Look at the damage: `cat /sys/fs/cgroup/system.slice/agent-<job>.service/memory.events`
-   (oom_kill), `journalctl -u agent-<job> -n 200`, `df -h /`.
+1. It shares the host kernel (no gVisor); a kernel or LSM bug can escape.
+2. There is no I/O bandwidth limit, no per-host concurrency cap (use `MAX_WORKERS` on the
+   node), and no disk capacity/inode quota.
+3. It does not install a network allow list or proxy; a worker can reach whatever the host
+   can reach unless the host restricts it.
+4. There is no syscall filter; capabilities, namespaces and the user are restricted, but
+   kernel bugs remain a risk. Do not enable `MemoryDenyWriteExecute` — it kills V8's JIT.
+5. It is not secretless: a worker inherits the node's deploy key and the forwarded
+   model-gateway environment variables. Do not run untrusted repositories this way.
+6. Off by default; forgetting to enable it means L0 only (the node/container boundary).
 
 ## Where this lives in the code
 
-- `services/node-agent/sandbox.mjs` builds the `systemd-run` arguments; enabled only with
-  `SANDBOX_ENABLED=1`.
-- When disabled, behaviour is unchanged (spawn the agent directly) — the transitional mode.
-- Enabling it without the one-time preparation makes workers fail on permissions or paths.
+- `services/node-agent/sandbox.mjs` builds the `systemd-run` arguments.
+- `services/node-agent/node-agent.mjs` enables it only when `SANDBOX_ENABLED=1` and
+  `sandboxSupported()` is true, and advertises the `sandbox` capability accordingly.
+- Enabling it without the host preparation makes workers fail on permissions or paths.

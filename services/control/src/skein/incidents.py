@@ -600,36 +600,9 @@ def get_incident(conn: sqlite3.Connection, incident_id: str) -> dict | None:
     return incident
 
 
-def forum_status(conn: sqlite3.Connection, ticket_id: str) -> str:
-    """``release_confirmed``, ``merged``, ``proposed_fix``, or ``""``.
-
-    A release service event wins over a merged pull request, which wins over a
-    dispatch that was pushed or that carries a head SHA.
-    """
-    if conn.execute(
-        "SELECT 1 FROM service_events WHERE kind = 'release' AND external_id = ? LIMIT 1",
-        (ticket_id,),
-    ).fetchone():
-        return "release_confirmed"
-    if conn.execute(
-        "SELECT 1 FROM incident_events"
-        " WHERE kind = 'pr.merged' AND external_id = ? LIMIT 1",
-        (ticket_id,),
-    ).fetchone():
-        return "merged"
-    if conn.execute(
-        "SELECT 1 FROM dispatches"
-        " WHERE ticket_id = ? AND (pushed = 1 OR head_sha <> '') LIMIT 1",
-        (ticket_id,),
-    ).fetchone():
-        return "proposed_fix"
-    return ""
-
-
 __all__ = [
     "ACTIVE_STATES",
     "INCIDENT_STATES",
-    "forum_status",
     "get_incident",
     "list_incidents",
     "open_incident",

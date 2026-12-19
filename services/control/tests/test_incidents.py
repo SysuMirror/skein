@@ -1,17 +1,14 @@
-"""Incidents: merge, ambiguity, transitions, forum status, and the HTTP surface."""
+"""Incidents: merge, ambiguity, transitions and the HTTP surface."""
 
 from __future__ import annotations
-
-import time
 
 import pytest
 from domain import seed
 from helpers import machine, signed_in
 
-from skein import db, store
+from skein import db
 from skein.incidents import (
     INCIDENT_STATES,
-    forum_status,
     get_incident,
     list_incidents,
     open_incident,
@@ -243,43 +240,6 @@ def test_a_terminal_incident_can_recur_with_the_same_fingerprint(conn):
         assert get_incident(conn, again["incident_id"])["fingerprint"] == f"fp-{terminal}"
 
 
-def test_forum_status_four_states_and_priority(conn):
-    thread_id = store.ensure_thread(conn, "manual", "forum-1")
-    ticket_id = store.create_ticket(
-        conn,
-        title="Login",
-        thread_id=thread_id,
-        source="manual",
-        external_id="forum-1",
-    )
-    assert forum_status(conn, ticket_id) == ""
-    now = time.time()
-    conn.execute(
-        "INSERT INTO dispatches"
-        " (id, ticket_id, node_id, worker_id, repo_target, head_sha, pushed,"
-        "  created_at, updated_at)"
-        " VALUES ('d-head', ?, 'n1', 'w1', 'app', 'abc', 0, ?, ?)",
-        (ticket_id, now, now),
-    )
-    assert forum_status(conn, ticket_id) == "proposed_fix"
-    service = upsert_service(conn, name="api")
-    incident = open_incident(conn, service_ref="api", fingerprint="fp", title="down")
-    conn.execute(
-        "INSERT INTO incident_events"
-        " (id, incident_id, kind, source, external_id, detail, created_at)"
-        " VALUES ('ev-merge', ?, 'pr.merged', 'github', ?, '{}', ?)",
-        (incident["incident"]["id"], ticket_id, now),
-    )
-    assert forum_status(conn, ticket_id) == "merged"
-    conn.execute(
-        "INSERT INTO service_events"
-        " (id, service_id, kind, source, external_id, payload, occurred_at, created_at)"
-        " VALUES ('sev-rel', ?, 'release', 'deploy', ?, '{}', ?, ?)",
-        (service["id"], ticket_id, now, now),
-    )
-    assert forum_status(conn, ticket_id) == "release_confirmed"
-
-
 def test_incident_routes_are_404_while_the_flag_is_off(rigs):
     rig = rigs()
     assert rig.client.get("/internal/incidents", headers=machine()).status_code == 404
@@ -382,12 +342,11 @@ def test_incident_routes_permissions_merge_and_transitions(rigs):
     assert [row["id"] for row in filtered.json()["incidents"]] == [incident_id]
 
 
-def test_ticket_patch_and_forum_status_on_the_dossier(rigs):
+def test_ticket_patch_on_the_dossier(rigs):
     off = rigs()
     ids = seed(off.conn)
     detail = off.client.get(f"/internal/tickets/{ids['ticket_id']}", headers=machine())
     assert detail.status_code == 200
-    assert detail.json()["forum_status"] == "proposed_fix"
     assert detail.json()["ticket"]["service_id"] == ""
     assert detail.json()["ticket"]["reproduction"] == ""
     assert detail.json()["ticket"]["acceptance"] == []
@@ -401,7 +360,6 @@ def test_ticket_patch_and_forum_status_on_the_dossier(rigs):
     assert patched.status_code == 200
     assert patched.json()["ticket"]["reproduction"] == "click login"
     assert patched.json()["ticket"]["acceptance"] == ["button visible"]
-    assert patched.json()["forum_status"] == "proposed_fix"
 
     on = rigs(name="on.db", incidents_enabled=True)
     on_ids = seed(on.conn)
@@ -433,17 +391,6 @@ def test_ticket_patch_and_forum_status_on_the_dossier(rigs):
     assert linked.status_code == 200
     assert linked.json()["ticket"]["service_id"] == service["id"]
     assert linked.json()["ticket"]["acceptance"] == ["fixed"]
-    # seed() already recorded a pushed dispatch, so a release event outranks it.
-    now = time.time()
-    on.conn.execute(
-        "INSERT INTO service_events"
-        " (id, service_id, kind, source, external_id, payload, occurred_at, created_at)"
-        " VALUES ('rel', ?, 'release', 'deploy', ?, '{}', ?, ?)",
-        (service["id"], ticket_id, now, now),
-    )
-    released = on.client.get(f"/internal/tickets/{ticket_id}", headers=machine())
-    assert released.status_code == 200
-    assert released.json()["forum_status"] == "release_confirmed"
     assert on.client.patch(
         f"/internal/tickets/{ticket_id}", headers=MEMBER, json={"reproduction": "no"}
     ).status_code == 403

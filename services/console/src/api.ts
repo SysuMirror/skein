@@ -159,16 +159,6 @@ export interface ReviewCandidate {
   head_sha: string;
 }
 
-/** The write subscription currently held for this ticket, if any. */
-export interface ReviewSubscription {
-  worker_id: string;
-  ticket_id: string;
-  thread_id: string;
-  mode: string;
-  state: string;
-  worker_state: string;
-}
-
 /** Server-side review policy and candidate for this ticket at read time. */
 export interface ReviewPolicy {
   require_verification: boolean;
@@ -177,7 +167,6 @@ export interface ReviewPolicy {
   verification_state: string;
   control_verification_state: string;
   candidate: ReviewCandidate | null;
-  subscription: ReviewSubscription | null;
 }
 
 export interface ThreadContextTicket {

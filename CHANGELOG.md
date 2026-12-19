@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Cleanup: removed more historical baggage: dropped the forum-specific `forum_status`
+  ticket field and its `incidents.forum_status` helper, the unused `release.confirmed`
+  reply event, and the legacy `review.subscription` ticket-detail field; corrected forum
+  status notes (`review.approved` is approval, not merge); pruned the obsolete
+  `docs/super-agent` proposals/ADRs (keeping the experiment log), rewrote the sandbox
+  docs to match `sandbox.mjs`, renamed the auth example to `http-provider`, and refreshed
+  stale deployment comments, tests and terminology.
 - Cleanup: removed the pre-candidate legacy control-verification fallback in
   `channel.recover_control_verifications` and refreshed stale documentation. Deleted the
   obsolete assistant page, the pre-v5 implementation plan, old Chinese planning/handoff

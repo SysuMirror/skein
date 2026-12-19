@@ -412,23 +412,6 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
     }
 
 
-def active_subscription(
-    conn: sqlite3.Connection, ticket_id: str, *, live_only: bool = False
-) -> sqlite3.Row | None:
-    """The active write binding and its attached worker for this ticket, if any."""
-    sql = (
-        "SELECT b.worker_id, b.work_id AS ticket_id, b.thread_id, b.mode, b.state,"
-        " w.state AS worker_state"
-        " FROM thread_bindings AS b JOIN workers AS w ON w.id = b.worker_id"
-        " WHERE b.work_kind = 'ticket' AND b.work_id = ?"
-        "   AND b.state = 'active' AND b.mode = 'write' AND b.worker_id <> ''"
-    )
-    if live_only:
-        sql += " AND w.state IN ('idle', 'busy')"
-    sql += " ORDER BY b.created_at DESC, b.thread_id LIMIT 1"
-    return conn.execute(sql, (ticket_id,)).fetchone()
-
-
 def active_writer_ids(conn: sqlite3.Connection, ticket_id: str) -> list[str]:
     """Worker ids currently attached to this ticket's active write binding."""
     return [
@@ -539,7 +522,16 @@ def active_writer_for_ticket(
     conn: sqlite3.Connection, ticket_id: str
 ) -> sqlite3.Row | None:
     """The live worker attached to this ticket's active write binding."""
-    return active_subscription(conn, ticket_id, live_only=True)
+    return conn.execute(
+        "SELECT b.worker_id, b.work_id AS ticket_id, b.thread_id, b.mode, b.state,"
+        " w.state AS worker_state"
+        " FROM thread_bindings AS b JOIN workers AS w ON w.id = b.worker_id"
+        " WHERE b.work_kind = 'ticket' AND b.work_id = ?"
+        "   AND b.state = 'active' AND b.mode = 'write' AND b.worker_id <> ''"
+        "   AND w.state IN ('idle', 'busy')"
+        " ORDER BY b.created_at DESC, b.thread_id LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
 
 
 def _bind_thread_rows(

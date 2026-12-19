@@ -15,25 +15,12 @@ may lag behind and say so.
 6. [../ROADMAP.md](../ROADMAP.md) — the public roadmap: what is built and what comes next
 7. [implementation-plan.md](implementation-plan.md) — the current engineering plan
 
-## Super Agent design notes
+## Experiment log
 
-These are the original design notes for the Router / Conversation / Worker model. Much of
-that model is now implemented in the control plane (Router, unified Thread bindings, scoped
-memory, Thread observations, async chat jobs, Watchdog). Use [status.md](status.md) for the
-authoritative implemented capability list; the ADRs are historical design records.
-
-- [super-agent/README.md](super-agent/README.md) — the Router / Conversation / Worker
-  model: one Router, durable conversations, sandboxed workers, and Ticket as the delivery
-  unit.
-- [super-agent/ADR-0001-layers.md](super-agent/ADR-0001-layers.md) — layer boundaries and
-  the execution-host / sandbox / agent-runtime distinction.
-- [super-agent/ADR-0002-memory-and-routing.md](super-agent/ADR-0002-memory-and-routing.md) —
-  Router memory vs conversation memory, cross-conversation context, and human corrections.
-- [super-agent/ADR-0003-schema.md](super-agent/ADR-0003-schema.md) — the historical schema
-  v5 proposal; the current schema is v15 (see [schema-migrations.md](schema-migrations.md)).
-- [super-agent/local-experiment-2026-12-16.md](super-agent/local-experiment-2026-12-16.md) —
-  a local end-to-end run against a real repository with a small model: what broke, what was
-  fixed, what is still open
+- [experiment-log-2026-12-16.md](experiment-log-2026-12-16.md) — a local end-to-end run
+  against a real repository with a small model: what broke, what was fixed, what is still
+  open. The current architecture lives in [architecture.md](architecture.md) and
+  [status.md](status.md); old design proposals and ADRs were removed once implemented.
 
 ## Concepts and connectors
 
@@ -46,8 +33,8 @@ authoritative implemented capability list; the ADRs are historical design record
 
 ## Examples
 
-- [examples/auth/legacy-provider/](../examples/auth/legacy-provider/README.md) — a
-  UniSSO-style recipe for the built-in `http` authenticator
+- [examples/auth/http-provider/](../examples/auth/http-provider/README.md) — an HTTP
+  session-verify recipe (SSO-style) for the built-in `http` authenticator
 - [examples/deployments/small-team/](../examples/deployments/small-team/README.md) — a full
   deployment profile
 

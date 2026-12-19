@@ -261,10 +261,10 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
 
 
 def test_deferred_architecture_tables_are_absent(tmp_path):
-    """ADR-0003's conversation/memory/sandbox model is not part of the current schema."""
+    """The unimplemented conversation/sandbox proposal is not part of the current schema."""
     conn = db.connect(tmp_path / "fresh-absent.db")
     db.migrate(conn)
-    # ADR-0003's conversation, memory and sandbox tables stay absent.
+    # Unimplemented conversation and sandbox tables stay absent.
     deferred = {
         "conversations",
         "conversation_messages",

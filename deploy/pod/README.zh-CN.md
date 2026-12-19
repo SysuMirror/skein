@@ -21,16 +21,16 @@ bash setup.sh          # 装 Node / 编码 Agent / 拉取雁阵仓库（放 node
 
 ### 1. 克隆要服务的仓库
 
-每个「平台」对应一个本地目录。给每个仓库配一把**可写**的 deploy key，
+每个仓库目标（repo target）对应一个本地目录。给每个仓库配一把**可写**的 deploy key，
 并在克隆上指定用它（多个仓库各有各的 key 时必须这样做，否则会用默认 `id_ed25519`）：
 
 ```bash
-ssh-keygen -t ed25519 -N '' -f ~/.ssh/<平台>_deploy -C "skein-node <平台> rw"
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/<target>_deploy -C "skein-node <target> rw"
 # 把公钥加到该仓库的 Deploy keys，勾选 Allow write access
-git clone git@github.com:<org>/<repo>.git ~/repos/<平台>
-git -C ~/repos/<平台> config core.sshCommand \
-  "ssh -i $HOME/.ssh/<平台>_deploy -o IdentitiesOnly=yes"
-git -C ~/repos/<平台> push --dry-run origin HEAD:refs/heads/_pushcheck   # 验证可写
+git clone git@github.com:<org>/<repo>.git ~/repos/<target>
+git -C ~/repos/<target> config core.sshCommand \
+  "ssh -i $HOME/.ssh/<target>_deploy -o IdentitiesOnly=yes"
+git -C ~/repos/<target> push --dry-run origin HEAD:refs/heads/_pushcheck   # 验证可写
 ```
 
 仓库默认停在哪个分支，worker 就从哪个分支拉修复分支。走「PR → develop」流程的，
@@ -112,7 +112,7 @@ supervisorctl -c ~/deploy/supervisord.conf tail skein-node-agent   # 看日志
 curl -s -H "X-Skein-Token: $SKEIN_TOKEN" http://127.0.0.1:7800/internal/nodes
 ```
 
-应看到你的 `NODE_ID`、`status=online`、`platforms` 与 `REPO_TARGETS` 一致。
+应看到你的 `NODE_ID`、`status=online`、`repo_targets` 与 `REPO_TARGETS` 一致。
 
 ## 容器重启或重建后
 

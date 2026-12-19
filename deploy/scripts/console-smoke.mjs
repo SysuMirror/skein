@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 控制台冒烟。Node 22+，只用 fetch，无第三方依赖。
-// 404 的工单详情记 SKIP：这条路由可能还没挂上。列表为空时不探测详情。
+// 列表为空时不探测详情；详情路由是常驻的，非 200 即失败。
 
 const TIMEOUT_MS = 5000;
 const base = (process.env.SKEIN_BASE || "http://127.0.0.1:7800").replace(/\/+$/, "");
@@ -219,7 +219,6 @@ async function checkCollection(name, path, key, fields) {
 async function checkDetail(id) {
   const res = await get(`/internal/tickets/${encodeURIComponent(String(id))}`, { withToken: true });
   if (res.error) return report("FAIL", "工单详情", res.error);
-  if (res.status === 404) return report("SKIP", "工单详情（接口未上线）");
   if (res.status !== 200) return report("FAIL", "工单详情", `HTTP ${res.status}`);
   return report("PASS", "工单详情");
 }

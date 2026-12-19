@@ -58,7 +58,7 @@ worker keeps burning model budget. The child is started detached
 | Level | Boundary | Enabled by | Against a malicious repository |
 | --- | --- | --- | --- |
 | **L0 node/container** | the worker runs as the node's user | default | not a security boundary; relies on a dedicated node with trusted repositories |
-| **L1 process sandbox** | `systemd-run` transient unit: read-only filesystem, cgroup limits, tightened syscalls/capabilities | `SANDBOX_ENABLED=1` and the one-time host preparation in [sandbox.md](sandbox.md) | not enough (shares the host kernel) |
+| **L1 process sandbox** | `systemd-run` transient unit: read-only filesystem, cgroup limits, restricted capabilities/namespaces | `SANDBOX_ENABLED=1` and the one-time host preparation in [sandbox.md](sandbox.md) | not enough (shares the host kernel) |
 | **L2 gVisor / container-level** | user-space kernel intercepting syscalls | not implemented; the node agent only knows `systemd-run` | enough |
 
 Many container environments do not allow `unshare` / bubblewrap / mount namespaces, so L1
@@ -77,9 +77,9 @@ other      UMask=0077  LockPersonality  ProtectKernel{Tunables,Modules}  Protect
 
 ### Known gaps
 
-1. **No network allow list in the node agent**: the nftables rules in
-   [sandbox.md](sandbox.md) are configured by the host, not by the agent. Without them a
-   worker reaches everything the node can reach.
+1. **No network allow list in the node agent**: there is no nftables or proxy integration;
+   restrict workers with host firewall/network policy if needed, otherwise a worker reaches
+   everything the node can reach.
 2. **No L2**: there is no stronger level for repositories you do not fully trust.
 3. **Not secretless**: a worker inherits the node's deploy key and the model-gateway
    environment variables forwarded to it —

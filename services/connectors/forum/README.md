@@ -125,7 +125,8 @@ python -m forum.connector
 | `ticket.received` | 已收到，排队处理 |
 | `candidate.ready` | 已有修复提案，等待审阅 |
 | `pr.opened` | 已提交修复草稿 |
-| `review.approved` | 修复已合并 |
-| `release.confirmed` | 发布已确认 |
+| `review.approved` | 已通过验收 |
+| `review.changes_requested` | 需要修改 |
+| `review.rejected` | 验收未通过 |
 
 回贴正文用回调里的 `reply.text`（已含 marker 时原样贴上；没有 marker 时按 `delivery_id` 补在末尾）。进程日志里的那一句中文来自 `status_note`。

@@ -118,7 +118,7 @@ def test_failed_direct_through_keeps_the_message_on_the_ticket(conn):
     assert conn.execute("SELECT summary FROM tickets WHERE id = ?", (first.ticket_id,)).fetchone()["summary"].count("Please also cover logout.") == 1
 
 
-def test_active_subscription_takes_the_direct_path(conn):
+def test_active_write_binding_takes_the_direct_path(conn):
     thread_id = store.ensure_thread(conn, "community", "thread-1")
     ticket_id = store.create_ticket(
         conn,
@@ -214,7 +214,7 @@ def test_different_audience_conflicts_but_the_same_envelope_does_not(conn):
     assert again.trigger_id == first.trigger_id
 
 
-def test_legacy_fields_replay_is_unchanged(conn):
+def test_default_ingress_fields_replay_is_unchanged(conn):
     first = ingest(conn)
     second = ingest(conn)
     assert second.created is False

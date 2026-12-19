@@ -53,7 +53,7 @@ def direct_trigger(
     external_id="follow-1",
     text="Please also cover the empty case.",
 ):
-    """Ingest a follow-up through the active subscription without delivering it yet."""
+    """Ingest a follow-up through the active write binding without delivering it yet."""
     ingested = triggers.ingest(
         conn,
         TriggerIn(
@@ -71,7 +71,7 @@ def direct_trigger(
 
 
 def followup(conn, hub, worker_id, external_id="follow-1"):
-    """Ingest a real trigger through the active write subscription and steer the worker."""
+    """Ingest a real trigger through the active write binding and steer the worker."""
     trigger_id, text = direct_trigger(conn, worker_id, external_id)
     assert asyncio.run(hub.steer(worker_id, trigger_id, text)) is True
     return trigger_id
@@ -590,7 +590,7 @@ def test_dispatch_is_persisted_before_send(rig):
     assert ticket["status"] == "assigned"
 
 
-def test_worker_created_creates_a_subscription_and_sends_dispatch(rig):
+def test_worker_created_creates_a_write_binding_and_sends_dispatch(rig):
     conn, hub = rig
     ws = FakeWS()
     register(hub, ws)
@@ -1654,7 +1654,7 @@ def test_a_late_steer_for_an_older_dispatch_cannot_revise_the_newest(rig):
     ticket_id, older = completed(conn, hub, ws)
 
     # Old saved state: the ticket went back to work and a newer attempt finished while
-    # the older retained worker kept its active write subscription.
+    # the older retained worker kept its active write binding.
     conn.execute("UPDATE tickets SET status = 'staged' WHERE id = ?", (ticket_id,))
     newer = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
     assert newer["ok"], newer
@@ -2049,7 +2049,7 @@ def test_resume_releases_the_previous_writer_before_activating_the_next(rig):
     assert [row["worker_id"] for row in active] == [resumed["worker_id"]]
 
 
-def test_a_nacked_worker_releases_its_subscription_for_the_replacement(rig):
+def test_a_nacked_worker_releases_its_write_binding_for_the_replacement(rig):
     conn, hub = rig
     ws = FakeWS()
     register(hub, ws)

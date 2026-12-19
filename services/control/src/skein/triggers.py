@@ -1,7 +1,7 @@
 """Trigger ingest: the single front door for external events.
 
 A trigger is an idempotent event from a source. It is either ignored, recorded, delivered to
-an existing worker subscription (direct-through), or turned into a ticket. The deterministic
+an existing active write binding with a live worker (direct-through), or turned into a ticket. The deterministic
 admission rules run before any model is asked.
 """
 

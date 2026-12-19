@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.params import Depends as DependsParam
 from fastapi.responses import StreamingResponse
 
-from skein import context, db, inbox, incidents, store, watchdog
+from skein import context, db, inbox, store, watchdog
 from skein import scope as change_scope
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
@@ -352,7 +352,6 @@ def _read_ticket_detail(
         (ticket_id,),
         "id, code, title, status, created_at, updated_at",
     )
-    subscription = store.active_subscription(conn, ticket_id)
     return {
         "ticket": ticket,
         "thread": thread,
@@ -388,11 +387,9 @@ def _read_ticket_detail(
                     "head_sha": receipt["head_sha"],
                 }
             ),
-            "subscription": dict(subscription) if subscription is not None else None,
         },
         "split": {"parent": split_parent, "children": split_children},
         "repo_baselines": repo_baseline_rows(conn),
-        "forum_status": incidents.forum_status(conn, ticket_id),
     }
 
 

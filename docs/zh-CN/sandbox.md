@@ -1,72 +1,50 @@
-# 沙箱：让 worker 不能把整机拖垮
+# 沙箱：限制 worker 在节点上的权限
 
-> 2026-11-18 · 基于宿主机实测（systemd 249.11 / cgroup v2 unified / Ubuntu 22.04）
-> 对应实现：`services/node-agent/sandbox.mjs`。**默认不启用**（`SANDBOX_ENABLED=1` 且宿主完成一次性准备后才生效）；
-> 不启用时 worker 直接以节点用户运行，隔离边界是节点/容器本身。
+> 实现：`services/node-agent/sandbox.mjs`。**默认关闭**；需要 `SANDBOX_ENABLED=1`，且节点是
+> Linux、系统上有 `systemd-run`。关闭时 worker 直接以节点用户运行，隔离边界是节点/容器本身。
 
-## 一、结论
+## 它做了什么
 
-用**专用低权用户 + systemd 瞬态 service + cgroup v2 + 挂载保护 + nft 端口白名单**。
+每次运行编码 Agent 时，node-agent 用 `systemd-run` 启动名为
+`agent-<node-id>-<worker-id>`（会做字符清洗）的瞬态 unit：
 
-- 用 `systemd-run --unit`（service），**不要用 `--scope`**：`ProtectSystem` 这类沙箱项只在 service 上生效。
-- worker 以 `agent` 用户运行，工作目录限定在 `/srv/agent/jobs/<job>`。
-- 资源、文件系统、系统调用、网络四层限制，见下方配额。
-- 高保障备选：宿主机 docker 已注册 `runsc`，可 `docker run --runtime=runsc` 或 `runsc do` 脱离 k8s 单跑。
+- **身份** — `--uid=agent --gid=agent`；工作目录是该 worker 的 git worktree，`HOME` 是它自己的 HOME。
+- **资源** — `MemoryMax=3G`、`MemoryHigh=2500M`、`MemorySwapMax=0`、`CPUQuota=150%`、
+  `TasksMax=384`、`RuntimeMaxSec=3600`、`TimeoutStopSec=30`、`KillMode=control-group`。
+- **文件系统** — `ProtectSystem=strict`、`ProtectHome=yes`，只有 worktree 与 worker HOME 是
+  `ReadWritePaths`；`/tmp` 是 1 GiB tmpfs；`PrivateDevices=yes`、`PrivateIPC=yes`。
+- **权限与内核面** — `NoNewPrivileges=yes`、空 `CapabilityBoundingSet=`、
+  `RestrictNamespaces=yes`、`LockPersonality=yes`、`UMask=0077`、`ProtectKernelTunables`、
+  `ProtectKernelModules`、`ProtectControlGroups`、`ProtectClock`、`ProtectHostname`、
+  `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`。
 
-## 二、一次性准备（在节点上执行）
+参数由 `buildSandboxArgs` 构造，测试见 `services/node-agent/test/sandbox.test.mjs`。
 
-```bash
-useradd -r -m -d /srv/agent -s /bin/bash agent
-install -d -o agent -g agent -m 700 /srv/agent/jobs
-install -d -o agent -g agent -m 700 /srv/agent/jobs/<job>/{.home,.npm}
-```
+## 宿主准备
 
-**工作目录不要放根盘。** 根盘水位很高，必须放在独立盘、loop 镜像或 xfs project quota 上；否则写满会连坐同盘的生产服务。
+- 有 systemd、cgroup v2 和 `systemd-run` 的 Linux 主机。node-agent 会探测
+  `systemd-run --version`；不存在时 `SANDBOX_ENABLED=1` 不生效，worker 直接运行，节点也不会
+  上报 `sandbox` 能力。
+- 存在名为 `agent` 的 systemd 服务用户（`--uid=agent --gid=agent`）。仓库克隆、worktree、
+  worker HOME 以及 Agent 会写的配置/缓存目录必须对该用户可写——最简单的做法是让节点进程以
+  `agent` 用户运行，或把克隆目录交给它。节点进程还需要有权限以该用户启动瞬态 unit。
+- 把仓库克隆放在空间足够的卷上；沙箱不限制磁盘配额。
+- 节点不内置网络白名单；如需限制网络，请在宿主机防火墙、nftables 或网络策略侧配置。
 
-网络白名单（nft，按 cgroup 匹配 unit）：
+## 它做不到什么
 
-```bash
-nft add table inet agent
-nft add chain inet agent out '{ type filter hook output priority 0; }'
-nft add chain inet agent job
-nft add rule inet agent out socket cgroupv2 level 2 "system.slice/agent-<job>.service" jump job
-nft add rule inet agent job oifname "lo" tcp dport 8080 accept
-nft add rule inet agent job udp dport 53 accept
-nft add rule inet agent job tcp dport {80,443} ip daddr != {10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8} accept
-nft add rule inet agent job drop
-```
+1. 共享宿主内核（没有 gVisor）；内核或 LSM 漏洞仍可逃逸。
+2. 没有 I/O 带宽限制、没有单机并发上限（用节点的 `MAX_WORKERS`）、没有磁盘容量/inode 配额。
+3. 没有网络白名单或代理；宿主不额外限制时，worker 能访问节点能访问的一切。
+4. 没有系统调用过滤；虽然限制了用户、能力和命名空间，内核漏洞仍是风险。**不要开
+   `MemoryDenyWriteExecute`**，会杀 V8 JIT。
+5. 不是 secretless：worker 继承节点 deploy key 与经白名单转发的模型网关环境变量。不要用它
+   跑不可信仓库。
+6. 默认关闭；忘了开就只有 L0（节点/容器边界）。
 
-## 三、默认配额
+## 在代码里的位置
 
-| 项 | 值 |
-| --- | --- |
-| 内存 | 硬 3G，软 2.5G，swap 0 |
-| CPU | 150%（1.5 核），weight 50 |
-| PID | 384 |
-| `/tmp` | 1G tmpfs（计入内存） |
-| 单次运行 | 1 小时，30 秒收尾 |
-| IO | 读 50M/s，写 20M/s |
-| 同机并发 | 1 个（宿主已被生产占用大半） |
-
-## 四、这套做不到什么
-
-1. 共享内核，没有 gVisor；内核/LSM 漏洞可逃逸。
-2. 能读所有 world-readable 文件（`/etc`、`/var/log` 等），`ProtectHome` 只挡 home。
-3. 端口白名单放行了的端口上可以发任意 HTTP 请求，nft 看不懂应用层。
-4. 没有磁盘容量/inode 配额，写满工作盘会连坐同盘。
-5. 放行公网 443 后可以把读到的数据外传；防不了侧信道。
-6. `SystemCallFilter` 若与 Node 冲突，先去掉它定位；**不要开 `MemoryDenyWriteExecute`**，会杀 V8 JIT。
-
-要抗内核漏洞只能上 `runsc`，但那需要拉镜像，根盘水位高时需先腾空间。
-
-## 五、止损三条
-
-1. 冻结取证：`systemctl freeze agent-<job>`，`systemd-cgtop -m` 看内存/CPU/任务。
-2. 杀整组：`systemctl kill -s KILL --kill-who=all agent-<job>`，再 `stop`、`reset-failed`。
-3. 看伤情：`cat /sys/fs/cgroup/system.slice/agent-<job>.service/memory.events`（看 oom_kill）、`journalctl -u agent-<job> -n 200`、`df -h /`。
-
-## 六、在代码里的位置
-
-- `services/node-agent/sandbox.mjs`：构造 `systemd-run` 参数；`SANDBOX_ENABLED=1` 才启用。
-- 未启用时行为不变（直接 spawn `claude`），用于过渡期。
-- 启用前必须完成第二节的一次性准备，否则 worker 会因权限或路径问题起不来。
+- `services/node-agent/sandbox.mjs`：构造 `systemd-run` 参数。
+- `services/node-agent/node-agent.mjs`：仅当 `SANDBOX_ENABLED=1` 且 `sandboxSupported()` 为真时
+  启用，并据此上报 `sandbox` 能力。
+- 宿主没有完成准备就启用，worker 会因权限或路径问题启动失败。

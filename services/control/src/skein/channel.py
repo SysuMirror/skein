@@ -2286,7 +2286,7 @@ class ChannelHub:
                 store.transition_ticket(
                     conn, ticket_id, ("assigned", "running"), "staged"
                 )
-            # The failed worker must not keep the ticket's write subscription: a
+            # The failed worker must not keep the ticket's write binding: a
             # replacement worker's activation would violate the v6 single-writer index.
             store.release_writer(conn, worker_id=str(dispatch["worker_id"]))
         return True

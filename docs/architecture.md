@@ -113,7 +113,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `text.py` | Shared text helpers: secret redaction, SQL LIKE escaping and stored trigger titles |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
-| `observations.py`, `observations_api.py` | Thread observation subscriptions (`thread_bindings` mode `observe`) and the durable `thread_observations` ledger; `/internal/tickets/{id}/subscriptions` and `/observations` routes |
+| `observations.py`, `observations_api.py` | Thread observation bindings (`thread_bindings` mode `observe`) and the durable `thread_observations` ledger; `/internal/tickets/{id}/subscriptions` and `/observations` routes |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `llm_trace.py` | Model-call records |
 | `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
@@ -466,12 +466,11 @@ records, without copying transcripts or keeping a second conversation store:
 - secret-shaped strings are redacted and a fixed item/character budget (`max_items`,
   `max_chars`) caps the bundle; `truncated` and per-kind counts say what was left out;
 - it is served by `GET /internal/tickets/{id}/context` (`read`) and included in the Router's
-  `inspect` tool result. The bundle is a projection, not the Conversation/memory model
-  proposed in [super-agent/README.md](super-agent/README.md): there is no persisted memory,
-  cross-task retrieval or embedding store. The Router's `search` is a bounded keyword query
-  over durable ticket/trigger rows, not a memory or embedding store. Explicit Router memory
-  lives in `memories` (`memory.py`): scoped notes with redaction, optional TTL and keyed
-  upsert, keyword `recall` and soft delete; it is not an automatic transcript archive.
+  `inspect` tool result. The bundle is a projection, not a separate conversation store:
+  there is no automatic transcript archive or embedding store. The Router's `search` is a
+  bounded keyword query over durable ticket/trigger rows. Explicit Router memory lives in
+  `memories` (`memory.py`): scoped notes with redaction, optional TTL and keyed upsert,
+  keyword `recall` and soft delete.
 
 ## Worker lifecycle and receipt
 

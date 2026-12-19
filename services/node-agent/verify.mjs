@@ -1,6 +1,6 @@
 // Asynchronous VERIFY_COMMAND runner.
 //
-// The receipt matches the old spawnSync result: no command yields null; exit 0 is
+// The receipt shape: no command yields null; exit 0 is
 // `passed`; a non-zero exit is `failed`; timeout, maxBuffer, and spawn failures are
 // `error` with a null exit code. stdout then stderr are decoded as UTF-8 and only the
 // last `tailChars` characters are kept. The child is its own process group so cancel,

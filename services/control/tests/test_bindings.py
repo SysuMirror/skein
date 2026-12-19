@@ -50,7 +50,7 @@ def audit_actions(conn) -> list[str]:
     return [str(row[0]) for row in conn.execute("SELECT action FROM audit ORDER BY rowid")]
 
 
-def subscription(conn, worker_id: str, ticket_id: str, thread_id: str, *, state="active"):
+def bind_writer(conn, worker_id: str, ticket_id: str, thread_id: str, *, state="active"):
     store.bind_thread(conn, thread_id, "ticket", ticket_id)
     if state == "active":
         assert store.claim_writer(
@@ -169,8 +169,8 @@ def test_active_writer_for_ticket_follows_the_worker_not_the_thread(conn):
         " VALUES ('w-stopped', 'n1', ?, ?, 'app', 'stopped', 1.0, 1.0, 1.0)",
         (dead_ticket, dead_thread),
     )
-    subscription(conn, "w-live", live_ticket, live_thread)
-    subscription(conn, "w-stopped", dead_ticket, dead_thread)
+    bind_writer(conn, "w-live", live_ticket, live_thread)
+    bind_writer(conn, "w-stopped", dead_ticket, dead_thread)
 
     writer = store.active_writer_for_ticket(conn, live_ticket)
     assert writer is not None

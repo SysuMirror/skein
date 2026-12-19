@@ -138,7 +138,8 @@ Post `reply.text` into the original discussion thread and keep `delivery_id`: a 
 the same `dedup_key` never queues twice, so one delivered reply is enough. The text is
 public-safe by construction — ticket code, status, PR URL, short head SHA and verification
 verdict only, never internal titles or logs. Replies fire on `ticket.received`,
-`candidate.ready`, `pr.opened` and `review.approved`. For native GitHub threads the same
+`candidate.ready`, `pr.opened`, `review.approved`, `review.changes_requested`, and
+`review.rejected` (external PR comments). For native GitHub threads the same
 replies are posted as issue/PR comments carrying an HTML `<!-- skein-delivery:… -->` marker,
 gated by `SKEIN_GITHUB_REPLY` (off by default). A reply row parked as `failed` can be
 re-armed with `POST /internal/outbox/{id}/retry`.

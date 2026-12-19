@@ -425,15 +425,15 @@ def test_timestamp_on_the_tolerance_boundary_is_accepted() -> None:
 
 def test_status_note_has_no_internal_evidence() -> None:
     assert status_note("ticket.received") == "已收到，排队处理"
+    assert status_note("review.approved") == "已通过验收"
     samples = []
     events = (
         "ticket.received",
         "candidate.ready",
         "pr.opened",
         "review.approved",
-        "release.confirmed",
-        "proposed_fix",
-        "merged",
+        "review.rejected",
+        "review.changes_requested",
         "unknown.event",
     )
     codes = (None, "deadbeefsha", "feature/branch-name", "log_tail", "日志摘录", "分支名")
