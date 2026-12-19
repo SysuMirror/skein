@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Cleanup: removed the pre-candidate legacy control-verification fallback in
+  `channel.recover_control_verifications` and refreshed stale documentation. Deleted the
+  obsolete assistant page, the pre-v5 implementation plan, old Chinese planning/handoff
+  archives and review records (including machine-specific absolute paths), and rewrote the
+  README, roadmap, concept, connector, extension, LLM-trace and status docs around the
+  current Router, Thread bindings, observations, memory and verification behavior.
 - Unified Thread write ownership (schema v15): `thread_bindings.worker_id` now carries the
   live worker on the active write binding; legacy `subscriptions` rows are migrated (newest
   active write per binding) and the old table is dropped. Direct-through, steering,

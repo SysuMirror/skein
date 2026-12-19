@@ -11,8 +11,10 @@
 Source → Connector → Trigger → Thread → Ticket → Worker → Verification → Receipt → Human
 ```
 
-The Router is the long-term human-facing agent that sits beside this chain. It is roadmap,
-not a requirement for using Skein today.
+The Router is the persistent human-facing agent that sits beside this chain: `off` never
+proposes anything, `rules` dispatches deterministically, and `model` can answer questions
+and choose actions in the console; `SKEIN_ROUTER_INTAKE=1` adds batched semantic intake. It
+is not a requirement for using the ticket loop.
 
 ## Core concepts (today)
 
@@ -31,8 +33,7 @@ authenticity, normalizes them into a Trigger, and submits them to the control pl
 connector has its own scoped credential. It has no repository write access, no control-plane
 database access, and no cluster credentials.
 
-The code still calls this credential an **assistant**. "Connector" is the open-source name;
-the credential, the public API and the callback signature are the same thing. See
+Connector credentials are scoped to a source and separate from the control-plane token. See
 [connectors.md](connectors.md).
 
 **Not** the control plane, and not a worker.
@@ -98,17 +99,19 @@ The person who approves or rejects the receipt and the draft pull request. Skein
 merges and never approves on its own. The human gate is the product boundary, not a
 temporary limitation.
 
-## Current behavior (0.2.0)
+## Current behavior
 
 - Connectors submit triggers; `(source, external_id)` is the idempotency key and a Thread is
   keyed by `(source, thread_key)`.
 - Admission is deterministic (`ignore`, `record`, `process`) and runs before any ticket is
-  created. An active worker subscription makes a follow-up trigger direct-through; otherwise
-  it joins the Thread's active ticket or creates a new one.
+  created. An active write binding carrying a live worker makes a follow-up trigger
+  direct-through; otherwise it joins the Thread's active ticket or creates a new one.
+  Observation bindings record updates on other Threads without taking their write slot.
 - Tickets move through `staged → assigned → running → review → done/rejected`. A machine
   token can dispatch and cancel, but review and Router chat are human-only.
 - The Router is a real, persistent object: it can report state with no model, use
-  rules-first auto-dispatch, or use a model for chat actions. It never merges.
+  deterministic auto-dispatch, or use a model for chat actions, intake, directory search and
+  scoped memory. It never merges.
 - A worker result becomes a receipt: command, exit code, log tail and head SHA. The branch and
   draft PR are recorded only when the node truthfully reports a push.
 - Not implemented yet: per-PR ephemeral verification, multi-repo ChangeSets, and strong
@@ -121,17 +124,11 @@ temporary limitation.
 These are not implemented today. They are named here so the documentation and the code can
 grow in the same direction.
 
-- **ChangeSet** — a group of repository-scoped work items and pull requests that must be
+- **ChangeSet** — a group of repo-target-scoped work items and pull requests that must be
   reviewed and verified together. It is **not** a branch and not a single pull request.
-- **Deployment profile** — a named bundle of sources, connectors, repository targets,
-  policies and verification backends for one deployment. A community forum is one profile;
-  a GitHub-only team is another. Profiles are examples and configuration, not core code.
 
-## Repository targets, not "platforms"
-
-Older docs use **platform** for "a repository a node serves". That name collides with "the
-source platform" (a forum, a chat). Current code and documentation use **repo target**: the
-repository, its forge slug, its base branch and the local clone on a node.
+Deployment profiles are examples and configuration under
+[deployment-profiles/](deployment-profiles/README.md), not core concepts.
 
 ## A worked example
 

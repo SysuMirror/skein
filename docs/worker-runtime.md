@@ -18,9 +18,9 @@
 ## A worker's life
 
 ```text
-control plane: worker.create {worker_id, platform, repo}
+control plane: worker.create {worker_id, repo_target, repo}
   │
-  ├─ node resolves the platform to a local clone (REPO_MAP); missing → worker.create_failed
+  ├─ node resolves the repo_target to a local clone (REPO_MAP); missing → worker.create_failed
   ├─ git worktree add --detach  wt-<workerId>        (independent of other workers)
   ├─ create an independent HOME  home-<workerId> (model-gateway env vars forwarded by the allowlist)
   ├─ start the coding agent once to get a session_id → worker.created

@@ -5,7 +5,7 @@
 > **Baseline** `develop` at `4800d96`. See [current architecture](../architecture.md) and
 > [implementation status](../status.md) for shipped behavior.
 >
-> [简体中文](../zh-CN/super-agent-proposal.md)
+> Chinese translation is no longer maintained; see [中文文档](../zh-CN/README.md).
 
 ## 1. Product
 

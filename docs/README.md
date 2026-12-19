@@ -12,22 +12,25 @@ may lag behind and say so.
    [architecture-map.html](architecture-map.html)
 4. [product.md](product.md) — who it is for, the loop, the three work surfaces
 5. [status.md](status.md) — what is implemented, prototype, or roadmap
-6. [../ROADMAP.md](../ROADMAP.md) — the public roadmap: safe, honest, installable; then
-   continuity
-7. [implementation-plan.md](implementation-plan.md) — the engineering plan behind the
-   roadmap
+6. [../ROADMAP.md](../ROADMAP.md) — the public roadmap: what is built and what comes next
+7. [implementation-plan.md](implementation-plan.md) — the current engineering plan
 
-## Proposed architecture
+## Super Agent design notes
 
-- [super-agent/README.md](super-agent/README.md) — the proposed Router / Conversation /
-  Worker model: one Router, durable conversations, sandboxed workers, and Ticket as the
-  delivery unit. It is a proposal, not implemented; start here for the design discussion.
+These are the original design notes for the Router / Conversation / Worker model. Much of
+that model is now implemented in the control plane (Router, unified Thread bindings, scoped
+memory, Thread observations, async chat jobs, Watchdog). Use [status.md](status.md) for the
+authoritative implemented capability list; the ADRs are historical design records.
+
+- [super-agent/README.md](super-agent/README.md) — the Router / Conversation / Worker
+  model: one Router, durable conversations, sandboxed workers, and Ticket as the delivery
+  unit.
 - [super-agent/ADR-0001-layers.md](super-agent/ADR-0001-layers.md) — layer boundaries and
   the execution-host / sandbox / agent-runtime distinction.
 - [super-agent/ADR-0002-memory-and-routing.md](super-agent/ADR-0002-memory-and-routing.md) —
   Router memory vs conversation memory, cross-conversation context, and human corrections.
-- [super-agent/ADR-0003-schema.md](super-agent/ADR-0003-schema.md) — schema v5 tables and
-  the v4 → v5 migration.
+- [super-agent/ADR-0003-schema.md](super-agent/ADR-0003-schema.md) — the historical schema
+  v5 proposal; the current schema is v15 (see [schema-migrations.md](schema-migrations.md)).
 - [super-agent/local-experiment-2026-12-16.md](super-agent/local-experiment-2026-12-16.md) —
   a local end-to-end run against a real repository with a small model: what broke, what was
   fixed, what is still open

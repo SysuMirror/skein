@@ -215,9 +215,9 @@ Definitions, the small-sample mark and the worked example are in
 
 The node has its own file:
 [`deploy/pod/node-agent.env.example`](../deploy/pod/node-agent.env.example). It reads these
-environment variables; `PLATFORMS` is not a node key. The node's `NODE_TOKEN` must be one of
-the per-node tokens on the control plane; its node id is encoded in the token and cannot be
-changed by editing the node env.
+environment variables. The node's `NODE_TOKEN` must be one of the per-node tokens on the
+control plane; its node id is encoded in the token and cannot be changed by editing the
+node env.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

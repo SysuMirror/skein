@@ -1,62 +1,51 @@
 # Roadmap
 
-> This is the public roadmap. The detailed engineering plan is
-> [docs/implementation-plan.md](docs/implementation-plan.md). Dates are estimates, not
-> commitments. Skein never merges code on its own.
+> This is the public roadmap. The current engineering plan is
+> [docs/implementation-plan.md](docs/implementation-plan.md) and the implemented capability
+> list is [docs/status.md](docs/status.md). Dates are estimates, not commitments. Skein
+> never merges code on its own.
 
 ## Guiding idea
 
-Skein is the open control plane for agent-authored changes: any event becomes a ticket, a
-worker makes the change in isolation, the control plane verifies it and attaches a receipt,
-and a human decides. The long-term direction is a **Super Agent**: one Router across
-channels, many isolated Workers, so a person does not switch sessions.
+Skein is the open control plane for agent-authored changes: any event becomes a trigger,
+deterministic admission decides whether it matters, a ticket carries the delivery, isolated
+workers make the change, the control plane verifies it and attaches a receipt, and a human
+decides. The Super Agent direction adds one persistent Router across channels, Thread
+continuity so a follow-up reaches the same worker, memory, observations and a Watchdog
+beside that ticket chain.
 
-Today that idea is a roadmap, not a claim. The current product is the ticket-to-draft-PR
-control plane described in [README.md](README.md).
+## Built in the 0.1 development line
 
-## Now — 0.1: safe, honest, installable
+- **Safe, durable ticket delivery** — connector credentials and `/api/v1/triggers`,
+  signed GitHub ingress, deterministic admission, durable dispatch with reconnect
+  reconciliation, isolated worktrees, node and control-host verification, receipts, scope
+  and execution overrides, draft PRs, external PR review and a hard human gate.
+- **Continuity** — unified `thread_bindings` (schema v15): one active write binding per
+  Thread carrying the live worker when attached, direct-through, follow-up and resume,
+  plus observe bindings and a durable `thread_observations` ledger.
+- **Router** — `off` / `rules` / `model`, deterministic slash commands, proactive dispatch
+  with budgets and confirmations, directory search, Context Bundles, scoped memory
+  (`remember` / `recall` / `forget`), opt-in batched semantic intake and durable
+  full-duplex chat jobs.
+- **Operations** — capability-aware placement and node drain, Watchdog brief and durable
+  findings (opt-in model loop), incidents/recovery, service catalogue, durable outbox with
+  callbacks and in-place thread replies.
 
-Goal: make the current ticket → isolated worker → draft PR loop safe to run and honest to
-describe.
+## Now — hardening the working spine
 
-- **Security.** Reject business frames before node registration; bind frames to the
-  registered node and its workers; per-node tokens; worker environment allowlist;
-  human-only review; truthful `pushed`.
-- **Durability.** Persist a dispatch before sending it; consume `node.register.workers[]`
-  on reconnect; store progress and `nack`; guard late results by dispatch and ticket state.
-- **Cleanup.** Remove the peer/room subsystem, prompt-revision writes, the chat/QA proxy
-  from the core, in-process driver execution, and dead dispatch code.
-- **Docs.** Add the concept layer ([docs/concepts.md](docs/concepts.md)), the connector
-  guide ([docs/connectors.md](docs/connectors.md)), and the capability matrix
-  ([docs/status.md](docs/status.md); English-first defaults.
-- **Install.** Lockfiles from the public registry; a wheel that includes the console; a
-  tagged release with checksums.
+- Release engineering: English-first console copy with Chinese as a locale, a wheel that
+  ships the built console, tagged releases with checksums, a real security contact.
+- Runbook authoring surface over the existing `runbooks` / `runbook_versions` tables.
+- An evaluation harness for semantic intake and Router decisions; keep improving memory,
+  Context Bundles and Watchdog findings from dogfooding runs.
+- Containerized standalone connector examples; keep public docs deployment-agnostic.
 
-## Next — 0.2: continuity spine
+## Next — verified delivery and multi-repo
 
-Goal: prove that a follow-up reaches the same worker, without a new session.
-
-- **Triggers and Threads.** One ingest path, deterministic admission, idempotent triggers,
-  a stable Thread identity across sources.
-- **Worker sessions.** Stable worker identity, retained worktree/HOME with a TTL,
-  resume/reopen from the ticket branch.
-- **Subscriptions.** Direct-through for the same Thread; the Router only sees unsubscribed
-  events.
-- **Thin Router.** Rules first, model optional; batch triggers; create/dispatch/reply;
-  no Bash and no repository writes.
-- **Change Receipt v0.** Command, exit code, log tail, head SHA — only fields the control
-  plane can actually produce.
-- **ConversationView.** The human-facing surface for the Router.
-
-## Later — 0.3: verified delivery and multi-repo
-
-- Per-change ephemeral verification (compose first, Kubernetes namespace second), with TTL,
-  quotas, cleanup and an evidence bundle.
+- Per-change ephemeral verification behind the existing `Verifier` protocol (container
+  backend first), with TTL, quotas, cleanup and an evidence bundle.
 - Read-only multi-repo aggregation; then ordered ChangeSets and joint verification.
-- Containerized workers by default; credential broker; egress policy.
-- An evaluation harness (internal 30+30, public method) and dogfooding on coupled
-  repositories.
-- More connector examples: GitHub, chat, monitoring, forum.
+- Containerized workers by default; credential broker and egress policy.
 
 ## Explicitly not planned
 

@@ -6,11 +6,11 @@
 
 **每一次 Agent 变更，都交付一个可验收的结果。**
 
-Skein 是一个自托管的编码 Agent 控制面。任何事件——一条聊天消息、一个 issue、一条监控告警——都可以变成一张工单。一个 **Worker** 在隔离的 worktree 里修复它、推送分支；控制面打开草稿 PR，带上分支、提交和 diffstat；人决定通过还是驳回。**没有任何东西会自己合入。** 下一个里程碑是 **回执（Receipt）**：把执行命令、退出码、日志尾和 head SHA 附在变更上。
+Skein 是一个自托管的编码 Agent 控制面。任何事件——一条聊天消息、一个 issue、一条监控告警——都可以变成一张工单。一个 **Worker** 在隔离的 worktree 里修复它、推送分支；控制面运行仓库检查并把**回执（Receipt）**——执行命令、退出码、日志尾和 head SHA——附在变更上，再打开草稿 PR，带上分支、提交和 diffstat；人决定通过还是驳回。**没有任何东西会自己合入。**
 
 Skein 不假设某一种来源。论坛、聊天、issue tracker、CI、监控告警都通过一个小型 **Connector（连接器）** 接入；核心只看到来源标签、幂等的外部编号、线索键和文本。同一个控制面可以服务社区论坛、只用 GitHub 的团队，或内部监控系统。
 
-> **Super Agent 是路线图，不是首发声明。** 长期方向是一个跨渠道常驻的 Router，让跟帖回到同一个 Worker，人不用切换会话。今天工单是连续性的单位；Router 和订阅直通都在路线图上。见 [ROADMAP.md](ROADMAP.md)。
+> **一个 Router，多个隔离 Worker。** Skein 的 Router（`off` / `rules` / `model`）与工单链并行；统一的 Thread 写绑定把跟进送回同一个 Worker，观察绑定让工单关注其他 Thread。下一步见 [ROADMAP.md](ROADMAP.md)。
 
 ## 它是什么，不是什么
 
@@ -31,7 +31,7 @@ Skein 不假设某一种来源。论坛、聊天、issue tracker、CI、监控�
 
 - **来源（Source）**——事件从哪来：论坛、聊天、issue tracker、CI、监控、邮件。来源是策略标签，不是进程。
 - **连接器（Connector）**——一个有自己作用域密钥的小适配器：验签、归一化、提交。它没有仓库写权限，也没有控制面主令牌。
-- **触发（Trigger）**——一条幂等事件：`source` + `external_id`，有则带 `thread_key`。当前公共 API 把它当作建单请求；一等公民的 Trigger API 在路线图上。
+- **触发（Trigger）**——一条幂等事件：`source` + `external_id`，有则带 `thread_key`。准入策略决定忽略、记录还是转成工单；设置 `SKEIN_ROUTER_INTAKE=1` 时，新 Thread 的事件可以等待 Router 的批量模型决策。
 - **线索（Thread）**——对话身份：一个帖子、一个 PR、一个聊天话题。
 - **工单（Ticket）**——人追踪的工作单元：来源、状态、交付。
 - **Worker**——节点上的一个隔离编码会话：一个仓库、一个 worktree、一个分支；不直接对人说话，不合入。
@@ -79,18 +79,18 @@ curl -s -X POST $SKEIN_URL/api/v1/triggers \
   -d '{"title":"Cannot upload avatars","source":"community","external_id":"post:42","mentioned":true}'
 ```
 
-代码里仍把连接器凭证叫 **assistant**；Connector 是开源语境下的名字，凭证、公共 API 和回调签名是同一套。见 [docs/connectors.md](docs/connectors.md) 和 [部署配置示例](docs/deployment-profiles/README.md)。
+每个连接器有自己的作用域凭证，与控制面令牌分离。见 [docs/connectors.md](docs/connectors.md) 和 [部署配置示例](docs/deployment-profiles/README.md)。
 
 ## 核心概念
 
 | 概念 | 是什么 |
 | --- | --- |
 | **来源 Source** | 事件从哪来，以及它的信任策略。不是进程。 |
-| **连接器 Connector** | 有自己密钥、负责验签/归一化/提交的小适配器。代码里叫 assistant。 |
+| **连接器 Connector** | 有自己密钥、负责验签/归一化/提交的小适配器。 |
 | **触发 Trigger** | 一条幂等事件；可以忽略、只记录，或变成工单。 |
 | **线索 Thread** | 把触发和工单归到一起的对话身份。 |
 | **工单 Ticket** | 人追踪的工作（`staged → assigned → running → review → done / rejected`）。 |
-| **仓库目标 Repo target** | 节点服务的一个仓库。代码里叫 platform；文档优先用 repo target。 |
+| **仓库目标 Repo target** | 节点服务的一个仓库：代码托管 slug、基础分支与本地克隆。 |
 | **节点 Node** | 主动拨出连接控制面、运行 Worker 的机器；不需要入站端口。 |
 | **Worker** | 一个隔离的编码会话：一个仓库、一个 worktree、一个分支。 |
 | **验证 / 回执** | 控制面运行的检查，以及附在变更上的证据。 |
@@ -113,7 +113,7 @@ curl -s -X POST $SKEIN_URL/api/v1/triggers \
 
 ## 状态
 
-早期公开版本（`0.1.0`）。当前闭环——外部鉴权、接入、工单、派工、隔离 Worker、交付回执、人工验收——已实现。Router、Trigger 生命周期、Thread 订阅直通和持久 Worker 会话也已实现；每 PR 验证和多仓变更集仍在路线图上。能力矩阵见 [docs/status.md](docs/status.md)，计划见 [ROADMAP.md](ROADMAP.md)。
+早期公开版本（`0.1.0`）。工单 → 隔离 Worker → 草稿 PR 闭环已实现，包括连接器触发、Thread 绑定与直通、持久派工、验证回执和人工验收。Super Agent 主干也已实现：Router（`off` / `rules` / `model`）、语义准入（可选开启）、目录检索、Context Bundle、作用域记忆、Thread 观察、Watchdog 简报与发现、异步对话任务、节点能力匹配与排空。仍在路线图上：每变更临时验证、多仓变更集和默认强隔离。能力矩阵见 [docs/status.md](docs/status.md)，计划见 [ROADMAP.md](ROADMAP.md)。
 
 ## 安全
 

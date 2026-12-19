@@ -44,9 +44,11 @@ human acceptance (approve / reject)
 The human gate is hard. The system may collect, judge and execute automatically; it does
 **not** merge code for anyone.
 
-**Current vs roadmap:** today the loop starts when a connector submits a ticket request
-through the public API, and a person dispatches it. A first-class Trigger API, a Router that
-opens tickets from accepted events, and Thread subscription direct-through are on the
+**Current state:** connectors submit triggers through `POST /api/v1/triggers` (plus the
+signed GitHub webhook); deterministic admission creates, records or ignores them; Thread
+write bindings route follow-ups to the same worker; and the Router (`off` / `rules` /
+`model`) answers in the console, dispatches staged tickets and, with
+`SKEIN_ROUTER_INTAKE=1`, makes batched intake decisions. See [status.md](status.md) and the
 [roadmap](../ROADMAP.md).
 
 ## Three work surfaces
@@ -59,8 +61,9 @@ The main navigation has three entries, answering three different questions:
 | **Tickets** | Where did this get to? | Ticket list, detail, dispatch, review, delivery card |
 | **Operations** | Who is running what, where is it stuck? | Overview map, recent dispatches, nodes, worker sessions, event stream, signals |
 
-Internal mechanics (admission policies, prompt revisions) do not get a user-facing page;
-they are either data or need a more precise entry point than a page called "platform".
+Internal mechanics (admission policies, Router memory, execution overrides) do not get a
+user-facing page; they are either data or need a more precise entry point than a generic
+settings page.
 
 ## What it is not
 

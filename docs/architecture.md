@@ -50,7 +50,7 @@ flowchart TB
     incidents[Services · incidents<br/>recovery executor]
     outbox[Outbox<br/>signed callbacks + replies]
     inbox[Inbox · read API · SSE]
-    dom[("Domain store (SQLite v10)<br/>threads · tickets · workers · dispatches<br/>candidates · decisions · incidents · outbox · repo baselines")]
+    dom[("Domain store (SQLite v15)<br/>threads · tickets · workers · dispatches<br/>candidates · bindings · memories · observations<br/>decisions · incidents · outbox · repo baselines")]
   end
   subgraph node [Node · dials out]
     na[node-agent]
@@ -99,7 +99,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422; canonical trigger field names and aliases |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |
-| `db.py` | SQLite (WAL), schema v10, idempotent in-place upgrades, transactions, audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
+| `db.py` | SQLite (WAL), schema v15, idempotent in-place upgrades, transactions, audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
 | `connectors.py`, `connectors_api.py` | Connector credentials and management endpoints |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
 | `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters |
@@ -227,7 +227,7 @@ connector POST /api/v1/triggers  (or signed GitHub webhook / Console follow-up /
   → (source, external_id) dedup, replay check
   → Thread resolution (source + thread_key)
   → deterministic admission: ignore / record / process
-  → process + active worker subscription: deliver to that worker (no new ticket)
+  → process + active write binding with a live worker: deliver to that worker (no new ticket)
   → process + active ticket: append the follow-up (or resume a new worker)
   → process + no active ticket: create a ticket and bind the Thread
   → a person or the Router dispatches the ticket to a repo target
@@ -299,7 +299,7 @@ Conventions:
 | --- | --- | --- |
 | Domain | triggers, threads, tickets, candidates, workers, dispatches, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews, repo_baselines, watchdog_findings, memories, thread_observations, router_chat_jobs | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
-| Code | fix branches | the code-hosting platform; Skein reads state and opens PRs, never merges |
+| Code | fix branches | the code host; Skein reads state and opens PRs, never merges |
 
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
@@ -497,14 +497,14 @@ records, without copying transcripts or keeping a second conversation store:
    as a steer to the retained worker (or a resume from the candidate). Approval of a
    restricted ticket is refused with `scope_violation` unless the reported changed files
    stay inside its `scope`.
-8. Review (or cancel) sends `worker.release` and releases the Thread subscription.
+8. Review (or cancel) sends `worker.release` and releases the Thread's live writer binding.
 
-The write slot moves in the transaction that activates a worker: `worker.created` releases
-every other active writer of the same Thread and ticket before the new subscription becomes
-active. A resume releases the ticket's current writer when it creates the replacement
-worker and asks the displaced worker's node to drop its worktree; a failed dispatch
-releases the failed worker's subscription. A Thread never has two live writers, and a stale
-subscription cannot deliver a follow-up to a worker that has moved on.
+The write slot moves in the transaction that activates a worker: `worker.created` detaches
+every other active writer of the same Thread and ticket before the new binding carries the
+worker's `worker_id`. A resume detaches the ticket's current writer when it creates the
+replacement worker and asks the displaced worker's node to drop its worktree; a failed
+dispatch releases the failed worker's binding. A Thread never has two live writers, and a
+stale binding cannot deliver a follow-up to a worker that has moved on.
 
 The node receipt is the `verifications` row plus the dispatch result for the current
 candidate: command, exit code, log tail, head SHA, branch, commits, diffstat and

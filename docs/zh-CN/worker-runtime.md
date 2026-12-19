@@ -17,9 +17,9 @@
 ## 1. 一个 worker 的一生
 
 ```text
-控制面：worker.create {worker_id, platform, repo}
+控制面：worker.create {worker_id, repo_target, repo}
   │
-  ├─ 节点按 platform 找到本地仓库（REPO_MAP），没有 → worker.create_failed
+  ├─ 节点按 repo_target 找到本地仓库（REPO_MAP），没有 → worker.create_failed
   ├─ git worktree add --detach  wt-<workerId>        （与其它 worker 互不干扰）
   ├─ 建独立 HOME  home-<workerId>（模型网关环境变量经白名单转发）
   ├─ 起编码 Agent 做一次初始化，拿到 session_id     → worker.created

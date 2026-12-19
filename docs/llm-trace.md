@@ -1,6 +1,7 @@
-# Sessions and model-call traces
+# Model-call traces
 
-> No external observability platform; Skein stores it and shows it in the console.
+> Skein stores calls in SQLite and shows them in the console; no external observability
+> platform is required.
 
 ## What is stored
 
@@ -8,48 +9,50 @@ SQLite table `llm_calls`:
 
 | Field | Meaning |
 | --- | --- |
-| `session_id` | chat thread id / business session id |
-| `actor` | who caused the call — a user sub, `assistant:<name>`, or empty for the machine |
-| `source` | which component, e.g. `skein-agent` (console Agent); assistants choose their own |
+| `session_id` | caller-chosen chat thread / business session id (up to 128 chars) |
+| `actor` | who caused the call; connector reports are recorded as `connector:<name>`, internal callers supply it |
+| `source` | component label chosen by the caller, e.g. `ops` |
 | `model` | model name |
-| `prompt` / `response` | clipped to 16k characters |
-| `prompt_tokens` / `completion_tokens` | as reported by the gateway; 0 if unknown |
-| `latency_ms` | duration |
-| `status` / `error` | `ok` / `error` |
+| `prompt` / `response` | clipped to 16,000 characters |
+| `prompt_tokens` / `completion_tokens` | reported by the caller; 0 if unknown |
+| `latency_ms` | duration in milliseconds |
+| `status` / `error` | `ok` / `error` and optional error text |
 | `created_at` | server time |
 
 ## Who writes
 
-- **The console Agent**: `source=skein-agent`, one record for planning and one for the final
-  answer (`agent.py`). The actor is the signed-in person.
-- **Assistants** (optional): with `SKEIN_API_TRACE=1` an assistant can report its own calls
-  through `POST /api/v1/llm/calls`; records are attributed to the credential, whatever the
-  body claims as `actor`.
-- **Internal services**: anything holding the master token can `POST /internal/llm/calls`
-  and tag its `source`.
-- **Workers** do not report individual model calls; their transcripts are the session
-  record (see [architecture.md](architecture.md) §7).
+Nothing calls `llm_trace.record` automatically today. Rows come from explicit callers:
+
+- **Internal services** holding the master token can `POST /internal/llm/calls`
+  (`ops.ingest`) with any `actor`, `source` and `session_id`.
+- **Connectors** can report their own calls through `POST /api/v1/llm/calls` only when
+  `SKEIN_API_TRACE=1` (default `0`). Records are attributed to
+  `actor=connector:<name>`; the body may set `source`, `session_id`, model and usage. The
+  route is rate-limited per connector.
+- **Router** model turns and token usage are stored in `router_turns`, not in `llm_calls`.
+- **Workers** do not report individual model calls; token usage appears in the receipt
+  (`tokens_used`) and their transcripts are the session record (see
+  [architecture.md](architecture.md) §Three sources of truth).
+- **Watchdog agent** model calls are not recorded in `llm_calls`.
 
 ## Endpoints
 
-| Method | Path | Note |
-| --- | --- | --- |
-| POST | `/internal/llm/calls` | Record one call (`ops.ingest`) |
-| POST | `/api/v1/llm/calls` | Record one call as an assistant (only with `SKEIN_API_TRACE=1`) |
-| GET | `/internal/llm/sessions` | Aggregated by session: calls, tokens, last model/status |
-| GET | `/internal/llm/calls?session_id=&source=&limit=` | Detail for one session |
-
-Recording failures only log; they never break the caller.
+| Method | Path | Requires | Note |
+| --- | --- | --- | --- |
+| POST | `/internal/llm/calls` | `ops.ingest` | Record one call |
+| GET | `/internal/llm/calls?session_id=&source=&limit=` | `read` | Detail; `limit` is clamped to 1–500 |
+| GET | `/internal/llm/sessions?limit=` | `read` | Aggregated by `(session_id, actor, source)`: calls, tokens, last model/status |
+| POST | `/api/v1/llm/calls` | connector key | Record one call as a connector; 404 unless `SKEIN_API_TRACE=1` |
 
 ## Console
 
-**运行 → 会话**: the left side lists sessions (source, call count, tokens, user, last
-activity); the right side shows each call — model, latency, tokens, status, expandable
-input/output.
+**运行 → 会话** (`/calls`): the left side lists sessions (source, call count, tokens, actor,
+last activity); the right side shows each call — model, latency, tokens, status,
+expandable input/output.
 
 ## Storage notes
 
-No configuration; the table is created with the schema. **`prompt` / `response` may contain
-user text and are kept forever** — consider disk and privacy requirements before enabling
-trace ingestion in a deployment that handles sensitive conversations. A retention policy
-and redaction are not implemented.
+The table is created with the schema; `SKEIN_API_TRACE` only controls connector ingestion.
+**`prompt` / `response` may contain user text and are kept forever** — consider disk and
+privacy requirements before enabling trace ingestion in a deployment that handles sensitive
+conversations. A retention policy and redaction are not implemented.

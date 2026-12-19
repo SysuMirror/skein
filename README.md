@@ -8,19 +8,19 @@
 
 Skein is a self-hosted control plane for coding agents. Any event — a chat message, an issue,
 a monitoring alert — can become a ticket. A worker fixes it in an isolated worktree and
-pushes a branch. The control plane opens a draft pull request with the branch, commits and
-diffstat. A human approves or rejects it. Nothing merges itself. The next milestone is a
-**receipt**: the command, exit code, log tail and head SHA, attached to the change.
+pushes a branch. The control plane verifies the change and attaches a **receipt** — the
+command, exit code, log tail and head SHA — and opens a draft pull request with the branch,
+commits and diffstat. A human approves or rejects it. Nothing merges itself.
 
 Skein does not assume a particular source. A forum, a chat, an issue tracker, a CI job and a
 monitoring alert are all connected through a small **connector**; the core only sees a source
 label, an idempotent external id, a thread key and text. The same control plane works for a
 community forum, a GitHub-only team, or an internal monitoring system.
 
-> **Super Agent is the roadmap, not the headline.** The long-term direction is one Router
-> across channels, so a follow-up reaches the same worker without a new session. Today the
-> ticket is the unit of continuity; the Router and subscription direct-through are on the
-> roadmap. See [ROADMAP.md](ROADMAP.md).
+> **One Router, many isolated Workers.** Skein's Router (`off` / `rules` / `model`) sits
+> beside the ticket chain; unified Thread write bindings route follow-ups to the same
+> worker, and observation bindings let a ticket watch other Threads. See
+> [ROADMAP.md](ROADMAP.md) for what comes next.
 
 ## What it is, and is not
 
@@ -44,8 +44,8 @@ Source → Connector → Trigger → Thread → Ticket → Worker → Verificati
 - **Connector** — a small adapter with its own scoped key. It verifies the source, normalizes
   the event, and submits it. It has no repository write access and no control-plane token.
 - **Trigger** — one idempotent event: `source` + `external_id`, plus `thread_key` when
-  available. The current public API accepts it as a ticket request; a first-class Trigger
-  API is roadmap.
+  available. Admission decides whether to ignore, record or process it into a ticket; with
+  `SKEIN_ROUTER_INTAKE=1` new-Thread events can wait for a batched Router model decision.
 - **Thread** — the conversation identity: a post, a pull request, a chat thread.
 - **Ticket** — the unit of work a person tracks: provenance, status, delivery.
 - **Worker** — one isolated coding-agent session on a node: one repository, one worktree,
@@ -102,8 +102,8 @@ curl -s -X POST $SKEIN_URL/api/v1/triggers \
   -d '{"title":"Cannot upload avatars","source":"community","external_id":"post:42","mentioned":true}'
 ```
 
-The code still calls the credential an **assistant**; "connector" is the open-source name for
-the same thing. See [docs/connectors.md](docs/connectors.md) and the
+Each connector has its own scoped credential, separate from the control-plane token. See
+[docs/connectors.md](docs/connectors.md) and the
 [deployment profiles](docs/deployment-profiles/README.md).
 
 ## Core concepts
@@ -111,11 +111,11 @@ the same thing. See [docs/connectors.md](docs/connectors.md) and the
 | Concept | What it is |
 | --- | --- |
 | **Source** | A label for where an event came from, plus its trust policy. Not a process. |
-| **Connector** | A small adapter with its own key that verifies, normalizes and submits events. The code calls it an assistant. |
+| **Connector** | A small adapter with its own key that verifies, normalizes and submits events. |
 | **Trigger** | One idempotent event. It may be ignored, recorded, or turned into a ticket. |
 | **Thread** | The conversation identity that groups triggers and tickets. |
 | **Ticket** | The work a person tracks (`staged → assigned → running → review → done / rejected`). |
-| **Repo target** | A repository a node serves. The code calls it a platform; docs prefer repo target. |
+| **Repo target** | A repository a node serves: forge slug, base branch and local clone. |
 | **Node** | A machine that dials out to the control plane and runs workers. No inbound port required. |
 | **Worker** | One isolated coding-agent session: one repo, one worktree, one branch. |
 | **Verification / Receipt** | The control-plane-run checks and the evidence attached to a change. |
@@ -152,7 +152,7 @@ touch:
 | `SKEIN_AUTH_*` | External identity: HTTP session verify (UniSSO-style), trusted headers, or a plugin |
 | `SKEIN_GITHUB_TOKEN` + `SKEIN_GITHUB_REPOS` | Open draft PRs after a worker pushes |
 | `SKEIN_CONNECTORS`, `SKEIN_PUBLIC_URL` | Connector credentials and their ticket links |
-| `SKEIN_ROUTER`, `SKEIN_ROUTER_MAX_*`, `SKEIN_LLM_*` | Rules-first auto-dispatch, its pause/budgets, and optional model chat |
+| `SKEIN_ROUTER`, `SKEIN_ROUTER_MAX_*`, `SKEIN_LLM_*` | Router mode (`off` / `rules` / `model`), semantic intake, pause/budgets and the model gateway |
 | `SKEIN_WATCHDOG*` | The optional external control loop |
 
 The annotated list is [`.env.example`](.env.example); the reference is
@@ -184,11 +184,15 @@ Chinese translations live in [docs/zh-CN/](docs/zh-CN/README.md); English is aut
 
 ## Status
 
-Early public release (`0.1.0`). The current loop — trigger intake, threads, tickets, durable
-dispatch, isolated workers, verification receipts, human review — is implemented in the
-control plane and node agent. It is **not** a Super Agent yet: the Router is rules-first,
-per-PR verification and multi-repo ChangeSets are roadmap. See [docs/status.md](docs/status.md)
-for the capability matrix and [ROADMAP.md](ROADMAP.md) for the plan.
+Early public release (`0.1.0`). The ticket → isolated worker → draft PR loop is implemented
+together with connector triggers, Thread bindings and direct-through, durable dispatch,
+verification receipts and human review. The Super Agent spine is also implemented: the
+Router (`off` / `rules` / `model`), semantic intake (opt-in), directory search, Context
+Bundles, scoped memory, Thread observations, Watchdog brief/findings, async chat jobs and
+capability-aware node placement/drain. Still roadmap: per-change ephemeral verification,
+multi-repo ChangeSets and strong worker isolation by default. See
+[docs/status.md](docs/status.md) for the capability matrix and [ROADMAP.md](ROADMAP.md) for
+the plan.
 
 ## Security
 

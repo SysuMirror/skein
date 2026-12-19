@@ -1,213 +1,74 @@
 # Implementation plan
 
-> Internal engineering plan for the next 90 days. The public roadmap is
-> [../ROADMAP.md](../ROADMAP.md). This page is deliberately concrete; it is a plan, not a
-> commitment. Every phase keeps the existing ticket → worker → draft PR loop working.
->
-> **Configuration note:** `SKEIN_*` keys named in this plan are proposals, not
-> configuration yet. A key enters `.env.example` and [configuration.md](configuration.md)
-> in the PR that implements it, and its default reproduces the behavior from before the key
-> existed.
+> Current engineering plan for the working Super Agent spine. The public roadmap is
+> [../ROADMAP.md](../ROADMAP.md); the capability matrix is [status.md](status.md); the
+> code map is [architecture.md](architecture.md). Every change keeps the ticket → worker →
+> draft PR loop working and the offline test suite green.
 
-## 1. Current state
+## Current state
 
-Skein already runs the Worker half of the two-layer architecture: a node dials out over a
-WebSocket, a worker gets its own git worktree and HOME, and the control plane opens a draft
-PR. It does not yet have the Router half, a trigger lifecycle, Thread subscriptions,
-persistent worker sessions, per-change verification, or multi-repo change sets. The
-control-plane Agent is an administrator question-and-answer tool, not a Router.
+Skein is one control-plane process (FastAPI + SQLite WAL, schema v15), a dial-out Node
+agent and a Vue console. The implemented loop covers:
 
-The security and durability gaps are load-bearing: business frames are accepted before
-`node.register`; frames are not bound to the node's workers; the pending worker-creation map
-is in memory; a late result can move a cancelled ticket back to `review`; `pushed` is true
-even when `git push` failed; workers inherit most of the node's environment. Fix these
-before adding features.
+- **Intake** — connectors submit idempotent triggers through `/api/v1/triggers`, the signed
+  GitHub webhook normalizes issues/PRs/comments, and deterministic admission decides
+  `ignore` / `record` / `process`. With `SKEIN_ROUTER_INTAKE=1` new-Thread `process`
+  triggers can wait in a queue for one batched Router model decision.
+- **Continuity** — Threads, triggers and tickets share durable `thread_bindings`: one
+  active write binding per Thread, carrying the live `worker_id` when a worker is
+  attached; observe bindings let a ticket watch other Threads. Follow-ups reach the active
+  worker (or resume a retained one), and `thread_observations` records what observers saw.
+- **Delivery** — durable dispatch, candidate evidence, node and control-host verification,
+  receipts, scope and per-ticket execution overrides, capability-aware placement and node
+  drain, draft PRs and external PR review. Human approval/rejection is a hard gate; Skein
+  never merges.
+- **Router and memory** — `SKEIN_ROUTER=off|rules|model`, deterministic slash commands,
+  proactive dispatch with budgets and confirmations, directory search, Context Bundles,
+  durable scoped memory (`remember` / `recall` / `forget`) and durable full-duplex chat
+  jobs. The Watchdog reports a bounded brief and durable findings and can optionally ask a
+  model for findings (`note` or `file_ticket` only).
 
-## 2. Scope and assumptions
+## Active workstreams
 
-- One control-plane process, one SQLite writer; no Postgres or message queue in this plan.
-- One team/workspace; no multi-tenancy.
-- The node remains the execution environment and keeps the repository in place.
-- A model gateway is OpenAI-compatible. The Router must have a rules-only mode for offline
-  demos and tests.
-- The human gate is non-negotiable: no automatic merge, no automatic approval.
-- Existing deployments keep working: new config keys default to the old behavior.
+### Delivery and isolation
 
-## 3. Workstreams
+- Per-change ephemeral verification backend behind the existing `Verifier` protocol,
+  starting with a container backend; the local verifier stays the honesty check.
+- Read-only multi-repo aggregation, then ordered ChangeSets and joint verification.
+- Stronger default worker isolation (containerized runtime, non-root, limits), an egress
+  allowlist and short-lived model credentials per worker.
+- Runbook authoring surface on top of the existing `runbooks` / `runbook_versions` tables.
 
-### P0 — safe, durable, honest (weeks 1–3)
+### Router quality
 
-**P0-1. Channel trust.**
-- Reject every business frame before `node.register`.
-- Bind each registered socket to one `node_id`; a frame carrying `worker_id` must belong to
-  a dispatch of that node.
-- Delete the peer/room listener and the `peer_url` field.
-- Add security tests for forged `result`, `worker.created`, `ack`, and cross-node
-  `worker_id`.
+- Evaluate semantic intake and Router actions against offline fixtures and real dogfooding;
+  keep deterministic direct-through, follow-up and resume paths unchanged.
+- Improve memory recall, Context Bundle slices and Watchdog findings from observed failures,
+  without adding automatic transcript memory or an embedding store.
+- The Router never gets shell access, repository writes or merge authority.
 
-**P0-2. Durable dispatch.**
-- Remove `ChannelHub._pending`; persist `dispatch_id` and `worker_id` before sending
-  `worker.create`.
-- Consume `node.register.workers[]` on reconnect and reconcile in-flight dispatches.
-- Store progress and `nack`; guard every state transition with the previous state and
-  `rowcount`.
-- Use `BEGIN IMMEDIATE` for dispatch, result, and review transactions.
-- Crash-injection test: kill the control plane between `worker.create` and
-  `worker.created`; restart; no lost or duplicate dispatch.
+### Operator and open-source readiness
 
-**P0-3. Worker boundary and truthful result.**
-- Replace the four-key denylist with an allowlist (`PATH`, `HOME`, `LANG`, explicit model
-  variables, optional proxy variables).
-- Stop copying the node's `~/.claude/settings.json` and `.claude.json` into the worker HOME.
-- Record `pushed` only when `git push` exits 0; store `push_error` otherwise; do not open a
-  PR for a failed push.
-- Keep `session_id` from `worker.created` and associate it with the ticket, dispatch and
-  node; pass the worker HOME to the transcript sync.
-- Non-root node image; document the isolation level honestly.
+- English-first console copy with Chinese as a locale, a wheel that ships the built console,
+  tagged releases with checksums, and a real security contact.
+- Container isolation for standalone connector examples.
+- Keep public docs deployment-agnostic: placeholders only, no real hosts or credentials.
 
-**P0-4. Human-only review.**
-- Add `ticket.review` to `access.py`, grant it to `admin`/`owner`, add it to `HUMAN_ONLY`,
-  and update `api.py` to use it. Machine and assistant credentials get 403.
-- Update the permission matrix documentation and its test.
+## Rules
 
-**P0-5. Delete and tell the truth.**
-- Delete the peer/room subsystem, `prompts.py` and the canary tables, `llm.py`,
-  `scheduler.dispatch`, `store.assign`, `store.event_seen`, the `worker.destroy` branch,
-  in-process driver execution, and the chat/QA reverse proxy from the core (move the last
-  two to `examples/`).
-- Remove the legacy forum source names and the old visibility/entry-level aliases from the
-  core path; a forum connector normalizes them into the generic envelope.
-- Fix the documentation claims that do not match the code (`no inbound port`, `running`,
-  `progress`/`nack`, sandbox quotas, single writer, prompt revisions wired).
-- Add `docs/status.md` with one row per capability and a link to code or a test.
+- One control-plane process, one SQLite writer; no Postgres or message queue.
+- Authorization lives in `skein/access.py`; every route declares `require(...)`.
+- Every new configuration key is documented in `.env.example` and
+  [configuration.md](configuration.md) and defaults to the previous behaviour.
+- Schema changes are idempotent additive steps with frozen upgrade fixtures and an entry in
+  [schema-migrations.md](schema-migrations.md).
+- Tests run offline with external services faked; UI claims must match code or be marked
+  roadmap in [status.md](status.md).
+- One logical change per commit; keep refactors separate from behaviour changes.
 
-**P0-6. Documentation concept layer.**
-- Add `docs/concepts.md`, `docs/connectors.md`, `docs/status.md`,
-  `docs/deployment-profiles/`, `examples/deployments/small-team/` and
-  `examples/auth/legacy-provider/`.
-- Rewrite `README.md`, `README.zh-CN.md`, `docs/product.md`, `docs/architecture.md`,
-  `docs/quickstart.md`, `docs/assistants.md`, `docs/authentication.md`,
-  `docs/extending.md`, `docs/control-plane.md`, `docs/console.md` and `.env.example` around
-  the generic concepts.
-- Move the deployment case study to the examples tree; leave a short pointer at the old path.
-- Acceptance: core docs contain no internal or deployment-specific names; every capability
-  in the README maps to a row in `docs/status.md`; `deploy/scripts/check-links.py` passes;
-  the concept page uses Source/Connector/Trigger/Thread/Ticket/Worker/Verification/Receipt
-  and does not present the legacy forum dialect as the default.
+## Not planned
 
-### P1 — continuity spine (weeks 4–9)
-
-**P1-1. Triggers and Threads.**
-- Add `triggers` and `subscriptions` tables; one `ingest_trigger()` on every intake path.
-- Normalize `(source, external_id)`, `thread_key`, `actor`, `text`, `mentioned`.
-- Resolve Threads with one `ThreadResolver`; public API tickets get a Thread.
-- `admission.decide` runs on every intake path but defaults to record-only
-  (`SKEIN_ADMISSION_ENFORCE=0`); the existing behavior is unchanged until an operator
-  opts in.
-- Add per-source rate limits and a content dedup window.
-
-**P1-2. Worker sessions.**
-- Add `worker_sessions` and `progress_events`; a worker has a stable identity per ticket.
-- Retain the worktree and HOME through review when `SKEIN_WORKER_RETAIN=1`; default 0 is the
-  old cleanup-at-result behavior.
-- Reopen: check out the ticket branch (not a detached HEAD), resume the agent session when
-  possible, otherwise reopen from the branch and ticket history.
-- Add `worker.message` / `worker.release` / `steer_accepted` / `steer_applied` /
-  `worker.out_of_scope`; persist steers so a node restart can redeliver unacknowledged ones.
-- Release only when the branch is pushed or a human explicitly discards it.
-
-**P1-3. Thin Router.**
-- `SKEIN_ROUTER=off|rules|model`; rules first, model optional.
-- A single `primary` session; `router_messages`, `router_turns`, `router_inbox`.
-- Batch queued triggers (default 8) in one model call; one `running` turn per session.
-- Tools: `create_ticket`, `append_to_ticket`, `dispatch`, `cancel`, `subscribe`,
-  `unsubscribe`, `inspect`, `note`, `ask_human`. No Bash, no repository write, no merge.
-- Every tool re-checks state and permissions; the model never writes SQL.
-- On restart, an over-age `running` turn becomes `aborted` and its triggers return to
-  `queued`.
-
-**P1-4. Change Receipt v0.**
-- One verification command per change: command, exit code, log tail, head SHA.
-- The control plane generates the receipt; the agent never self-reports it.
-- Render only fields that are real. `preview_url`, image digest, cost and sandbox
-  attestation are P2 and must not appear in the UI or the launch copy before they exist.
-- Attach the receipt to the ticket and the draft PR.
-
-### P2 — isolation, verification, open source (weeks 10–13+, parallel where possible)
-
-- Containerized worker runtime by default; non-root, read-only root, cgroup limits,
-  ephemeral storage, egress allowlist; Kubernetes Job as an alternative backend.
-- Per-change ephemeral preview environment (compose first, Kubernetes namespace second),
-  with TTL, concurrency cap, cleanup and an evidence bundle.
-- Read-only multi-repo aggregation (one ticket links to several existing PRs), then ordered
-  ChangeSets and joint verification.
-- Container isolation for connectors: no host network, no hostPath, no service-account
-  token, resource quotas, local dead-letter file.
-- OSS release engineering: English-first defaults, public-registry lockfiles, a wheel that
-  contains the console, a tagged release with checksums, governance files and a real
-  security contact.
-- Watchdog read-only v2: facts over HTTP/SQL read-only, no direct database writes.
-
-## 4. First 10 PRs
-
-| # | PR | Main files | Acceptance |
-|---|---|---|---|
-| 1 | Delete the peer/room subsystem | `node-agent.mjs`, `channel.py`, `scheduler.py`, `db.py`, `docs/architecture.md` | no listening socket in the node; no `room.*`/`peer.*` producer |
-| 2 | Channel trust: reject pre-register frames, bind the socket | `channel.py`, new `test_channel_security.py` | forged `result`/`worker.created` rejected; cross-node `worker_id` rejected |
-| 3 | Durable dispatch and reconnect reconciliation | `channel.py`, `db.py`, `node-agent.mjs`, `scheduler.py` | kill between create/created loses nothing; late result cannot revive a terminal ticket |
-| 4 | Worker boundary and truthful result | `worker-env.mjs`, `node-agent.mjs`, `transcript-sync.mjs`, `forge.py` | no control-plane token in the worker; failed push has `push_error` and opens no PR |
-| 5 | Human-only review | `access.py`, `api.py`, tests | machine/assistant review is 403; a human admin can review |
-| 6 | Delete dead code | `llm.py`, `prompts.py`, `watchdog_agent.py`, `scheduler.py`, `store.py`, `driver.py`, `config.py` | zero imports/references; tests stay green |
-| 7 | Repository and release hygiene | `.gitignore`, lockfiles, `pyproject.toml`, version test | `npm ci` passes; wheel contains console, LICENSE and README |
-| 8 | Documentation truth and status matrix | `README.md`, `docs/architecture.md`, `docs/sandbox.md`, `docs/control-plane.md`, new `docs/status.md` | every load-bearing claim matches code or is marked "not implemented" |
-| 9 | English-first defaults | worker/dispatch/pr-body templates, console i18n, CI locale check | core prompts and PR body contain no Chinese; console defaults to English |
-| 10 | Continuity skeleton | `triggers.py`, `threads.py`, `db.py`, `api.py`, `public_api.py`, tests | the same external event twice yields one trigger and one ticket; four intake paths resolve to one Thread |
-
-PRs 1–9 are P0 and can mostly run in parallel; PR 10 starts P1. The Router, outbox and
-receipt follow PR 10.
-
-## 5. Test strategy
-
-- Unit tests for every state transition and every permission cell.
-- Protocol tests with a fake node: register, create, dispatch, progress, result, nack,
-  cancel, reconnect; assert that unregistered frames are rejected.
-- Crash tests: kill the control plane during dispatch and during a Router turn; restart and
-  assert exactly-once delivery.
-- End-to-end with a fake agent and a fake forge; no network.
-- A real Linux smoke run for the sandbox: an intentional memory hog is killed by the cgroup
-  and the control plane stays healthy. CI asserts the cgroup arguments; the real run is a
-  release checklist item.
-
-## 6. Acceptance and demo
-
-The first demo is deliberately small: an un-mentioned event arrives; admission records it;
-the Router opens a ticket and dispatches; the worker pushes a branch; the control plane
-attaches a receipt (command, exit code, log tail, head SHA); a follow-up in the same Thread
-reaches the same worker; a human approves. The demo must be able to show:
-
-- the same `worker_id` before and after the follow-up;
-- no new Router turn for the follow-up;
-- a real receipt, not a string the worker wrote about itself;
-- no merge, and no deployment to the shared test environment.
-
-If the continuity spine is not ready, ship the receipt-only demo and label the Router as
-the next milestone. Do not fake continuity.
-
-## 7. Non-goals for this plan
-
-- Automatic merge or automatic approval.
-- Multi-tenant SaaS, billing, plugin marketplace.
-- Prompt self-modification or a peer-to-peer worker mesh.
-- gVisor/microVMs, a second forge, or a second coding-agent implementation before the first
-  one is stable.
-- A general workflow builder, RPA tool, or chat product.
-
-## 8. Metrics
-
-- Events that should not have been opened as tickets (false-positive rate).
-- First-pass acceptance rate.
-- Time from trigger to draft PR (p50/p95).
-- Human interventions per task.
-- Stuck dispatches after 24 hours.
-- Cross-repo change success rate (once ChangeSets exist).
-- Router decisions and tokens per batch; the same log replayed with direct-through off.
+- Automatic merge or automatic approval; a person is the gate.
+- Multi-tenant SaaS, billing or a plugin marketplace.
+- Prompt self-modification, a peer-to-peer worker mesh or gVisor/microVMs in the near term.
+- A general workflow builder, RPA tool or chat product.

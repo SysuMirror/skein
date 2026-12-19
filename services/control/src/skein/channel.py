@@ -1602,19 +1602,6 @@ class ChannelHub:
                 str(row["dispatch_id"]), str(row["ticket_id"])
             )
             scheduled += 1
-        # Legacy rows created before candidates existed still render from the dispatch.
-        legacy = self._conn.execute(
-            "SELECT d.id, d.ticket_id FROM dispatches AS d"
-            " JOIN tickets AS t ON t.id = d.ticket_id"
-            " WHERE d.state = 'done' AND d.head_sha != ''"
-            " AND t.status IN ('review', 'revising')"
-            " AND t.current_candidate_id IS NULL"
-            " AND NOT EXISTS (SELECT 1 FROM control_verifications AS c"
-            "  WHERE c.dispatch_id = d.id AND c.head_sha = d.head_sha)"
-        ).fetchall()
-        for row in legacy:
-            self._schedule_control_verification(str(row["id"]), str(row["ticket_id"]))
-            scheduled += 1
         return scheduled
 
     def _on_nack(self, msg: dict, worker: sqlite3.Row) -> None:

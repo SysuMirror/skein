@@ -268,8 +268,8 @@
 
     inv1: {label: '单 active 写绑定', x: 320, y: 1090, w: 190, h: 38, kind: 'pill',
       mod: 'idx_thread_bindings_one_active_write', desc: '每 Thread 最多一个 active write 绑定，数据库 partial unique index 强制。'},
-    inv2: {label: '单 active 写订阅', x: 520, y: 1090, w: 190, h: 38, kind: 'pill',
-      mod: 'idx_subscriptions_one_writer_ticket / thread', desc: '每 Thread 与每 Ticket 最多一个 active write 订阅；resume 与失败派工同事务释放旧写者。'},
+    inv2: {label: 'live worker 挂接', x: 520, y: 1090, w: 190, h: 38, kind: 'pill',
+      mod: 'thread_bindings.worker_id', desc: '仅 active write 绑定的自身 Thread 挂接一个 live worker_id；resume、失败派工与释放同事务清空旧写者。'},
     inv3: {label: '单 ready 候选', x: 320, y: 1145, w: 190, h: 38, kind: 'pill',
       mod: 'idx_candidates_one_ready', desc: '每 Ticket 最多一个 ready 候选；新结果 supersede 旧候选而不是覆盖 head。'},
     inv4: {label: '单未决恢复动作', x: 520, y: 1145, w: 190, h: 38, kind: 'pill',

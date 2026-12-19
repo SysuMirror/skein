@@ -2,11 +2,7 @@
 
 > A **connector** turns an external source into Skein triggers. A forum, a chat, an issue
 > tracker, a CI job and a monitoring alert are all connectors. The core does not know which
-> one it is talking to.
->
-> The code and older docs call a connector's credential an **assistant**. "Connector" is the
-> open-source name; the credential, the public API and the callback signature are the same
-> thing. The code keeps `assistant` for compatibility.
+> one it is talking to. Each connector uses its own scoped credential.
 
 ## The contract in one picture
 
@@ -190,16 +186,16 @@ it is a worker, not a connector.
 
 A connector sends the same `thread_key` for every event in one conversation:
 
-- If a worker is already handling that Thread (an active subscription), the trigger is
-  delivered to that worker and no new ticket is created.
-- If an active ticket exists but no worker is subscribed, the trigger is appended to the
-  ticket as a follow-up.
+- If a worker is already handling that Thread (its active write binding carries a live
+  `worker_id`), the trigger is delivered to that worker and no new ticket is created.
+- If an active ticket exists but has no live worker, the trigger is appended to the ticket
+  as a follow-up (or resumes a retained worker when possible).
 - Otherwise, a new ticket is created.
 
 The `external_id` must still be new for each event; reusing it is a replay, not a follow-up.
-A Thread has at most one active write worker: when a new worker starts on the same Thread
-or ticket, the previous writer's subscription is released in the same transaction, so a
-follow-up is delivered to one worker only.
+A Thread has at most one active write binding: when a new worker starts on the same Thread
+or ticket, the previous writer is detached in the same transaction, so a follow-up is
+delivered to one worker only.
 
 ## Example connectors
 
@@ -245,8 +241,8 @@ The supported events are `issues.opened/reopened/edited`,
 `issue_comment.created/edited` (comments on PRs included),
 `pull_request_review_comment.created/edited`, `pull_request_review.submitted`, and
 `pull_request.synchronize/closed` (recorded as lifecycle evidence). CI events are not
-ingested yet. Replies back to GitHub are a separate switch (`SKEIN_GITHUB_REPLY`, not yet
-implemented).
+ingested yet. Replies back to GitHub are a separate switch (`SKEIN_GITHUB_REPLY`, off by
+default).
 
 A forum is **one** source, not the default. The core docs never assume a forum.
 
@@ -260,9 +256,10 @@ A forum is **one** source, not the default. The core docs never assume a forum.
 - Rate-limit your own outbound submissions; the control plane also rate-limits.
 - A connector that observes a public source should have a policy for noise: allowlists,
   mention requirements, and a budget. The deterministic admission rules are in
-  [architecture.md](architecture.md); the semantic slow path is roadmap.
+  [architecture.md](architecture.md); `SKEIN_ROUTER_INTAKE=1` enables the opt-in, batched
+  semantic intake path in model mode.
 
-## Forum connector（示例）
+## Forum connector (example)
 
 An independent process polls a forum and posts `thread.reply` callbacks back onto the
 original discussion. It uses the public API and the signed callback only. It does not open
