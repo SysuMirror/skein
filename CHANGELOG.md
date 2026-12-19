@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Console — 超级代理 section (`/core`): when the control plane runs the Super Agent core
+  (`SKEIN_AGENT=1`) the console adds a navigation entry with four tabs: **对话** (chat
+  with the core Router and a state strip: loop, model, driver, workers, queued events,
+  open reports), **工作项** (status filters, a file-work form, a「待决定的上报」strip with
+  approve / request_changes / reject for open plans and reports, and a detail view with
+  acceptance, scope, dispatch / steer / cancel, the submission for review with verification
+  and log, reports, sessions and the decision ledger), **记忆** (search, add, forget) and
+  **流水** (events and the decision ledger). The entry is hidden while
+  `/internal/agent/state` answers 404, so a control plane without the core looks
+  unchanged. Backed by a new `GET /internal/agent/threads` listing.
 - Super Agent core — autonomy budget: one client request (a message or filed work in a
   thread) pays for at most six Router-initiated worker launches (create-and-dispatch,
   dispatch, plan approval/`request_changes`, steer). Past it the core refuses the launch

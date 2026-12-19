@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { statusLabel, statusTone } from "../labels";
+import { statusLabel, statusTone, type StatusTone } from "../labels";
 
 const props = defineProps<{
   status: string;
   label?: string;
+  tone?: StatusTone;
 }>();
 
-const tone = computed(() => statusTone(props.status));
+const tone = computed(() => props.tone ?? statusTone(props.status));
 
 const text = computed(() => props.label ?? statusLabel(props.status));
 </script>

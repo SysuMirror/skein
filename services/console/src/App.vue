@@ -10,7 +10,8 @@ import {
   NMessageProvider,
   type GlobalThemeOverrides,
 } from "naive-ui";
-import { fetchRouterSessions, type RouterSessionRecord } from "./api";
+import { ApiError, fetchRouterSessions, type RouterSessionRecord } from "./api";
+import { fetchAgentState } from "./coreApi";
 import ErrorBar from "./components/ErrorBar.vue";
 import { useLiveStore } from "./live";
 import { useConsoleStore } from "./store";
@@ -166,13 +167,33 @@ const darkOverrides: GlobalThemeOverrides = {
 };
 
 // 导航只显示当前账号用得上的入口；服务端仍会再判一次权限
+const coreAvailable = ref(true);
+
+async function probeCore() {
+  if (!store.connected) return;
+  try {
+    await fetchAgentState();
+    coreAvailable.value = true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) coreAvailable.value = false;
+  }
+}
+
 const navItems = computed(() =>
   [
     { label: "今日", key: "/inbox", show: true },
     { label: "工单", key: "/tickets", show: true },
+    { label: "超级代理", key: "/core", show: coreAvailable.value },
     { label: "运行", key: "/fleet", show: true },
   ].filter((item) => item.show),
 );
+
+const CORE_NAV = [
+  { label: "对话", key: "/core/chat" },
+  { label: "工作项", key: "/core/works" },
+  { label: "记忆", key: "/core/memories" },
+  { label: "流水", key: "/core/activity" },
+];
 
 const RUNS_NAV = computed(() =>
   [
@@ -258,7 +279,8 @@ watch(
   { immediate: true },
 );
 
-const section = computed<"runs" | null>(() => {
+const section = computed<"runs" | "core" | null>(() => {
+  if (route.path === "/core" || route.path.startsWith("/core/")) return "core";
   const roots = ["/fleet", "/nodes", "/workers", "/events", "/calls", "/signals", "/connectors"];
   if (roots.some((root) => route.path === root || route.path.startsWith(`${root}/`))) {
     return "runs";
@@ -280,7 +302,10 @@ function openNav(key: string) {
 }
 
 onMounted(() => {
-  void store.refresh().then(() => loadSessions());
+  void store.refresh().then(() => {
+    loadSessions();
+    void probeCore();
+  });
   sessionsTimer = window.setInterval(() => void loadSessions(), 30000);
 });
 
@@ -291,7 +316,10 @@ onBeforeUnmount(() => {
 watch(
   () => route.path,
   () => {
-    if (store.connected) void loadSessions();
+    if (store.connected) {
+      void loadSessions();
+      void probeCore();
+    }
   },
 );
 </script>
@@ -435,6 +463,10 @@ watch(
                 <svg v-else-if="item.key === '/agent'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 3.5h10a1.25 1.25 0 0 1 1.25 1.25v5.1A1.25 1.25 0 0 1 13 11.1H7.1L4.2 13.4V11.1H3A1.25 1.25 0 0 1 1.75 9.85v-5.1A1.25 1.25 0 0 1 3 3.5z" />
                 </svg>
+                <svg v-else-if="item.key === '/core'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 1.9 13.2 4.9v6.2L8 14.1l-5.2-3V4.9L8 1.9z" />
+                  <path d="M8 5.1v5.8M5.5 6.6l5 2.8M10.5 6.6l-5 2.8" />
+                </svg>
                 <svg v-else-if="item.key === '/tickets'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M4.25 2.5h5.1L12.75 6v7.25a.75.75 0 0 1-.75.75H4.25a.75.75 0 0 1-.75-.75V3.25a.75.75 0 0 1 .75-.75z" />
                   <path d="M9.25 2.6V6h3.4M5.75 8.75h4.5M5.75 11h3" />
@@ -485,9 +517,22 @@ watch(
             </div>
           </aside>
           <main class="main">
-            <nav v-if="section" class="runs-tabs" aria-label="运行分区">
+            <nav v-if="section === 'runs'" class="runs-tabs" aria-label="运行分区">
               <button
                 v-for="item in RUNS_NAV"
+                :key="item.key"
+                type="button"
+                class="runs-tabs__item"
+                :class="{ active: subnavActive(item.key) }"
+                :aria-current="subnavActive(item.key) ? 'page' : undefined"
+                @click="openNav(item.key)"
+              >
+                {{ item.label }}
+              </button>
+            </nav>
+            <nav v-else-if="section === 'core'" class="runs-tabs" aria-label="超级代理分区">
+              <button
+                v-for="item in CORE_NAV"
                 :key="item.key"
                 type="button"
                 class="runs-tabs__item"

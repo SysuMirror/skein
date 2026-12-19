@@ -153,8 +153,10 @@ agent in a worktree and was smoke-tested against a temporary git repository. Wit
 `SKEIN_AGENT=1` the control plane builds the core (`__main__.build_agent`: its own SQLite
 file, the shared model gateway, an optional `local` worker), mounts `/internal/agent/*`
 and runs the loop as a supervised lifespan task — startup calls `recover()`, shutdown
-calls `aclose()`. No v1 route or table is modified, and the console has no page for the
-core yet. `run_forever` drains the event queue continuously, sleeps on an
+calls `aclose()`. No v1 route or table is modified. The console's 超级代理
+section (`/core`, `AgentView`'s sibling views `Core*View.vue`) is the core's workbench: chat
+with the Router, work items, plan/report decisions, submission review, memory and the
+ledger, hidden while `/internal/agent/state` is 404. `run_forever` drains the event queue continuously, sleeps on an
 async wake event, and new ingested events call `wake()`; `stop()` ends it cleanly.
 
 Worker runs never block their caller. Dispatch, an approved or revised plan and a steer

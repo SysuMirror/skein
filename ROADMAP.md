@@ -32,9 +32,9 @@ beside that ticket chain.
 
 ## Now — hardening the working spine
 
-- **Super Agent core** (`skein/agent`, opt-in with `SKEIN_AGENT=1`) — a console page over
-  `/internal/agent`, a node adapter for its `WorkerDriver`, `request_changes` on submitted
-  work, and a shadow run beside v1 before any part of v1 is retired.
+- **Super Agent core** (`skein/agent`, opt-in with `SKEIN_AGENT=1`) — a node adapter for
+  its `WorkerDriver`, `request_changes` on submitted work, and a shadow run beside v1
+  before any part of v1 is retired.
 - Release engineering: English-first console copy with Chinese as a locale, a wheel that
   ships the built console, tagged releases with checksums, a real security contact.
 - An evaluation harness for semantic intake and Router decisions; keep improving memory,

@@ -12,6 +12,7 @@
 | --- | --- | --- | --- |
 | `/inbox` (`/today` redirects here) | Today | `/internal/stream` | Live formation (nodes on two wings, the human review gate at the apex), a situation line, counters, the review/staged/stuck lanes, the「待我处理」inbox (review / changes / decision / blocked / disclosure), activity, fleet health and the review ledger |
 | `/agent`, `/agent/:session` | Agent | `/internal/router/chat`, `/internal/router/thread/{session}`, `/internal/router/sessions`, `/internal/router/state` | One page per Router conversation; `/agent` starts a new one, the sidebar lists recent sessions; a right rail shows auto-dispatch state, budgets and pause/resume |
+| `/core/chat`, `/core/works`, `/core/works/:ref`, `/core/memories`, `/core/activity` | Super Agent (`/core` sub-tabs: 对话 / 工作项 / 记忆 / 流水) | `/internal/agent/*` (mounted only with `SKEIN_AGENT=1`) | **对话**: talk to the core Router (`POST /internal/agent/chat`, 200 s wait, the reply lands in `/threads`), with a state strip (loop, model, driver, in-flight workers, queued events, open reports). **工作项**: list with status filters, "file work" form (title, summary, acceptance lines, scope allow/deny, plan-first), a「待决定的上报」strip for every open plan/concern/proposal/blocker with approve / request_changes / reject, and a per-work detail: acceptance, scope, dispatch / steer / cancel, the submission for review (branch, head, changed files, verification state and log, the worker's note, approve / reject — approval records the verdict, it never merges), reports, sessions and the decision ledger. **记忆**: search/recall, add and forget durable memories. **流水**: the newest events and decisions, refreshed every 5 s |
 | `/tickets`, `/tickets/:id` | Tickets | `/internal/tickets`, `/internal/tickets/{id}`, `/internal/triggers` | List; file a manual ticket; the ticket page dispatches, cancels, closes a staged duplicate as rejected, accepts / rejects / requests changes, records accept-or-reject verdicts on follow-ups, and holds the receipt (with the scope check), triggers, workers, verifications, the split parent/children and the repository baseline (with a re-probe button) |
 | `/fleet` | Operations · overview | `/internal/topology` | Force-directed map (nodes / tickets / workers) and the recent-dispatch table |
 | `/nodes`, `/nodes/:id` | Operations · nodes | `/internal/nodes` | Status, repository targets, capabilities, capacity, last heartbeat |
@@ -52,7 +53,18 @@ Interaction conventions:
   every other source. The `(source, external_id)` pair is the idempotency key.
 - **Review is a person's decision.** A machine token cannot approve, request changes or
   reject, nor record a follow-up verdict, and nothing is merged automatically.
-- Deep links work for tickets, workers and nodes.
+- **The Super Agent core has its own navigation entry** (超级代理). It appears only while
+  `/internal/agent/state` answers; when the control plane runs without `SKEIN_AGENT=1` the
+  entry stays hidden (a direct `/core` link explains how to enable the core). Core pages
+  poll their reads a few seconds apart, and every action (file, dispatch, steer, cancel,
+  plan decision, review, memory) is sent to `/internal/agent/*`, which re-checks the same
+  permissions as the rest of the console; a member sees the pages read-only.
+- **A plan decision reaches the worker; a submission approval does not merge.** Approving or
+  asking for changes on a plan report resumes the worker in the core; approving a submission
+  records the verdict and releases the session's worktree, while the branch stays for a
+  person to merge.
+- Deep links work for tickets, workers and nodes, and for a core work item
+  (`/core/works/W-XXXXXX`).
 
 ## What each role sees
 
@@ -60,16 +72,17 @@ The console hides what a role cannot do; the server enforces it regardless.
 
 | | member | admin | owner |
 | --- | --- | --- | --- |
-| Read everything | ✓ | ✓ | ✓ |
-| File a manual ticket | ✓ | ✓ | ✓ |
-| Dispatch / cancel | | ✓ | ✓ |
-| Approve / reject / request changes a delivery | | ✓ | ✓ |
-| Agent (Router chat) | | ✓ | ✓ |
+| Read everything (incl. core works, reports, ledger, memory) | ✓ | ✓ | ✓ |
+| File a manual ticket or a core work item | ✓ | ✓ | ✓ |
+| Dispatch / cancel / steer (tickets and core work) | | ✓ | ✓ |
+| Approve / reject / request changes a delivery, plan or report | | ✓ | ✓ |
+| Agent (Router chat, core chat) | | ✓ | ✓ |
 | Connectors page | | ✓ | ✓ |
 | Node tokens (`skein node`) | | ✓ | ✓ |
+| Remember / forget core memories | | ✓ | ✓ |
 
 The machine token can do everything except actions reserved for people: approving/rejecting a
-delivery and talking to the Router.
+delivery, deciding a plan or report, and talking to a Router.
 
 ## Live updates
 

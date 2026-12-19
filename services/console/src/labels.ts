@@ -145,3 +145,91 @@ export function verificationLabel(state: string): string {
   }
 }
 
+/** The Super Agent core (skein/agent): its own smaller vocabulary of states. */
+export const CORE_WORK_STATUS_LABEL: Record<string, string> = {
+  open: "待派",
+  active: "进行中",
+  waiting: "等决定",
+  review: "待验收",
+  done: "已完成",
+  cancelled: "已取消",
+};
+
+export const CORE_REPORT_KIND_LABEL: Record<string, string> = {
+  plan: "方案",
+  concern: "顾虑",
+  proposal: "提议",
+  blocker: "阻塞",
+};
+
+export const CORE_REPORT_STATUS_LABEL: Record<string, string> = {
+  open: "待决定",
+  approved: "已批准",
+  rejected: "已拒绝",
+  revising: "待修订",
+};
+
+export const CORE_EVENT_TYPE_LABEL: Record<string, string> = {
+  message: "消息",
+  report: "上报",
+  submission: "提交",
+  worker_failed: "员工失败",
+  work_filed: "人工建单",
+  notice: "系统提示",
+};
+
+export const CORE_ACTION_LABEL: Record<string, string> = {
+  create_work: "建单",
+  file_work: "人工建单",
+  dispatch_work: "派工",
+  decide_report: "决策上报",
+  steer_worker: "指示员工",
+  cancel_work: "取消工作",
+  review: "验收",
+  remember: "记住",
+  forget: "忘记",
+  worker_report: "员工上报",
+  worker_submit: "员工提交",
+  worker_failed: "员工失败",
+  reply: "回复",
+  search: "检索",
+  inspect: "查看",
+  recall: "回忆",
+};
+
+export function coreWorkStatusLabel(status: string): string {
+  return CORE_WORK_STATUS_LABEL[status] ?? statusLabel(status);
+}
+
+export function coreReportKindLabel(kind: string): string {
+  return CORE_REPORT_KIND_LABEL[kind] ?? kind;
+}
+
+export function coreReportStatusLabel(status: string): string {
+  return CORE_REPORT_STATUS_LABEL[status] ?? statusLabel(status);
+}
+
+export function coreEventTypeLabel(type: string): string {
+  return CORE_EVENT_TYPE_LABEL[type] ?? type;
+}
+
+export function coreActionLabel(action: string): string {
+  return CORE_ACTION_LABEL[action] ?? action;
+}
+
+export function coreWorkTone(status: string): StatusTone {
+  switch (status) {
+    case "active":
+      return "info";
+    case "waiting":
+    case "review":
+      return "warn";
+    case "done":
+      return "ok";
+    case "cancelled":
+      return "neutral";
+    default:
+      return "neutral";
+  }
+}
+
