@@ -5,28 +5,24 @@ defineProps<{ state: AgentState | null }>();
 </script>
 
 <template>
-  <div class="state-bar" aria-label="超级代理核心状态">
-    <span v-if="state" class="state-bar__chip">
+  <div v-if="state" class="state-bar" aria-label="超级代理核心状态">
+    <span class="state-bar__chip state-bar__chip--loop">
       <span class="state-bar__dot" :class="{ off: !state.running }" aria-hidden="true"></span>
-      {{ state.running ? "循环运行中" : "循环未运行" }}
+      {{ state.running ? "在线" : "未运行" }}
     </span>
-    <span v-if="state?.model" class="state-bar__chip">
-      模型 <span class="mono">{{ state.model }}</span>
+    <span v-if="state.model" class="state-bar__chip">
+      模型 <b class="mono">{{ state.model }}</b>
     </span>
-    <span v-if="state" class="state-bar__chip">
-      执行器 <span class="mono">{{ state.driver || "未配置" }}</span>
+    <span class="state-bar__chip">
+      执行器 <b class="mono">{{ state.driver || "未配置" }}</b>
     </span>
-    <span v-if="state" class="state-bar__chip" :class="{ 'is-warn': state.workers > 0 }">
+    <span class="state-bar__chip" :class="{ 'is-warn': state.workers > 0 }">
       员工在跑 <b class="mono">{{ state.workers }}</b>
     </span>
-    <span v-if="state" class="state-bar__chip">
+    <span class="state-bar__chip">
       排队事件 <b class="mono">{{ state.pending_events }}</b>
     </span>
-    <span
-      v-if="state"
-      class="state-bar__chip"
-      :class="{ 'is-warn': state.open_reports > 0 }"
-    >
+    <span class="state-bar__chip" :class="{ 'is-warn': state.open_reports > 0 }">
       待决定 <b class="mono">{{ state.open_reports }}</b>
     </span>
   </div>
@@ -50,7 +46,7 @@ defineProps<{ state: AgentState | null }>();
   background: var(--bg-elevated);
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: nowrap;
 }
 
@@ -60,7 +56,7 @@ defineProps<{ state: AgentState | null }>();
 }
 
 .state-bar__chip.is-warn {
-  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
   background: var(--warn-soft);
   color: var(--warn);
 }
@@ -69,14 +65,20 @@ defineProps<{ state: AgentState | null }>();
   color: var(--warn);
 }
 
+.state-bar__chip--loop {
+  color: var(--text);
+}
+
 .state-bar__dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent);
 }
 
 .state-bar__dot.off {
   background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 20%, transparent);
 }
 </style>

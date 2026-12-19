@@ -1,8 +1,8 @@
 import { request } from "./api";
 
 /**
- * The Super Agent core's HTTP surface (`/internal/agent/*`). It exists only when the
- * control plane runs with `SKEIN_AGENT=1`; a 404 from these calls means it is off.
+ * The Super Agent core's HTTP surface (`/internal/agent/*`): the control plane's only
+ * core.
  */
 
 export interface AgentState {

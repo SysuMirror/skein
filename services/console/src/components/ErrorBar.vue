@@ -19,11 +19,10 @@ const emit = defineEmits<{
   gap: 12px;
   min-width: 0;
   max-width: 100%;
-  margin-bottom: 12px;
   padding: 8px 12px;
   background: var(--bad-soft);
   border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   color: var(--bad);
 }
 
@@ -41,7 +40,7 @@ const emit = defineEmits<{
   background: transparent;
   border: none;
   color: var(--accent);
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
 }
 

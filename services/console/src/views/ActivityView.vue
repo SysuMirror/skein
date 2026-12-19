@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { ApiError } from "../api";
 import {
   fetchAgentDecisions,
   fetchAgentEvents,
@@ -9,9 +8,10 @@ import {
   type AgentEvent,
   type AgentState,
 } from "../coreApi";
-import CoreStateBar from "../components/CoreStateBar.vue";
+import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
-import { coreActionLabel, coreEventTypeLabel } from "../labels";
+import StateBar from "../components/StateBar.vue";
+import { actionLabel, eventStatusLabel, eventTypeLabel } from "../labels";
 import { formatShort } from "../time";
 
 const state = ref<AgentState | null>(null);
@@ -20,7 +20,6 @@ const decisions = ref<AgentDecision[]>([]);
 const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
-const unavailable = ref(false);
 const auto = ref(true);
 
 let alive = true;
@@ -30,10 +29,6 @@ let timer: number | undefined;
 function errorText(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   return "请求失败";
-}
-
-function isGone(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404;
 }
 
 async function load(kind: "load" | "refresh") {
@@ -51,16 +46,8 @@ async function load(kind: "load" | "refresh") {
     state.value = stateBody;
     events.value = eventBody.events;
     decisions.value = decisionBody.decisions;
-    unavailable.value = false;
   } catch (err) {
     if (!alive || token !== seq) return;
-    if (isGone(err)) {
-      unavailable.value = true;
-      state.value = null;
-      events.value = [];
-      decisions.value = [];
-      return;
-    }
     error.value = errorText(err);
   } finally {
     if (alive && token === seq) {
@@ -95,7 +82,7 @@ function resultSummary(decision: AgentDecision): string {
   const result = decision.result ?? {};
   if (result.ok === false) return String(result.error ?? "失败");
   const parts: string[] = [];
-  for (const key of ["work_code", "status", "work_status", "session_status"]) {
+  for (const key of ["work_code", "work_status", "session_status"]) {
     if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
   }
   if (result.resumed === true) parts.push("重新启动员工");
@@ -118,52 +105,44 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="unavailable" class="core-activity">
-    <div class="notice">
-      <h3>超级代理核心未启用</h3>
-      <p>
-        当前控制面没有挂载 <span class="mono">/internal/agent</span>。设置
-        <span class="mono">SKEIN_AGENT=1</span> 后，这里会出现事件与决策流水。
-      </p>
-    </div>
-  </section>
-
-  <section v-else class="core-activity">
-    <header class="head">
+  <section class="page">
+    <header class="page-head">
       <div>
-        <h2>流水</h2>
-        <p class="muted">
-          超级代理看到的事件（消息、上报、提交、失败、系统提示）和它/你做过的每一个决定，
-          都记在同一个账本里。
+        <h1>流水</h1>
+        <p class="page-sub">
+          超级代理看到的事件（消息、上报、提交、失败、系统提示）和它/你做过的每一个决定，都记在同一个账本里。
         </p>
       </div>
-      <div class="head__side">
-        <button type="button" class="ghost" @click="toggleAuto">
+      <div class="page-head__side">
+        <button type="button" class="btn" @click="toggleAuto">
           {{ auto ? "暂停自动刷新" : "继续自动刷新" }}
         </button>
-        <button type="button" class="ghost" :disabled="refreshing" @click="load('refresh')">
+        <button type="button" class="btn" :disabled="refreshing" @click="load('refresh')">
           {{ refreshing ? "刷新中" : "刷新" }}
         </button>
       </div>
     </header>
 
-    <core-state-bar :state="state" />
+    <StateBar :state="state" />
 
-    <error-bar v-if="error" :message="error" @retry="load('refresh')" />
+    <ErrorBar v-if="error" :message="error" @retry="load('refresh')" />
 
-    <div v-if="loading" class="hint" aria-busy="true">正在读取流水…</div>
+    <div v-if="loading" class="callout" aria-busy="true">正在读取流水…</div>
+    <div v-else-if="!events.length && !decisions.length" class="card">
+      <EmptyState title="还没有流水" description="在对话里说一句话，或建一个工作项，这里就会出现事件与决定。" />
+    </div>
 
     <div v-else class="columns">
       <section class="panel" aria-label="最近事件">
-        <h3>最近事件 <span class="count mono">{{ events.length }}</span></h3>
-        <div v-if="!events.length" class="hint">还没有事件。</div>
+        <h2 class="section-title">最近事件 <span class="chip">{{ events.length }}</span></h2>
+        <EmptyState v-if="!events.length" title="还没有事件" />
         <ul v-else class="events">
-          <li v-for="event in events" :key="event.id" class="event">
+          <li v-for="event in events" :key="event.id" class="card event">
             <div class="event__head">
-              <span class="type">{{ coreEventTypeLabel(event.type) }}</span>
+              <span class="type">{{ eventTypeLabel(event.type) }}</span>
               <span class="src mono">{{ event.source }}</span>
               <span class="muted">{{ event.actor || "—" }}</span>
-              <span class="event__status" :class="`is-${event.status}`">{{ event.status }}</span>
+              <span class="event__status" :class="`is-${event.status}`">{{ eventStatusLabel(event.status) }}</span>
               <span class="event__time mono">{{ formatShort(event.created_at) }}</span>
             </div>
             <p class="event__text">{{ event.text || "（无正文）" }}</p>
@@ -176,18 +155,18 @@ onBeforeUnmount(() => {
       </section>
 
       <section class="panel" aria-label="决策流水">
-        <h3>决策流水 <span class="count mono">{{ decisions.length }}</span></h3>
-        <div v-if="!decisions.length" class="hint">还没有决定。</div>
+        <h2 class="section-title">决策流水 <span class="chip">{{ decisions.length }}</span></h2>
+        <EmptyState v-if="!decisions.length" title="还没有决定" />
         <ul v-else class="decisions">
           <li
             v-for="item in decisions"
             :key="item.id"
-            class="decision"
+            class="card decision"
             :class="{ failed: item.result.ok === false }"
           >
             <div class="decision__head">
               <span class="decision__actor">{{ item.actor || "系统" }}</span>
-              <span class="decision__action">{{ coreActionLabel(item.action) }}</span>
+              <span class="decision__action">{{ actionLabel(item.action) }}</span>
               <span class="decision__time mono">{{ formatShort(item.created_at) }}</span>
             </div>
             <p v-if="argsSummary(item)" class="decision__args">{{ argsSummary(item) }}</p>
@@ -200,103 +179,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.core-activity {
-  width: 100%;
-  max-width: 1200px;
-  margin: 0 auto;
+.section-title {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-.head h2 {
-  margin: 0;
-  color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.head p {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.head__side {
-  display: flex;
-  flex: 0 0 auto;
+  align-items: center;
   gap: 8px;
-}
-
-.ghost {
-  padding: 6px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  font: 500 13px/1.4 var(--sans);
-  cursor: pointer;
-}
-
-.ghost:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.ghost:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.notice {
-  max-width: 600px;
-  margin: 10vh auto 0;
-  padding: 22px 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  text-align: center;
-}
-
-.notice h3 {
-  margin: 0 0 8px;
-  color: var(--text);
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.notice p {
   margin: 0;
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.hint {
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 15px;
+  font-weight: 650;
 }
 
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 14px;
+  gap: 16px;
   align-items: start;
 }
 
@@ -305,22 +201,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-}
-
-.panel h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.count {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
 }
 
 .events,
@@ -338,11 +218,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  padding: 11px 13px;
 }
 
 .event__head,
@@ -398,7 +274,7 @@ onBeforeUnmount(() => {
 .event__time,
 .decision__time {
   margin-left: auto;
-  color: var(--muted);
+  color: var(--faint);
   font-size: 11.5px;
 }
 
@@ -472,7 +348,7 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 720px) {
-  .head {
+  .page-head {
     flex-direction: column;
   }
 }

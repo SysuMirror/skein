@@ -9,7 +9,6 @@ const props = defineProps<{
 }>();
 
 const tone = computed(() => props.tone ?? statusTone(props.status));
-
 const text = computed(() => props.label ?? statusLabel(props.status));
 </script>
 
@@ -21,25 +20,26 @@ const text = computed(() => props.label ?? statusLabel(props.status));
 .status-tag {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-width: 100%;
-  padding: 2px 9px;
+  padding: 1px 8px;
   border-radius: 999px;
   background: var(--bg-sunken);
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.6;
   white-space: nowrap;
 }
 
 .status-tag::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   flex: 0 0 auto;
   border-radius: 50%;
   background: currentColor;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .status-tag--ok {

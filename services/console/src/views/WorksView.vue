@@ -18,23 +18,25 @@ import {
   type AgentWork,
   type AgentWorkDetail,
 } from "../coreApi";
-import CoreReportCard from "../components/CoreReportCard.vue";
+import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
+import ReportCard from "../components/ReportCard.vue";
 import StatusTag from "../components/StatusTag.vue";
 import {
-  CORE_WORK_STATUS_LABEL,
-  coreActionLabel,
-  coreWorkStatusLabel,
-  coreWorkTone,
-  statusTone,
+  WORK_STATUS_LABEL,
+  actionLabel,
+  sessionStatusLabel,
+  submissionStatusLabel,
   verificationLabel,
+  workStatusLabel,
+  workTone,
 } from "../labels";
 import { useConsoleStore } from "../store";
 import { formatShort } from "../time";
 
 const FILTERS = [
   { value: "", label: "全部" },
-  ...Object.entries(CORE_WORK_STATUS_LABEL).map(([value, label]) => ({ value, label })),
+  ...Object.entries(WORK_STATUS_LABEL).map(([value, label]) => ({ value, label })),
 ];
 
 const route = useRoute();
@@ -43,13 +45,13 @@ const dialog = useDialog();
 const message = useMessage();
 const store = useConsoleStore();
 
-const canOperate = computed(() => store.can("ticket.operate"));
-const canReview = computed(() => store.can("ticket.review"));
-const canFile = computed(() => store.can("ticket.file"));
+const canOperate = computed(() => store.can("work.operate"));
+const canReview = computed(() => store.can("work.review"));
+const canFile = computed(() => store.can("work.file"));
 
 function filterFromQuery(): string {
   const raw = route.query.status;
-  return typeof raw === "string" && raw in CORE_WORK_STATUS_LABEL ? raw : "";
+  return typeof raw === "string" && raw in WORK_STATUS_LABEL ? raw : "";
 }
 
 const works = ref<AgentWork[]>([]);
@@ -58,7 +60,6 @@ const openReports = ref<AgentReport[]>([]);
 const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
-const unavailable = ref(false);
 
 const detail = ref<AgentWorkDetail | null>(null);
 const detailError = ref<string | null>(null);
@@ -106,14 +107,8 @@ async function loadWorks(kind: "load" | "refresh") {
     });
     if (!alive || seq !== worksSeq) return;
     works.value = result.works;
-    unavailable.value = false;
   } catch (err) {
     if (!alive || seq !== worksSeq) return;
-    if (isGone(err)) {
-      unavailable.value = true;
-      works.value = [];
-      return;
-    }
     error.value = errorText(err);
     if (kind === "load") works.value = [];
   } finally {
@@ -130,7 +125,7 @@ async function loadReports() {
     if (!alive) return;
     openReports.value = result.reports;
   } catch {
-    // the open-report strip is auxiliary; the list and detail carry their own errors
+    // the pending-report strip is auxiliary; list and detail carry their own errors
   }
 }
 
@@ -173,11 +168,11 @@ function applyFilter(value: string) {
 }
 
 function openWork(work: AgentWork) {
-  void router.push({ path: `/core/works/${encodeURIComponent(work.code)}`, query: route.query });
+  void router.push({ path: `/works/${encodeURIComponent(work.code)}`, query: route.query });
 }
 
 function closeDetail() {
-  void router.push({ path: "/core/works", query: route.query });
+  void router.push({ path: "/works", query: route.query });
 }
 
 watch(
@@ -203,11 +198,6 @@ function scopeText(work: AgentWork): string {
   return parts.join(" · ");
 }
 
-function countLabel(): string {
-  if (loading.value) return "读取中";
-  return `${works.value.length} 个`;
-}
-
 const workCode = computed(() => detail.value?.work.code ?? "");
 const submission = computed<AgentSubmission | null>(() => detail.value?.latest_submission ?? null);
 const verificationState = computed(() => submission.value?.verification?.state ?? "missing");
@@ -215,26 +205,11 @@ const verificationCommand = computed(() => submission.value?.verification?.comma
 const verificationExit = computed(() => submission.value?.verification?.exit_code ?? null);
 const verificationLog = computed(() => submission.value?.verification?.log_tail ?? "");
 
-function submissionLabel(status: string): string {
-  switch (status) {
-    case "pending":
-      return "待验收";
-    case "revising":
-      return "待修订";
-    case "approved":
-      return "已通过";
-    case "rejected":
-      return "已驳回";
-    default:
-      return status;
-  }
-}
-
 function decisionSummary(decision: { result: Record<string, unknown> }): string {
   const result = decision.result ?? {};
   if (result.ok === false) return String(result.error ?? "失败");
   const parts: string[] = [];
-  for (const key of ["work_code", "status", "work_status", "session_status"]) {
+  for (const key of ["work_code", "work_status", "session_status"]) {
     if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
   }
   if (result.resumed === true) parts.push("重新启动员工");
@@ -279,12 +254,11 @@ async function submitCreate() {
     await loadWorks("refresh");
     void loadReports();
     void router.push({
-      path: `/core/works/${encodeURIComponent(created.code)}`,
+      path: `/works/${encodeURIComponent(created.code)}`,
       query: route.query,
     });
   } catch (err) {
-    if (isGone(err)) unavailable.value = true;
-    else message.error(errorText(err));
+    message.error(errorText(err));
   } finally {
     creating.value = false;
   }
@@ -414,102 +388,66 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="unavailable" class="core-works">
-    <div class="notice">
-      <h3>超级代理核心未启用</h3>
-      <p>
-        当前控制面没有挂载 <span class="mono">/internal/agent</span>。部署方设置
-        <span class="mono">SKEIN_AGENT=1</span> 后，这里会出现工作项、方案审批与提交验收。
-      </p>
-    </div>
-  </section>
-
-  <section v-else class="core-works">
-    <header class="head">
+  <section class="page">
+    <header class="page-head">
       <div>
-        <h2>工作项</h2>
-        <p class="muted">
-          超级代理把每件事登记成一个工作项：先出方案等你批准，实施后提交等你验收；验收只记录结论，合并不在这里。
+        <h1>工作项</h1>
+        <p class="page-sub">
+          每件事登记成一个工作项：先出方案等你批准，实施后提交等你验收；验收只记录结论，合并不在这里。
         </p>
       </div>
-      <div class="head__side">
-        <span class="count mono">{{ countLabel() }}</span>
-        <button type="button" class="ghost" :disabled="refreshing" @click="refreshAll">
+      <div class="page-head__side">
+        <button type="button" class="btn" :disabled="refreshing" @click="refreshAll">
           {{ refreshing ? "刷新中" : "刷新" }}
         </button>
-        <button
-          v-if="canFile"
-          type="button"
-          class="primary"
-          @click="createOpen = !createOpen"
-        >
+        <button v-if="canFile" type="button" class="btn btn--primary" @click="createOpen = !createOpen">
           {{ createOpen ? "收起" : "新建工作项" }}
         </button>
       </div>
     </header>
 
-    <form v-if="createOpen && canFile" class="create" @submit.prevent="submitCreate">
+    <form v-if="createOpen && canFile" class="card create" @submit.prevent="submitCreate">
       <h3>新建工作项（不经过对话，直接交给 Router 安排）</h3>
       <label class="field">
         标题
-        <input v-model="createTitle" type="text" placeholder="一句话说清要做什么" maxlength="200" />
+        <input v-model="createTitle" class="input" type="text" placeholder="一句话说清要做什么" maxlength="200" />
       </label>
       <label class="field">
         说明
-        <textarea
-          v-model="createSummary"
-          rows="3"
-          placeholder="背景、现状、期望；越具体，方案越准"
-        ></textarea>
+        <textarea v-model="createSummary" class="textarea" rows="3" placeholder="背景、现状、期望；越具体，方案越准"></textarea>
       </label>
       <label class="field">
         验收标准（每行一条）
-        <textarea v-model="createAcceptance" rows="3" placeholder="可检查的一条规定一行"></textarea>
+        <textarea v-model="createAcceptance" class="textarea" rows="3" placeholder="可检查的一条规定一行"></textarea>
       </label>
       <div class="create__row">
         <label class="field">
           范围允许（逗号或换行分隔，可空）
-          <input v-model="createAllow" type="text" placeholder="例如 backend/**, docs/**" />
+          <input v-model="createAllow" class="input" type="text" placeholder="例如 backend/**, docs/**" />
         </label>
         <label class="field">
           范围禁止（可空）
-          <input v-model="createDeny" type="text" placeholder="例如 frontend/**" />
+          <input v-model="createDeny" class="input" type="text" placeholder="例如 frontend/**" />
         </label>
       </div>
-      <label class="check">
+      <label class="create__check">
         <input v-model="createPlanFirst" type="checkbox" />
         先出方案，经你批准后再实施（推荐）
       </label>
       <div class="create__actions">
-        <button type="button" class="ghost" @click="createOpen = false">取消</button>
-        <button type="submit" class="primary" :disabled="creating || !createTitle.trim()">
+        <button type="button" class="btn" @click="createOpen = false">取消</button>
+        <button type="submit" class="btn btn--primary" :disabled="creating || !createTitle.trim()">
           {{ creating ? "创建中" : "创建并通知 Router" }}
         </button>
       </div>
     </form>
 
-    <div class="filters" role="group" aria-label="状态筛选">
-      <button
-        v-for="item in FILTERS"
-        :key="item.value || 'all'"
-        type="button"
-        class="filter"
-        :class="{ on: statusFilter === item.value }"
-        :aria-pressed="statusFilter === item.value"
-        @click="applyFilter(item.value)"
-      >
-        {{ item.label }}
-      </button>
-    </div>
-
-    <error-bar v-if="error" :message="error" @retry="loadWorks('load')" />
-
     <section v-if="openReports.length" class="pending" aria-label="待决定的上报">
-      <h3 class="pending__title">
+      <h2 class="section-title">
         待决定的上报
-        <span class="count mono">{{ openReports.length }}</span>
-      </h3>
-      <core-report-card
+        <span class="chip chip--accent">{{ openReports.length }}</span>
+      </h2>
+      <ReportCard
         v-for="report in openReports"
         :key="report.id"
         :report="report"
@@ -519,11 +457,39 @@ onBeforeUnmount(() => {
       />
     </section>
 
+    <div class="seg" role="group" aria-label="状态筛选">
+      <button
+        v-for="item in FILTERS"
+        :key="item.value || 'all'"
+        type="button"
+        class="seg__item"
+        :class="{ on: statusFilter === item.value }"
+        :aria-pressed="statusFilter === item.value"
+        @click="applyFilter(item.value)"
+      >
+        {{ item.label }}
+      </button>
+    </div>
+
+    <ErrorBar v-if="error" :message="error" @retry="loadWorks('load')" />
+
     <div class="split">
       <div class="split__list">
-        <div v-if="loading" class="hint" aria-busy="true">正在读取工作项…</div>
-        <div v-else-if="!works.length" class="hint">
-          {{ statusFilter ? "这个状态下没有工作项。" : "还没有工作项。和超级代理说一句，或在右上角新建一个。" }}
+        <div v-if="loading" class="callout" aria-busy="true">正在读取工作项…</div>
+        <div v-else-if="!works.length" class="card">
+          <EmptyState
+            :title="statusFilter ? '这个状态下没有工作项' : '还没有工作项'"
+            :description="
+              statusFilter
+                ? '换一个状态看看。'
+                : '和超级代理说一句，或在右上角新建一个，它会先出方案再动手。'
+            "
+          >
+            <button v-if="canFile" type="button" class="btn btn--primary btn--sm" @click="createOpen = true">
+              新建工作项
+            </button>
+            <button v-if="statusFilter" type="button" class="btn btn--sm" @click="applyFilter('')">看全部</button>
+          </EmptyState>
         </div>
         <div v-else class="list" role="list">
           <button
@@ -531,48 +497,42 @@ onBeforeUnmount(() => {
             :key="work.id"
             type="button"
             class="row"
-            :class="{ on: selectedRef === work.code }"
+            :class="{ on: selectedRef.toUpperCase() === work.code.toUpperCase() }"
             role="listitem"
-            :aria-current="selectedRef === work.code ? 'true' : undefined"
+            :aria-current="selectedRef.toUpperCase() === work.code.toUpperCase() ? 'true' : undefined"
             @click="openWork(work)"
           >
             <span class="row__top">
               <span class="row__code mono">{{ work.code }}</span>
-              <status-tag
-                :status="work.status"
-                :label="coreWorkStatusLabel(work.status)"
-                :tone="coreWorkTone(work.status)"
-              />
+              <StatusTag :status="work.status" :label="workStatusLabel(work.status)" :tone="workTone(work.status)" />
               <span v-if="work.plan_first" class="chip">先出方案</span>
             </span>
             <span class="row__title">{{ work.title }}</span>
-            <span class="row__meta">更新于 {{ formatShort(work.updated_at) }}</span>
+            <span class="row__meta">{{ formatShort(work.updated_at) }} 更新</span>
           </button>
         </div>
       </div>
 
       <div class="split__detail">
-        <div v-if="!selectedRef" class="hint detail-hint">
-          从左边选一个工作项，查看它的方案、提交、会话和决策记录。
+        <div v-if="!selectedRef" class="card">
+          <EmptyState title="选一个工作项" description="从左边选一个，查看它的方案、提交、会话和决策记录。" />
         </div>
-        <error-bar v-else-if="detailError" :message="detailError" @retry="loadDetail" />
-        <div v-else-if="detailLoading && !detail" class="hint" aria-busy="true">
-          正在读取 {{ selectedRef }}…
-        </div>
+        <ErrorBar v-else-if="detailError" :message="detailError" @retry="loadDetail" />
+        <div v-else-if="detailLoading && !detail" class="callout" aria-busy="true">正在读取 {{ selectedRef }}…</div>
 
-        <article v-else-if="detail" class="detail">
+        <article v-else-if="detail" class="card detail">
           <header class="detail__head">
             <div class="detail__title">
               <span class="code mono">{{ detail.work.code }}</span>
-              <status-tag
+              <StatusTag
                 :status="detail.work.status"
-                :label="coreWorkStatusLabel(detail.work.status)"
-                :tone="coreWorkTone(detail.work.status)"
+                :label="workStatusLabel(detail.work.status)"
+                :tone="workTone(detail.work.status)"
               />
               <span v-if="detail.work.plan_first" class="chip">先出方案</span>
-              <button type="button" class="link detail__close" @click="closeDetail">收起</button>
+              <button type="button" class="btn--link detail__close" @click="closeDetail">收起</button>
             </div>
-            <h3>{{ detail.work.title }}</h3>
+            <h2>{{ detail.work.title }}</h2>
             <p class="muted detail__meta">
               创建 {{ formatShort(detail.work.created_at) }} · 更新 {{ formatShort(detail.work.updated_at) }}
             </p>
@@ -595,7 +555,7 @@ onBeforeUnmount(() => {
             <button
               v-if="detail.work.status === 'open'"
               type="button"
-              class="primary"
+              class="btn btn--primary"
               :disabled="busy === `dispatch:${workCode}`"
               @click="dispatchWork(detail.work)"
             >
@@ -604,14 +564,14 @@ onBeforeUnmount(() => {
             <template v-if="detail.work.status === 'active'">
               <input
                 v-model="steerText"
+                class="input steer-input"
                 type="text"
-                class="steer-input"
                 placeholder="给正在工作的员工补充指示…"
                 @keydown.enter.prevent="steerWork(detail.work)"
               />
               <button
                 type="button"
-                class="ghost"
+                class="btn"
                 :disabled="busy === `steer:${workCode}` || !steerText.trim()"
                 @click="steerWork(detail.work)"
               >
@@ -621,7 +581,7 @@ onBeforeUnmount(() => {
             <button
               v-if="detail.work.status !== 'done' && detail.work.status !== 'cancelled'"
               type="button"
-              class="ghost danger"
+              class="btn btn--danger"
               :disabled="busy === `cancel:${workCode}`"
               @click="cancelWork(detail.work)"
             >
@@ -629,10 +589,10 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <section v-if="submission" class="block submission">
+          <section v-if="submission" class="submission">
             <h4>
               提交验收
-              <status-tag :status="submission.status" :label="submissionLabel(submission.status)" />
+              <StatusTag :status="submission.status" :label="submissionStatusLabel(submission.status)" />
             </h4>
             <p class="muted sub-meta">
               分支 <span class="mono">{{ submission.branch || "—" }}</span>
@@ -644,13 +604,9 @@ onBeforeUnmount(() => {
               <li v-for="file in submission.changed_files" :key="file" class="mono">{{ file }}</li>
             </ul>
             <p class="verify">
-              <status-tag
-                :status="verificationState"
-                :label="verificationLabel(verificationState)"
-                :tone="statusTone(verificationState)"
-              />
+              <StatusTag :status="verificationState" :label="verificationLabel(verificationState)" />
               <span v-if="verificationCommand" class="mono muted">{{ verificationCommand }}</span>
-              <span v-if="verificationExit !== null" class="mono muted">exit {{ verificationExit }}</span>
+              <span v-if="verificationExit !== null" class="chip mono">exit {{ verificationExit }}</span>
             </p>
             <details v-if="verificationLog" class="fold">
               <summary>验证日志</summary>
@@ -664,6 +620,7 @@ onBeforeUnmount(() => {
             <div v-if="submission.status === 'pending' && canReview" class="decide">
               <textarea
                 v-model="reviewNote"
+                class="textarea"
                 rows="2"
                 placeholder="验收意见（退回修改必填：写清楚要改什么；驳回时说明原因）"
                 :disabled="busy === `review:${workCode}`"
@@ -671,7 +628,7 @@ onBeforeUnmount(() => {
               <div class="decide__actions">
                 <button
                   type="button"
-                  class="primary"
+                  class="btn btn--primary"
                   :disabled="busy === `review:${workCode}`"
                   @click="reviewWork('approve')"
                 >
@@ -679,7 +636,7 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
-                  class="ghost"
+                  class="btn"
                   :disabled="busy === `review:${workCode}`"
                   @click="reviewWork('request_changes')"
                 >
@@ -687,7 +644,7 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
-                  class="ghost danger"
+                  class="btn btn--danger"
                   :disabled="busy === `review:${workCode}`"
                   @click="reviewWork('reject')"
                 >
@@ -716,7 +673,7 @@ onBeforeUnmount(() => {
           <section v-if="detail.reports.length" class="block">
             <h4>上报记录</h4>
             <div class="report-list">
-              <core-report-card
+              <ReportCard
                 v-for="report in detail.reports"
                 :key="report.id"
                 :report="report"
@@ -732,7 +689,7 @@ onBeforeUnmount(() => {
             <ul class="sessions">
               <li v-for="session in detail.sessions" :key="session.id">
                 <span class="mono">{{ session.id.slice(0, 14) }}</span>
-                <status-tag :status="session.status" />
+                <StatusTag :status="session.status" :label="sessionStatusLabel(session.status)" />
                 <span class="mono muted">{{ session.branch || "—" }}</span>
                 <span class="muted">{{ formatShort(session.updated_at) }}</span>
               </li>
@@ -745,7 +702,7 @@ onBeforeUnmount(() => {
               <li v-for="item in detail.decisions" :key="item.id" :class="{ failed: item.result.ok === false }">
                 <span class="mono muted">{{ formatShort(item.created_at) }}</span>
                 <span class="ledger__actor">{{ item.actor || "系统" }}</span>
-                <span class="ledger__action">{{ coreActionLabel(item.action) }}</span>
+                <span class="ledger__action">{{ actionLabel(item.action) }}</span>
                 <span class="ledger__result mono">{{ decisionSummary(item) }}</span>
               </li>
             </ul>
@@ -757,214 +714,18 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.core-works {
-  width: 100%;
-  max-width: 1200px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-.head h2 {
-  margin: 0;
-  color: var(--text);
-  font-family: var(--serif);
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.head p {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.head__side {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.count {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.ghost,
-.primary {
-  padding: 6px 12px;
-  border-radius: 8px;
-  font: 500 13px/1.4 var(--sans);
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.ghost {
-  border: 1px solid var(--line-strong);
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-
-.ghost:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.ghost.danger:hover:not(:disabled) {
-  border-color: var(--bad);
-  color: var(--bad);
-}
-
-.primary {
-  padding: 7px 16px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #fff;
-  font-weight: 600;
-}
-
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
-
-.ghost:disabled,
-.primary:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.link {
-  border: none;
-  background: none;
-  color: var(--accent);
-  font: 12.5px/1.4 var(--sans);
-  cursor: pointer;
-}
-
-.link:hover {
-  text-decoration: underline;
-}
-
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.filter {
-  padding: 4px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: 500 12.5px/1.4 var(--sans);
-  cursor: pointer;
-}
-
-.filter:hover:not(.on) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.filter.on {
-  border-color: transparent;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.hint {
-  padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.notice {
-  max-width: 600px;
-  margin: 10vh auto 0;
-  padding: 22px 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  text-align: center;
-}
-
-.notice h3 {
-  margin: 0 0 8px;
-  color: var(--text);
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.notice p {
-  margin: 0;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.7;
-}
-
 .create {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  padding: 16px 18px;
 }
 
 .create h3 {
   margin: 0;
   color: var(--text);
   font-size: 14px;
-  font-weight: 600;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.field input,
-.field textarea {
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font: 13px/1.55 var(--sans);
-}
-
-.field textarea {
-  resize: vertical;
-}
-
-.field input:focus,
-.field textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  font-weight: 650;
 }
 
 .create__row {
@@ -973,7 +734,7 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.check {
+.create__check {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -994,20 +755,20 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
-.pending__title {
+.section-title {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0;
   color: var(--text);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 650;
 }
 
 .split {
   display: grid;
-  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
 }
 
@@ -1033,14 +794,16 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 5px;
   width: 100%;
-  padding: 10px 14px;
+  padding: 11px 14px;
   border: 0;
   border-bottom: 1px solid var(--line);
+  border-left: 3px solid transparent;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease;
 }
 
 .row:last-child {
@@ -1053,6 +816,7 @@ onBeforeUnmount(() => {
 
 .row.on {
   background: var(--accent-soft);
+  border-left-color: var(--accent);
 }
 
 .row__top {
@@ -1071,49 +835,30 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: 13.5px;
   line-height: 1.5;
+  font-weight: 500;
 }
 
 .row__meta {
-  color: var(--muted);
+  color: var(--faint);
   font-size: 11.5px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 4px;
-  background: var(--bg-sunken);
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.5;
-  white-space: nowrap;
 }
 
 .split__detail {
   min-width: 0;
 }
 
-.detail-hint {
-  text-align: center;
-}
-
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  gap: 14px;
+  padding: 18px 20px;
 }
 
-.detail__head h3 {
+.detail__head h2 {
   margin: 8px 0 0;
   color: var(--text);
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 650;
   line-height: 1.45;
 }
 
@@ -1155,14 +900,15 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
-.block h4 {
+.block h4,
+.submission h4 {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0 0 8px;
   color: var(--text);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .acceptance {
@@ -1170,7 +916,7 @@ onBeforeUnmount(() => {
   padding-left: 20px;
   color: var(--text);
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.75;
 }
 
 .detail__actions {
@@ -1182,23 +928,12 @@ onBeforeUnmount(() => {
 
 .steer-input {
   flex: 1 1 220px;
+  width: auto;
   min-width: 0;
-  padding: 6px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font: 13px/1.5 var(--sans);
-}
-
-.steer-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .submission {
-  padding: 12px 14px;
+  padding: 14px 15px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-sunken);
@@ -1263,23 +998,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
-}
-
-.decide textarea {
-  width: 100%;
-  resize: vertical;
-  padding: 7px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font: 13px/1.55 var(--sans);
-}
-
-.decide textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .decide__actions {
@@ -1349,7 +1067,8 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
-.ledger li.failed .ledger__action {
+.ledger li.failed .ledger__action,
+.ledger li.failed .ledger__result {
   color: var(--bad);
 }
 
@@ -1359,10 +1078,6 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 
-.ledger li.failed .ledger__result {
-  color: var(--bad);
-}
-
 @media (max-width: 980px) {
   .split {
     grid-template-columns: 1fr;
@@ -1370,13 +1085,8 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 720px) {
-  .head {
+  .page-head {
     flex-direction: column;
-  }
-
-  .head__side {
-    align-self: stretch;
-    justify-content: flex-end;
   }
 
   .create__row {

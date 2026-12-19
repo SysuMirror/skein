@@ -1,7 +1,6 @@
 import { defineStore } from "pinia";
 import {
   ApiError,
-  fetchSummary,
   logoutRequest,
   probeSession,
   type SessionInfo,
@@ -115,14 +114,6 @@ export const useConsoleStore = defineStore("console", {
         }
       } catch {
         this.clearConnection();
-      }
-    },
-    async ensureFresh() {
-      if (!this.connected) return;
-      try {
-        await fetchSummary();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) this.clearConnection();
       }
     },
   },
