@@ -7,8 +7,8 @@ copy-paste version; this page is the reference. Two rules apply:
 - **Nothing secret belongs in the repository.** Credentials live in one file the operator can
   read (mode 600), e.g. `/etc/skein/env`.
 - **This release does not migrate old keys or old databases.** A key that is not listed
-  here is ignored; an existing database from another release is rejected and its data
-  directory must be discarded.
+  here is ignored; an existing database from another release is rejected and must be
+  discarded.
 
 Booleans accept `1/0`, `true/false`, `yes/no`.
 
@@ -16,24 +16,20 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*` and the CLI. It is **not** a human login. Empty means machine callers cannot authenticate. |
-| `SKEIN_NODE_TOKENS` | `{}` | JSON map of node id → token. Per-node and bound; issue/rotate with `skein node issue`. No shared node token. |
-| `SKEIN_DB` | `data/skein.db` | SQLite database |
-| `SKEIN_BLOB_ROOT` | `data/blobs` | Content-addressed transcript and evidence files |
+| `SKEIN_DB` | `data/skein.db` | SQLite file of the Super Agent core. Fresh-only: a file written by another release is refused |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
-| `SKEIN_CONTROL_URL` | empty | The control plane's own address (the Watchdog uses it) |
+| `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*`. It is **not** a human login. Empty means machine callers cannot authenticate |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
-| `SKEIN_CONSOLE_INBOX_LIMIT` | `50` | Cards per group in the「待我处理」inbox (`1`–`200`); the per-group counts stay complete |
+| `SKEIN_DOCS` | `0` | `1` serves `/docs` and `/openapi.json` |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
 
 ## Authentication
 
 Skein ships no human login. An external authenticator resolves every browser request; when
-none is configured the console and `/internal/*` stay closed, while machine credentials
-(master token, node token, connector keys) keep working. A deployment that sets
-`SKEIN_REQUIRE_AUTH=1` cannot start with the human surface closed; the explicit provider
-value `none` is accepted only when that requirement is off. Roles come from the external
-identity system through the mapping below.
+none is configured the console and `/internal/*` stay closed, while the master token keeps
+working for machines. A deployment that sets `SKEIN_REQUIRE_AUTH=1` cannot start with the
+human surface closed; the explicit provider value `none` is accepted only when that
+requirement is off. Roles come from the external identity system through the mapping below.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -74,181 +70,36 @@ and returns an object with `name` and `async authenticate(request) -> Principal 
 It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(request)` and
 `async aclose()`. The built-in classes live in `skein.auth_providers`.
 
-## Connectors and the public API
+## Router model
+
+One OpenAI-compatible gateway serves the Router's turns (structured JSON replies, read-only
+tool rounds).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_PUBLIC_URL` | empty | Public base URL used in ticket links and callbacks; empty = no links |
-| `SKEIN_API_RATE_LIMIT` | `60` | Requests per minute per connector credential |
-| `SKEIN_API_BODY_LIMIT` | `262144` | Maximum request body for `/api/v1/*`; larger requests get `413 payload_too_large` before parsing |
-| `SKEIN_UPLOAD_BODY_LIMIT` | `16777216` | Maximum body for node transcript uploads at `/internal/worker/turn` |
-| `SKEIN_API_TRACE` | `0` | Mount `POST /api/v1/llm/calls` |
-| `SKEIN_API_DOCS` | `0` | Expose `/docs` and `/openapi.json` |
-| `SKEIN_CONNECTORS` | `[]` | JSON list of connectors to declare: `[{"name","purpose","source","key","callback_url"?}]`. Declared connectors follow the file; console/CLI-issued ones are untouched. |
-
-## Repositories and pull requests
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_FORGE` | `github` | Code-hosting client (registered in `forge.py`) |
-| `SKEIN_GITHUB_TOKEN` | empty | Token to open draft PRs. Fine-grained: `Contents: Read`, `Pull requests: Read and write`, scoped to every repository that may receive a PR |
-| `SKEIN_GITHUB_REPOS` | `{}` | JSON repo target → `"owner/repo"` or `{"slug": "owner/repo", "base": "develop"}` |
-| `SKEIN_GITHUB_BASE` | empty | Global PR base branch; resolution: repo `base` → this → `develop` if present, else the default branch |
-| `SKEIN_GITHUB_API` | `https://api.github.com` | API base (GitHub Enterprise: `https://github.example.com/api/v3`) |
-| `SKEIN_GITHUB_PR_DRAFT` | `1` | Open as draft |
-| `SKEIN_GITHUB_WEBHOOK_SECRET` | empty | HMAC secret for the signed ingress `POST /api/v1/github/webhook` (`X-Hub-Signature-256`); empty keeps the route unregistered, non-empty needs ≥16 characters. Only repositories in `SKEIN_GITHUB_REPOS` are accepted |
-| `SKEIN_GITHUB_BOT_LOGIN` | empty | The bot's own login: its comments are echo-filtered and `@login` counts as a mention |
-| `SKEIN_GITHUB_TRUSTED_ASSOCIATIONS` | `OWNER,MEMBER,COLLABORATOR` | `author_association` values allowed to trigger work; everyone else is recorded as evidence only |
-| `SKEIN_GITHUB_WEBHOOK_RATE_LIMIT` | `600` | Webhook requests per source IP per minute; `0` disables the limit |
-| `SKEIN_GITHUB_REPLY` | `0` | Queue replies into native GitHub discussion threads (issue/PR comments) with a delivery marker; connector-bound threads always reply through the connector regardless of this flag |
-
-## Router
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_ROUTER` | `off` | `off`, `rules`, or `model`. `rules` auto-dispatches staged tickets when exactly one repo target is online and answers chat only with deterministic commands; `model` also lets chat choose actions |
-| `SKEIN_ROUTER_MODEL` | empty | Model name for the Router |
-| `SKEIN_ROUTER_MAX_PER_SOURCE_PER_DAY` | `50` | Auto-dispatch budget per source over a rolling 24h; `0` = unlimited |
-| `SKEIN_ROUTER_MAX_ACTIVE` | `20` | Global cap on non-terminal dispatches; `0` = unlimited |
-| `SKEIN_ROUTER_MAX_BATCH` | `8` | Staged tickets considered per dispatch tick and queued triggers per semantic-intake model call (`1`–`32`); sources over their daily budget are excluded before this limit |
-| `SKEIN_ROUTER_MIN_CONFIDENCE` | `0` | Model-chosen actions below this confidence (0–1) are parked as `pending_human` decisions instead of executed; `0` disables the gate |
-| `SKEIN_ROUTER_DECISION_STALE` | `600` | A chat turn still `running` after this many seconds is swept to `failed` at startup, releasing the one-turn-per-session lock |
-| `SKEIN_ROUTER_INTAKE` | `0` | `1` enables the semantic slow path: new-Thread `PROCESS` triggers wait with `state=queued` for one batched Router model decision (`ticket` / `record` / `ignore`) instead of creating a ticket directly; requires `SKEIN_ROUTER=model`, `SKEIN_ROUTER_MODEL`, `SKEIN_LLM_BASE` and `SKEIN_LLM_KEY` |
-| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | OpenAI-compatible gateway; without them, chat reports state and never calls a model |
+| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key. Without them (or without `SKEIN_AGENT_MODEL`) every Router turn reports an error and events wait for a retry |
+| `SKEIN_AGENT_MODEL` | empty | Model name the Router calls |
 | `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
 | `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every model request, for example `{"chat_template_kwargs":{"enable_thinking":false}}` to turn thinking off for the Router's short structured calls |
-| `SKEIN_WORKER_RETAIN` | `1` | Retain a worker's worktree/HOME through review so a follow-up reaches the same worker; `0` releases on result |
-| `SKEIN_RESUME_CONTEXT_ITEMS` | `5` | How many past authorization decisions travel with a resume (ledger ids plus display-only context lines; `1`–`20`) |
 
-## Super Agent core
+## Workers
 
-The Super Agent core (`skein/agent`) is a second, smaller loop next to the v1 Router: one
-event stream, one Router turn, work items carried out by worker sessions, and human gates
-for plans and submissions. It is off until `SKEIN_AGENT=1`; when on, its routes live under
-`/internal/agent/*` with the same permissions as the rest of the internal API.
+The Super Agent core hands work to worker sessions through a `WorkerDriver`. This release
+ships one driver: `local`, which runs a coding-agent command in an isolated git worktree on
+the control host and runs the configured verification command before offering a submission
+for review.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_AGENT` | `0` | `1` mounts `/internal/agent/*` and starts the core's event loop; requires `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY` and `SKEIN_ROUTER_MODEL` |
-| `SKEIN_AGENT_DB` | empty | SQLite file of the agent core; empty = next to `SKEIN_DB` as `<SKEIN_DB name>-agent.db` |
-| `SKEIN_AGENT_WORKER` | `off` | `off` or `local`. Without a worker the Router can chat, plan and remember but cannot execute work. `local` runs a coding agent in an isolated git worktree on the control host; requires `SKEIN_AGENT=1` |
+| `SKEIN_AGENT_WORKER` | `off` | `off` or `local`. Without a worker the Router can chat, plan and remember but cannot execute work. `local` requires `SKEIN_AGENT_REPO` and `SKEIN_AGENT_COMMAND` |
 | `SKEIN_AGENT_REPO` | empty | Repository the local workers change; required for `local` |
 | `SKEIN_AGENT_COMMAND` | `[]` | JSON argv of the coding-agent command; required for `local`. `{prompt}` receives the task, otherwise the task is appended as the last argument |
-| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded from the control plane's environment to the agent. Nothing else is: the agent starts from an operating-system-only environment and never inherits the control plane's credentials |
+| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded from the control plane's environment to the agent. Nothing else is: the agent starts from an operating-system-only environment with its own home directory, never inherits the control plane's credentials and never reads the host user's agent-CLI settings |
 | `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree before a submission is offered for review; its result is recorded with the submission. Empty skips verification |
-| `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees are created; empty = `worktrees/` next to the agent database |
+| `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
 | `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree) and reported as a failed worker |
 | `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
 
-`local` is hygiene, not isolation, like the local verifier: the coding agent runs as the
-control process's user and can read what that user can read. Point it only at trusted
-repositories; a container or microVM backend would implement the same `WorkerDriver`.
-
-## Review
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_REVIEW_REQUIRE_VERIFICATION` | `1` | Approve only when the latest verification passed; `0` is for demos without a verification command |
-| `SKEIN_REVIEW_REQUIRE_DELIVERY` | `0` | Approve only after a successful push. When a forge is configured, approval also requires the recorded draft PR URL, regardless of this flag |
-| `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` | `1` when `SKEIN_VERIFIER=local`, else `0` | Approve only when the control plane's own check of the same head passed. Requires a configured verifier; set `0` only as a deliberate waiver |
-
-## Independent verification
-
-The node's receipt is evidence, but the control plane should not be the only party that
-cannot check it. With `SKEIN_VERIFIER=local`, each completed result schedules a second
-check on the control host: the candidate `head_sha` is resolved in the clone named by
-`SKEIN_VERIFIER_REPOS` for that repo target, a detached git worktree is created, and
-`SKEIN_VERIFIER_COMMAND` runs with a scrubbed environment and a timeout. The result is
-stored separately in `control_verifications`, never overwriting the node's row.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_VERIFIER` | `off` | `off` or `local`; `local` re-runs the check on the control host |
-| `SKEIN_VERIFIER_REPOS` | `{}` | JSON map of repo target → clone path the control host can read; required for `local` |
-| `SKEIN_VERIFIER_COMMAND` | empty | Command run in a detached worktree of the candidate head; required for `local` |
-| `SKEIN_VERIFIER_TIMEOUT` | `300` | Seconds before a control-side check is killed and recorded as an error |
-| `SKEIN_VERIFIER_FETCH` | `0` | `1` fetches the clone's remotes before resolving the candidate head |
-
-`local` is an honesty and reproducibility check, not a security boundary. It runs
-candidate code as the control process's user; the scrubbed environment removes control
-credentials but cannot stop the child from reading files that user can read. Use it only
-for repositories whose candidate code is trusted, and use a container or microVM backend
-before accepting untrusted sources.
-
-If the control check fails while the node reported a pass, the row is marked
-`mismatch=1`, an audit record `verification.mismatch` is written, and approval is refused
-unless `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION=0`. Pending checks left by a restart are
-marked `interrupted` and rescheduled; an `error` row gets one retry when the control plane
-starts, so fixing a repo mapping or clone and restarting is enough. A periodic recovery
-loop also schedules any current candidate head that never had a check, including one whose
-dispatch failed after a follow-up.
-
-## Watchdog
-
-The Watchdog is a separate process. It polls the control plane's `/internal/signals` and
-never opens the database.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `SKEIN_WATCHDOG` | `0` | Run the Watchdog loop |
-| `SKEIN_WATCHDOG_INTERVAL` | `300` | Poll interval, seconds |
-| `SKEIN_WATCHDOG_TICKETS` | `0` | Turn new signals into triggers (needs `SKEIN_CONTROL_URL` and `SKEIN_TOKEN`) |
-| `SKEIN_WATCHDOG_AGENT` | `0` | Ask a model to review the Watchdog brief and report findings (`/internal/watchdog/brief`); requires `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY` and a model |
-| `SKEIN_WATCHDOG_MODEL` | (empty) | Model for the Watchdog agent; falls back to `SKEIN_ROUTER_MODEL` |
-
-## Recovery
-
-## Node agent
-
-The node has its own file:
-[`deploy/pod/node-agent.env.example`](../deploy/pod/node-agent.env.example). It reads these
-environment variables. The node's `NODE_TOKEN` must be one of the per-node tokens on the
-control plane; its node id is encoded in the token and cannot be changed by editing the
-node env.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `NODE_TOKEN` | required | Per-node `snt_…` token (`skein node issue --node-id <id>`); not the control-plane master token |
-| `SKEIN_CONTROL_URL` / `CONTROLLER_URL` | empty | Control plane base URL; the channel URL is derived from `SKEIN_CONTROL_URL` unless `CONTROLLER_URL` is given |
-| `NODE_ID` / `NODE_NAME` | `n-<hostname>` / node id | Stable identity reported at registration |
-| `REPO_TARGETS` | empty | Comma-separated repository targets this node serves |
-| `REPO_MAP` | `{}` | JSON map of repo target → local clone path |
-| `MAX_WORKERS` | `2` | Concurrent workers on this node |
-| `CLAUDE_BIN` | `claude` | Coding-agent executable |
-| `PUSH_BRANCH` | `0` | `1` lets the worker push its fix branch; refused unless the control plane has the independent verifier and review gate |
-| `VERIFY_COMMAND` | empty | Command run in the worker worktree after the agent commits; its exit code and log tail become the receipt |
-| `SANDBOX_ENABLED` | `0` | `1` runs each worker under a `systemd-run` sandbox (Linux; see [sandbox.md](sandbox.md)) |
-| `WORKER_ALLOWED_TOOLS` | built-in list | Replacement allowed-tools list for the coding agent. Keep it to the verification command: a blanket test or shell pattern lets the worker run far beyond the ticket |
-| `IS_SANDBOX` / `POD_NAME` | unset | Marks the node as running inside a container |
-| `WORKER_FULL_BYPASS` | `0` | `1` lets the in-container agent skip permission prompts (only when `IS_SANDBOX`/`POD_NAME` is set) |
-| `HEARTBEAT_INTERVAL_MS` | `15000` | Heartbeat interval in milliseconds (minimum 50) |
-| `NODE_STATE_DIR` | `services/data` | Where `node-state.json`, `pending-frames.json` and the transcript queue live |
-| `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL` | unset | Claude Code model-gateway variables, forwarded to each worker through `worker-env.mjs` |
-| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | unset | OpenAI-compatible gateway variables, forwarded the same way |
-| `WORKER_MODEL_BASE` / `WORKER_MODEL_KEY` / `WORKER_MODEL` | unset | Generic worker-gateway variables, forwarded the same way |
-
-Model-gateway configuration is environment-based: workers receive an explicit allowlist
-(`services/node-agent/worker-env.mjs`), so gateway variables must be in the node's
-environment (e.g. `~/node-agent.env`). A worker's HOME is fresh and does not receive
-`~/.claude/settings.json`.
-
-### Worker guardrails
-
-The worker is told to run exactly `VERIFY_COMMAND` — not the whole test suite — and to
-commit and stop once it passes.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `WORKER_TASK_TIMEOUT_MS` | `1200000` | How long one agent turn may run before the node kills the worker's process group |
-| `WORKER_VERIFY_TIMEOUT_MS` | `600000` | How long `VERIFY_COMMAND` may run before it is killed and recorded as `timeout` |
-| `WORKER_STRICT_TOOLS` | `0` | `1` allows only reading, editing, git and `VERIFY_COMMAND` through a wrapper that ignores arguments (an allowed command cannot be extended by appending to it); the worker cannot start the whole test suite, an install or an arbitrary script |
-| `WORKER_SALVAGE_ON_TIMEOUT` | `0` | `1` keeps a change the agent left uncommitted when it ran out of time: the node runs `VERIFY_COMMAND` on the worktree as it was left and commits it only when that passes; the receipt says the agent did not finish |
-| `WORKER_WRAPUP` | `0` | `1` turns on the wrap-up reminder: near the end of the task time budget (budgets of at least 3 minutes), the node stops the agent and resumes its session once with a short "commit what you have and stop" prompt inside the remaining time |
-| `BASELINE_COMMAND` | empty | Optional full-test command for the repository baseline probe. When set, the node probes each repo target's current HEAD in a scratch worktree at registration (and when asked): `VERIFY_COMMAND` runs once and `BASELINE_COMMAND` runs to record whether the whole suite finishes; empty disables probing |
-| `BASELINE_TIMEOUT_MS` | `300000` | How long `BASELINE_COMMAND` may run during the baseline probe before it is recorded as `timeout` |
-
-`PUSH_BRANCH=1` is a capability the control plane verifies at registration. If the
-control's `SKEIN_VERIFIER` is off or `SKEIN_REVIEW_REQUIRE_CONTROL_VERIFICATION` is not
-enabled, the control answers `push_requires_independent_verification` and the node exits
-instead of running. This makes a "push without independent verification" misconfiguration
-fail closed.
+`local` is hygiene, not isolation, like the verifier of any CI runner: the coding agent
+runs as the control process's user and can read what that user can read. Point it only at
+trusted repositories; a container or microVM backend would implement the same `WorkerDriver`.

@@ -112,10 +112,10 @@ def guarded(
 def create_agent_router(core: Any, require: Any) -> APIRouter:
     router = APIRouter(prefix="/internal/agent")
     read = require(access.READ)
-    file_event = require(access.TICKET_FILE)
-    operate = require(access.TICKET_OPERATE)
-    review = require(access.TICKET_REVIEW, human=True)
-    talk = require(access.ROUTER_CHAT, human=True)
+    file_event = require(access.WORK_FILE)
+    operate = require(access.WORK_OPERATE)
+    review = require(access.WORK_REVIEW, human=True)
+    talk = require(access.AGENT_CHAT, human=True)
     memory = require(access.MEMORY_MANAGE)
 
     @router.get("/state")

@@ -11,7 +11,6 @@ ARCH_GUIDE = (ROOT / "docs" / "architecture.md").read_text(encoding="utf-8")
 MODULE_REF = re.compile(r"[A-Za-z0-9_./-]+\.(?:py|mjs|vue|ts)")
 MODULE_DIRS = (
     ("services/control/src/skein", (".py",)),
-    ("services/node-agent", (".mjs",)),
 )
 
 
@@ -38,7 +37,7 @@ def test_map_module_references_exist() -> None:
     assert unresolved == []
 
 
-def test_map_and_guide_name_every_control_and_node_module() -> None:
+def test_map_and_guide_name_every_control_module() -> None:
     for directory, suffixes in _module_files():
         modules = sorted(
             path.name
@@ -58,4 +57,4 @@ def test_map_edges_only_reference_defined_nodes() -> None:
     assert nodes and edges
     missing = sorted({ref for edge in edges for ref in edge if ref not in nodes})
     assert missing == []
-    assert {"console", "router", "ticket", "nodeagent", "state"} <= nodes
+    assert {"console", "core", "store", "modelgw"} <= nodes

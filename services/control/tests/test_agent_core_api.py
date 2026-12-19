@@ -49,10 +49,6 @@ def agent(tmp_path):
     core.close()
 
 
-def test_the_core_is_not_mounted_unless_one_is_configured(rigs):
-    assert rigs().client.get(f"{BASE}/state", headers=machine()).status_code == 404
-
-
 def test_agent_routes_declare_their_permissions(rigs, agent):
     client = rigs(agent=agent).client
     assert client.get(f"{BASE}/state").status_code == 401
@@ -460,3 +456,19 @@ def test_review_request_changes_over_http_resumes_the_worker(rigs, agent):
             headers=ADMIN,
         )
         assert approved.status_code == 200 and approved.json()["work_status"] == "done"
+
+
+def test_health_metrics_logs_and_console_root(rigs):
+    rig = rigs()
+    client = rig.client
+    assert client.get("/health/live").json() == {"status": "ok"}
+    assert client.get("/health/ready").json() == {"status": "ready"}
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "skein_works" in metrics.text
+    assert "skein_sessions" in metrics.text
+    assert "skein_uptime_seconds" in metrics.text
+    assert client.get("/internal/logs").status_code == 401
+    logs = client.get("/internal/logs", headers=machine())
+    assert logs.status_code == 200 and "records" in logs.json()
+    assert client.get("/internal/logs", headers=MEMBER).status_code == 200

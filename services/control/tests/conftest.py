@@ -21,4 +21,4 @@ def rigs(tmp_path):
 
     yield factory
     for rig in made:
-        rig.conn.close()
+        rig.agent.close()

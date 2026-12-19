@@ -1,22 +1,19 @@
-"""Shared test utilities: build a database, an app, and trusted-header identities."""
+"""Shared test utilities: build the app around a scripted agent core and trusted identities."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
+from agent_helpers import PlanFirstWorker, ScriptedModel
 from fastapi.testclient import TestClient
 
-from skein import db
+from skein.agent import AgentStore, SuperAgent
 from skein.api import create_app
 from skein.auth import Authenticator, Principal
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.config import Config
-from skein.node_tokens import NodeTokenStore
 
 TOKEN = "unit-token"
-NODE_TOKEN = "unit-node-token"
-NODE_ID = "n1"
 DEFAULT = object()
 
 ADMIN = Principal(sub="u1", name="张三", email="a@example.com", role="admin")
@@ -41,40 +38,39 @@ def default_authenticator() -> HeaderAuthenticator:
 @dataclass
 class Rig:
     client: TestClient
-    conn: object
+    agent: SuperAgent
     authenticator: Authenticator | None
     config: Config
-
-    def audit(self, action: str) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM audit WHERE action = ? ORDER BY id", (action,))
-        return [{**dict(row), "detail": json.loads(row["detail"])} for row in rows]
 
 
 def make_app(
     tmp_path,
     authenticator=DEFAULT,
     *,
-    name: str = "app.db",
+    name: str = "agent.db",
+    agent: SuperAgent | None = None,
+    driver=None,
+    model_client=None,
     config: Config | None = None,
     **kwargs,
 ) -> Rig:
-    conn = db.connect(tmp_path / name)
-    db.migrate(conn)
+    if agent is None:
+        driver = driver or PlanFirstWorker()
+        agent = SuperAgent(
+            AgentStore.open(tmp_path / name),
+            model_client=model_client or ScriptedModel([]),
+            driver=driver,
+        )
+        driver.core = agent
     if authenticator is DEFAULT:
         authenticator = default_authenticator()
-    node_tokens = kwargs.pop("node_tokens", None)
-    if node_tokens is None:
-        node_tokens = NodeTokenStore(conn)
-        node_tokens.declare(NODE_ID, kwargs.pop("node_token", NODE_TOKEN))
     app = create_app(
-        conn,
-        str(tmp_path / "blobs"),
-        kwargs.pop("token", TOKEN),
-        node_tokens=node_tokens,
+        agent,
+        token=kwargs.pop("token", TOKEN),
         authenticator=authenticator,
         **kwargs,
     )
-    return Rig(TestClient(app), conn, authenticator, config or header_config())
+    return Rig(TestClient(app), agent, authenticator, config or header_config())
 
 
 def machine(token: str = TOKEN) -> dict[str, str]:

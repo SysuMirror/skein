@@ -1,8 +1,8 @@
 """One authentication middleware for the whole control plane.
 
 It resolves the caller once per request, then the permission dependencies in ``skein.api``
-only look at ``request.state.principal``. Public connector traffic, node registration and
-the static console bundle are exempt; the console's own API reads the same principal.
+only look at ``request.state.principal``. Health checks, metrics and the static console
+bundle are exempt; the console's own API reads the same principal.
 """
 
 from __future__ import annotations
@@ -21,10 +21,7 @@ from skein.middlewares import header_value, json_response
 PUBLIC_PREFIXES = (
     "/health",
     "/metrics",
-    "/api/v1",
-    "/api/agent/channel",
     "/api/session",
-    "/internal/worker/turn",
     "/console",
     "/docs",
     "/redoc",
@@ -101,9 +98,6 @@ class AuthMiddleware:
             if not token_matches(master, self.machine_token):
                 raise AuthRejected("invalid_token", 401)
             return Principal.machine()
-        authorization = header_value(scope, "authorization")
-        if authorization.lower().startswith("bearer skein_ct_"):
-            raise AuthRejected("connector_key_not_allowed", 403)
         if self.authenticator is None:
             raise AuthRejected("auth_not_configured", 503)
         return await self.authenticator.authenticate(_Request(scope))

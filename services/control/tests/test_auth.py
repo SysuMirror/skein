@@ -41,22 +41,16 @@ def mock_auth(handler):
 
 def test_middleware_requires_identity_and_accepts_machine_tokens(tmp_path):
     rig = make_app(tmp_path)
-    assert rig.client.get("/internal/summary").status_code == 401
-    assert rig.client.get("/internal/summary", headers=machine()).status_code == 200
-    assert (
-        rig.client.get(
-            "/internal/summary", headers={"Authorization": "Bearer skein_ct_bad"}
-        ).status_code
-        == 403
-    )
+    assert rig.client.get("/internal/agent/state").status_code == 401
+    assert rig.client.get("/internal/agent/state", headers=machine()).status_code == 200
     assert rig.client.get("/health/live").status_code == 200
 
 
 def test_no_authenticator_closes_human_routes_but_not_machines(tmp_path):
     rig = make_app(tmp_path, authenticator=None)
-    refused = rig.client.get("/internal/summary")
+    refused = rig.client.get("/internal/agent/state")
     assert (refused.status_code, refused.json()["detail"]) == (503, "auth_not_configured")
-    assert rig.client.get("/internal/summary", headers=machine()).status_code == 200
+    assert rig.client.get("/internal/agent/state", headers=machine()).status_code == 200
     assert rig.client.get("/api/session").json()["provider"] == ""
 
 
@@ -145,8 +139,8 @@ def test_http_provider_verifies_a_session_and_caches_it(tmp_path):
     auth = mock_auth(handler)
     rig = make_app(tmp_path, authenticator=auth)
     rig.client.cookies.set("ext_sid", "good")
-    assert rig.client.get("/internal/summary").status_code == 200
-    assert rig.client.get("/internal/summary").status_code == 200
+    assert rig.client.get("/internal/agent/state").status_code == 200
+    assert rig.client.get("/internal/agent/state").status_code == 200
     assert len(calls) == 1
     session = rig.client.get("/api/session").json()
     assert session["user"]["role"] == "admin"
@@ -163,9 +157,9 @@ def test_http_provider_rejects_invalid_and_unavailable_sessions(tmp_path):
     auth = mock_auth(handler)
     rig = make_app(tmp_path, authenticator=auth)
     rig.client.cookies.set("ext_sid", "bad")
-    assert rig.client.get("/internal/summary").status_code == 401
+    assert rig.client.get("/internal/agent/state").status_code == 401
     rig.client.cookies.set("ext_sid", "down")
-    response = rig.client.get("/internal/summary")
+    response = rig.client.get("/internal/agent/state")
     assert (response.status_code, response.json()["detail"]) == (503, "auth_unavailable")
 
 
@@ -191,10 +185,10 @@ def test_http_provider_can_require_internal_and_revoke_on_logout(tmp_path):
     )
     rig = make_app(tmp_path, authenticator=auth)
     rig.client.cookies.set("ext_sid", "outsider")
-    response = rig.client.get("/internal/summary")
+    response = rig.client.get("/internal/agent/state")
     assert (response.status_code, response.json()["detail"]) == (403, "not_internal")
     rig.client.cookies.set("ext_sid", "good")
-    assert rig.client.get("/internal/summary").status_code == 200
+    assert rig.client.get("/internal/agent/state").status_code == 200
     logout = rig.client.post("/api/session/logout").json()
     assert logout["logout_url"] == "https://auth.example.com/logout"
     assert revoked

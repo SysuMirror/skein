@@ -1,9 +1,8 @@
 """The permission matrix: who may do what, defined in exactly one place.
 
-Three principal kinds:
+Two principal kinds:
 - a signed-in person (``session``) — permissions are granted by the lowest role;
-- the control plane's machine identity (``machine``, the master token);
-- a connector (``connector``, its own key) — only the public trigger/ticket API.
+- the control plane's machine identity (``machine``, the master token).
 
 Every route declares its permission with ``require(...)``; no other module checks roles.
 """
@@ -18,56 +17,33 @@ _RANK = {MEMBER: 0, ADMIN: 1, OWNER: 2}
 
 MACHINE = "machine"
 SESSION = "session"
-CONNECTOR = "connector"
 
 # Console and internal API
 READ = "read"
-TICKET_FILE = "ticket.file"
-TICKET_OPERATE = "ticket.operate"
-TICKET_REVIEW = "ticket.review"
-TRIGGER_INGEST = "trigger.ingest"
-ROUTER_CHAT = "router.chat"
-OPS_INGEST = "ops.ingest"
-CONNECTOR_MANAGE = "connector.manage"
-NODE_MANAGE = "node.manage"
-BINDING_MANAGE = "binding.manage"
+WORK_FILE = "work.file"
+WORK_OPERATE = "work.operate"
+WORK_REVIEW = "work.review"
+AGENT_CHAT = "agent.chat"
 MEMORY_MANAGE = "memory.manage"
-
-# Public API (connector key)
-API_TRIGGER_CREATE = "api.trigger.create"
-API_TICKET_READ = "api.ticket.read"
-API_TRACE_WRITE = "api.trace.write"
 
 ROLE_GRANTS: dict[str, str] = {
     READ: MEMBER,
-    TICKET_FILE: MEMBER,
-    TRIGGER_INGEST: ADMIN,
-    TICKET_OPERATE: ADMIN,
-    TICKET_REVIEW: ADMIN,
-    ROUTER_CHAT: ADMIN,
-    OPS_INGEST: ADMIN,
-    CONNECTOR_MANAGE: ADMIN,
-    NODE_MANAGE: ADMIN,
-    BINDING_MANAGE: ADMIN,
+    WORK_FILE: MEMBER,
+    WORK_OPERATE: ADMIN,
+    WORK_REVIEW: ADMIN,
+    AGENT_CHAT: ADMIN,
     MEMORY_MANAGE: ADMIN,
 }
 
 # Actions a machine token may never perform on a person's behalf.
-HUMAN_ONLY = frozenset({TICKET_REVIEW, ROUTER_CHAT})
-
-CONNECTOR_GRANTS = frozenset({API_TRIGGER_CREATE, API_TICKET_READ, API_TRACE_WRITE})
+HUMAN_ONLY = frozenset({WORK_REVIEW, AGENT_CHAT})
 
 DESCRIPTIONS = {
-    READ: "Read everything the console shows: triggers, tickets, workers, nodes, receipts",
-    TICKET_FILE: "File a manual ticket from the console",
-    TRIGGER_INGEST: "Submit a trigger through the internal API",
-    TICKET_OPERATE: "Dispatch or cancel a ticket",
-    TICKET_REVIEW: "Approve or reject a delivered change (signed-in only)",
-    ROUTER_CHAT: "Talk to the Router as a person (signed-in only)",
-    OPS_INGEST: "Upload worker transcripts and model-call records",
-    CONNECTOR_MANAGE: "Issue, rotate and revoke connector credentials",
-    NODE_MANAGE: "Issue, rotate and revoke per-node tokens",
-    BINDING_MANAGE: "Bind or release Thread ↔ work records by hand",
+    READ: "Read everything the console shows: work items, reports, submissions, events, ledger, memory",
+    WORK_FILE: "File a work item from the console or raise an event for the Router",
+    WORK_OPERATE: "Dispatch, steer or cancel a work item",
+    WORK_REVIEW: "Approve, reject or send back a plan, report or submitted change (signed-in only)",
+    AGENT_CHAT: "Talk to the Router as a person (signed-in only)",
     MEMORY_MANAGE: "Remember or forget durable Router memories",
 }
 
@@ -87,8 +63,6 @@ def at_least(role: str | None, minimum: str) -> bool:
 def allows(kind: str, role: str | None, permission: str) -> bool:
     if kind == MACHINE:
         return permission in ROLE_GRANTS and permission not in HUMAN_ONLY
-    if kind == CONNECTOR:
-        return permission in CONNECTOR_GRANTS
     if kind == SESSION:
         minimum = ROLE_GRANTS.get(permission)
         return minimum is not None and at_least(role, minimum)
@@ -101,6 +75,4 @@ def check(kind: str, role: str | None, permission: str) -> None:
 
 
 def permissions_of(kind: str, role: str | None) -> list[str]:
-    if kind == CONNECTOR:
-        return sorted(CONNECTOR_GRANTS)
     return [name for name in ROLE_GRANTS if allows(kind, role, name)]

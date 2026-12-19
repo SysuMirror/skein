@@ -1,4 +1,4 @@
-"""版本对齐：控制面、控制台、节点代理与 CHANGELOG 写的是同一个版本。"""
+"""版本对齐：控制面、控制台与 CHANGELOG 写的是同一个版本。"""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ def test_all_packages_share_one_version():
     version = skein.__version__
     assert version.count(".") == 2, version
     console = json.loads((ROOT / "services/console/package.json").read_text(encoding="utf-8"))
-    agent = json.loads((ROOT / "services/node-agent/package.json").read_text(encoding="utf-8"))
-    assert console["version"] == agent["version"] == version
+    assert console["version"] == version
     pyproject = (ROOT / "services/control/pyproject.toml").read_text(encoding="utf-8")
     assert f'version = "{version}"' in pyproject
 

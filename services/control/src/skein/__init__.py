@@ -1,3 +1,3 @@
-"""Skein · 雁阵 — Super-agent 控制面。"""
+"""Skein · 雁阵 — the Super Agent control plane: one Router loop, worker sessions, human gates."""
 
 __version__ = "0.1.0"

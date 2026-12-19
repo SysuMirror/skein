@@ -740,6 +740,32 @@ class AgentStore:
         ).fetchall()
         return {str(row["status"]): int(row["total"]) for row in rows}
 
+    def metrics(self) -> dict[str, Any]:
+        """Counts by state for operators; never any work content."""
+
+        def by(table: str, column: str) -> dict[str, int]:
+            rows = self._conn.execute(
+                f"SELECT {column} AS key, COUNT(*) AS total FROM {table} GROUP BY {column}"
+            ).fetchall()
+            return {str(row["key"]): int(row["total"]) for row in rows}
+
+        return {
+            "works": self.work_counts(),
+            "sessions": by("sessions", "status"),
+            "reports": by("reports", "status"),
+            "submissions": by("submissions", "status"),
+            "events": by("events", "type"),
+            "events_pending": self.pending_event_count(),
+            "reports_open": int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS total FROM reports WHERE status = 'open'"
+                ).fetchone()["total"]
+            ),
+            "turns": int(
+                self._conn.execute("SELECT COUNT(*) AS total FROM turns").fetchone()["total"]
+            ),
+        }
+
     def update_work_status(
         self,
         work_id: str,

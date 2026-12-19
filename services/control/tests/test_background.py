@@ -25,11 +25,9 @@ def test_task_supervisor_cancels_and_awaits_tasks():
     asyncio.run(scenario())
 
 
-def test_app_tracks_and_stops_router_loop(tmp_path):
-    rig = make_app(tmp_path, router_mode="rules")
+def test_app_tracks_and_stops_the_agent_loop(tmp_path):
+    rig = make_app(tmp_path)
     with rig.client:
-        tasks = list(rig.client.app.state.recovery_tasks)
-        assert len(tasks) == 6
-        assert "skein-control:router-proactive" in {task.get_name() for task in tasks}
+        tasks = list(rig.client.app.state.background_tasks)
+        assert [task.get_name() for task in tasks] == ["skein-control:agent-loop"]
     assert all(task.done() for task in tasks)
-    rig.conn.close()
