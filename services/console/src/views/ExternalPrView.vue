@@ -66,7 +66,7 @@ const cardError = ref<Record<string, string>>({});
 let alive = true;
 
 function fetchExternalPrs(): Promise<ExternalPrList> {
-  return request<ExternalPrList>("/internal/external-prs");
+  return request<ExternalPrList>("/internal/external-prs?detail=1");
 }
 
 function reviewExternalPr(
@@ -168,19 +168,7 @@ async function load() {
   try {
     const body = await fetchExternalPrs();
     if (!alive) return;
-    const rows = body && Array.isArray(body.prs) ? body.prs : [];
-    const detailed = await Promise.all(
-      rows.map(async (pr) => {
-        try {
-          const detail = await request<ExternalPr>(
-            `/internal/external-prs/${encodeURIComponent(pr.id)}`,
-          );
-          return { ...pr, ...detail };
-        } catch {
-          return pr;
-        }
-      }),
-    );
+    const detailed = body && Array.isArray(body.prs) ? body.prs : [];
     if (!alive) return;
     prs.value = detailed;
     const nextErrors: Record<string, string> = {};

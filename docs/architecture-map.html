@@ -107,7 +107,7 @@
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v15</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 969 passed · 6 skipped</span>
+      <span class="chip"><b>control</b> 971 passed · 6 skipped</span>
       <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
@@ -215,7 +215,7 @@
     forge: {label: 'Draft PR · Forge', sub: '重试 · pr_error · base', x: 988, y: 255, w: 249, h: 56,
       mod: 'forge.py · pull_requests.py', desc: '可插拔代码托管客户端（ForgeClient 协议 + FORGES 注册）；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
     externalpr: {label: '外部 PR 审阅', sub: 'pr_reviews · 新 head 失效', x: 988, y: 335, w: 249, h: 56,
-      mod: 'pr_review.py · api.py', desc: '签名 pull_request webhook 注册外部 PR；HTTP 只读 diff/CI；新 head 使旧裁决 stale；/internal/external-prs/{id}/reviews 记录裁决，勾选开关后才发一条公开评论。'},
+      mod: 'pr_review.py · api.py', desc: '签名 pull_request webhook 注册外部 PR；HTTP 只读 diff/CI（列表 ?detail=1 批量附带 readings，消除控制台 N+1）；新 head 使旧裁决 stale；/internal/external-prs/{id}/reviews 记录裁决，勾选开关后才发一条公开评论。'},
     repair: {label: '孤儿修复 · 对账', sub: 'repair.py · PR retry · 后台循环', x: 988, y: 495, w: 249, h: 56,
       mod: 'repair.py · dispatch_lifecycle.py · result_flow.py · steer_flow.py · channel.py · api.py · background.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；派工失败转移由 dispatch_lifecycle 共享，结果结算与 steer 分别由 result_flow/steer_flow 负责；控制面后台循环由 background.py TaskSupervisor 统一托管并随 lifespan 启停，仍推进 PR 重试、outbox 回调重试、控制面验证调度与恢复/PR 巡检。'},
 
@@ -248,7 +248,7 @@
     inbox: {label: 'Operator Inbox', sub: '五组卡片 · 稳定时间戳', x: 315, y: 925, w: 180, h: 54,
       mod: 'inbox.py · /internal/inbox', desc: 'review / changes / decision / blocked / disclosure 五组待办，完整计数与上限；决策卡片带工单号、失败次数与上次错误；卡片时间戳稳定，SSE 不抖动。'},
     consoleapi: {label: 'Console Read API · SSE', sub: 'dossier · snapshot', x: 512, y: 925, w: 180, h: 54,
-      mod: 'ui_api.py', desc: '只读查询与 /internal/stream 快照；ticket dossier 汇总线程链接、绑定、决策时间线、回执与候选。'},
+      mod: 'ui_api.py', desc: '只读查询与 /internal/stream 快照（全连接共享一个 2s 快照轮询器，避免 N 个客户端重复查库）；ticket dossier 汇总线程链接、绑定、决策时间线、回执与候选。'},
     observe: {label: '指标 · 审计 · 日志', sub: 'Prometheus · pilot · audit', x: 709, y: 925, w: 180, h: 54,
       mod: 'metrics.py · logbuf.py · summary.py · llm_trace.py · middlewares.py', desc: 'Prometheus 计数（/metrics）、pilot 只读聚合（/metrics/pilot）、日志环/JSON 行日志与 no-buffering 中间件、/internal/summary、模型调用留痕（llm_calls）与 audit 行；只读可观测面。'},
 

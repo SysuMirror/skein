@@ -419,3 +419,28 @@ def _turn_from_row(row: sqlite3.Row) -> dict[str, Any]:
     data["trigger_ids"] = db.json_list(data["trigger_ids"])
     data["tool_calls"] = db.json_list(data["tool_calls"])
     return data
+
+
+def thread_messages(conn: sqlite3.Connection, session_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT role, content, created_at FROM router_messages"
+        " WHERE session_id = ? ORDER BY rowid",
+        (session_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def chat_sessions(conn: sqlite3.Connection, limit: int = 30) -> list[dict]:
+    rows = conn.execute(
+        "SELECT s.id, s.summary, s.created_at, s.updated_at,"
+        " (SELECT m.content FROM router_messages m"
+        "  WHERE m.session_id = s.id AND m.role = 'user'"
+        "  ORDER BY m.rowid LIMIT 1) AS first_user,"
+        " (SELECT COUNT(*) FROM router_messages m WHERE m.session_id = s.id)"
+        "  AS message_count"
+        " FROM router_sessions s"
+        " WHERE EXISTS (SELECT 1 FROM router_messages m WHERE m.session_id = s.id)"
+        " ORDER BY s.updated_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]

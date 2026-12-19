@@ -10,6 +10,7 @@ forge client (HTTP only). Public comments, when enabled, go through the outbox a
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import time
 from typing import Any
@@ -262,8 +263,24 @@ def create_pr_review_router(
     decide = require(access.PR_REVIEW, human=True)
 
     @router.get("/internal/external-prs")
-    def list_prs(repo: str = "", state: str = "", _: Any = view) -> dict:
-        return {"prs": list_external_prs(conn, repo=repo.strip(), state=state.strip())}
+    async def list_prs(
+        repo: str = "", state: str = "", detail: bool = False, _: Any = view
+    ) -> dict:
+        prs = list_external_prs(conn, repo=repo.strip(), state=state.strip())
+        if detail and prs:
+            readings = await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        read_diff_and_checks,
+                        forge_reader,
+                        str(pr["repo_slug"]),
+                        int(pr["number"]),
+                    )
+                    for pr in prs
+                )
+            )
+            prs = [{**pr, **reading} for pr, reading in zip(prs, readings)]
+        return {"prs": prs}
 
     @router.get("/internal/external-prs/{pr_id}")
     def pr_detail(pr_id: str, _: Any = view) -> dict:

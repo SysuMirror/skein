@@ -5,6 +5,7 @@ import pytest
 from channel_helpers import steer_frames, subscribed_worker
 from helpers import header_config, machine, make_app, signed_in
 
+from skein import store
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.verifier import VerificationResult
 
@@ -638,6 +639,16 @@ def test_review_is_human_only(rig):
         " VALUES ('v-review', ?, 'd-review', 'sha-review', 'passed', 'make test', 0, 'ok', ?)",
         (ticket_id, now),
     )
+    store.create_candidate(
+        rig.conn,
+        ticket_id=ticket_id,
+        dispatch_id="d-review",
+        worker_id="w-review",
+        repo_target="app",
+        base_sha="",
+        head_sha="sha-review",
+        branch="fix/review",
+    )
     approved = rig.client.post(
         f"/internal/tickets/{ticket_id}/review",
         json={"decision": "approve"},
@@ -684,6 +695,17 @@ def _add_dispatch(
             now,
         ),
     )
+    if head_sha:
+        store.create_candidate(
+            rig.conn,
+            ticket_id=ticket_id,
+            dispatch_id=dispatch_id,
+            worker_id=f"w-{dispatch_id}",
+            repo_target="app",
+            base_sha="",
+            head_sha=head_sha,
+            branch=f"fix/{dispatch_id}",
+        )
 
 
 def _add_verification(
@@ -878,6 +900,7 @@ def test_reject_from_an_old_confirmation_does_not_reject_the_new_candidate(rig):
     url = f"/internal/tickets/{ticket_id}"
     candidate = rig.client.get(url, headers=machine()).json()["review"]["candidate"]
     rig.conn.execute("UPDATE dispatches SET head_sha = 'head-b' WHERE id = 'd-1'")
+    rig.conn.execute("UPDATE candidates SET head_sha = 'head-b' WHERE dispatch_id = 'd-1'")
 
     stale = _review(
         rig, ticket_id, "reject", dispatch_id=candidate["dispatch_id"], head_sha=candidate["head_sha"]
@@ -1013,6 +1036,9 @@ def test_review_audits_the_actual_candidate_and_policy_once(rig):
     _add_dispatch(rig, ticket_id, "d-1", "sha-1", created_at=1)
     _add_verification(rig, ticket_id, "v-1", "d-1", "sha-1", "passed", created_at=1)
 
+    candidate_id = rig.conn.execute(
+        "SELECT current_candidate_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["current_candidate_id"]
     approved = _review(rig, ticket_id, "approve", dispatch_id="d-1", head_sha="sha-1")
     assert approved.status_code == 200, approved.text
     audits = rig.audit("review")
@@ -1021,7 +1047,7 @@ def test_review_audits_the_actual_candidate_and_policy_once(rig):
     assert audits[0]["detail"] == {
         "ticket_id": ticket_id,
         "decision": "approve",
-        "candidate_id": "",
+        "candidate_id": candidate_id,
         "dispatch_id": "d-1",
         "head_sha": "sha-1",
         "verification_state": "passed",

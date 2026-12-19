@@ -74,9 +74,10 @@ delivery and talking to the Router.
 
 ## Live updates
 
-`GET /internal/stream` computes a snapshot every 2 seconds (summary, signals, the last 100
-tickets, topology, the last 20 triggers) and compares it with the previous frame: a change is
-sent as `event: snapshot`, silence as `event: ping` every 15 seconds.
+`GET /internal/stream` uses one shared snapshot poller for all connected consoles: the
+snapshot (summary, signals, the last 100 tickets, topology, the last 20 triggers) is
+computed every 2 seconds once. Each subscriber compares its digest with the previous frame:
+a change is sent as `event: snapshot`, silence as `event: ping` every 15 seconds.
 
 - The client reads the stream with `fetch` (not `EventSource`) so the cookie set by the
   deployment's auth system and the abort signal work; no token is stored in the browser.

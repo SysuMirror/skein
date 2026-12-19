@@ -188,3 +188,17 @@ def update_dispatch(
         params.extend(FINAL_STATES)
     cursor = conn.execute(sql, tuple(params))
     return cursor.rowcount == 1
+
+
+def list_nodes(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, name, host, repo_targets, capabilities, status, max_workers, last_seen"
+        " FROM nodes ORDER BY id"
+    ).fetchall()
+    nodes = []
+    for row in rows:
+        item = dict(row)
+        for key in ("repo_targets", "capabilities"):
+            item[key] = db.json_list(item[key])
+        nodes.append(item)
+    return nodes

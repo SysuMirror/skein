@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -23,6 +24,8 @@ from skein import context, db, inbox, store, watchdog
 from skein import scope as change_scope
 from skein.session_store import blob_path
 from skein.summary import summary as build_summary
+
+log = logging.getLogger("skein.ui_api")
 
 _TICKET_FIELDS = (
     "id, code, thread_id, title, summary, source, external_id, requester, status,"
@@ -476,6 +479,9 @@ class StreamState:
     def frame(self, snap: dict, now: float) -> str:
         body = json.dumps(snap, ensure_ascii=False, separators=(",", ":"))
         digest = hashlib.sha256(_digest_source(snap).encode()).hexdigest()
+        return self.frame_prepared(digest, body, now)
+
+    def frame_prepared(self, digest: str, body: str, now: float) -> str:
         if digest != self.digest:
             self.digest = digest
             self.last_sent = now
@@ -486,22 +492,111 @@ class StreamState:
         return ""
 
 
+class SnapshotFeed:
+    """One snapshot poller shared by every SSE subscriber.
+
+    Each subscriber keeps its own digest/ping state, but the database snapshot is read and
+    serialized once per interval regardless of the number of connected consoles.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, interval: float = _STREAM_INTERVAL) -> None:
+        self._conn = conn
+        self._interval = interval
+        self._condition = asyncio.Condition()
+        self._subscribers = 0
+        self._task: asyncio.Task[None] | None = None
+        self._version = 0
+        self._digest = ""
+        self._body = ""
+
+    async def subscribe(self) -> None:
+        async with self._condition:
+            self._subscribers += 1
+            if self._task is None or self._task.done():
+                self._task = asyncio.create_task(
+                    self._run(), name="skein-snapshot-feed"
+                )
+
+    async def unsubscribe(self) -> None:
+        task: asyncio.Task[None] | None = None
+        async with self._condition:
+            self._subscribers = max(0, self._subscribers - 1)
+            if self._subscribers == 0 and self._task is not None:
+                task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def _run(self) -> None:
+        while True:
+            try:
+                snap = await asyncio.to_thread(snapshot, self._conn)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("snapshot feed failed")
+                await asyncio.sleep(self._interval)
+                continue
+            body = json.dumps(snap, ensure_ascii=False, separators=(",", ":"))
+            digest = hashlib.sha256(_digest_source(snap).encode()).hexdigest()
+            async with self._condition:
+                self._body = body
+                self._digest = digest
+                self._version += 1
+                self._condition.notify_all()
+            await asyncio.sleep(self._interval)
+
+    async def wait(
+        self, seen_version: int, timeout: float
+    ) -> tuple[int, str, str]:
+        async with self._condition:
+            if self._version == seen_version:
+                try:
+                    await asyncio.wait_for(
+                        self._condition.wait_for(lambda: self._version != seen_version),
+                        max(0.0, timeout),
+                    )
+                except asyncio.TimeoutError:
+                    pass
+            return self._version, self._digest, self._body
+
+
 async def stream_frames(
     conn: sqlite3.Connection,
     *,
+    feed: SnapshotFeed | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     interval: float = _STREAM_INTERVAL,
+    ping_after: float = _STREAM_PING,
 ) -> AsyncIterator[str]:
-    state = StreamState(interval=interval)
-    yield "retry: 3000\n\n"
-    while True:
-        if is_disconnected is not None and await is_disconnected():
-            return
-        snap = await asyncio.to_thread(snapshot, conn)
-        frame = state.frame(snap, time.time())
-        if frame:
-            yield frame
-        await asyncio.sleep(state.interval)
+    if feed is None:
+        feed = SnapshotFeed(conn, interval=interval)
+    state = StreamState(interval=interval, ping_after=ping_after)
+    await feed.subscribe()
+    try:
+        yield "retry: 3000\n\n"
+        seen = 0
+        while True:
+            if is_disconnected is not None and await is_disconnected():
+                return
+            now = time.time()
+            timeout = (
+                max(0.05, state.ping_after - (now - state.last_sent))
+                if state.last_sent
+                else state.ping_after
+            )
+            version, digest, body = await feed.wait(seen, timeout)
+            if not digest:
+                continue
+            seen = version
+            frame = state.frame_prepared(digest, body, time.time())
+            if frame:
+                yield frame
+    finally:
+        await feed.unsubscribe()
 
 
 def create_ui_router(
@@ -515,6 +610,7 @@ def create_ui_router(
     router = APIRouter(
         dependencies=[read if isinstance(read, DependsParam) else Depends(read)]
     )
+    feed = SnapshotFeed(conn)
 
     @router.get("/internal/tickets/{ticket_id}")
     def get_ticket(ticket_id: str) -> dict:
@@ -624,7 +720,7 @@ def create_ui_router(
     @router.get("/internal/stream")
     async def stream() -> StreamingResponse:
         return StreamingResponse(
-            stream_frames(conn),
+            stream_frames(conn, feed=feed),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

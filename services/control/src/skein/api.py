@@ -80,7 +80,7 @@ from skein.memory_api import create_memory_router
 from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
-from skein.notify import Notifier
+from skein.notify import Notifier, retry_failed_outbox
 from skein.observations_api import create_observations_router
 from skein.pr_review import create_pr_review_router
 from skein.recovery_api import create_recovery_router
@@ -717,29 +717,16 @@ def create_app(
 
     @app.get("/internal/router/thread/{session_id}", dependencies=[require(READ)])
     def router_thread(session_id: str) -> dict:
-        rows = conn.execute(
-            "SELECT role, content, created_at FROM router_messages"
-            " WHERE session_id = ? ORDER BY rowid",
-            (session_id[:64],),
-        ).fetchall()
-        return {"session_id": session_id[:64], "messages": [dict(row) for row in rows]}
+        capped_session = session_id[:64]
+        return {
+            "session_id": capped_session,
+            "messages": routing.thread_messages(conn, capped_session),
+        }
 
     @app.get("/internal/router/sessions", dependencies=[require(READ)])
     def router_sessions(limit: int = 30) -> dict:
         capped = min(max(1, int(limit)), 100)
-        rows = conn.execute(
-            "SELECT s.id, s.summary, s.created_at, s.updated_at,"
-            " (SELECT m.content FROM router_messages m"
-            "  WHERE m.session_id = s.id AND m.role = 'user'"
-            "  ORDER BY m.rowid LIMIT 1) AS first_user,"
-            " (SELECT COUNT(*) FROM router_messages m WHERE m.session_id = s.id)"
-            "  AS message_count"
-            " FROM router_sessions s"
-            " WHERE EXISTS (SELECT 1 FROM router_messages m WHERE m.session_id = s.id)"
-            " ORDER BY s.updated_at DESC LIMIT ?",
-            (capped,),
-        ).fetchall()
-        return {"sessions": [dict(row) for row in rows]}
+        return {"sessions": routing.chat_sessions(conn, limit=capped)}
 
     @app.get("/internal/router/state", dependencies=[require(READ)])
     def router_state() -> dict:
@@ -947,25 +934,10 @@ def create_app(
 
     @app.post("/internal/outbox/{row_id}/retry")
     def retry_outbox(row_id: str, _: Principal = connector_manage) -> dict:
-        exists = False
-        retried = False
-        with db.write_transaction(conn) as writer:
-            cursor = writer.execute(
-                "UPDATE outbox SET state = 'pending', next_attempt_at = 0,"
-                " updated_at = ? WHERE id = ? AND state = 'failed'",
-                (time.time(), row_id),
-            )
-            retried = cursor.rowcount == 1
-            if not retried:
-                exists = (
-                    writer.execute(
-                        "SELECT 1 FROM outbox WHERE id = ?", (row_id,)
-                    ).fetchone()
-                    is not None
-                )
-        if not retried:
-            if not exists:
-                raise HTTPException(status_code=404, detail="no_such_outbox_row")
+        outcome = retry_failed_outbox(conn, row_id)
+        if outcome == "missing":
+            raise HTTPException(status_code=404, detail="no_such_outbox_row")
+        if outcome == "not_failed":
             raise HTTPException(status_code=409, detail="row_is_not_failed")
         return {"id": row_id, "state": "pending"}
 
@@ -980,17 +952,7 @@ def create_app(
 
     @app.get("/internal/nodes", dependencies=[require(READ)])
     def list_nodes() -> dict:
-        rows = conn.execute(
-            "SELECT id, name, host, repo_targets, capabilities, status, max_workers, last_seen"
-            " FROM nodes ORDER BY id"
-        ).fetchall()
-        nodes = []
-        for row in rows:
-            item = dict(row)
-            for key in ("repo_targets", "capabilities"):
-                item[key] = db.json_list(item[key])
-            nodes.append(item)
-        return {"nodes": nodes}
+        return {"nodes": scheduler.list_nodes(conn)}
 
     @app.post("/internal/nodes/{node_id}/drain")
     def drain_node(node_id: str, principal: Principal = node_permission) -> dict:
@@ -1048,10 +1010,7 @@ def create_app(
         The returned payload carries a ``retryable`` flag; each caller decides whether
         a not-yet-deliverable trigger is an HTTP 503 or just a reported state.
         """
-        thread = conn.execute(
-            "SELECT thread_key, source FROM threads WHERE id = ?",
-            (str(ticket["thread_id"]),),
-        ).fetchone()
+        thread = store.thread_by_id(conn, str(ticket["thread_id"]))
         if thread is None:
             raise HTTPException(status_code=409, detail="thread_missing")
         result = triggers.ingest(
@@ -1194,11 +1153,8 @@ def create_app(
                 "review.approved",
                 verification=str(evidence.get("state") or ""),
             )
-        for row in conn.execute(
-            "SELECT id FROM workers WHERE ticket_id = ? AND state != 'released'",
-            (ticket_id,),
-        ).fetchall():
-            await hub.release_worker(str(row["id"]), f"review:{body.decision}")
+        for worker_id in store.unreleased_worker_ids(conn, ticket_id):
+            await hub.release_worker(worker_id, f"review:{body.decision}")
         return {"ticket_id": ticket_id, "status": status}
 
     @app.post("/internal/tickets/{ticket_id}/followups/{trigger_id}/verdict")
@@ -1232,9 +1188,7 @@ def create_app(
 
     @app.post("/internal/worker/turn")
     def upload_turn(body: TurnIn, node_id: str = node_only) -> dict:
-        worker = conn.execute(
-            "SELECT node_id, ticket_id FROM workers WHERE id = ?", (body.worker_id,)
-        ).fetchone()
+        worker = store.worker_identity(conn, body.worker_id)
         if (
             worker is None
             or str(worker["node_id"]) != node_id

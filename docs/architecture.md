@@ -124,7 +124,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `forge.py` | Draft PRs and forge HTTP client through a pluggable code-hosting adapter |
 | `pr_review.py` | External PR register, diff/CI read, human verdicts and the optional public comment |
 | `notify.py`, `replies.py` | Durable connector callbacks and in-place thread replies (outbox, retries, markers) |
-| `ui_api.py` | Console read API, snapshots and SSE |
+| `ui_api.py` | Console read API, snapshots and SSE (one shared snapshot poller across all subscribers) |
 | `inbox.py` | Operator inbox（「待我处理」）read model: review / changes / decision / blocked / disclosure |
 | `summary.py` | Control-plane overview for the console and troubleshooting |
 | `watchdog.py`, `watchdog_agent.py`, `watchdog_api.py` | Deterministic signals, bounded agent brief, durable findings and the optional external control loop (HTTP only) |
@@ -195,6 +195,8 @@ node:
 - a worker is a coding-agent session that edits code, commits to a fix branch and pushes it;
 - the node runs `VERIFY_COMMAND` after the agent commits and returns the command, exit code,
   log tail and head SHA; the control plane stores the receipt;
+- reviewable evidence is anchored only to the ticket's current ready candidate; the newest
+  dispatch is never a fallback candidate;
 - evidence is cumulative from the ticket baseline (the first candidate's base, kept across
   follow-ups and resumes): the node reports `commits`, `diffstat`, `base_commit` and
   `changed_files` relative to it, so a follow-up receipt shows the whole candidate;
@@ -217,7 +219,8 @@ node:
 Vue 3 single-page app, served by the control plane at `/console/`. Pages are documented in
 [console.md](console.md): the inbox, Router conversations (`/agent/:session`), Tickets and
 the ticket review workspace, Fleet, Nodes, Workers, Events, Calls, Signals, Connectors,
-External PRs and About. Data arrives as SSE snapshots (`/internal/stream`) with polling as
+External PRs and About. Data arrives as SSE snapshots (`/internal/stream`, one shared
+poller per app so connected consoles do not multiply snapshot queries) with polling as
 the fallback. The console is still Chinese-only; English is roadmap.
 
 ## The trigger loop

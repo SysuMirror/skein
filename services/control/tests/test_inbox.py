@@ -327,17 +327,18 @@ def test_review_without_verification_matches_evidence(conn):
     assert card["pr_url"] == ""
 
 
-def test_review_without_candidate_keeps_blank_head(conn):
+def test_review_without_candidate_has_no_reviewable_evidence(conn):
     ticket_id = _review_ticket(conn, 1, updated_at=4.0)
     _dispatch(conn, ticket_id, head_sha="abc", pr_url="https://example.test/pr/9")
     evidence = store.review_evidence(conn, ticket_id)
     card = inbox.build(conn)["review"]["cards"][0]
     assert evidence["candidate"] is None
-    assert evidence["head_sha"] == "abc"
+    assert evidence["dispatch"] is None
+    assert evidence["head_sha"] == ""
     assert card["head_sha"] == ""
-    assert card["pr_url"] == "https://example.test/pr/9"
-    assert card["verification_state"] == evidence["state"]
-    assert card["control_verification_state"] == evidence["control_state"]
+    assert card["pr_url"] == ""
+    assert card["verification_state"] == evidence["state"] == "missing"
+    assert card["control_verification_state"] == evidence["control_state"] == "missing"
 
 
 def test_decision_card_fields(conn):

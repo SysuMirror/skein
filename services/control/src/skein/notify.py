@@ -668,3 +668,20 @@ class Notifier:
                 " last_error = ?, updated_at = ? WHERE id = ?",
                 (state, attempts, next_attempt_at, last_error, db.now(), row_id),
             )
+
+
+def retry_failed_outbox(conn: sqlite3.Connection, row_id: str) -> str:
+    """Put one failed outbox row back to pending; returns retried/missing/not_failed."""
+    with db.write_transaction(conn) as writer:
+        cursor = writer.execute(
+            "UPDATE outbox SET state = 'pending', next_attempt_at = 0, updated_at = ?"
+            " WHERE id = ? AND state = 'failed'",
+            (time.time(), row_id),
+        )
+        if cursor.rowcount == 1:
+            return "retried"
+        exists = (
+            writer.execute("SELECT 1 FROM outbox WHERE id = ?", (row_id,)).fetchone()
+            is not None
+        )
+    return "not_failed" if exists else "missing"

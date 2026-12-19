@@ -77,6 +77,8 @@ const blockedLabel = computed(() => {
   return reason === "active_cap" ? "全局并发已满" : "来源日预算已满";
 });
 const railCollapsed = ref(localStorage.getItem("skein.rail") === "collapsed");
+let threadLoadSeq = 0;
+let sendSeq = 0;
 
 function toggleRail() {
   railCollapsed.value = !railCollapsed.value;
@@ -118,17 +120,18 @@ function newSessionId(): string {
 
 async function loadThread() {
   const session = activeSession.value;
+  const seq = ++threadLoadSeq;
   if (!session) {
     messages.value = [];
     return;
   }
   try {
     const body = await fetchRouterThread(session);
-    if (activeSession.value !== session) return;
+    if (activeSession.value !== session || seq !== threadLoadSeq) return;
     messages.value = body.messages;
     await scrollBottom();
   } catch {
-    if (activeSession.value === session) messages.value = [];
+    if (activeSession.value === session && seq === threadLoadSeq) messages.value = [];
   }
 }
 
@@ -196,10 +199,13 @@ async function send(text?: string, isRetry = false) {
     activeSession.value = target;
     void router.replace(`/agent/${target}`);
   }
+  threadLoadSeq += 1;
+  const requestSeq = ++sendSeq;
   loading.value = true;
   await scrollBottom();
   try {
     const body = await sendRouterMessage(message, target);
+    if (requestSeq !== sendSeq || activeSession.value !== target) return;
     lastFailedText.value = null;
     const actions = formatActions(
       Array.isArray(body.actions) ? body.actions : [],
@@ -211,6 +217,7 @@ async function send(text?: string, isRetry = false) {
       actions: actions.length ? actions : undefined,
     });
   } catch (err) {
+    if (requestSeq !== sendSeq || activeSession.value !== target) return;
     lastFailedText.value = message;
     error.value = err instanceof Error ? err.message : "Router 调用失败";
     messages.value.push({
@@ -219,8 +226,10 @@ async function send(text?: string, isRetry = false) {
       failed: true,
     });
   } finally {
-    loading.value = false;
-    await scrollBottom();
+    if (requestSeq === sendSeq) {
+      loading.value = false;
+      if (activeSession.value === target) await scrollBottom();
+    }
   }
 }
 
@@ -249,6 +258,9 @@ watch(
     const next = typeof value === "string" ? value : "";
     if (next === activeSession.value) return;
     activeSession.value = next;
+    sendSeq += 1;
+    loading.value = false;
+    lastFailedText.value = null;
     error.value = null;
     messages.value = [];
     if (!canChat.value) return;

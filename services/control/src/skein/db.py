@@ -583,13 +583,20 @@ def connect(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+_DATABASE_PATH_LOCK = threading.Lock()
+
+
 def database_path(conn: sqlite3.Connection) -> str:
     """The file backing the main database, or ``""`` for an in-memory database.
 
     PRAGMA rows are read positionally: ``migrate()`` and ``write_transaction()`` also
-    run on plain ``sqlite3.connect`` handles without a row factory.
+    run on plain ``sqlite3.connect`` handles without a row factory. The shared process
+    connection can be queried by several threads at once, and SQLite's PRAGMA cursor
+    stepping on one connection is not safe to interleave, so this lookup is serialized.
     """
-    for row in conn.execute("PRAGMA database_list"):
+    with _DATABASE_PATH_LOCK:
+        rows = list(conn.execute("PRAGMA database_list"))
+    for row in rows:
         if str(row[1]) == "main":
             return str(row[2] or "")
     return ""

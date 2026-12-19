@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- P2 review follow-ups: serialized `db.database_path` PRAGMA reads to remove a rare
+  `IndexError` under concurrent writers; removed the legacy dispatch fallback from
+  `store.review_evidence` so review evidence is always anchored to the current candidate;
+  shared one SSE snapshot poller across all connected consoles; added `?detail=1` to list
+  external PRs with batched diff/CI readings (one console request instead of N+1);
+  guarded `AgentView` against stale chat/thread responses after session switches; aligned
+  console API types with backend payloads; moved remaining raw SQL out of `api.py` into
+  `routing.py`, `scheduler.py`, `notify.py` and `store.py`.
 - SQLite durability and concurrency: all explicit multi-statement writes now go through
   `db.write_transaction`, which uses a short-lived serialized connection (`BEGIN IMMEDIATE`)
   for file-backed databases and a locked shared connection for in-memory tests, eliminating

@@ -386,54 +386,28 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
 
     The candidate is the durable anchor. It survives a worker being released or replaced
     and it is what the review decision compares against, instead of the most recently
-    updated dispatch row. Tickets created before candidates existed fall back to the newest
-    dispatch so a partially upgraded local database still renders.
+    updated dispatch row. Tickets without a ready candidate have no reviewable evidence.
     """
+    empty = {
+        "dispatch": None,
+        "verification": None,
+        "control_verification": None,
+        "head_sha": "",
+        "state": "missing",
+        "control_state": "missing",
+        "candidate": None,
+    }
     candidate = current_candidate(conn, ticket_id)
-    if candidate is not None:
-        dispatch = conn.execute(
-            "SELECT * FROM dispatches WHERE id = ? AND ticket_id = ?",
-            (candidate["dispatch_id"], ticket_id),
-        ).fetchone()
-        head_sha = str(candidate["head_sha"] or "")
-        verification = None
-        control = None
-        if dispatch is not None and head_sha:
-            verification = conn.execute(
-                "SELECT * FROM verifications WHERE dispatch_id = ? AND ticket_id = ?"
-                " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (dispatch["id"], ticket_id, head_sha),
-            ).fetchone()
-            control = control_verification(conn, ticket_id, str(dispatch["id"]), head_sha)
-        return {
-            "dispatch": dispatch,
-            "verification": verification,
-            "control_verification": control,
-            "head_sha": head_sha,
-            "state": str(verification["state"]) if verification is not None else "missing",
-            "control_state": str(control["state"]) if control is not None else "missing",
-            "candidate": candidate,
-        }
-
+    if candidate is None:
+        return empty
     dispatch = conn.execute(
-        "SELECT * FROM dispatches WHERE ticket_id = ?"
-        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (ticket_id,),
+        "SELECT * FROM dispatches WHERE id = ? AND ticket_id = ?",
+        (candidate["dispatch_id"], ticket_id),
     ).fetchone()
-    if dispatch is None:
-        return {
-            "dispatch": None,
-            "verification": None,
-            "control_verification": None,
-            "head_sha": "",
-            "state": "missing",
-            "control_state": "missing",
-            "candidate": None,
-        }
-    head_sha = str(dispatch["head_sha"] or "")
+    head_sha = str(candidate["head_sha"] or "")
     verification = None
     control = None
-    if head_sha:
+    if dispatch is not None and head_sha:
         verification = conn.execute(
             "SELECT * FROM verifications WHERE dispatch_id = ? AND ticket_id = ?"
             " AND head_sha = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -447,8 +421,28 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
         "head_sha": head_sha,
         "state": str(verification["state"]) if verification is not None else "missing",
         "control_state": str(control["state"]) if control is not None else "missing",
-        "candidate": None,
+        "candidate": candidate,
     }
+
+
+def thread_by_id(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM threads WHERE id = ?", (str(thread_id),)
+    ).fetchone()
+
+
+def worker_identity(conn: sqlite3.Connection, worker_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT node_id, ticket_id FROM workers WHERE id = ?", (worker_id,)
+    ).fetchone()
+
+
+def unreleased_worker_ids(conn: sqlite3.Connection, ticket_id: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT id FROM workers WHERE ticket_id = ? AND state != 'released'",
+        (ticket_id,),
+    ).fetchall()
+    return [str(row["id"]) for row in rows]
 
 
 def active_writer_ids(conn: sqlite3.Connection, ticket_id: str) -> list[str]:

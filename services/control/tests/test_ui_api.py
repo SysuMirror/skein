@@ -103,9 +103,12 @@ def test_ticket_detail_reports_the_review_policy_and_candidate(rig):
     assert detail["review"]["require_verification"] is True
     assert detail["review"]["pending_followup"] is False
     assert detail["review"]["verification_state"] == "passed"
+    candidate_id = rig.conn.execute(
+        "SELECT current_candidate_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["current_candidate_id"]
     assert detail["review"]["candidate"] == {
         "ticket_id": ticket_id,
-        "candidate_id": "",
+        "candidate_id": candidate_id,
         "dispatch_id": detail["receipt"]["dispatch_id"],
         "head_sha": detail["receipt"]["head_sha"],
     }
@@ -130,6 +133,7 @@ def test_ticket_detail_uses_one_snapshot_during_a_followup(tmp_path, monkeypatch
             writer.execute("BEGIN IMMEDIATE")
             writer.execute("UPDATE dispatches SET head_sha = 'B' WHERE id = 'd-1'")
             writer.execute("UPDATE verifications SET head_sha = 'B' WHERE id = 'v-1'")
+            writer.execute("UPDATE candidates SET head_sha = 'B' WHERE dispatch_id = 'd-1'")
             writer.execute("COMMIT")
             return read_evidence(reader, ticket_id)
 
@@ -186,7 +190,7 @@ def test_receipt_ignores_a_verification_recorded_for_another_ticket(rig):
     assert detail["review"]["verification_state"] == "missing"
 
 
-def test_receipt_follows_the_newest_dispatch_by_creation(rig):
+def test_receipt_follows_the_current_candidate_not_the_newest_dispatch(rig):
     ticket_id = _ticket_id(rig)
     rig.conn.execute("UPDATE dispatches SET created_at = 1 WHERE id = 'd-1'")
     rig.conn.execute(
@@ -198,6 +202,19 @@ def test_receipt_follows_the_newest_dispatch_by_creation(rig):
 
     detail = _detail(rig)
     assert detail["dispatches"][0]["id"] == "d-2"
+    # A dispatch alone is not evidence until it becomes the ticket's candidate.
+    assert detail["receipt"]["dispatch_id"] == "d-1"
+    store.create_candidate(
+        rig.conn,
+        ticket_id=ticket_id,
+        dispatch_id="d-2",
+        worker_id="w-2",
+        repo_target="app",
+        base_sha="",
+        head_sha="def5678",
+        branch="fix/sk-2",
+    )
+    detail = _detail(rig)
     assert detail["receipt"]["dispatch_id"] == "d-2"
     assert detail["receipt"]["head_sha"] == "def5678"
     assert detail["receipt"]["state"] == "missing"
@@ -243,6 +260,16 @@ def test_receipt_ignores_a_verification_for_another_head(rig):
         " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail, created_at)"
         " VALUES ('v-2', ?, 'd-2', 'old-sha', 'passed', 'make test', 0, 'ok', 2)",
         (ticket_id,),
+    )
+    store.create_candidate(
+        rig.conn,
+        ticket_id=ticket_id,
+        dispatch_id="d-2",
+        worker_id="w-2",
+        repo_target="app",
+        base_sha="",
+        head_sha="new-sha",
+        branch="fix/sk-2",
     )
 
     detail = _detail(rig)

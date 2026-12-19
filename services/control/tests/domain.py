@@ -57,6 +57,16 @@ def seed(conn, *, ticket_status: str = "staged") -> dict:
         " VALUES ('v-1', ?, 'd-1', 'abc1234', 'passed', 'python -m pytest -q', 0, 'ok', ?)",
         (ticket_id, now),
     )
+    candidate_id, _ = store.create_candidate(
+        conn,
+        ticket_id=ticket_id,
+        dispatch_id="d-1",
+        worker_id="w-1",
+        repo_target="app",
+        base_sha="",
+        head_sha="abc1234",
+        branch="fix/sk-1",
+    )
     scheduler.upsert_node(
         conn,
         "n1",
@@ -71,4 +81,5 @@ def seed(conn, *, ticket_status: str = "staged") -> dict:
         "trigger_id": "trg-1",
         "worker_id": "w-1",
         "dispatch_id": "d-1",
+        "candidate_id": candidate_id,
     }

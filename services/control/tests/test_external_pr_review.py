@@ -279,6 +279,20 @@ def test_list_detail_summary_and_read_error(tmp_path):
     assert forge.calls[0] == ("files", "acme/app", 12)
     assert ("checks", "acme/app", 12) in forge.calls
 
+    forge.calls.clear()
+    detailed = client.get(
+        "/internal/external-prs", headers=machine(), params={"detail": "1"}
+    )
+    assert detailed.status_code == 200
+    detailed_prs = detailed.json()["prs"]
+    assert {item["number"] for item in detailed_prs} == {12, 13}
+    for item in detailed_prs:
+        assert item["diff"]["file_count"] == 2
+        assert item["checks"] == _checks()
+        assert item["read_error"] == ""
+    assert {call[0] for call in forge.calls} == {"files", "checks"}
+    assert len(forge.calls) == 4
+
     missing = client.get("/internal/external-prs/missing", headers=machine())
     assert missing.status_code == 404
 

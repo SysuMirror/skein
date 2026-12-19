@@ -23,6 +23,10 @@ export interface Ticket {
   public_status: string;
   acceptance?: string[];
   scope?: { allow?: string[]; deny?: string[] };
+  execution?: Record<string, unknown> | string | null;
+  current_candidate_id?: string | null;
+  service_id?: string;
+  reproduction?: string;
   parent_ticket_id?: string;
   created_at: number;
   updated_at: number;
@@ -42,6 +46,13 @@ export interface TriggerRecord {
   ticket_id: string | null;
   worker_id: string | null;
   payload?: Record<string, unknown> | null;
+  event_type?: string;
+  audience?: string;
+  source_url?: string;
+  channel_message_id?: string;
+  verified_by?: string;
+  work_kind?: string;
+  work_id?: string;
   outcome?: string;
   outcome_note?: string;
   created_at: number;
@@ -65,6 +76,14 @@ export interface Dispatch {
   push_error: string;
   pr_url: string;
   pr_base: string;
+  pr_error: string;
+  pr_retry_count: number;
+  pr_next_attempt_at: number;
+  resume_head_sha: string;
+  resume_branch: string;
+  resume_decision_id: string;
+  resume_trigger_id: string;
+  resume_context?: unknown;
   created_at: number;
   updated_at: number;
 }
@@ -251,6 +270,7 @@ export interface TicketBinding {
   work_id: string;
   mode: string;
   state: string;
+  worker_id: string;
   created_at: number;
   released_at: number | null;
 }
@@ -403,7 +423,7 @@ export interface Summary {
   tickets: { total: number; by_status: Record<string, number> };
   workers: { by_state: Record<string, number> };
   verifications: { by_state: Record<string, number> };
-  router: { turns: number };
+  router: { turns: number; pending_decisions: number };
   outbox: { by_state: Record<string, number> };
 }
 
@@ -427,6 +447,7 @@ export interface ThreadDetailResponse {
   thread: ThreadRecord;
   triggers: TriggerRecord[];
   tickets: Ticket[];
+  links: ThreadLink[];
 }
 
 export interface Topology {
@@ -780,6 +801,10 @@ export interface RouterChatResp {
   reply: string;
   actions: unknown[];
   tools: string[];
+  decisions?: unknown[];
+  replayed?: boolean;
+  turn_state?: string;
+  busy?: boolean;
 }
 
 export function fetchRouterThread(sessionId = "primary"): Promise<RouterThread> {
@@ -803,7 +828,6 @@ export interface RouterState {
   mode: string;
   effective_mode?: string;
   degraded_reason?: string;
-  rules_chat?: string;
   last_model_error?: string;
   pending_decisions?: number;
   recorded_triggers?: number;
