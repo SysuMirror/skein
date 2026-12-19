@@ -6,6 +6,16 @@ import asyncio
 import json
 
 import pytest
+from agent_helpers import (
+    CrashingWorker,
+    FunctionModel,
+    GatedWorker,
+    PlanFirstWorker,
+    ScriptedModel,
+    context_of,
+    run,
+    settle,
+)
 
 from skein.agent import AgentStore, SuperAgent
 from skein.agent import context as core_context
@@ -13,108 +23,6 @@ from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.agent.store import ConflictError
 from skein.agent.worker import WorkerDriver
 from skein.llm import ChatResult, ModelError
-
-
-class ScriptedModel:
-    def __init__(self, outputs):
-        self.outputs = list(outputs)
-        self.calls = 0
-        self.requests = []
-
-    async def complete(self, model, messages):
-        self.calls += 1
-        self.requests.append(messages)
-        item = self.outputs.pop(0) if self.outputs else {"replies": [], "actions": []}
-        if isinstance(item, Exception):
-            raise item
-        if isinstance(item, str):
-            return ChatResult(item, 10, 5)
-        return ChatResult(json.dumps(item, ensure_ascii=False), 10, 5)
-
-
-class FunctionModel:
-    def __init__(self, handler):
-        self.handler = handler
-        self.requests = []
-
-    async def complete(self, model, messages):
-        self.requests.append(messages)
-        payload = self.handler(messages)
-        if isinstance(payload, Exception):
-            raise payload
-        return ChatResult(json.dumps(payload, ensure_ascii=False), 12, 6)
-
-
-def _context(messages):
-    text = messages[-1]["content"]
-    return json.loads(text.split("\n", 1)[1])
-
-
-class PlanFirstWorker(WorkerDriver):
-    """Offline worker: plans first when asked, otherwise submits immediately."""
-
-    def __init__(self):
-        self.core: SuperAgent | None = None
-        self.started = []
-        self.resumed = []
-        self.steered = []
-        self.released = []
-        self.submitted = []
-
-    async def start(self, session, work):
-        self.started.append((session.id, work.code, work.plan_first))
-        if work.plan_first:
-            await self.core.worker_report(  # type: ignore[union-attr]
-                session.id,
-                kind="plan",
-                summary="Implementation plan ready",
-                proposal={
-                    "analysis": "The feature spans two modules.",
-                    "steps": ["Add API", "Add UI"],
-                    "files": ["src/api.py", "src/ui.py"],
-                    "verification": "pytest -q",
-                },
-            )
-        else:
-            submission = await self.core.worker_submit(  # type: ignore[union-attr]
-                session.id,
-                branch=f"fix/{work.code}",
-                head_sha="sha-initial",
-                changed_files=["src/api.py"],
-                verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
-                summary="Implemented without a plan gate",
-            )
-            self.submitted.append(submission["id"])
-
-    async def resume(self, session, work, report, decision, note):
-        self.resumed.append((session.id, report.id, decision, note, work.code))
-        if decision == "request_changes":
-            await self.core.worker_report(  # type: ignore[union-attr]
-                session.id,
-                kind="plan",
-                summary="Revised implementation plan",
-                proposal={
-                    "analysis": "Added the missing test and rollback steps.",
-                    "steps": ["Add API", "Add tests", "Add rollback"],
-                    "verification": "pytest -q",
-                },
-            )
-            return
-        submission = await self.core.worker_submit(  # type: ignore[union-attr]
-            session.id,
-            branch=f"fix/{work.code}",
-            head_sha="sha-approved",
-            changed_files=["src/api.py", "src/ui.py"],
-            verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
-            summary="Implemented the approved plan",
-        )
-        self.submitted.append(submission["id"])
-
-    async def steer(self, session, work, text):
-        self.steered.append((session.id, text))
-
-    async def release(self, session, work, reason):
-        self.released.append((session.id, reason))
 
 
 class ConcernWorker(WorkerDriver):
@@ -160,7 +68,7 @@ def core_rig(tmp_path):
 
 
 def _complex_handler(messages):
-    ctx = _context(messages)
+    ctx = context_of(messages)
     replies = []
     actions = []
     for event in ctx["events"]:
@@ -189,6 +97,8 @@ def _complex_handler(messages):
                             "note": "计划合理，开始实施",
                         }
                     )
+        elif event["type"] == "submission":
+            replies.append({"event": event["id"], "text": "已实现并提交，等待你验收。"})
     return {"replies": replies, "actions": actions}
 
 
@@ -211,7 +121,7 @@ def test_event_stream_is_idempotent_and_batches_one_router_turn(core_rig):
     ]
 
     def handler(messages):
-        ctx = _context(messages)
+        ctx = context_of(messages)
         return {
             "replies": [
                 {"event": event["id"], "text": f"ack {event['source']}"}
@@ -244,7 +154,7 @@ def test_complex_plan_first_flow_from_chat_to_human_review(core_rig):
     core, _, driver = core_rig
     core.model_client = FunctionModel(_complex_handler)
 
-    reply = asyncio.run(core.chat("帮我做一个需要先分析再实施的复杂功能"))
+    reply = run(core, core.chat("帮我做一个需要先分析再实施的复杂功能"))
     assert reply == "收到，我先让员工分析并出方案。"
 
     works = core.store.list_works(limit=10)
@@ -260,8 +170,9 @@ def test_complex_plan_first_flow_from_chat_to_human_review(core_rig):
     assert core.store.pending_event_count() == 1
     assert len(driver.started) == 1 and driver.started[0][2] is True
 
-    turns = asyncio.run(core.run_until_idle())
-    assert len(turns) == 1 and turns[0]["ok"] is True
+    # Turn 1 approves the plan; the worker then submits, and turn 2 tells the client.
+    turns = settle(core)
+    assert len(turns) == 2 and all(turn["ok"] for turn in turns)
     assert core.store.pending_event_count() == 0
     report = core.store.get_report(report["id"])
     assert report is not None and report["status"] == "approved"
@@ -272,6 +183,8 @@ def test_complex_plan_first_flow_from_chat_to_human_review(core_rig):
     submission = core.store.pending_submission_for_work(work["id"])
     assert submission is not None
     assert submission["head_sha"] == "sha-approved"
+    assert core.store.get_event(turns[1]["events"][0])["type"] == "submission"
+    assert core.store.reply_for_event(turns[1]["events"][0]) == "已实现并提交，等待你验收。"
     assert driver.resumed == [
         (session["id"], report["id"], "approve", "计划合理，开始实施", work["code"])
     ]
@@ -296,7 +209,7 @@ def test_human_plan_approval_can_leave_and_reviewer_can_reject(core_rig):
     core, _, driver = core_rig
 
     def handler(messages):
-        ctx = _context(messages)
+        ctx = context_of(messages)
         replies = [
             {"event": event["id"], "text": "已建工单等待方案。"}
             for event in ctx["events"]
@@ -317,18 +230,21 @@ def test_human_plan_approval_can_leave_and_reviewer_can_reject(core_rig):
         return {"replies": replies, "actions": actions}
 
     core.model_client = FunctionModel(handler)
-    asyncio.run(core.chat("先做个方案"))
+    run(core, core.chat("先做个方案"))
     # The plan event is processed with no Router action, leaving it for a person.
-    asyncio.run(core.run_until_idle())
+    settle(core)
     work = core.store.list_works(limit=5)[0]
     report = core.store.list_open_reports(limit=5)[0]
     assert work["status"] == "waiting" and report["status"] == "open"
 
-    decided = asyncio.run(
-        core.decide_report(report["id"], "approve", actor="client", note="按此执行")
+    decided = run(
+        core,
+        core.decide_report(report["id"], "approve", actor="client", note="按此执行"),
     )
     assert decided["report"]["status"] == "approved"
-    assert decided["work_status"] == "review"
+    assert decided["resumed"] is True
+    # The decision returns before the worker finishes; the run lands in review afterwards.
+    assert core.store.get_work(work["id"])["status"] == "review"
     assert driver.resumed[-1][2] == "approve"
 
     rejected = asyncio.run(
@@ -344,7 +260,7 @@ def test_plan_rejection_cancels_work_and_does_not_implement(core_rig):
     core, _, driver = core_rig
 
     def handler(messages):
-        ctx = _context(messages)
+        ctx = context_of(messages)
         actions = []
         replies = []
         for event in ctx["events"]:
@@ -362,8 +278,8 @@ def test_plan_rejection_cancels_work_and_does_not_implement(core_rig):
         return {"replies": replies, "actions": actions}
 
     core.model_client = FunctionModel(handler)
-    asyncio.run(core.chat("这个方案先看看"))
-    asyncio.run(core.run_until_idle())
+    run(core, core.chat("这个方案先看看"))
+    settle(core)
     work = core.store.list_works(limit=5)[0]
     report = core.store.list_open_reports(limit=5)[0]
     session = core.store.live_session_for_work(work["id"])
@@ -389,7 +305,7 @@ def test_worker_concern_report_steering_memory_and_review(tmp_path):
     driver.core = core
     try:
         def handler(messages):
-            ctx = _context(messages)
+            ctx = context_of(messages)
             replies = []
             actions = []
             for event in ctx["events"]:
@@ -430,8 +346,8 @@ def test_worker_concern_report_steering_memory_and_review(tmp_path):
             return {"replies": replies, "actions": actions}
 
         core.model_client = FunctionModel(handler)
-        asyncio.run(core.chat("升级 API"))
-        turns = asyncio.run(core.run_until_idle())
+        run(core, core.chat("升级 API"))
+        turns = settle(core)
         assert len(turns) == 1 and turns[0]["ok"] is True
 
         report = [r for r in core.store.list_open_reports(limit=5)]
@@ -448,7 +364,7 @@ def test_worker_concern_report_steering_memory_and_review(tmp_path):
         seen = {}
 
         def inspect_handler(messages):
-            ctx = _context(messages)
+            ctx = context_of(messages)
             seen["memories"] = ctx["memories"]
             return {"replies": [], "actions": []}
 
@@ -606,7 +522,7 @@ def test_router_read_tools_chain_search_inspect_and_recall(tmp_path):
         def handler(messages):
             seen["calls"] += 1
             if seen["calls"] == 1:
-                ctx = _context(messages)
+                ctx = context_of(messages)
                 seen["event_id"] = ctx["events"][0]["id"]
                 return {
                     "replies": [],
@@ -656,7 +572,7 @@ def test_background_loop_wakes_on_ingest_and_stops(tmp_path):
     store = AgentStore.open(tmp_path / "loop.db")
 
     def handler(messages):
-        ctx = _context(messages)
+        ctx = context_of(messages)
         return {
             "replies": [
                 {"event": event["id"], "text": "loop reply"}
@@ -701,7 +617,7 @@ def test_plan_request_changes_revises_then_approves(tmp_path):
     driver.core = core
 
     def handler(messages):
-        ctx = _context(messages)
+        ctx = context_of(messages)
         replies = []
         actions = []
         for event in ctx["events"]:
@@ -721,26 +637,28 @@ def test_plan_request_changes_revises_then_approves(tmp_path):
 
     core.model_client = FunctionModel(handler)
     try:
-        asyncio.run(core.chat("做这个复杂功能"))
-        asyncio.run(core.run_until_idle())
+        run(core, core.chat("做这个复杂功能"))
+        settle(core)
         first = core.store.list_open_reports(limit=5)[0]
         work = core.store.list_works(limit=5)[0]
         session = core.store.live_session_for_work(work["id"])
 
-        revised = asyncio.run(
+        revised = run(
+            core,
             core.decide_report(
                 first["id"], "request_changes", actor="client", note="补上测试和回滚步骤"
-            )
+            ),
         )
         assert revised["report"]["status"] == "revising"
-        # The fake worker reports the revised plan immediately, so it is already waiting.
-        assert revised["work_status"] == "waiting"
-        assert revised["session_status"] == "waiting"
+        assert revised["resumed"] is True
+        # The decision returns at once; the fake worker reports the revised plan when it runs.
+        assert core.store.get_work(work["id"])["status"] == "waiting"
+        assert core.store.get_session(session["id"])["status"] == "waiting"
         assert driver.resumed[-1][2] == "request_changes"
         assert core.store.pending_event_count() == 1
 
         # The revised plan arrives as a new open report and waits again.
-        asyncio.run(core.run_until_idle())
+        settle(core)
         open_reports = core.store.list_open_reports(limit=5)
         assert len(open_reports) == 1
         second = open_reports[0]
@@ -749,10 +667,12 @@ def test_plan_request_changes_revises_then_approves(tmp_path):
         assert core.store.get_work(work["id"])["status"] == "waiting"
         assert core.store.get_session(session["id"])["status"] == "waiting"
 
-        approved = asyncio.run(
-            core.decide_report(second["id"], "approve", actor="client", note="可以实施")
+        approved = run(
+            core,
+            core.decide_report(second["id"], "approve", actor="client", note="可以实施"),
         )
-        assert approved["work_status"] == "review"
+        assert approved["work_status"] == "active"
+        assert core.store.get_work(work["id"])["status"] == "review"
         assert driver.resumed[-1][2] == "approve"
         reviewed = asyncio.run(
             core.review(work["code"], "approve", actor="reviewer", note="通过")
@@ -762,7 +682,8 @@ def test_plan_request_changes_revises_then_approves(tmp_path):
         core.close()
 
 
-def test_local_worktree_driver_runs_plan_then_implementation(tmp_path):
+def _fake_agent_repo(tmp_path):
+    """A tiny git repository plus a scripted coding agent and its verification command."""
     import subprocess
     import sys
 
@@ -795,15 +716,17 @@ else:
         "from pathlib import Path\nassert Path('src/app.txt').read_text().strip() == 'hello from agent'\n",
         encoding="utf-8",
     )
-    driver = LocalWorktreeWorkerDriver(
-        repo_path=repo,
-        worktree_root=tmp_path / "worktrees",
-        agent_command=[sys.executable, "-u", str(agent), "{prompt}"],
-        verify_command=f'"{sys.executable}" "{verify}"',
+    return (
+        repo,
+        [sys.executable, "-u", str(agent), "{prompt}"],
+        f'"{sys.executable}" "{verify}"',
+        git,
     )
 
+
+def _plan_first_handler(title):
     def handler(messages):
-        ctx = _context(messages)
+        ctx = context_of(messages)
         replies = []
         actions = []
         for event in ctx["events"]:
@@ -813,26 +736,43 @@ else:
                     {
                         "type": "create_work",
                         "event": event["id"],
-                        "title": "Add greeting",
+                        "title": title,
                         "plan_first": True,
                         "dispatch": True,
                     }
                 )
+        # Plans are left for a person to approve.
         return {"replies": replies, "actions": actions}
 
+    return handler
+
+
+def test_local_worktree_driver_runs_plan_then_implementation(tmp_path):
+    import subprocess
+
+    repo, agent_command, verify_command, git = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo,
+        worktree_root=tmp_path / "worktrees",
+        agent_command=agent_command,
+        verify_command=verify_command,
+    )
+
     store = AgentStore.open(tmp_path / "driver.db")
-    core = SuperAgent(store, model_client=FunctionModel(handler), driver=driver)
+    core = SuperAgent(
+        store, model_client=FunctionModel(_plan_first_handler("Add greeting")), driver=driver
+    )
     try:
-        asyncio.run(core.chat("add a greeting"))
-        asyncio.run(core.run_until_idle())
+        run(core, core.chat("add a greeting"))
+        settle(core)
         report = core.store.list_open_reports(limit=5)[0]
         work = core.store.list_works(limit=5)[0]
         assert report["kind"] == "plan"
 
-        approved = asyncio.run(
-            core.decide_report(report["id"], "approve", actor="client", note="go")
+        approved = run(
+            core, core.decide_report(report["id"], "approve", actor="client", note="go")
         )
-        assert approved["work_status"] == "review"
+        assert approved["resumed"] is True
         submission = core.store.pending_submission_for_work(work["id"])
         assert submission is not None
         assert submission["verification"]["state"] == "passed"
@@ -849,5 +789,359 @@ else:
             core.review(work["code"], "approve", actor="reviewer", note="ok")
         )
         assert reviewed["work_status"] == "done"
+        assert not (tmp_path / "worktrees" / submission["session_id"]).exists()
+        assert not (tmp_path / "worktrees" / f"{submission['session_id']}.json").exists()
     finally:
         core.close()
+
+
+def test_local_worktree_driver_resumes_a_plan_approved_after_a_restart(tmp_path):
+    repo, agent_command, verify_command, _ = _fake_agent_repo(tmp_path)
+    db_path = tmp_path / "restart.db"
+    worktrees = tmp_path / "worktrees"
+
+    first = SuperAgent(
+        AgentStore.open(db_path),
+        model_client=FunctionModel(_plan_first_handler("Add greeting")),
+        driver=LocalWorktreeWorkerDriver(
+            repo_path=repo,
+            worktree_root=worktrees,
+            agent_command=agent_command,
+            verify_command=verify_command,
+        ),
+    )
+    run(first, first.chat("add a greeting"))
+    settle(first)
+    report_id = first.store.list_open_reports(limit=5)[0]["id"]
+    work = first.store.list_works(limit=5)[0]
+    # The process "crashes" while the plan waits: nothing is released.
+    first.close()
+
+    second = SuperAgent(
+        AgentStore.open(db_path),
+        model_client=ScriptedModel([]),
+        driver=LocalWorktreeWorkerDriver(
+            repo_path=repo,
+            worktree_root=worktrees,
+            agent_command=agent_command,
+            verify_command=verify_command,
+        ),
+    )
+    try:
+        assert asyncio.run(second.recover()) == {"events": 0, "sessions": 0}
+        approved = run(
+            second, second.decide_report(report_id, "approve", actor="client", note="go")
+        )
+        assert approved["resumed"] is True
+        submission = second.store.pending_submission_for_work(work["id"])
+        assert submission is not None
+        assert submission["verification"]["state"] == "passed"
+        assert submission["changed_files"] == ["src/app.txt"]
+    finally:
+        second.close()
+
+
+def test_worker_runs_in_background_and_the_router_stays_responsive(tmp_path):
+    store = AgentStore.open(tmp_path / "background.db")
+    driver = GatedWorker()
+    core = SuperAgent(store, driver=driver)
+    driver.core = core
+
+    def handler(messages):
+        ctx = context_of(messages)
+        replies = []
+        actions = []
+        for event in ctx["events"]:
+            if event["type"] != "message":
+                continue
+            if "复杂功能" in event["text"]:
+                replies.append({"event": event["id"], "text": "已安排员工先出方案。"})
+                actions.append(
+                    {
+                        "type": "create_work",
+                        "event": event["id"],
+                        "title": "复杂功能",
+                        "plan_first": True,
+                        "dispatch": True,
+                    }
+                )
+            else:
+                replies.append({"event": event["id"], "text": "员工还在分析，稍等。"})
+        return {"replies": replies, "actions": actions}
+
+    core.model_client = FunctionModel(handler)
+
+    async def scenario():
+        loop = asyncio.create_task(core.run_forever(poll_interval=0.02))
+        try:
+            assert await asyncio.wait_for(core.chat("做一个复杂功能"), timeout=2) == (
+                "已安排员工先出方案。"
+            )
+            await asyncio.wait_for(driver.entered.wait(), timeout=1)
+            work = core.store.list_works(limit=1)[0]
+            assert work["status"] == "active"
+            assert core.state()["workers"] == 1
+
+            # The manager keeps answering while the employee is still working.
+            reply = await asyncio.wait_for(core.chat("进度如何？"), timeout=2)
+            assert reply == "员工还在分析，稍等。"
+            with pytest.raises(ConflictError) as busy:
+                await core.steer_worker(work["code"], "插队指令")
+            assert "worker_busy" in str(busy.value)
+
+            driver.gate.set()
+            for _ in range(300):
+                if core.store.get_work(work["id"])["status"] == "waiting":
+                    break
+                await asyncio.sleep(0.01)
+            assert core.store.get_work(work["id"])["status"] == "waiting"
+            assert core.state()["workers"] == 0
+        finally:
+            core.stop()
+            await asyncio.wait_for(loop, timeout=2)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        core.close()
+
+
+def test_chat_waits_for_a_reply_the_background_loop_produces(tmp_path):
+    store = AgentStore.open(tmp_path / "claimed.db")
+
+    class FlakyModel:
+        def __init__(self, delay):
+            self.delay = delay
+            self.calls = 0
+
+        async def complete(self, model, messages):
+            self.calls += 1
+            await asyncio.sleep(self.delay)
+            if self.calls == 1:
+                raise ModelError("gateway blip")
+            ctx = context_of(messages)
+            replies = [
+                {"event": event["id"], "text": "重试后的回复"}
+                for event in ctx["events"]
+                if event["type"] == "message"
+            ]
+            return ChatResult(json.dumps({"replies": replies, "actions": []}), 1, 1)
+
+    model = FlakyModel(0.01)
+    core = SuperAgent(store, model_client=model)
+
+    async def unblock_after_backoff():
+        for _ in range(500):
+            retrying = store._conn.execute(
+                "SELECT 1 FROM events WHERE status = 'pending' AND attempts > 0"
+            ).fetchone()
+            if retrying:
+                # Make the retry claimable at once instead of waiting out the backoff.
+                store._conn.execute(
+                    "UPDATE events SET available_at = 0 WHERE status = 'pending'"
+                )
+                return
+            await asyncio.sleep(0.01)
+
+    async def scenario():
+        loop = asyncio.create_task(core.run_forever(poll_interval=0.01))
+        try:
+            reply, _ = await asyncio.gather(
+                core.chat("网关抖动一下"), unblock_after_backoff()
+            )
+            assert reply == "重试后的回复"
+            assert model.calls == 2
+
+            model.delay = 0.2
+            model.calls = 10  # no further failures
+            assert await core.chat("这条很慢", timeout=0.05) == ""
+            for _ in range(100):
+                if store.recent_messages(limit=1)[0]["role"] == "assistant":
+                    break
+                await asyncio.sleep(0.02)
+            # A caller that stops waiting loses nothing: the reply still lands in the thread.
+            assert store.recent_messages(limit=1)[0]["content"] == "重试后的回复"
+        finally:
+            core.stop()
+            await asyncio.wait_for(loop, timeout=2)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        core.close()
+
+
+def test_worker_failure_returns_work_to_open_and_reaches_the_router(tmp_path):
+    store = AgentStore.open(tmp_path / "failure.db")
+    driver = CrashingWorker()
+    core = SuperAgent(store, driver=driver)
+    driver.core = core
+
+    def handler(messages):
+        ctx = context_of(messages)
+        replies = []
+        actions = []
+        for event in ctx["events"]:
+            if event["type"] == "message":
+                replies.append({"event": event["id"], "text": "马上安排。"})
+                actions.append(
+                    {
+                        "type": "create_work",
+                        "event": event["id"],
+                        "title": "会失败的需求",
+                        "plan_first": True,
+                        "dispatch": True,
+                    }
+                )
+            elif event["type"] == "worker_failed":
+                if event["payload"]["failed"] < 2:
+                    replies.append({"event": event["id"], "text": "员工出错了，我再派一次。"})
+                    actions.append(
+                        {"type": "dispatch_work", "work": ctx["works"][0]["code"]}
+                    )
+                else:
+                    replies.append(
+                        {"event": event["id"], "text": "两次都失败了，请你决定是否继续。"}
+                    )
+        return {"replies": replies, "actions": actions}
+
+    core.model_client = FunctionModel(handler)
+    try:
+        run(core, core.chat("做一个会失败的需求"))
+
+        work = core.store.list_works(limit=1)[0]
+        assert core.store.get_work(work["id"])["status"] == "open"
+        (session,) = core.store.list_sessions(work_id=work["id"])
+        assert session["status"] == "failed"
+        assert driver.released == [(session["id"], "worker failed")]
+        assert core.store.pending_event_count() == 1
+
+        turns = settle(core)
+        assert len(turns) == 2 and all(turn["ok"] for turn in turns)
+        assert len(driver.started) == 2
+        sessions = core.store.list_sessions(work_id=work["id"])
+        assert [item["status"] for item in sessions] == ["failed", "failed"]
+        assert core.store.get_work(work["id"])["status"] == "open"
+        assert core.store.consecutive_worker_failures(work["id"]) == 2
+        last = core.store.get_event(turns[1]["events"][0])
+        assert last["type"] == "worker_failed" and last["payload"]["failed"] == 2
+        assert "agent exited 1" in last["text"]
+        assert core.store.reply_for_event(last["id"]) == "两次都失败了，请你决定是否继续。"
+    finally:
+        core.close()
+
+
+def test_cancel_work_stops_the_worker_and_closes_what_it_left_open(tmp_path):
+    store = AgentStore.open(tmp_path / "cancel.db")
+    driver = GatedWorker()
+    core = SuperAgent(store, driver=driver)
+    driver.core = core
+    thread = store.ensure_thread("console", "main")
+    running = store.create_work(thread_id=thread["id"], title="Stop me", plan_first=True)
+    waiting = store.create_work(thread_id=thread["id"], title="Close my plan", plan_first=True)
+
+    async def until(predicate):
+        for _ in range(300):
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("condition not reached")
+
+    async def scenario():
+        first = await core.dispatch_work(running["code"], actor="router")
+        await asyncio.wait_for(driver.entered.wait(), timeout=1)
+        assert core.state()["workers"] == 1
+
+        cancelled = await core.cancel_work(running["code"], actor="client", note="不做了")
+        assert cancelled["work_status"] == "cancelled"
+        assert core.state()["workers"] == 0
+        assert store.get_session(first["session_id"])["status"] == "released"
+        # A cancelled run is not a failure: nothing goes back to the Router.
+        assert store.pending_event_count() == 0
+        assert driver.released == [(first["session_id"], "work cancelled")]
+        with pytest.raises(ConflictError):
+            await core.cancel_work(running["code"], actor="client")
+
+        second = await core.dispatch_work(waiting["code"], actor="router")
+        driver.gate.set()
+        await until(lambda: store.get_work(waiting["id"])["status"] == "waiting")
+        report = store.list_open_reports(limit=5)[0]
+        assert report["work_id"] == waiting["id"]
+
+        closed = await core.cancel_work(waiting["id"], actor="client")
+        assert closed["work_code"] == waiting["code"]
+        assert store.get_work(waiting["id"])["status"] == "cancelled"
+        assert store.get_session(second["session_id"])["status"] == "released"
+        assert store.get_report(report["id"])["status"] == "rejected"
+        assert store.list_open_reports(limit=5) == []
+        assert store.list_decisions(work_id=waiting["id"])[-1]["action"] == "cancel_work"
+        assert driver.released[-1] == (second["session_id"], "work cancelled")
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        core.close()
+
+
+def test_recover_requeues_an_interrupted_turn_and_lost_workers(tmp_path):
+    db_path = tmp_path / "recover.db"
+    store = AgentStore.open(db_path)
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="Interrupted")
+    session = store.start_session(work["id"])
+    event = store.enqueue_event(
+        source="console", external_id="m-1", event_type="message", thread_id=thread["id"], text="hello"
+    )[0]
+    turn_id, _ = store.claim_events()
+    store.close()
+
+    reopened = AgentStore.open(db_path)
+    driver = PlanFirstWorker()
+    core = SuperAgent(reopened, driver=driver)
+    driver.core = core
+    try:
+        assert asyncio.run(core.recover()) == {"events": 1, "sessions": 1}
+        assert reopened.get_event(event["id"])["status"] == "pending"
+        assert reopened.get_turn(turn_id)["status"] == "failed"
+        assert reopened.get_session(session["id"])["status"] == "failed"
+        assert reopened.get_work(work["id"])["status"] == "open"
+        failure = reopened.list_decisions(work_id=work["id"])[-1]
+        assert failure["action"] == "worker_failed"
+        lost = reopened.get_event(failure["event_id"])
+        assert lost["type"] == "worker_failed" and lost["payload"]["failed"] == 1
+        assert "control plane restarted" in lost["text"]
+        assert driver.released == [(session["id"], "control plane restarted")]
+        # A second recovery, like a second restart, finds nothing left.
+        assert asyncio.run(core.recover()) == {"events": 0, "sessions": 0}
+    finally:
+        core.close()
+
+
+def test_aclose_cancels_in_flight_workers_and_reports_them(tmp_path):
+    db_path = tmp_path / "aclose.db"
+    store = AgentStore.open(db_path)
+    driver = GatedWorker()
+    core = SuperAgent(store, driver=driver)
+    driver.core = core
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="In flight")
+
+    async def scenario():
+        dispatched = await core.dispatch_work(work["code"], actor="router")
+        await asyncio.wait_for(driver.entered.wait(), timeout=1)
+        await core.aclose()
+        return dispatched
+
+    dispatched = asyncio.run(scenario())
+    assert driver.released == [(dispatched["session_id"], "control plane stopped")]
+
+    reopened = AgentStore.open(db_path)
+    try:
+        assert reopened.get_session(dispatched["session_id"])["status"] == "failed"
+        assert reopened.get_work(work["id"])["status"] == "open"
+        (failure,) = [
+            item for item in reopened.list_decisions(work_id=work["id"]) if item["action"] == "worker_failed"
+        ]
+        assert "cancelled" in reopened.get_event(failure["event_id"])["text"]
+    finally:
+        reopened.close()

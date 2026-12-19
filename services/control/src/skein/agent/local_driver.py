@@ -3,14 +3,19 @@
 Runs a coding-agent command in an isolated git worktree, turns its output into either a
 plan report (plan-first) or a reviewable submission, and runs the ticket's verification
 command. The core remains the only owner of state; this driver only executes and reports.
+Each session's worktree is described by a small state file next to it, so a session that
+is waiting for a decision survives a control-plane restart.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
+import signal
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -79,6 +84,28 @@ class LocalWorktreeWorkerDriver:
             raise RuntimeError(f"git {' '.join(args)} failed: {err.decode(errors='replace')[-500:]}")
         return out.decode(errors="replace").strip()
 
+    async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
+        """Stop the agent and every process it started (a bare kill leaves those behind)."""
+        if proc.returncode is None:
+            try:
+                if sys.platform == "win32":
+                    killer = await asyncio.create_subprocess_exec(
+                        "taskkill",
+                        "/PID",
+                        str(proc.pid),
+                        "/T",
+                        "/F",
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await killer.wait()
+                else:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+        await proc.wait()
+
     async def _run_agent(self, worktree: Path, prompt: str) -> AgentRun:
         command = [part.replace("{prompt}", prompt) for part in self.agent_command]
         if not any("{prompt}" in part for part in self.agent_command):
@@ -90,15 +117,18 @@ class LocalWorktreeWorkerDriver:
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,
             env=self._base_env,
+            start_new_session=True,
         )
         try:
             out, err = await asyncio.wait_for(
                 proc.communicate(), timeout=self.agent_timeout_s
             )
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise RuntimeError(f"agent timed out after {self.agent_timeout_s}s")
+            await self._terminate(proc)
+            raise RuntimeError(f"agent timed out after {self.agent_timeout_s}s") from None
+        except asyncio.CancelledError:
+            await self._terminate(proc)
+            raise
         return AgentRun(
             exit_code=int(proc.returncode or 0),
             stdout=out.decode(errors="replace"),
@@ -115,27 +145,30 @@ class LocalWorktreeWorkerDriver:
             stderr=asyncio.subprocess.STDOUT,
             stdin=asyncio.subprocess.DEVNULL,
             env=self._base_env,
+            start_new_session=True,
         )
         try:
             out, _ = await asyncio.wait_for(
                 proc.communicate(), timeout=self.verify_timeout_s
             )
-            code = int(proc.returncode or 0)
-            return {
-                "state": "passed" if code == 0 else "failed",
-                "command": self.verify_command,
-                "exit_code": code,
-                "log_tail": out.decode(errors="replace")[-4000:],
-            }
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await self._terminate(proc)
             return {
                 "state": "failed",
                 "command": self.verify_command,
                 "exit_code": None,
                 "log_tail": f"verification timed out after {self.verify_timeout_s}s",
             }
+        except asyncio.CancelledError:
+            await self._terminate(proc)
+            raise
+        code = int(proc.returncode or 0)
+        return {
+            "state": "passed" if code == 0 else "failed",
+            "command": self.verify_command,
+            "exit_code": code,
+            "log_tail": out.decode(errors="replace")[-4000:],
+        }
 
     async def _prepare(self, session: SessionSnapshot, work: WorkSnapshot) -> Path:
         self.worktree_root.mkdir(parents=True, exist_ok=True)
@@ -144,17 +177,26 @@ class LocalWorktreeWorkerDriver:
             shutil.rmtree(worktree, ignore_errors=True)
         branch = f"agent/{work.code}-{session.id[-8:]}"
         await self._git(self.repo_path, "worktree", "add", "-b", branch, str(worktree), "HEAD")
-        self._sessions[session.id] = {
+        info = {
             "worktree": str(worktree),
             "branch": branch,
             "base": await self._git(worktree, "rev-parse", "HEAD"),
         }
+        self._sessions[session.id] = info
+        self._state_path(session.id).write_text(json.dumps(info), encoding="utf-8")
         return worktree
+
+    def _state_path(self, session_id: str) -> Path:
+        return self.worktree_root / f"{session_id}.json"
 
     def _info(self, session_id: str) -> dict[str, str]:
         info = self._sessions.get(session_id)
         if info is None:
-            raise RuntimeError("worker session worktree is unknown")
+            path = self._state_path(session_id)
+            if not path.exists():
+                raise RuntimeError("worker session worktree is unknown")
+            info = json.loads(path.read_text(encoding="utf-8"))
+            self._sessions[session_id] = info
         return info
 
     @staticmethod
@@ -298,10 +340,11 @@ Do not push.
     async def release(
         self, session: SessionSnapshot, work: WorkSnapshot, reason: str
     ) -> None:
-        info = self._sessions.pop(session.id, None)
-        if info is None:
+        state = self._state_path(session.id)
+        if self._sessions.pop(session.id, None) is None and not state.exists():
             return
-        worktree = Path(info["worktree"])
+        state.unlink(missing_ok=True)
+        worktree = self.worktree_root / session.id
         try:
             await self._git(self.repo_path, "worktree", "remove", "--force", str(worktree))
         except RuntimeError:

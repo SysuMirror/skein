@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Super Agent core — background worker runs: dispatch, an approved/revised plan and a
+  steer start a tracked background task instead of awaiting the worker, so the Router
+  loop keeps answering while employees work. Outcomes return as events: a `submission`
+  (the human review gate) and `worker_failed`, which carries the consecutive failure
+  count after the failed session is closed and its work returns to `open`. Adds
+  `cancel_work`, startup `recover()` (interrupted turns, sessions lost to a restart), a
+  `chat` that waits for its reply whichever runner claims the event, serialized Router
+  turns, and a local driver whose worktree state survives a restart.
 - Super Agent core — local execution driver: `LocalWorktreeWorkerDriver` creates an
   isolated git worktree per worker session, runs a coding-agent command, parses
   `SKEIN_PLAN:` for plan-first work, commits implementation changes, runs the configured
@@ -45,6 +53,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Super Agent core: `review` with `request_changes` is refused instead of silently
+  rejecting the submission and cancelling the work; plan revision goes through
+  `decide_report`.
 - Old-core lifecycle cleanup: removed the redundant `assigned` ticket state; dispatch now
   moves a ticket directly to `running`, and schema v17 migrates existing `assigned` rows.
 - Old-core cleanup: extracted canonical lifecycle state sets/SQL predicates into `states.py`

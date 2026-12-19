@@ -54,6 +54,13 @@ SUBMISSION_APPROVED = "approved"
 SUBMISSION_REJECTED = "rejected"
 SUBMISSION_STATUSES = (SUBMISSION_PENDING, SUBMISSION_APPROVED, SUBMISSION_REJECTED)
 
+EVENT_MESSAGE = "message"
+# The core's own event types: a worker's upward report, a submission awaiting human
+# review, and a worker run that died.
+EVENT_REPORT = "report"
+EVENT_SUBMISSION = "submission"
+EVENT_WORKER_FAILED = "worker_failed"
+
 EVENT_PENDING = "pending"
 EVENT_PROCESSING = "processing"
 EVENT_DONE = "done"

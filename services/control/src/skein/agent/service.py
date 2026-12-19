@@ -1,23 +1,39 @@
-"""Public facade for the Super Agent core vertical slice.
+"""Public facade for the Super Agent core.
 
 `SuperAgent` owns the event ingest path, the single Router loop, the small
 work/session lifecycle and the human gates. Model/worker I/O happen behind the
 ChatModel and WorkerDriver boundaries; all state transitions and ledgers stay durable
 in AgentStore.
+
+Worker runs never block their caller: the core starts them as tracked background tasks,
+so the Router loop and HTTP handlers stay responsive while an employee works. Every
+outcome (report, submission, failure) comes back through the same event stream.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 import uuid
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from skein.agent import models
-from skein.agent.models import report_snapshot, session_snapshot, work_snapshot
+from skein.agent.models import (
+    WorkSnapshot,
+    report_snapshot,
+    session_snapshot,
+    work_snapshot,
+)
 from skein.agent.router import RouterLoop
 from skein.agent.store import AgentStore, ConflictError
 from skein.agent.worker import WorkerDriver
 from skein.llm import ChatModel
+
+log = logging.getLogger("skein.agent.service")
+
+WorkerRun = Callable[[], Coroutine[Any, Any, None]]
 
 
 class SuperAgent:
@@ -38,6 +54,8 @@ class SuperAgent:
             driver.bind(self)
         self._wake = asyncio.Event()
         self._running = False
+        self._turn_lock = asyncio.Lock()
+        self._worker_tasks: dict[str, asyncio.Task[None]] = {}
 
     @classmethod
     def open(
@@ -68,7 +86,7 @@ class SuperAgent:
         external_id: str | None = None,
         actor: str = "",
         thread_key: str | None = None,
-        event_type: str = "message",
+        event_type: str = models.EVENT_MESSAGE,
         payload: dict[str, Any] | None = None,
         thread_title: str = "",
     ) -> dict[str, Any]:
@@ -91,7 +109,7 @@ class SuperAgent:
             payload=payload,
             status=status,
         )
-        if created and status == models.EVENT_PENDING and event_type == "message":
+        if created and status == models.EVENT_PENDING and event_type == models.EVENT_MESSAGE:
             self.store.append_message(
                 str(thread["id"]),
                 "user",
@@ -111,40 +129,79 @@ class SuperAgent:
         *,
         actor: str = "user",
         thread_key: str = "primary",
+        timeout: float = 120.0,
     ) -> str:
+        """Send one message and wait for the Router's reply.
+
+        The background loop may claim the event instead of this caller, so the reply is
+        read from the thread once the event is done. An empty string means the Router
+        stayed silent or the event was still waiting when ``timeout`` passed.
+        """
         event = self.ingest(
             source="console",
             text=text,
             actor=actor,
             thread_key=thread_key,
-            event_type="message",
+            event_type=models.EVENT_MESSAGE,
             thread_title="Console",
         )
+        event_id = str(event["id"])
+        deadline = time.monotonic() + max(0.0, float(timeout))
         while True:
-            current = self.store.get_event(str(event["id"]))
-            if current is None or current["status"] not in (
-                models.EVENT_PENDING,
-                models.EVENT_PROCESSING,
+            current = self.store.get_event(event_id)
+            if (
+                current is None
+                or current["status"] not in (models.EVENT_PENDING, models.EVENT_PROCESSING)
             ):
                 break
-            turn = await self.run_once()
-            if turn is None or not turn.get("ok"):
+            if time.monotonic() >= deadline:
                 break
-        return self.store.reply_for_event(str(event["id"]))
+            if current["status"] == models.EVENT_PENDING and not self._running:
+                # Without the background loop this caller drives the turn itself.
+                await self.run_once()
+            await asyncio.sleep(0.05)
+        return self.store.reply_for_event(event_id)
+
+    def state(self) -> dict[str, Any]:
+        """A compact read of the core for operators: loop, workers, queue and work counts."""
+        return {
+            "running": self._running,
+            "driver": type(self.driver).__name__ if self.driver is not None else "",
+            "model": self.model,
+            "pending_events": self.store.pending_event_count(),
+            "workers": sum(1 for task in self._worker_tasks.values() if not task.done()),
+            "open_reports": len(self.store.list_open_reports(limit=100)),
+            "works": self.store.work_counts(),
+        }
 
     async def run_once(self, *, max_batch: int = 8) -> dict[str, Any] | None:
-        return await self.router.process_pending(max_batch=max_batch)
+        # One Router turn at a time, whoever triggers it: the loop, a chat request or a test.
+        async with self._turn_lock:
+            return await self.router.process_pending(max_batch=max_batch)
 
-    async def run_until_idle(self, *, max_turns: int = 20, max_batch: int = 8) -> list[dict[str, Any]]:
+    async def run_until_idle(
+        self, *, max_turns: int = 20, max_batch: int = 8
+    ) -> list[dict[str, Any]]:
+        """Drain pending events and the worker runs they start (offline and test use)."""
         turns: list[dict[str, Any]] = []
         for _ in range(max(0, int(max_turns))):
             if self.store.pending_event_count() == 0:
-                break
+                if not await self.wait_workers():
+                    break
+                continue
             turn = await self.run_once(max_batch=max_batch)
             if turn is None or not turn.get("ok"):
                 break
             turns.append(turn)
         return turns
+
+    async def wait_workers(self) -> bool:
+        """Wait for every in-flight worker run; True when there was one to wait for."""
+        tasks = [task for task in self._worker_tasks.values() if not task.done()]
+        if not tasks:
+            return False
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return True
 
     def wake(self) -> None:
         """Wake the background loop after a new event was enqueued."""
@@ -171,6 +228,49 @@ class SuperAgent:
         finally:
             self._running = False
 
+    async def recover(self) -> dict[str, int]:
+        """Requeue what a crash left in flight; call once before the loop starts."""
+        events = self.store.requeue_processing_events()
+        # A local worker process cannot be re-attached, so a session that was running
+        # when the process died is lost; its work goes back to the Router.
+        lost = self.store.list_sessions(statuses=(models.SESSION_ACTIVE,))
+        for session in lost:
+            work = self.store.get_work(str(session["work_id"]))
+            if work is None:
+                self.store.update_session_status(str(session["id"]), models.SESSION_FAILED)
+                continue
+            self._worker_failed(
+                str(session["id"]), work_snapshot(work), "control plane restarted"
+            )
+            await self._release(str(session["id"]), work_snapshot(work), "control plane restarted")
+        if events or lost:
+            log.info(
+                "recovered %s interrupted event(s) and %s worker session(s)",
+                events,
+                len(lost),
+            )
+        return {"events": events, "sessions": len(lost)}
+
+    async def aclose(self) -> None:
+        """Stop the loop, cancel in-flight worker runs and close the store."""
+        self.stop()
+        for session_id, task in list(self._worker_tasks.items()):
+            if task.done():
+                continue
+            session = self.store.get_session(session_id)
+            work = (
+                self.store.get_work(str(session["work_id"]))
+                if session is not None
+                else None
+            )
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if session is not None and work is not None:
+                await self._release(
+                    str(session["id"]), work_snapshot(work), "control plane stopped"
+                )
+        self.store.close()
+
     # ---------------- Router action execution ----------------
 
     async def apply_router_action(
@@ -194,6 +294,8 @@ class SuperAgent:
                 result, ids = await self._action_decide_report(action)
             elif kind == "steer_worker":
                 result, ids = await self._action_steer_worker(action)
+            elif kind == "cancel_work":
+                result, ids = await self._action_cancel_work(action)
             elif kind == "remember":
                 result, ids = self._action_remember(action)
             else:
@@ -260,7 +362,7 @@ class SuperAgent:
                 raise ValueError("event_not_in_batch")
         else:
             event = next(
-                (item for item in events if item.get("type") == "message"),
+                (item for item in events if item.get("type") == models.EVENT_MESSAGE),
                 events[0] if events else None,
             )
             if event is None:
@@ -341,6 +443,22 @@ class SuperAgent:
             "report_id": "",
         }
 
+    async def _action_cancel_work(
+        self, action: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        work_ref = str(action.get("work") or "").strip()
+        if not work_ref:
+            raise ValueError("work is required")
+        result = await self._cancel_work(
+            work_ref, actor="router", note=str(action.get("note") or "")
+        )
+        return result, {
+            "event_id": "",
+            "work_id": result["work_id"],
+            "session_id": result["session_id"],
+            "report_id": "",
+        }
+
     def _action_remember(
         self, action: dict[str, Any]
     ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -352,6 +470,21 @@ class SuperAgent:
             tags=action.get("tags") if isinstance(action.get("tags"), list) else [],
         )
         return {"memory": memory}, {"event_id": "", "work_id": "", "session_id": "", "report_id": ""}
+
+    def remember(
+        self,
+        content: str,
+        *,
+        scope: str = "global",
+        scope_id: str = "",
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return self.store.remember(
+            scope=scope,
+            content=content,
+            scope_id=scope_id,
+            tags=tags,
+        )
 
     # ---------------- read-only Router tools ----------------
 
@@ -463,28 +596,125 @@ class SuperAgent:
         except (TypeError, ValueError) as exc:
             return {"ok": False, "tool": kind, "error": str(exc)}
 
+    # ---------------- worker runs ----------------
+
+    def _spawn_worker(
+        self, session: dict[str, Any], work: dict[str, Any], run: WorkerRun
+    ) -> None:
+        """Start one worker-driver call in the background."""
+        session_id = str(session["id"])
+        running = self._worker_tasks.get(session_id)
+        if running is not None and not running.done():
+            raise ConflictError("worker_busy")
+        self._worker_tasks[session_id] = asyncio.create_task(
+            self._watch_worker(session_id, work_snapshot(work), run)
+        )
+
+    async def _watch_worker(
+        self, session_id: str, work: WorkSnapshot, run: WorkerRun
+    ) -> None:
+        task = asyncio.current_task()
+        try:
+            await run()
+        except asyncio.CancelledError:
+            self._worker_failed(session_id, work, "worker run cancelled")
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed run is reported upward, never raised
+            self._worker_failed(session_id, work, f"{type(exc).__name__}: {exc}")
+            await self._release(session_id, work, "worker failed")
+        finally:
+            if self._worker_tasks.get(session_id) is task:
+                del self._worker_tasks[session_id]
+
+    async def _release(self, session_id: str, work: WorkSnapshot, reason: str) -> None:
+        """Free a session's worker resources; a failed cleanup is logged, never raised."""
+        session = self.store.get_session(session_id)
+        driver = self.driver
+        if session is None or driver is None:
+            return
+        try:
+            await driver.release(session_snapshot(session), work, reason)
+        except Exception:
+            log.warning("worker release failed for session %s", session_id, exc_info=True)
+
+    def _worker_failed(self, session_id: str, work: WorkSnapshot, error: str) -> None:
+        """A worker run died: close what it left open, return the work to `open`, tell the Router.
+
+        Nothing to do once the session stopped being live (the work was cancelled or
+        reviewed in the meantime).
+        """
+        session = self.store.get_session(session_id)
+        if session is None or session["status"] not in (
+            models.SESSION_ACTIVE,
+            models.SESSION_WAITING,
+        ):
+            return
+        work_id = str(session["work_id"])
+        reason = error[:1000]
+        for report in self.store.list_reports_for_work(work_id, limit=20):
+            if (
+                report["status"] == models.REPORT_OPEN
+                and str(report["session_id"]) == session_id
+            ):
+                self.store.resolve_report(
+                    str(report["id"]),
+                    status=models.REPORT_REJECTED,
+                    decision="reject",
+                    actor=session_id,
+                    note=f"worker failed: {reason}",
+                )
+        self.store.update_session_status(session_id, models.SESSION_FAILED)
+        current = self.store.get_work(work_id)
+        if current is not None and current["status"] in (
+            models.WORK_ACTIVE,
+            models.WORK_WAITING,
+        ):
+            self.store.update_work_status(
+                work_id,
+                models.WORK_OPEN,
+                from_states=(models.WORK_ACTIVE, models.WORK_WAITING),
+            )
+        failures = self.store.consecutive_worker_failures(work_id) + 1
+        event, _ = self.store.enqueue_event(
+            source="worker",
+            external_id=f"worker-failed:{session_id}",
+            event_type=models.EVENT_WORKER_FAILED,
+            thread_id=work.thread_id,
+            actor=session_id,
+            text=f"Worker run for {work.code} failed (failure {failures}): {reason}",
+            payload={
+                "session_id": session_id,
+                "work_id": work_id,
+                "error": reason,
+                "failed": failures,
+            },
+        )
+        self.store.record_decision(
+            actor=session_id,
+            action="worker_failed",
+            args={"session_id": session_id, "work": work.code, "error": reason},
+            result={"ok": False, "error": reason, "failed": failures},
+            event_id=str(event["id"]),
+            work_id=work_id,
+            session_id=session_id,
+        )
+        log.warning("worker session %s for %s failed: %s", session_id, work.code, reason)
+        self.wake()
+
     # ---------------- work / worker orchestration ----------------
 
-    async def _dispatch_work(self, work_ref: str) -> dict[str, Any]:
-        if self.driver is None:
+    async def _dispatch_work(self, work_ref: str, *, node_id: str = "") -> dict[str, Any]:
+        driver = self.driver
+        if driver is None:
             raise RuntimeError("worker_driver_not_configured")
         work = self.store.get_work(work_ref)
         if work is None:
             raise ValueError("work_not_found")
-        session = self.store.start_session(str(work["id"]))
+        session = self.store.start_session(str(work["id"]), node_id)
+        started = session_snapshot(session)
         work = self.store.get_work(str(work["id"])) or work
-        try:
-            await self.driver.start(session_snapshot(session), work_snapshot(work))
-        except Exception as exc:
-            self.store.update_session_status(
-                str(session["id"]), models.SESSION_FAILED, from_states=(models.SESSION_ACTIVE,)
-            )
-            self.store.update_work_status(
-                str(work["id"]), models.WORK_OPEN, from_states=(models.WORK_ACTIVE,)
-            )
-            raise RuntimeError(f"worker_start_failed: {exc}") from exc
-        session = self.store.get_session(str(session["id"])) or session
-        work = self.store.get_work(str(work["id"])) or work
+        brief = work_snapshot(work)
+        self._spawn_worker(session, work, lambda: driver.start(started, brief))
         return {
             "work_id": str(work["id"]),
             "work_code": str(work["code"]),
@@ -496,13 +726,11 @@ class SuperAgent:
     async def dispatch_work(
         self, work_ref: str, *, actor: str = "router", node_id: str = ""
     ) -> dict[str, Any]:
-        result = await self._dispatch_work(work_ref)
-        if node_id:
-            result["node_id"] = node_id
+        result = await self._dispatch_work(work_ref, node_id=node_id)
         self.store.record_decision(
             actor=actor,
             action="dispatch_work",
-            args={"work": work_ref},
+            args={"work": work_ref, "node_id": node_id},
             result={"ok": True, **result},
             work_id=result["work_id"],
             session_id=result["session_id"],
@@ -566,6 +794,7 @@ class SuperAgent:
         session = self.store.get_session(str(session_id))
         if session is None:
             raise ValueError("session_not_found")
+        work = self.store.get_work(str(session["work_id"]))
         submission = self.store.create_submission(
             work_id=str(session["work_id"]),
             session_id=str(session_id),
@@ -574,6 +803,26 @@ class SuperAgent:
             changed_files=changed_files,
             verification=verification,
             summary=summary,
+        )
+        checks = verification.get("state", "") if isinstance(verification, dict) else ""
+        code = str(work["code"]) if work is not None else str(session["work_id"])
+        event, _ = self.store.enqueue_event(
+            source="worker",
+            external_id=f"submission:{submission['id']}",
+            event_type=models.EVENT_SUBMISSION,
+            thread_id=str(work["thread_id"]) if work is not None else "",
+            actor=str(session_id),
+            text=f"{code} is ready for review ({checks or 'verification not reported'}):"
+            f" {' '.join(str(summary or '').split())[:300]}",
+            payload={
+                "submission_id": submission["id"],
+                "work_id": str(session["work_id"]),
+                "session_id": str(session_id),
+                "branch": branch,
+                "head_sha": head_sha,
+                "changed_files": changed_files or [],
+                "verification": verification or {},
+            },
         )
         self.store.record_decision(
             actor=str(session_id),
@@ -586,11 +835,14 @@ class SuperAgent:
             result={
                 "ok": True,
                 "submission_id": submission["id"],
+                "event_id": event["id"],
                 "status": submission["status"],
             },
+            event_id=str(event["id"]),
             work_id=str(session["work_id"]),
             session_id=str(session_id),
         )
+        self.wake()
         return submission
 
     async def _decide_report(
@@ -623,12 +875,9 @@ class SuperAgent:
             if value == "reject"
             else models.REPORT_REVISING
         )
-        if report["kind"] == models.REPORT_PLAN:
-            if work["status"] != models.WORK_WAITING or session["status"] != models.SESSION_WAITING:
-                raise ConflictError("plan_subject_not_waiting")
-            if value in ("approve", "request_changes") and self.driver is None:
-                raise RuntimeError("worker_driver_not_configured")
-            awaiting_session = session_snapshot(session)
+        if report["kind"] != models.REPORT_PLAN:
+            if value == "request_changes":
+                raise ValueError("request_changes is only supported for plan reports")
             resolved = self.store.resolve_report(
                 str(report["id"]),
                 status=status,
@@ -638,94 +887,23 @@ class SuperAgent:
             )
             if resolved is None:
                 raise ConflictError("report_already_resolved")
-            if value == "request_changes":
-                if not self.store.update_work_status(
-                    str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_WAITING,)
-                ) or not self.store.update_session_status(
-                    str(session["id"]),
-                    models.SESSION_ACTIVE,
-                    from_states=(models.SESSION_WAITING,),
-                ):
-                    raise ConflictError("plan_subject_not_waiting")
-                work_now = self.store.get_work(str(work["id"])) or work
-                session_now = self.store.get_session(str(session["id"])) or session
-                await self.driver.resume(  # type: ignore[union-attr]
-                    session_snapshot(session_now),
-                    work_snapshot(work_now),
-                    report_snapshot(resolved),
-                    value,
-                    note,
-                )
-                refreshed_work = self.store.get_work(str(work["id"])) or work_now
-                refreshed_session = self.store.get_session(str(session["id"])) or session_now
-                return {
-                    "ok": True,
-                    "report": self.store.get_report(str(report["id"])) or resolved,
-                    "work_id": str(work["id"]),
-                    "work_code": str(refreshed_work["code"]),
-                    "work_status": str(refreshed_work["status"]),
-                    "session_id": str(session["id"]),
-                    "session_status": str(refreshed_session["status"]),
-                    "resumed": True,
-                }
-            if value == "approve":
-                if not self.store.update_work_status(
-                    str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_WAITING,)
-                ) or not self.store.update_session_status(
-                    str(session["id"]),
-                    models.SESSION_ACTIVE,
-                    from_states=(models.SESSION_WAITING,),
-                ):
-                    raise ConflictError("plan_subject_not_waiting")
-                work_now = self.store.get_work(str(work["id"])) or work
-                session_now = self.store.get_session(str(session["id"])) or session
-                await self.driver.resume(  # type: ignore[union-attr]
-                    session_snapshot(session_now),
-                    work_snapshot(work_now),
-                    report_snapshot(resolved),
-                    value,
-                    note,
-                )
-                refreshed_work = self.store.get_work(str(work["id"])) or work_now
-                refreshed_session = self.store.get_session(str(session["id"])) or session_now
-                return {
-                    "ok": True,
-                    "report": self.store.get_report(str(report["id"])) or resolved,
-                    "work_id": str(work["id"]),
-                    "work_code": str(refreshed_work["code"]),
-                    "work_status": str(refreshed_work["status"]),
-                    "session_id": str(session["id"]),
-                    "session_status": str(refreshed_session["status"]),
-                    "resumed": True,
-                }
-            if not self.store.update_work_status(
-                str(work["id"]), models.WORK_CANCELLED, from_states=(models.WORK_WAITING,)
-            ) or not self.store.update_session_status(
-                str(session["id"]),
-                models.SESSION_RELEASED,
-                from_states=(models.SESSION_WAITING,),
-            ):
-                raise ConflictError("plan_subject_not_waiting")
-            work_now = self.store.get_work(str(work["id"])) or work
-            session_now = self.store.get_session(str(session["id"])) or session
-            if self.driver is not None:
-                await self.driver.release(
-                    awaiting_session,
-                    work_snapshot(work_now),
-                    "plan rejected",
-                )
             return {
                 "ok": True,
-                "report": self.store.get_report(str(report["id"])) or resolved,
+                "report": resolved,
                 "work_id": str(work["id"]),
-                "work_code": str(work_now["code"]),
-                "work_status": str(work_now["status"]),
+                "work_code": str(work["code"]),
+                "work_status": str(work["status"]),
                 "session_id": str(session["id"]),
-                "session_status": str(session_now["status"]),
+                "session_status": str(session["status"]),
                 "resumed": False,
             }
-        if value == "request_changes":
-            raise ValueError("request_changes is only supported for plan reports")
+
+        # A plan report pauses its work: the decision either resumes the worker or ends it.
+        if work["status"] != models.WORK_WAITING or session["status"] != models.SESSION_WAITING:
+            raise ConflictError("plan_subject_not_waiting")
+        driver = self.driver
+        if value != "reject" and driver is None:
+            raise RuntimeError("worker_driver_not_configured")
         resolved = self.store.resolve_report(
             str(report["id"]),
             status=status,
@@ -735,15 +913,54 @@ class SuperAgent:
         )
         if resolved is None:
             raise ConflictError("report_already_resolved")
+        if value == "reject":
+            if not self.store.update_work_status(
+                str(work["id"]), models.WORK_CANCELLED, from_states=(models.WORK_WAITING,)
+            ) or not self.store.update_session_status(
+                str(session["id"]),
+                models.SESSION_RELEASED,
+                from_states=(models.SESSION_WAITING,),
+            ):
+                raise ConflictError("plan_subject_not_waiting")
+            await self._release(str(session["id"]), work_snapshot(work), "plan rejected")
+            resolved = self.store.get_report(str(report["id"])) or resolved
+            return {
+                "ok": True,
+                "report": resolved,
+                "work_id": str(work["id"]),
+                "work_code": str(work["code"]),
+                "work_status": models.WORK_CANCELLED,
+                "session_id": str(session["id"]),
+                "session_status": models.SESSION_RELEASED,
+                "resumed": False,
+            }
+        if not self.store.update_work_status(
+            str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_WAITING,)
+        ) or not self.store.update_session_status(
+            str(session["id"]),
+            models.SESSION_ACTIVE,
+            from_states=(models.SESSION_WAITING,),
+        ):
+            raise ConflictError("plan_subject_not_waiting")
+        work_now = self.store.get_work(str(work["id"])) or work
+        session_now = self.store.get_session(str(session["id"])) or session
+        resumed_session = session_snapshot(session_now)
+        resumed_work = work_snapshot(work_now)
+        plan = report_snapshot(resolved)
+        self._spawn_worker(
+            session_now,
+            work_now,
+            lambda: driver.resume(resumed_session, resumed_work, plan, value, note),
+        )
         return {
             "ok": True,
-            "report": resolved,
+            "report": self.store.get_report(str(report["id"])) or resolved,
             "work_id": str(work["id"]),
-            "work_code": str(work["code"]),
-            "work_status": str(work["status"]),
+            "work_code": str(work_now["code"]),
+            "work_status": str(work_now["status"]),
             "session_id": str(session["id"]),
-            "session_status": str(session["status"]),
-            "resumed": False,
+            "session_status": str(session_now["status"]),
+            "resumed": True,
         }
 
     async def decide_report(
@@ -785,9 +1002,12 @@ class SuperAgent:
         session = self.store.live_session_for_work(str(work["id"]))
         if session is None or session["status"] != models.SESSION_ACTIVE:
             raise ConflictError("no_active_worker")
-        if self.driver is None:
+        driver = self.driver
+        if driver is None:
             raise RuntimeError("worker_driver_not_configured")
-        await self.driver.steer(session_snapshot(session), work_snapshot(work), clean)
+        active = session_snapshot(session)
+        brief = work_snapshot(work)
+        self._spawn_worker(session, work, lambda: driver.steer(active, brief, clean))
         return {
             "work_id": str(work["id"]),
             "work_code": str(work["code"]),
@@ -821,8 +1041,8 @@ class SuperAgent:
         if not clean_actor:
             raise ValueError("actor is required")
         value = str(decision or "").strip().lower()
-        if value not in ("approve", "reject", "request_changes"):
-            raise ValueError("decision must be approve, reject or request_changes")
+        if value not in ("approve", "reject"):
+            raise ValueError("decision must be approve or reject")
         work = self.store.get_work(str(work_ref).strip())
         if work is None:
             raise ValueError("work_not_found")
@@ -877,13 +1097,82 @@ class SuperAgent:
             work_id=str(work["id"]),
             session_id=str(submission["session_id"]),
         )
-        if self.driver is not None and session is not None:
-            await self.driver.release(
-                session_snapshot(session),
-                work_snapshot(work_now),
-                f"review {value}",
+        if session is not None:
+            await self._release(
+                str(session["id"]), work_snapshot(work_now), f"review {value}"
             )
         return result
+
+    async def _cancel_work(self, work_ref: str, *, actor: str, note: str = "") -> dict[str, Any]:
+        clean_actor = str(actor or "").strip()
+        if not clean_actor:
+            raise ValueError("actor is required")
+        work = self.store.get_work(str(work_ref).strip())
+        if work is None:
+            raise ValueError("work_not_found")
+        work_id = str(work["id"])
+        if work["status"] in (models.WORK_DONE, models.WORK_CANCELLED):
+            raise ConflictError(f"work_already_closed:{work['status']}")
+        session = self.store.live_session_for_work(work_id)
+        closing_note = note or "work cancelled"
+        for report in self.store.list_reports_for_work(work_id, limit=50):
+            if report["status"] == models.REPORT_OPEN:
+                self.store.resolve_report(
+                    str(report["id"]),
+                    status=models.REPORT_REJECTED,
+                    decision="reject",
+                    actor=clean_actor,
+                    note=closing_note,
+                )
+        submission = self.store.pending_submission_for_work(work_id)
+        if submission is not None:
+            self.store.resolve_submission(
+                str(submission["id"]),
+                status=models.SUBMISSION_REJECTED,
+                actor=clean_actor,
+                note=closing_note,
+            )
+        if not self.store.update_work_status(
+            work_id,
+            models.WORK_CANCELLED,
+            from_states=(
+                models.WORK_OPEN,
+                models.WORK_ACTIVE,
+                models.WORK_WAITING,
+                models.WORK_REVIEW,
+            ),
+        ):
+            raise ConflictError("work_already_closed")
+        # State first, then stop the run: a cancelled run must not report itself as a failure.
+        if session is not None:
+            self.store.update_session_status(str(session["id"]), models.SESSION_RELEASED)
+            running = self._worker_tasks.get(str(session["id"]))
+            if running is not None and not running.done():
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+            await self._release(str(session["id"]), work_snapshot(work), "work cancelled")
+        result = {
+            "ok": True,
+            "work_id": work_id,
+            "work_code": str(work["code"]),
+            "work_status": models.WORK_CANCELLED,
+            "session_id": str(session["id"]) if session is not None else "",
+            "session_status": models.SESSION_RELEASED if session is not None else "",
+        }
+        self.store.record_decision(
+            actor=clean_actor,
+            action="cancel_work",
+            args={"work": work_ref, "note": note},
+            result={key: value for key, value in result.items() if key != "ok"},
+            work_id=work_id,
+            session_id=result["session_id"],
+        )
+        return result
+
+    async def cancel_work(
+        self, work_ref: str, *, actor: str, note: str = ""
+    ) -> dict[str, Any]:
+        return await self._cancel_work(work_ref, actor=actor, note=note)
 
 
 __all__ = ["SuperAgent"]

@@ -134,8 +134,8 @@ is wired and shadow-tested.
 | `agent/prompts.py` | The single Router prompt: company roles, one JSON envelope (`replies` + `actions`) and the small action vocabulary |
 | `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`) and record replies/actions/tool results in the ledger |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and any execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
-| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: creates an isolated git worktree per session, runs a coding-agent command, parses `SKEIN_PLAN:` for plan-first work, commits implementation changes, runs the verification command and reports plans/submissions |
-| `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review` gates, steer/memory APIs and the persistent `run_forever` loop woken by new events |
+| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: creates an isolated git worktree per session, runs a coding-agent command, parses `SKEIN_PLAN:` for plan-first work, commits implementation changes, runs the verification command and reports plans/submissions; a state file beside each worktree lets a waiting session resume after a restart, and a timed-out or cancelled run is terminated with its whole process tree |
+| `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review`/`cancel_work` gates, steer/memory APIs, startup `recover` and the persistent `run_forever` loop woken by new events; worker runs are tracked background tasks |
 
 Flow: **Event stream → one Router turn → Work/Session → Worker report/submission → human review**.
 All entry points (chat, external triggers, worker reports/plans) use the same `events`
@@ -151,6 +151,19 @@ model, fake worker driver and SQLite; `LocalWorktreeWorkerDriver` can run a real
 agent in a worktree and was smoke-tested against a temporary git repository. The core is
 not yet exposed over HTTP/Console and no v1 route or table is modified. `run_forever` drains the event queue continuously, sleeps on an
 async wake event, and new ingested events call `wake()`; `stop()` ends it cleanly.
+
+Worker runs never block their caller. Dispatch, an approved or revised plan and a steer
+only start a background task, so one Router turn keeps answering events while employees
+work. The outcome of a run returns through the same event stream: `report`, `submission`
+(the human review gate) or `worker_failed`. A failed run closes the reports its session
+left open, marks the session `failed`, returns the work to `open` and tells the Router
+with the consecutive failure count — the Router decides whether to re-dispatch, escalate
+or stop, instead of a hard-coded retry loop. `cancel_work` is the hard stop for a person:
+it closes open reports and the pending submission, cancels the work and stops the run
+without reporting it as a failure. Router turns are serialized by one lock, and `chat`
+waits for the reply of its own event whoever claims it. At startup `recover()` requeues
+events claimed by a turn that never finished and reports sessions that were running when
+the process died.
 
 ## Three parts
 

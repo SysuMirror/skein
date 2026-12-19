@@ -512,6 +512,23 @@ class AgentStore:
         ).fetchone()
         return int(row[0])
 
+    def requeue_processing_events(self) -> int:
+        """Return events claimed by a turn that never finished (a crash); startup only."""
+        now = time.time()
+        with self.tx() as tx:
+            cursor = tx.execute(
+                "UPDATE events SET status = 'pending', batch_id = '', updated_at = ?"
+                " WHERE status = 'processing'",
+                (now,),
+            )
+            count = cursor.rowcount
+            tx.execute(
+                "UPDATE turns SET status = 'failed', error = 'interrupted by a restart',"
+                " finished_at = ? WHERE status = 'running'",
+                (now,),
+            )
+        return count
+
     def append_message(
         self,
         thread_id: str,
@@ -666,6 +683,12 @@ class AgentStore:
         ).fetchall()
         return [self._work(row) for row in rows]
 
+    def work_counts(self) -> dict[str, int]:
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS total FROM works GROUP BY status"
+        ).fetchall()
+        return {str(row["status"]): int(row["total"]) for row in rows}
+
     def update_work_status(
         self,
         work_id: str,
@@ -738,6 +761,30 @@ class AgentStore:
             (work_id,),
         ).fetchone()
         return self._session(row) if row is not None else None
+
+    def list_sessions(
+        self,
+        *,
+        work_id: str = "",
+        statuses: tuple[str, ...] = (),
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if work_id:
+            clauses.append("work_id = ?")
+            params.append(work_id)
+        if statuses:
+            clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
+            params.extend(statuses)
+        params.append(max(1, min(int(limit), 500)))
+        rows = self._conn.execute(
+            "SELECT * FROM sessions"
+            + (" WHERE " + " AND ".join(clauses) if clauses else "")
+            + " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [self._session(row) for row in rows]
 
     def update_session_status(
         self,
@@ -1123,6 +1170,21 @@ class AgentStore:
             data["result"] = _json_object(row["result"])
             out.append(data)
         return out
+
+    def consecutive_worker_failures(self, work_id: str) -> int:
+        """Failures since the work's last worker report or submission."""
+        rows = self._conn.execute(
+            "SELECT action FROM decisions WHERE work_id = ?"
+            " AND action IN ('worker_failed', 'worker_report', 'worker_submit')"
+            " ORDER BY created_at DESC, rowid DESC",
+            (work_id,),
+        ).fetchall()
+        count = 0
+        for row in rows:
+            if str(row["action"]) != "worker_failed":
+                break
+            count += 1
+        return count
 
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
