@@ -314,6 +314,11 @@ def _agent_reports(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, A
             text += " — proposal: " + _line(
                 json.dumps(proposal, ensure_ascii=False, sort_keys=True), 500
             )
+        gaps = args.get("acceptance_gaps")
+        if isinstance(gaps, list) and gaps:
+            text += " — acceptance gaps: " + _line(
+                "; ".join(str(item) for item in gaps[:5]), 400
+            )
         resolution = args.get("resolution")
         if isinstance(resolution, dict) and resolution:
             decision = str(resolution.get("decision") or "")

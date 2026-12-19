@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Cleanup + residual iteration: extracted RouterActions conflict/report handlers and
+  shared worker-report ticket joins; added candidate changed-file overlap preflight
+  (integration concern report against active/review candidates), structured proposal
+  normalization (JSON-string proposals, top-level scope/execution/acceptance fields) and
+  `acceptance_gaps` that forces a pending decision and surfaces in Context Bundle and
+  Watchdog brief.
 - Agentic company — iteration 10: consolidated the company model and layered upward
   feedback contract in the architecture guide and map; final werewolf acceptance used
   workspace-aware semantic intake for a replay-summary requirement and verified the full

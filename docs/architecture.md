@@ -558,8 +558,12 @@ records, without copying transcripts or keeping a second conversation store:
    (pending human when `needs_decision` is true), and the ticket Context Bundle exposes a
    `report` slice. The worker continues the original plan until a supervisor approves a
    change. Verification failures (node verification failed/error, control verification
-   failed/mismatch) and out-of-scope candidate changes also append a system `worker_report`
-   concern/blocker so Router ticks and the operator inbox get the failure as upward feedback.
+   failed/mismatch), out-of-scope candidate changes and changed-file overlaps with other
+   active/review candidates also append a system `worker_report` concern/blocker so Router
+   ticks and the operator inbox get the failure or integration risk as upward feedback.
+   Workers can also record `acceptance_gaps` in a proposal (structured fields may be top-level
+   or inside a JSON-string proposal); non-empty gaps force a pending decision and surface in
+   the Context Bundle and Watchdog brief.
 5. A successful result becomes a `candidates` row. The ticket points at the current candidate;
    a later result on the same ticket supersedes it instead of overwriting its head.
 6. A follow-up with no live worker becomes a `resume` dispatch: the new worker checks out the

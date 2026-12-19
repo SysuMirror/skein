@@ -2409,3 +2409,74 @@ def test_out_of_scope_candidate_creates_upward_report(rig):
     assert rows[0]["state"] == "pending_human"
     assert "exceed the ticket scope" in args["summary"]
     assert "frontend/App.vue" in args["summary"]
+
+
+def test_candidate_file_overlap_creates_integration_concern_report(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    first_id, first_info = dispatched(conn, hub, ws, external_id="overlap-1")
+    _second_id, second_info = dispatched(conn, hub, ws, external_id="overlap-2")
+    shared_result = {**FIRST_RESULT, "changed_files": ["backend/app/shared.py", "backend/a.py"]}
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": first_info["worker_id"], "result": shared_result},
+            worker_row(conn, first_info["worker_id"]),
+        )
+    )
+    second_result = {**FIRST_RESULT, "changed_files": ["backend/app/shared.py", "backend/b.py"]}
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": second_info["worker_id"], "result": second_result},
+            worker_row(conn, second_info["worker_id"]),
+        )
+    )
+    rows = conn.execute(
+        "SELECT state, args FROM routing_decisions WHERE action = 'worker_report'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["state"] == "recorded"
+    args = json.loads(rows[0]["args"])
+    assert "overlap" in args["summary"]
+    assert "backend/app/shared.py" in args["summary"]
+    overlaps = args["proposal"]["overlaps"]
+    assert overlaps[0]["ticket_id"] == first_id
+    assert overlaps[0]["files"] == ["backend/app/shared.py"]
+
+
+def test_worker_report_accepts_json_proposal_and_acceptance_gaps(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, dispatched_info = dispatched(conn, hub, ws, external_id="gap-report")
+    worker = worker_row(conn, dispatched_info["worker_id"])
+    hub._on_report(
+        {
+            "t": "worker.report",
+            "ticket_id": ticket_id,
+            "worker_id": worker["id"],
+            "dispatch_id": dispatched_info["dispatch_id"],
+            "report": {
+                "kind": "handoff",
+                "severity": "info",
+                "summary": "Frontend criterion could not be completed",
+                "proposal": json.dumps(
+                    {"summary": "Do backend only", "scope": {"allow": ["backend/**"]}}
+                ),
+                "acceptance_gaps": ["frontend button — blocked by scope"],
+            },
+        },
+        worker,
+    )
+    row = conn.execute(
+        "SELECT id, state, args FROM routing_decisions WHERE action = 'worker_report'"
+    ).fetchone()
+    assert row["state"] == "pending_human"
+    args = json.loads(row["args"])
+    assert args["severity"] == "warning"
+    assert args["proposal"]["scope"] == {"allow": ["backend/**"]}
+    assert args["acceptance_gaps"] == ["frontend button — blocked by scope"]
+    bundle = context.build_ticket_context(conn, ticket_id)
+    report = next(item for item in bundle["slices"] if item["kind"] == "report")
+    assert "acceptance gaps" in report["text"]
+    assert "frontend button" in report["text"]

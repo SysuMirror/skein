@@ -128,6 +128,7 @@ class ResultFlow:
         if moved:
             self.record_candidate(conn, dispatch, result)
             self._report_scope_problem(conn, dispatch, result)
+            self._report_candidate_overlaps(conn, dispatch, result)
         else:
             db.record_audit(
                 conn,
@@ -213,6 +214,73 @@ class ResultFlow:
                     "summary": "Ask the worker to revert out-of-scope changes or get explicit scope approval."
                 },
                 "needs_decision": True,
+            },
+        )
+
+    def _report_candidate_overlaps(
+        self,
+        conn: sqlite3.Connection,
+        dispatch: sqlite3.Row,
+        result: dict,
+    ) -> None:
+        raw_files = result.get("changed_files")
+        if not isinstance(raw_files, list):
+            return
+        own = {str(item).strip() for item in raw_files if str(item).strip()}
+        if not own:
+            return
+        overlaps: list[dict] = []
+        rows = conn.execute(
+            "SELECT t.id, t.code, t.status, d.result"
+            " FROM tickets AS t"
+            " JOIN candidates AS c ON c.id = t.current_candidate_id"
+            " JOIN dispatches AS d ON d.id = c.dispatch_id AND d.ticket_id = t.id"
+            " WHERE t.id != ? AND t.status IN ('staged', 'assigned', 'running', 'review', 'revising')"
+            " ORDER BY t.updated_at DESC, t.rowid DESC LIMIT 20",
+            (dispatch["ticket_id"],),
+        ).fetchall()
+        for row in rows:
+            other_result = db.json_object(row["result"])
+            other_files = {
+                str(item).strip()
+                for item in (other_result.get("changed_files") or [])
+                if str(item).strip()
+            }
+            shared = sorted(own & other_files)
+            if not shared:
+                continue
+            overlaps.append(
+                {
+                    "ticket_id": str(row["id"]),
+                    "ticket_code": str(row["code"] or ""),
+                    "ticket_status": str(row["status"] or ""),
+                    "files": shared[:20],
+                }
+            )
+        if not overlaps:
+            return
+        codes = ", ".join(item["ticket_code"] or item["ticket_id"][:8] for item in overlaps)
+        shared_files = sorted(
+            {path for item in overlaps for path in item["files"]}
+        )
+        summary = (
+            f"Candidate changes overlap with {codes}: "
+            + ", ".join(shared_files[:12])
+        )
+        routing.record_worker_report(
+            conn,
+            ticket_id=str(dispatch["ticket_id"]),
+            worker_id=str(dispatch["worker_id"] or "skein"),
+            dispatch_id=str(dispatch["id"]),
+            report={
+                "kind": "concern",
+                "severity": "warning",
+                "summary": summary[:1000],
+                "proposal": {
+                    "summary": "Review candidate overlap/integration conflict before merging.",
+                    "overlaps": overlaps,
+                },
+                "needs_decision": False,
             },
         )
 

@@ -216,6 +216,9 @@ def brief(
                 "proposal": redact(json.dumps(proposal, ensure_ascii=False, sort_keys=True))[:400]
                 if isinstance(proposal, dict) and proposal
                 else "",
+                "acceptance_gaps": [
+                    redact(str(gap))[:200] for gap in (item.get("acceptance_gaps") or [])[:5]
+                ],
                 "needs_decision": bool(item.get("needs_decision")),
                 "state": str(item.get("state") or ""),
                 "age_s": int(now - float(item.get("created_at") or now)),

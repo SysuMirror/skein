@@ -319,6 +319,56 @@ def resolve_ticket_holds(
     return int(cursor.rowcount or 0)
 
 
+_REPORT_PROPOSAL_FIELDS = ("scope", "execution", "acceptance", "acceptance_gaps")
+
+
+def _clean_acceptance_gaps(raw: object) -> list[str]:
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    gaps: list[str] = []
+    for item in raw:
+        text = str(item or "").strip()[:500]
+        if text and text not in gaps:
+            gaps.append(text)
+        if len(gaps) >= 20:
+            break
+    return gaps
+
+
+def _report_proposal(report: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Normalize a report proposal, accepting JSON strings and top-level fields."""
+    raw = report.get("proposal")
+    proposal: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        proposal = dict(raw)
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            proposal = dict(parsed)
+        else:
+            proposal = {"summary": raw.strip()[:1000]}
+    for field in _REPORT_PROPOSAL_FIELDS:
+        if field in report and field not in proposal:
+            proposal[field] = report[field]
+    nested_decision = proposal.get("needs_decision") is True
+    proposal.pop("needs_decision", None)
+    gaps = _clean_acceptance_gaps(proposal.get("acceptance_gaps"))
+    if gaps:
+        proposal["acceptance_gaps"] = gaps
+    elif "acceptance_gaps" in proposal:
+        proposal.pop("acceptance_gaps", None)
+    if len(json.dumps(proposal, ensure_ascii=False)) > 4000:
+        proposal = {"summary": json.dumps(proposal, ensure_ascii=False)[:3900]}
+        if gaps:
+            proposal["acceptance_gaps"] = gaps
+    return proposal, nested_decision or bool(gaps)
+
+
 def record_worker_report(
     conn: sqlite3.Connection,
     *,
@@ -327,7 +377,11 @@ def record_worker_report(
     dispatch_id: str = "",
     report: object,
 ) -> dict[str, Any] | None:
-    """Store one employee report from a worker in the routing decision ledger."""
+    """Store one employee report from a worker in the routing decision ledger.
+
+    Structured proposal fields are accepted directly, inside a JSON-string proposal,
+    or at the report top level; non-empty ``acceptance_gaps`` always request a decision.
+    """
     if not isinstance(report, dict):
         return None
     kind = str(report.get("kind") or "concern").strip().lower()[:32] or "concern"
@@ -339,13 +393,11 @@ def record_worker_report(
     summary = str(report.get("summary") or "").strip()[:1000]
     if not summary:
         return None
-    proposal_raw = report.get("proposal")
-    proposal = dict(proposal_raw) if isinstance(proposal_raw, dict) else {}
-    nested_decision = proposal.get("needs_decision") is True
-    proposal.pop("needs_decision", None)
-    if len(json.dumps(proposal, ensure_ascii=False)) > 4000:
-        proposal = {"summary": json.dumps(proposal, ensure_ascii=False)[:3900]}
-    needs_decision = bool(report.get("needs_decision")) or nested_decision
+    proposal, proposal_needs_decision = _report_proposal(report)
+    needs_decision = bool(report.get("needs_decision")) or proposal_needs_decision
+    gaps = _clean_acceptance_gaps(proposal.get("acceptance_gaps"))
+    if gaps:
+        severity = "warning" if severity == "info" else severity
     digest = input_digest(summary + json.dumps(proposal, ensure_ascii=False, sort_keys=True))
     replay_key = f"worker_report:{dispatch_id or worker_id}:{digest}"
     args = {
@@ -356,6 +408,8 @@ def record_worker_report(
         "proposal": proposal,
         "needs_decision": needs_decision,
     }
+    if gaps:
+        args["acceptance_gaps"] = gaps
     return record_decision(
         conn,
         action="worker_report",
@@ -396,11 +450,26 @@ def _worker_report_view(row: sqlite3.Row) -> dict[str, Any]:
         "severity": str(args.get("severity") or "warning"),
         "summary": str(args.get("summary") or row["reason"] or ""),
         "proposal": args.get("proposal") if isinstance(args.get("proposal"), dict) else {},
+        "acceptance_gaps": _clean_acceptance_gaps(args.get("acceptance_gaps")),
         "needs_decision": bool(args.get("needs_decision")),
         "state": str(row["state"] or ""),
         "resolution": resolution,
         "created_at": float(row["created_at"] or 0),
     }
+
+
+def _report_with_ticket(
+    conn: sqlite3.Connection, view: dict[str, Any], *, with_status: bool = False
+) -> dict[str, Any]:
+    ticket = conn.execute(
+        "SELECT code, title, status FROM tickets WHERE id = ?",
+        (view["ticket_id"],),
+    ).fetchone()
+    view["ticket_code"] = str(ticket["code"] or "") if ticket is not None else ""
+    view["ticket_title"] = str(ticket["title"] or "") if ticket is not None else ""
+    if with_status:
+        view["ticket_status"] = str(ticket["status"] or "") if ticket is not None else ""
+    return view
 
 
 def list_worker_reports(
@@ -425,16 +494,9 @@ def list_worker_reports(
         " ORDER BY created_at DESC, rowid DESC LIMIT ?",
         (*params, size),
     ).fetchall()
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        view = _worker_report_view(row)
-        ticket = conn.execute(
-            "SELECT code, title FROM tickets WHERE id = ?", (view["ticket_id"],)
-        ).fetchone()
-        view["ticket_code"] = str(ticket["code"] or "") if ticket is not None else ""
-        view["ticket_title"] = str(ticket["title"] or "") if ticket is not None else ""
-        out.append(view)
-    return out
+    return [
+        _report_with_ticket(conn, _worker_report_view(row)) for row in rows
+    ]
 
 
 def open_worker_reports(
@@ -451,19 +513,7 @@ def open_worker_reports(
         view = _worker_report_view(row)
         if view["resolution"]:
             continue
-        ticket = conn.execute(
-            "SELECT code, title, status FROM tickets WHERE id = ?",
-            (view["ticket_id"],),
-        ).fetchone()
-        if ticket is not None:
-            view["ticket_code"] = str(ticket["code"] or "")
-            view["ticket_title"] = str(ticket["title"] or "")
-            view["ticket_status"] = str(ticket["status"] or "")
-        else:
-            view["ticket_code"] = ""
-            view["ticket_title"] = ""
-            view["ticket_status"] = ""
-        out.append(view)
+        out.append(_report_with_ticket(conn, view, with_status=True))
         if len(out) >= limit:
             break
     return out

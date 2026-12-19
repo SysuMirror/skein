@@ -42,3 +42,25 @@ test('promotes needs_decision nested inside proposal and strips it from proposal
   assert.equal(report.needs_decision, true);
   assert.equal(report.proposal.needs_decision, undefined);
 });
+
+
+test('accepts JSON-string proposals, top-level structured fields and acceptance gaps', () => {
+  const fromString = normalizeReport({
+    kind: 'proposal',
+    summary: 'Need scope change',
+    proposal: '{"summary":"extend","scope":{"allow":["backend/**"]},"needs_decision":true}',
+  });
+  assert.equal(fromString.needs_decision, true);
+  assert.deepEqual(fromString.proposal.scope, { allow: ['backend/**'] });
+
+  const topLevel = normalizeReport({
+    kind: 'handoff',
+    summary: 'Partial completion',
+    scope: { allow: ['backend/**'] },
+    acceptance_gaps: ['frontend button — blocked by scope'],
+  });
+  assert.equal(topLevel.needs_decision, true);
+  assert.deepEqual(topLevel.proposal.scope, { allow: ['backend/**'] });
+  assert.deepEqual(topLevel.proposal.acceptance_gaps, ['frontend button — blocked by scope']);
+  assert.equal(topLevel.severity, 'warning');
+});

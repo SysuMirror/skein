@@ -20,6 +20,7 @@ _SUPERVISOR_PROPOSAL_KEYS = frozenset(
     {
         "scope",
         "acceptance",
+        "acceptance_gaps",
         "execution",
         "verify_command",
         "verify_timeout_ms",
@@ -260,6 +261,155 @@ class RouterActions:
             "retryable": bool(getattr(delivery, "retryable", False)),
         }
 
+    async def _decide_report(
+        self,
+        args: dict,
+        *,
+        scope: str = "",
+        session_id: str = "",
+        turn_id: str = "",
+    ) -> dict:
+        name = "decide_report"
+        report_id = str(
+            args.get("report")
+            or args.get("report_id")
+            or args.get("id")
+            or ""
+        ).strip()
+        decision = str(args.get("decision") or "").strip().lower()
+        if not report_id:
+            return {"tool": name, "error": "report is required"}
+        if decision not in ("approve", "reject", "escalate"):
+            return {
+                "tool": name,
+                "error": "decision must be approve, reject or escalate",
+            }
+        report = routing.worker_report(self._conn, report_id)
+        if report is None:
+            return {"tool": name, "error": "report_not_found"}
+        if (report.get("resolution") or {}).get("decision") in ("approve", "reject"):
+            return {"tool": name, "error": "report_already_resolved"}
+        proposal = report.get("proposal") or {}
+        message = str(args.get("message") or "").strip()[:2000]
+        reason = str(args.get("reason") or "").strip()[:1000]
+        if decision == "approve" and _proposal_needs_supervisor(proposal):
+            return {
+                "tool": name,
+                "error": "must_escalate_supervisor_approval",
+                "report_id": report_id,
+            }
+        if decision == "escalate":
+            recommendation = message or reason or "Review the worker proposal."
+            resolved = routing.resolve_worker_report(
+                self._conn,
+                report_id,
+                decision="escalate",
+                actor="router",
+                note=reason,
+                recommendation=recommendation,
+                instruction="",
+            )
+            return {
+                "tool": name,
+                "report_id": report_id,
+                "ticket_id": report["ticket_id"],
+                "decision": "escalate",
+                "state": "pending_human",
+                "recommendation": recommendation,
+                "report": resolved,
+            }
+        instruction = message or (
+            "Manager approved your proposal. Proceed with the approved change and keep the rest of the ticket constraints."
+            if decision == "approve"
+            else "Manager rejected the proposal. Continue with the original plan and constraints."
+        )
+        steer = {}
+        ticket = store.ticket_ref(self._conn, report["ticket_id"])
+        if ticket is not None:
+            steer = await self._send_manager_steer(ticket, instruction, report_id)
+        resolved = routing.resolve_worker_report(
+            self._conn,
+            report_id,
+            decision=decision,
+            actor="router",
+            note=reason,
+            instruction=instruction,
+            extra={"steer": steer},
+        )
+        return {
+            "tool": name,
+            "report_id": report_id,
+            "ticket_id": report["ticket_id"],
+            "decision": decision,
+            "instruction": instruction,
+            "steer": steer,
+            "report": resolved,
+        }
+
+    def _flag_conflict(
+        self,
+        args: dict,
+        *,
+        scope: str = "",
+        session_id: str = "",
+        turn_id: str = "",
+    ) -> dict:
+        name = "flag_conflict"
+        raw_tickets = args.get("tickets")
+        if isinstance(raw_tickets, str):
+            raw_tickets = [raw_tickets]
+        if not isinstance(raw_tickets, list) or len(raw_tickets) < 2:
+            return {
+                "tool": name,
+                "error": "flag_conflict needs at least two tickets",
+            }
+        resolved: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for ref in raw_tickets[:8]:
+            ticket = store.ticket_ref(self._conn, str(ref))
+            if ticket is None:
+                return {
+                    "tool": name,
+                    "error": f"unknown ticket reference: {ref}",
+                }
+            ticket_id = str(ticket["id"])
+            if ticket_id in seen:
+                continue
+            seen.add(ticket_id)
+            resolved.append(dict(ticket))
+        if len(resolved) < 2:
+            return {
+                "tool": name,
+                "error": "flag_conflict needs at least two different tickets",
+            }
+        resolved.sort(key=lambda item: str(item.get("id") or ""))
+        reason = (
+            str(args.get("reason") or "").strip()
+            or "conflicting requirements"
+        )[:500]
+        pending = routing.record_conflict(
+            self._conn,
+            resolved,
+            reason,
+            scope=scope,
+            session_id=session_id,
+            turn_id=turn_id,
+            mode=self._mode,
+        )
+        staged_ids = [
+            str(item["id"])
+            for item in resolved
+            if str(item.get("status") or "") == "staged"
+        ]
+        return {
+            "tool": name,
+            "tickets": [str(item["code"]) for item in resolved],
+            "ticket_ids": [str(item["id"]) for item in resolved],
+            "staged_ids": staged_ids,
+            "reason": reason,
+            "pending_state": pending["decision"].get("state", ""),
+        }
+
     async def execute(
         self,
         action: dict,
@@ -272,136 +422,13 @@ class RouterActions:
         name, args = tool_call(action)
         try:
             if name == "decide_report":
-                report_id = str(
-                    args.get("report")
-                    or args.get("report_id")
-                    or args.get("id")
-                    or ""
-                ).strip()
-                decision = str(args.get("decision") or "").strip().lower()
-                if not report_id:
-                    return {"tool": name, "error": "report is required"}
-                if decision not in ("approve", "reject", "escalate"):
-                    return {
-                        "tool": name,
-                        "error": "decision must be approve, reject or escalate",
-                    }
-                report = routing.worker_report(self._conn, report_id)
-                if report is None:
-                    return {"tool": name, "error": "report_not_found"}
-                if (report.get("resolution") or {}).get("decision") in ("approve", "reject"):
-                    return {"tool": name, "error": "report_already_resolved"}
-                proposal = report.get("proposal") or {}
-                message = str(args.get("message") or "").strip()[:2000]
-                reason = str(args.get("reason") or "").strip()[:1000]
-                if decision == "approve" and _proposal_needs_supervisor(proposal):
-                    return {
-                        "tool": name,
-                        "error": "must_escalate_supervisor_approval",
-                        "report_id": report_id,
-                    }
-                if decision == "escalate":
-                    recommendation = message or reason or "Review the worker proposal."
-                    resolved = routing.resolve_worker_report(
-                        self._conn,
-                        report_id,
-                        decision="escalate",
-                        actor="router",
-                        note=reason,
-                        recommendation=recommendation,
-                        instruction="",
-                    )
-                    return {
-                        "tool": name,
-                        "report_id": report_id,
-                        "ticket_id": report["ticket_id"],
-                        "decision": "escalate",
-                        "state": "pending_human",
-                        "recommendation": recommendation,
-                        "report": resolved,
-                    }
-                instruction = message or (
-                    "Manager approved your proposal. Proceed with the approved change and keep the rest of the ticket constraints."
-                    if decision == "approve"
-                    else "Manager rejected the proposal. Continue with the original plan and constraints."
+                return await self._decide_report(
+                    args, scope=scope, session_id=session_id, turn_id=turn_id
                 )
-                steer = {}
-                ticket = store.ticket_ref(self._conn, report["ticket_id"])
-                if ticket is not None:
-                    steer = await self._send_manager_steer(ticket, instruction, report_id)
-                resolved = routing.resolve_worker_report(
-                    self._conn,
-                    report_id,
-                    decision=decision,
-                    actor="router",
-                    note=reason,
-                    instruction=instruction,
-                    extra={"steer": steer},
-                )
-                return {
-                    "tool": name,
-                    "report_id": report_id,
-                    "ticket_id": report["ticket_id"],
-                    "decision": decision,
-                    "instruction": instruction,
-                    "steer": steer,
-                    "report": resolved,
-                }
             if name == "flag_conflict":
-                raw_tickets = args.get("tickets")
-                if isinstance(raw_tickets, str):
-                    raw_tickets = [raw_tickets]
-                if not isinstance(raw_tickets, list) or len(raw_tickets) < 2:
-                    return {
-                        "tool": name,
-                        "error": "flag_conflict needs at least two tickets",
-                    }
-                resolved: list[dict[str, Any]] = []
-                seen: set[str] = set()
-                for ref in raw_tickets[:8]:
-                    ticket = store.ticket_ref(self._conn, str(ref))
-                    if ticket is None:
-                        return {
-                            "tool": name,
-                            "error": f"unknown ticket reference: {ref}",
-                        }
-                    ticket_id = str(ticket["id"])
-                    if ticket_id in seen:
-                        continue
-                    seen.add(ticket_id)
-                    resolved.append(dict(ticket))
-                if len(resolved) < 2:
-                    return {
-                        "tool": name,
-                        "error": "flag_conflict needs at least two different tickets",
-                    }
-                resolved.sort(key=lambda item: str(item.get("id") or ""))
-                reason = (
-                    str(args.get("reason") or "").strip()
-                    or "conflicting requirements"
-                )[:500]
-                pending = routing.record_conflict(
-                    self._conn,
-                    resolved,
-                    reason,
-                    scope=scope,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    mode=self._mode,
+                return self._flag_conflict(
+                    args, scope=scope, session_id=session_id, turn_id=turn_id
                 )
-                staged_ids = [
-                    str(item["id"])
-                    for item in resolved
-                    if str(item.get("status") or "") == "staged"
-                ]
-                return {
-                    "tool": name,
-                    "tickets": [str(item["code"]) for item in resolved],
-                    "ticket_ids": [str(item["id"]) for item in resolved],
-                    "staged_ids": staged_ids,
-                    "reason": reason,
-                    "pending_state": pending["decision"].get("state", ""),
-                }
             if name == "create_ticket":
                 title = str(args.get("title") or "").strip()
                 if not title:
