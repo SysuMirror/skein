@@ -287,109 +287,103 @@ def ingest(
 
     trigger_id = db.new_id()
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
     try:
-        existing = _existing(conn, envelope.source, envelope.external_id)
-        if existing is not None:
-            _check_replay(existing, envelope)
-            conn.execute("COMMIT")
-            return _result(existing, created=False)
+        with db.write_transaction(conn) as tx:
+            existing = _existing(tx, envelope.source, envelope.external_id)
+            if existing is not None:
+                _check_replay(existing, envelope)
+                return _result(existing, created=False)
 
-        thread_id = store.ensure_thread(
-            conn, envelope.thread_source or envelope.source, envelope.thread_key
-        )
-        state = "ignored" if decision.verdict is admission.Verdict.IGNORE else "recorded"
-        reason = decision.reason
-        ticket_id = ""
-        worker_id = ""
-        if decision.verdict is admission.Verdict.PROCESS:
-            ticket_id, worker_id, state, outcome = _resolve_ticket_for_thread(
-                conn,
-                thread_id=thread_id,
-                source=envelope.source,
-                external_id=envelope.external_id,
-                connector_id=envelope.connector_id,
-                actor=envelope.actor,
-                title=_title(envelope),
-                summary=envelope.text.strip(),
-                text=envelope.text,
-                now=now,
-                queue_new=router_intake,
+            thread_id = store.ensure_thread(
+                tx, envelope.thread_source or envelope.source, envelope.thread_key
             )
-            if outcome == "resume":
-                reason = "resume_requested"
-            elif outcome == "queued":
-                reason = "router_intake"
+            state = "ignored" if decision.verdict is admission.Verdict.IGNORE else "recorded"
+            reason = decision.reason
+            ticket_id = ""
+            worker_id = ""
+            if decision.verdict is admission.Verdict.PROCESS:
+                ticket_id, worker_id, state, outcome = _resolve_ticket_for_thread(
+                    tx,
+                    thread_id=thread_id,
+                    source=envelope.source,
+                    external_id=envelope.external_id,
+                    connector_id=envelope.connector_id,
+                    actor=envelope.actor,
+                    title=_title(envelope),
+                    summary=envelope.text.strip(),
+                    text=envelope.text,
+                    now=now,
+                    queue_new=router_intake,
+                )
+                if outcome == "resume":
+                    reason = "resume_requested"
+                elif outcome == "queued":
+                    reason = "router_intake"
 
-        stored_payload = dict(envelope.payload)
-        if envelope.title:
-            stored_payload["_skein"] = {"title": envelope.title.strip()[:200]}
-        work_kind, work_id = _work_columns(envelope, ticket_id)
-        conn.execute(
-            "INSERT INTO triggers"
-            " (id, source, external_id, connector_id, thread_id, actor, text, mentioned,"
-            "  payload, state, reason, ticket_id, worker_id, created_at, updated_at,"
-            "  event_type, audience, channel_message_id, source_url, verified_by,"
-            "  work_kind, work_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            "  ?, ?, ?, ?, ?, ?, ?)",
-            (
-                trigger_id,
-                envelope.source,
-                envelope.external_id,
-                envelope.connector_id,
-                thread_id,
-                envelope.actor,
-                envelope.text,
-                int(envelope.mentioned),
-                json.dumps(stored_payload, ensure_ascii=False),
-                state,
-                reason,
-                ticket_id or None,
-                worker_id or None,
-                now,
-                now,
-                envelope.event_type,
-                envelope.audience,
-                envelope.channel_message_id,
-                envelope.source_url,
-                envelope.verified_by,
-                work_kind,
-                work_id,
-            ),
-        )
-        if state != "ignored":
-            observations.record_for_trigger(
-                conn,
-                trigger_id,
-                thread_id,
-                exclude_ticket_id=ticket_id,
-                now=now,
+            stored_payload = dict(envelope.payload)
+            if envelope.title:
+                stored_payload["_skein"] = {"title": envelope.title.strip()[:200]}
+            work_kind, work_id = _work_columns(envelope, ticket_id)
+            tx.execute(
+                "INSERT INTO triggers"
+                " (id, source, external_id, connector_id, thread_id, actor, text, mentioned,"
+                "  payload, state, reason, ticket_id, worker_id, created_at, updated_at,"
+                "  event_type, audience, channel_message_id, source_url, verified_by,"
+                "  work_kind, work_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                "  ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    trigger_id,
+                    envelope.source,
+                    envelope.external_id,
+                    envelope.connector_id,
+                    thread_id,
+                    envelope.actor,
+                    envelope.text,
+                    int(envelope.mentioned),
+                    json.dumps(stored_payload, ensure_ascii=False),
+                    state,
+                    reason,
+                    ticket_id or None,
+                    worker_id or None,
+                    now,
+                    now,
+                    envelope.event_type,
+                    envelope.audience,
+                    envelope.channel_message_id,
+                    envelope.source_url,
+                    envelope.verified_by,
+                    work_kind,
+                    work_id,
+                ),
             )
-        db.record_audit(
-            conn,
-            "trigger",
-            "trigger.accept",
-            {
-                "trigger_id": trigger_id,
-                "source": envelope.source,
-                "external_id": envelope.external_id,
-                "state": state,
-                "reason": reason,
-                "ticket_id": ticket_id,
-                "worker_id": worker_id,
-            },
-        )
-        conn.execute("COMMIT")
+            if state != "ignored":
+                observations.record_for_trigger(
+                    tx,
+                    trigger_id,
+                    thread_id,
+                    exclude_ticket_id=ticket_id,
+                    now=now,
+                )
+            db.record_audit(
+                tx,
+                "trigger",
+                "trigger.accept",
+                {
+                    "trigger_id": trigger_id,
+                    "source": envelope.source,
+                    "external_id": envelope.external_id,
+                    "state": state,
+                    "reason": reason,
+                    "ticket_id": ticket_id,
+                    "worker_id": worker_id,
+                },
+            )
     except sqlite3.IntegrityError:
-        conn.execute("ROLLBACK")
         existing = _existing(conn, envelope.source, envelope.external_id)
         if existing is None:
             raise
         return _result(existing, created=False)
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
 
     row = _existing(conn, envelope.source, envelope.external_id)
     if row is None:
@@ -483,13 +477,11 @@ def resolve_queued_trigger(
         raise ValueError(f"unknown router intake action: {action}")
     now = time.time()
     field_errors: list[str] = []
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute(
+    with db.write_transaction(conn) as tx:
+        row = tx.execute(
             "SELECT * FROM triggers WHERE id = ?", (trigger_id,)
         ).fetchone()
         if row is None or str(row["state"]) != "queued":
-            conn.execute("ROLLBACK")
             return {"ok": False, "reason": "not_queued", "trigger_id": trigger_id}
         state = ""
         reason_code = ""
@@ -515,7 +507,7 @@ def resolve_queued_trigger(
                 except (TypeError, ValueError) as exc:
                     field_errors.append(f"execution: {exc}")
             ticket_id, worker_id, state, outcome = _resolve_ticket_for_thread(
-                conn,
+                tx,
                 thread_id=str(row["thread_id"]),
                 source=str(row["source"]),
                 external_id=str(row["external_id"]),
@@ -543,7 +535,7 @@ def resolve_queued_trigger(
         work_kind, work_id = (
             ("ticket", ticket_id) if ticket_id else ("", "")
         )
-        conn.execute(
+        tx.execute(
             "UPDATE triggers SET state = ?, reason = ?, ticket_id = ?, worker_id = ?,"
             " work_kind = ?, work_id = ?, batch_id = ?, updated_at = ? WHERE id = ?",
             (
@@ -559,7 +551,7 @@ def resolve_queued_trigger(
             ),
         )
         ticket = (
-            conn.execute(
+            tx.execute(
                 "SELECT code FROM tickets WHERE id = ?", (ticket_id,)
             ).fetchone()
             if ticket_id
@@ -568,7 +560,7 @@ def resolve_queued_trigger(
         ticket_code = str(ticket["code"]) if ticket is not None else ""
         combined_errors = "; ".join(part for part in (validation_error, *field_errors) if part)
         routing.record_decision(
-            conn,
+            tx,
             action=f"intake_{action}",
             scope="intake",
             args={
@@ -596,7 +588,7 @@ def resolve_queued_trigger(
             validation_error=combined_errors[:500],
         )
         db.record_audit(
-            conn,
+            tx,
             actor,
             "trigger.router_decision",
             {
@@ -607,10 +599,6 @@ def resolve_queued_trigger(
                 "batch_id": batch_id,
             },
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     return {
         "ok": True,
         "trigger_id": trigger_id,

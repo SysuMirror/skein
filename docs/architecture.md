@@ -95,30 +95,30 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | Module | Responsibility |
 | --- | --- |
 | `access.py` | The permission matrix: roles, permissions, which route needs which permission |
-| `api.py` | HTTP surface and app wiring |
+| `api.py`, `background.py` | HTTP surface and composition root; supervised background loops with lifespan startup/shutdown |
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422; canonical trigger field names and aliases |
 | `auth.py`, `auth_middleware.py`, `auth_providers/` | External authentication: one request middleware, HTTP session verifier, trusted headers, plugins, claim/role mapping |
 | `config.py` | Every environment key, read in one place |
-| `db.py` | SQLite (WAL), schema v15, idempotent in-place upgrades, transactions, audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
+| `db.py` | SQLite (WAL), schema v15, idempotent in-place upgrades, short-lived serialized write transactions (`write_transaction`), audit rows, shared JSON/int column helpers (`json_object`, `json_list`, `safe_int`) |
 | `connectors.py`, `connectors_api.py` | Connector credentials and management endpoints |
 | `public_api.py` | `/api/v1`: trigger submission, ticket reads, optional traces |
-| `github_webhook.py` | Signed GitHub ingress: HMAC check, event normalization, filters |
+| `github_webhook.py`, `github_webhook_api.py` | Signed GitHub ingress: HMAC check, event normalization, filters, and the webhook route installer |
 | `triggers.py` | The single ingest path: dedup, Thread resolution, admission, ticket/direct-through/resume |
 | `admission.py` | Deterministic admission policies (`kv` data, no model call) |
 | `routing.py` | Router decision ledger, idempotent chat turns, deterministic commands |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
-| `router.py`, `chat_jobs.py` | Router chat and the proactive dispatcher (rules or model), plus the durable full-duplex chat job queue |
+| `router.py`, `router_prompts.py`, `router_actions.py`, `router_commands.py`, `chat_jobs.py` | Router chat and proactive dispatcher (rules or model), prompt/action/command collaborators, and the durable full-duplex chat job queue with startup recovery |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `text.py` | Shared text helpers: secret redaction, SQL LIKE escaping and stored trigger titles |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
 | `observations.py`, `observations_api.py` | Thread observation bindings (`thread_bindings` mode `observe`) and the durable `thread_observations` ledger; `/internal/tickets/{id}/subscriptions` and `/observations` routes |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
 | `llm_trace.py` | Model-call records |
-| `channel.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume |
+| `channel.py`, `control_verification.py`, `pull_requests.py`, `result_flow.py`, `steer_flow.py` | Node channel: registration, durable dispatch, progress/results, steering, release, resume; extracted control-verification, PR creation, result settlement and steer flows |
 | `scheduler.py` | Node registry, repo targets, capabilities, capacity, draining and dispatch placement |
-| `repair.py` | Converges orphaned dispatches back to `staged` and frees worker slots |
+| `repair.py`, `dispatch_lifecycle.py` | Converges orphaned dispatches atomically via shared dispatch-failure transitions and frees worker slots |
 | `verifier.py` | Independent verification of a candidate head on the control host |
 | `session_store.py` | Transcript index + content-addressed blobs, per-turn idempotence |
 | `forge.py` | Draft PRs and forge HTTP client through a pluggable code-hosting adapter |
@@ -354,7 +354,12 @@ off by default (it requires `SKEIN_ROUTER=model` plus a configured model gateway
 
 ## Router
 
-The Router is the one human-facing agent. It has a `primary` session, saves its messages in
+The Router is the one human-facing agent. Its decomposition is internal, not a split into
+multiple agents: `router.py` keeps the single super-agent loop (chat turns, semantic
+intake, proactive ticks, context/memory calls and the decision ledger), while
+`router_prompts.py` holds prompt rendering, `router_actions.py` owns the tool executor and
+`router_commands.py` owns the deterministic slash-command fast path. It has a `primary`
+session, saves its messages in
 `router_messages`, and records turns in `router_turns`.
 
 - `SKEIN_ROUTER=off`: no proactive loop; a person dispatches.

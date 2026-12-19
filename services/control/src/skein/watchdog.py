@@ -267,18 +267,16 @@ def create_finding(
     if not isinstance(clean_detail, dict):
         clean_detail = {}
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with db.write_transaction(conn) as tx:
         if key:
-            existing = conn.execute(
+            existing = tx.execute(
                 "SELECT * FROM watchdog_findings WHERE state = 'open' AND dedup_key = ?",
                 (key,),
             ).fetchone()
             if existing is not None:
-                conn.execute("COMMIT")
                 return _finding_row(existing), False
         finding_id = db.new_id()
-        conn.execute(
+        tx.execute(
             "INSERT INTO watchdog_findings"
             " (id, run_id, dedup_key, severity, target_kind, target_id, ticket_id,"
             "  dispatch_id, node_id, signal_kind, summary, detail, source, state, action,"
@@ -305,7 +303,7 @@ def create_finding(
             ),
         )
         db.record_audit(
-            conn,
+            tx,
             actor,
             "watchdog.finding",
             {
@@ -318,10 +316,6 @@ def create_finding(
                 "source": source,
             },
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     row = conn.execute(
         "SELECT * FROM watchdog_findings WHERE id = ?", (finding_id,)
     ).fetchone()
@@ -340,19 +334,17 @@ def resolve_finding(
     if state not in ("resolved", "ignored"):
         raise ValueError("state must be resolved or ignored")
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute(
+    with db.write_transaction(conn) as tx:
+        row = tx.execute(
             "SELECT * FROM watchdog_findings WHERE id = ? AND state = 'open'",
             (finding_id,),
         ).fetchone()
         if row is None:
-            conn.execute("ROLLBACK")
             return None
         detail = db.json_object(row["detail"])
         if note.strip():
             detail["resolution_note"] = redact(note.strip())[:500]
-        conn.execute(
+        tx.execute(
             "UPDATE watchdog_findings SET state = ?, detail = ?, updated_at = ?,"
             " resolved_at = ?, resolved_by = ? WHERE id = ?",
             (
@@ -365,15 +357,11 @@ def resolve_finding(
             ),
         )
         db.record_audit(
-            conn,
+            tx,
             resolved_by.strip()[:120] or "watchdog",
             "watchdog.finding_" + state,
             {"finding_id": finding_id, "note": note.strip()[:500]},
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     updated = conn.execute(
         "SELECT * FROM watchdog_findings WHERE id = ?", (finding_id,)
     ).fetchone()

@@ -145,18 +145,17 @@ def remember(
             raise ValueError("ttl_s is out of range")
         expires_at = time.time() + ttl
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with db.write_transaction(conn) as tx:
         existing = None
         if clean_key:
-            existing = conn.execute(
+            existing = tx.execute(
                 "SELECT * FROM memories WHERE scope = ? AND scope_id = ? AND key = ?"
                 " AND deleted_at IS NULL",
                 (clean_scope, clean_scope_id, clean_key),
             ).fetchone()
         if existing is not None:
             memory_id = str(existing["id"])
-            conn.execute(
+            tx.execute(
                 "UPDATE memories SET content = ?, tags = ?, refs = ?, source = ?,"
                 " confidence = ?, created_by = ?, updated_at = ?, expires_at = ?"
                 " WHERE id = ?",
@@ -175,7 +174,7 @@ def remember(
             verb = "memory.update"
         else:
             memory_id = db.new_id()
-            conn.execute(
+            tx.execute(
                 "INSERT INTO memories"
                 " (id, scope, scope_id, key, content, tags, refs, source, confidence,"
                 "  created_by, created_at, updated_at, expires_at)"
@@ -198,7 +197,7 @@ def remember(
             )
             verb = "memory.create"
         db.record_audit(
-            conn,
+            tx,
             actor.strip()[:120] or "memory",
             verb,
             {
@@ -208,10 +207,6 @@ def remember(
                 "key": clean_key,
             },
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
     return _row(row)
 
@@ -325,24 +320,19 @@ def list_memories(
 
 def forget(conn: sqlite3.Connection, memory_id: str, *, actor: str = "") -> bool:
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        changed = conn.execute(
+    with db.write_transaction(conn) as tx:
+        changed = tx.execute(
             "UPDATE memories SET deleted_at = ?, deleted_by = ?, updated_at = ?"
             " WHERE id = ? AND deleted_at IS NULL",
             (now, actor.strip()[:120], now, memory_id),
         ).rowcount
         if changed:
             db.record_audit(
-                conn,
+                tx,
                 actor.strip()[:120] or "memory",
                 "memory.delete",
                 {"memory_id": memory_id},
             )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     return changed == 1
 
 

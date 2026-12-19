@@ -435,9 +435,9 @@ def record_event(
     occurred = now if occurred_at is None else float(occurred_at)
     body = dict(payload or {})
     label = title or kind
-    with db.transaction(conn):
+    with db.write_transaction(conn) as tx:
         service_event_id = db.new_id()
-        conn.execute(
+        tx.execute(
             "INSERT INTO service_events"
             " (id, service_id, kind, source, external_id, payload, occurred_at, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -453,7 +453,7 @@ def record_event(
             ),
         )
         return _join_or_open(
-            conn,
+            tx,
             service_id=str(service["id"]),
             environment=environment,
             fingerprint=fingerprint,
@@ -480,9 +480,9 @@ def open_incident(
     if service is None:
         return {"ok": False, "reason": "service_not_found"}
     now = time.time()
-    with db.transaction(conn):
+    with db.write_transaction(conn) as tx:
         incident_id, created = _open(
-            conn,
+            tx,
             service_id=str(service["id"]),
             environment=environment,
             fingerprint=fingerprint,
@@ -531,8 +531,8 @@ def transition(
     ``open`` / ``recovering`` / ``escalated → escalated``; any non-closed state
     ``→ closed``.
     """
-    with db.transaction(conn):
-        row = conn.execute(
+    with db.write_transaction(conn) as tx:
+        row = tx.execute(
             "SELECT state FROM incidents WHERE id = ?",
             (incident_id,),
         ).fetchone()
@@ -551,12 +551,12 @@ def transition(
             assignments.append("closed_at = ?")
             params.append(now)
         params.append(incident_id)
-        conn.execute(
+        tx.execute(
             f"UPDATE incidents SET {', '.join(assignments)} WHERE id = ?",
             params,
         )
         _append_event(
-            conn,
+            tx,
             incident_id,
             kind=f"incident.{state}",
             source=actor,

@@ -65,8 +65,7 @@ def upsert_external_pr(conn: sqlite3.Connection, snapshot: dict) -> str:
     head_sha = str(snapshot.get("head_sha") or "")
     state = str(snapshot.get("state") or "open")
     title = str(snapshot.get("title") or "")
-    with db.write_connection(conn) as writer, writer:
-        writer.execute("BEGIN IMMEDIATE")
+    with db.write_transaction(conn) as writer:
         existing = writer.execute(
             "SELECT id, head_sha FROM external_prs WHERE repo_slug = ? AND number = ?",
             (repo_slug, number),
@@ -205,8 +204,7 @@ def submit_review(
     if len(supplied) > 64:
         raise ReviewError(422, "head_sha is too long")
     now = time.time()
-    with db.write_connection(conn) as writer, writer:
-        writer.execute("BEGIN IMMEDIATE")
+    with db.write_transaction(conn) as writer:
         row = writer.execute(
             "SELECT * FROM external_prs WHERE id = ?", (pr_id,)
         ).fetchone()

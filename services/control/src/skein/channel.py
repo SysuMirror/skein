@@ -16,24 +16,26 @@ import json
 import logging
 import re
 import sqlite3
-import threading
 import time
 from dataclasses import dataclass
 
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from skein import db, observations, scheduler, store, triggers
+from skein import db, dispatch_lifecycle, observations, scheduler, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
+from skein.control_verification import ControlVerificationService
 from skein.forge import PullRequestService
 from skein.node_tokens import NodeTokenStore
 from skein.notify import Notifier
-from skein.verifier import VerificationResult, Verifier
+from skein.pull_requests import PullRequestFlow
+from skein.result_flow import ResultFlow
+from skein.steer_flow import STEER_ACCEPTED_REASON, SteerFlow
+from skein.verifier import Verifier
 
 log = logging.getLogger("skein.channel")
 
-STEER_ACCEPTED_REASON = "steer_accepted"
 _BASELINE_STATES = frozenset({"passed", "failed", "timeout", "error", "skipped"})
 
 # Every frame below names one worker; an empty id would bypass the node/worker binding.
@@ -112,12 +114,21 @@ class ChannelHub:
         self._resume_context_items = max(1, min(int(resume_context_items or 5), 20))
         self._sockets: dict[str, WebSocket] = {}
         self._credentials: dict[str, str] = {}
-        # (dispatch id, head sha) pairs currently being checked by the control plane.
-        self._control_inflight: set[tuple[str, str]] = set()
-        # Keep successful sends until the node acknowledges or this socket closes.
-        self._steer_sends: dict[str, tuple[WebSocket, asyncio.Future[bool]]] = {}
-        # PR creation is external and retried after restarts; never call it twice at once.
-        self._pr_inflight: set[str] = set()
+        self._control_verifier = ControlVerificationService(conn, lambda: self._verifier)
+        # Kept as an alias; the service owns the in-flight set.
+        self._control_inflight = self._control_verifier.inflight
+        self._results = ResultFlow(
+            conn, lambda: self._notifier, retain_workers, self._release_worker_rows
+        )
+        self._steer = SteerFlow(
+            conn, lambda: self._sockets, self._results, self._control_verifier
+        )
+        # Kept as an alias; the steering service owns the sends map.
+        self._steer_sends = self._steer.sends
+        self._pull_requests = PullRequestFlow(
+            conn, lambda: self._pr, lambda: self._notifier
+        )
+        self._pr_inflight = self._pull_requests.inflight
 
     # ---------------- connection ----------------
 
@@ -505,26 +516,24 @@ class ChannelHub:
         worker_id = "w-" + db.new_id()[:8]
         dispatch_id = "d-" + db.new_id()[:8]
         now = time.time()
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            if not store.transition_ticket(self._conn, str(ticket["id"]), ("staged",), "assigned"):
-                self._conn.execute("ROLLBACK")
+        with db.write_transaction(self._conn) as tx:
+            if not store.transition_ticket(tx, str(ticket["id"]), ("staged",), "assigned"):
                 return {"ok": False, "reason": "not_staged"}
-            self._conn.execute(
+            tx.execute(
                 "INSERT INTO workers"
                 " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
                 "  created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, ?, 'creating', ?, ?, ?)",
                 (worker_id, node_id, target, ticket["id"], ticket["thread_id"], now, now, now),
             )
-            self._conn.execute(
+            tx.execute(
                 "INSERT INTO dispatches"
                 " (id, ticket_id, node_id, worker_id, repo_target, state, created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (dispatch_id, ticket["id"], node_id, worker_id, target, now, now),
             )
             db.record_audit(
-                self._conn,
+                tx,
                 "dispatch",
                 "dispatch.open",
                 {
@@ -535,10 +544,6 @@ class ChannelHub:
                     "repo_target": target,
                 },
             )
-            self._conn.execute("COMMIT")
-        except Exception:
-            self._conn.execute("ROLLBACK")
-            raise
 
         try:
             await ws.send_json(
@@ -663,26 +668,24 @@ class ChannelHub:
             "lines": resume["context"],
             "decision_ids": resume["decision_ids"],
         }
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        with db.write_transaction(self._conn) as tx:
             if not store.transition_ticket(
-                self._conn, str(ticket["id"]), ("review", "revising"), "revising"
+                tx, str(ticket["id"]), ("review", "revising"), "revising"
             ):
-                self._conn.execute("ROLLBACK")
                 return {"ok": False, "reason": "not_reviewable"}
             # A resume replaces the ticket's writer: detach the previous worker from the
             # ticket's active write binding before the replacement exists, so activating
             # the replacement cannot violate the single-writer invariant.
-            previous_workers = store.active_writer_ids(self._conn, str(ticket["id"]))
-            store.release_writer(self._conn, ticket_id=str(ticket["id"]))
-            self._conn.execute(
+            previous_workers = store.active_writer_ids(tx, str(ticket["id"]))
+            store.release_writer(tx, ticket_id=str(ticket["id"]))
+            tx.execute(
                 "INSERT INTO workers"
                 " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
                 "  created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, ?, 'creating', ?, ?, ?)",
                 (worker_id, node_id, target, ticket["id"], ticket["thread_id"], now, now, now),
             )
-            self._conn.execute(
+            tx.execute(
                 "INSERT INTO dispatches"
                 " (id, ticket_id, node_id, worker_id, repo_target, state, resume_head_sha,"
                 "  resume_branch, resume_decision_id, resume_trigger_id, resume_context,"
@@ -704,7 +707,7 @@ class ChannelHub:
                 ),
             )
             db.record_audit(
-                self._conn,
+                tx,
                 "dispatch",
                 "dispatch.resume",
                 {
@@ -718,10 +721,6 @@ class ChannelHub:
                     "resume_decision_id": latest_decision_id,
                 },
             )
-            self._conn.execute("COMMIT")
-        except Exception:
-            self._conn.execute("ROLLBACK")
-            raise
 
         # Tell each displaced worker's node to drop its worktree. The rows are already
         # released; without the frame a retained worker would keep its branch checked out
@@ -770,8 +769,7 @@ class ChannelHub:
             return
         session_id = str(msg.get("session_id") or "")
         now = time.time()
-        with db.write_connection(self._conn) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with db.write_transaction(self._conn) as conn:
             conn.execute(
                 "UPDATE workers SET agent_session_id = ?, state = 'busy', last_seen = ?,"
                 " updated_at = ? WHERE id = ?",
@@ -944,118 +942,7 @@ class ChannelHub:
     def _commit_result(
         self, worker: sqlite3.Row, result: dict, claimed_id: str
     ) -> tuple[sqlite3.Row | None, bool]:
-        """Commit the receipt, ticket and worker together before acknowledging the frame."""
-        with db.write_connection(self._conn) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            dispatch = conn.execute(
-                "SELECT * FROM dispatches WHERE worker_id = ? AND node_id = ?"
-                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (worker["id"], worker["node_id"]),
-            ).fetchone()
-            if dispatch is None or (claimed_id and claimed_id != dispatch["id"]):
-                db.record_audit(
-                    conn, "node", "channel.reject",
-                    {"t": "result", "worker_id": worker["id"], "dispatch_id": claimed_id},
-                )
-                return None, False
-            if str(dispatch["state"]) in scheduler.FINAL_STATES:
-                db.record_audit(
-                    conn, "node", "result.late",
-                    {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
-                )
-                return dispatch, False
-            now = time.time()
-            if not result.get("ok"):
-                self._persist_failed_result(conn, worker, dispatch, result, now)
-                return dispatch, False
-            return dispatch, self._persist_done_result(conn, worker, dispatch, result, now)
-
-    def _persist_failed_result(
-        self,
-        conn: sqlite3.Connection,
-        worker: sqlite3.Row,
-        dispatch: sqlite3.Row,
-        result: dict,
-        now: float,
-    ) -> None:
-        conn.execute(
-            "UPDATE dispatches SET state = 'failed', result = ?, detail = ?, updated_at = ?"
-            " WHERE id = ?",
-            (
-                json.dumps(result, ensure_ascii=False),
-                str(result.get("summary") or "worker failed")[:500],
-                now,
-                dispatch["id"],
-            ),
-        )
-        self._record_verification(dispatch, result, conn=conn)
-        store.transition_ticket(
-            conn,
-            str(dispatch["ticket_id"]),
-            ("assigned", "running", "revising"),
-            "review" if self._has_candidate(conn, dispatch) else "staged",
-        )
-        self._settle_worker(
-            conn,
-            worker,
-            result,
-            now,
-            released_reason="result_failed",
-            keep_branch=False,
-        )
-        db.record_audit(
-            conn,
-            "node",
-            "result.failed",
-            {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
-        )
-
-    def _persist_done_result(
-        self,
-        conn: sqlite3.Connection,
-        worker: sqlite3.Row,
-        dispatch: sqlite3.Row,
-        result: dict,
-        now: float,
-    ) -> bool:
-        conn.execute(
-            "UPDATE dispatches SET state = 'done', result = ?, session_id = ?, head_sha = ?,"
-            " pushed = ?, push_error = ?, updated_at = ? WHERE id = ?",
-            (
-                json.dumps(result, ensure_ascii=False),
-                str(result.get("session_id") or worker["agent_session_id"] or ""),
-                str(result.get("head_sha") or ""),
-                1 if result.get("pushed") else 0,
-                str(result.get("push_error") or ""),
-                now,
-                dispatch["id"],
-            ),
-        )
-        self._record_verification(dispatch, result, conn=conn)
-        self._settle_worker(
-            conn,
-            worker,
-            result,
-            now,
-            released_reason="result",
-            keep_branch=True,
-        )
-        moved = store.transition_ticket(
-            conn,
-            str(dispatch["ticket_id"]),
-            ("assigned", "running", "revising"),
-            "review",
-        )
-        if moved:
-            self._record_candidate(conn, dispatch, result)
-        else:
-            db.record_audit(
-                conn,
-                "node",
-                "result.ignored_ticket_state",
-                {"dispatch_id": dispatch["id"], "ticket_id": dispatch["ticket_id"]},
-            )
-        return moved
+        return self._results.commit_result(worker, result, claimed_id)
 
     def _settle_worker(
         self,
@@ -1067,25 +954,9 @@ class ChannelHub:
         released_reason: str,
         keep_branch: bool,
     ) -> None:
-        if not self._retain:
-            self._release_worker_rows(str(worker["id"]), released_reason, conn=conn)
-            return
-        if not keep_branch:
-            conn.execute(
-                "UPDATE workers SET state = 'idle', last_seen = ?, updated_at = ? WHERE id = ?",
-                (now, now, worker["id"]),
-            )
-            return
-        conn.execute(
-            "UPDATE workers SET state = 'idle', branch = ?, head_sha = ?, last_seen = ?,"
-            " updated_at = ? WHERE id = ?",
-            (
-                str(result.get("branch") or ""),
-                str(result.get("head_sha") or ""),
-                now,
-                now,
-                worker["id"],
-            ),
+        self._results.settle_worker(
+            conn, worker, result, now,
+            released_reason=released_reason, keep_branch=keep_branch,
         )
 
     @staticmethod
@@ -1093,372 +964,39 @@ class ChannelHub:
         return db.json_object(dispatch["result"])
 
     def _has_candidate(self, conn: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
-        row = conn.execute(
-            "SELECT current_candidate_id FROM tickets WHERE id = ?",
-            (dispatch["ticket_id"],),
-        ).fetchone()
-        return bool(row is not None and row["current_candidate_id"])
+        return self._results.has_candidate(conn, dispatch)
 
     def _record_candidate(
         self, conn: sqlite3.Connection, dispatch: sqlite3.Row, result: dict
     ) -> sqlite3.Row | None:
-        candidate_id, _ = store.create_candidate(
-            conn,
-            ticket_id=str(dispatch["ticket_id"]),
-            dispatch_id=str(dispatch["id"]),
-            worker_id=str(dispatch["worker_id"]),
-            repo_target=str(dispatch["repo_target"]),
-            base_sha=str(result.get("base_sha") or result.get("base_commit") or ""),
-            head_sha=str(result.get("head_sha") or ""),
-            branch=str(result.get("branch") or ""),
-        )
-        if not candidate_id:
-            return None
-        return conn.execute(
-            "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
-        ).fetchone()
+        return self._results.record_candidate(conn, dispatch, result)
 
     def _notify_candidate(
         self, candidate: sqlite3.Row | None, verification: str = ""
     ) -> None:
-        if self._notifier is None or candidate is None:
-            return
-        self._notifier.queue_ticket_reply(
-            str(candidate["ticket_id"]),
-            "candidate.ready",
-            short_sha=str(candidate["head_sha"] or "")[:10],
-            verification=verification,
-        )
-        previous = str(candidate["previous_head_sha"] or "")
-        if not previous:
-            return
-        self._notifier.ticket_candidate(
-            str(candidate["ticket_id"]),
-            str(candidate["id"]),
-            str(candidate["head_sha"]),
-            previous,
-        )
+        self._results.notify_candidate(candidate, verification)
 
     def _pr_pending(self, dispatch: sqlite3.Row) -> bool:
-        """True when a finished, pushed delivery still has no recorded draft PR."""
-        if self._pr is None or str(dispatch["state"]) != "done":
-            return False
-        if not int(dispatch["pushed"] or 0) or str(dispatch["pr_url"] or ""):
-            return False
-        result = self._stored_result(dispatch)
-        if not result.get("pushed") or not result.get("branch"):
-            return False
-        ticket = self._conn.execute(
-            "SELECT status FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
-        ).fetchone()
-        # Only a delivery waiting for a person is recoverable. A result ignored
-        # because the ticket had already left assigned/running must stay undelivered.
-        return ticket is not None and str(ticket["status"]) == "review"
+        return self._pull_requests.pending(dispatch)
 
     async def recover_pending_prs(self, limit: int = 50) -> int:
-        """Retry draft-PR creation for deliveries committed without a recorded URL.
-
-        Required after a crash between ``_commit_result`` and ``_open_pr``, and after a
-        crash between the forge accepting the PR and the dispatch row storing its URL.
-        ``PullRequestService.open_for`` looks up an existing open PR first, so every retry
-        converges on the same PR. Retry attempts and backoff live on the dispatch row
-        (``pr_retry_count`` / ``pr_next_attempt_at`` / ``pr_error``), so they survive a
-        restart and are visible to operators.
-        """
-        if self._pr is None:
-            return 0
-        now = time.time()
-        rows = self._conn.execute(
-            "SELECT d.* FROM dispatches AS d JOIN tickets AS t ON t.id = d.ticket_id"
-            " WHERE d.state = 'done' AND d.pushed = 1 AND d.pr_url = ''"
-            " AND t.status = 'review' AND d.pr_next_attempt_at <= ?"
-            " ORDER BY d.pr_next_attempt_at LIMIT ?",
-            (now, limit),
-        ).fetchall()
-        attempted = 0
-        for row in rows:
-            result = self._stored_result(row)
-            if not result.get("pushed") or not result.get("branch"):
-                continue
-            attempted += 1
-            await self._open_pr(row, result)
-        return attempted
+        return await self._pull_requests.recover_pending(limit)
 
     async def _open_pr(self, dispatch: sqlite3.Row, result: dict) -> None:
-        if self._pr is None or not result.get("pushed") or not result.get("branch"):
-            return
-        dispatch_id = str(dispatch["id"])
-        if dispatch_id in self._pr_inflight:
-            return
-        current = self._conn.execute(
-            "SELECT * FROM dispatches WHERE id = ?", (dispatch_id,)
-        ).fetchone()
-        if current is None:
-            return
-        if str(current["state"]) in ("failed", "cancelled"):
-            return
-        if str(current["pr_url"] or ""):
-            return
-        now = time.time()
-        if float(current["pr_next_attempt_at"] or 0) > now:
-            return
-        ticket = self._conn.execute(
-            "SELECT code, title, summary FROM tickets WHERE id = ?",
-            (current["ticket_id"],),
-        ).fetchone()
-        if ticket is None:
-            return
-        self._pr_inflight.add(dispatch_id)
-        try:
-            pr = await asyncio.to_thread(
-                self._pr.open_for,
-                {
-                    "code": ticket["code"],
-                    "title": ticket["title"],
-                    "summary": ticket["summary"] or "",
-                },
-                result,
-            )
-            if pr is None:
-                # open_for has no forge for this delivery's repository (no remote
-                # match and no SKEIN_GITHUB_REPOS mapping). Left as a bare return
-                # this state is permanent and invisible: the receipt claims the PR
-                # is still being created, review answers pr_required forever, and
-                # nothing tells an operator what to configure.
-                repo_target = str(result.get("repo_target") or current["repo_target"] or "")
-                self._record_pr_failure(
-                    current,
-                    dispatch_id,
-                    f"no forge mapping for repo target {repo_target!r};"
-                    " add it to SKEIN_GITHUB_REPOS",
-                    now,
-                )
-                return
-            with db.write_connection(self._conn) as writer, writer:
-                writer.execute("BEGIN IMMEDIATE")
-                saved = writer.execute(
-                    "UPDATE dispatches SET pr_url = ?, pr_base = ?, pr_error = '',"
-                    " pr_retry_count = 0, pr_next_attempt_at = 0, updated_at = ?"
-                    " WHERE id = ? AND pr_url = ''",
-                    (pr.url, pr.base, time.time(), dispatch_id),
-                )
-                # The PR becomes part of the discussion in the same transaction: its
-                # thread (owner/repo#N shared with the issue number space), a
-                # pull_request identity link, and a binding of that thread to this
-                # ticket. A thread already owned by other work is a recorded conflict,
-                # never preempted.
-                pr_repo = str(getattr(pr, "repo", "") or "")
-                pr_number = int(getattr(pr, "number", 0) or 0)
-                if saved.rowcount == 1 and pr_repo and "/" in pr_repo and pr_number > 0:
-                    pr_thread = store.ensure_thread(writer, "github", f"{pr_repo}#{pr_number}")
-                    store.upsert_thread_link(
-                        writer,
-                        thread_id=pr_thread,
-                        source="github",
-                        repo=pr_repo,
-                        kind="pull_request",
-                        number=pr_number,
-                        url=pr.url,
-                        audience="private",
-                        update_audience=False,
-                    )
-                    binding = store._bind_thread_rows(
-                        writer,
-                        pr_thread,
-                        "ticket",
-                        str(current["ticket_id"]),
-                        actor="skein",
-                        demote_conflicts=False,
-                    )
-                    pr_conflict = not binding["ok"]
-                else:
-                    pr_conflict = False
-                db.record_audit(
-                    writer,
-                    "skein",
-                    "pr",
-                    {
-                        "ticket_id": current["ticket_id"],
-                        "dispatch_id": dispatch_id,
-                        "branch": str(result.get("branch") or ""),
-                        "base": pr.base,
-                        "url": pr.url,
-                        "repo": pr_repo,
-                        "binding_conflict": pr_conflict,
-                    },
-                )
-            if (
-                self._notifier is not None
-                and saved is not None
-                and saved.rowcount == 1
-            ):
-                self._notifier.queue_ticket_reply(
-                    str(current["ticket_id"]),
-                    "pr.opened",
-                    pr_url=pr.url,
-                    short_sha=str(result.get("head_sha") or "")[:10],
-                )
-        except Exception as exc:  # noqa: BLE001
-            self._record_pr_failure(current, dispatch_id, str(exc), now)
-        finally:
-            self._pr_inflight.discard(dispatch_id)
+        await self._pull_requests.open_pr(dispatch, result)
 
     def _record_pr_failure(
         self, current: sqlite3.Row, dispatch_id: str, error: str, now: float
     ) -> None:
-        """Persist a failed PR attempt: visible on the receipt, audited, backed off."""
-        attempts = int(current["pr_retry_count"] or 0) + 1
-        delay = min(300.0, 15.0 * (2 ** min(attempts, 4)))
-        self._conn.execute(
-            "UPDATE dispatches SET pr_error = ?, pr_retry_count = ?,"
-            " pr_next_attempt_at = ?, updated_at = ? WHERE id = ?",
-            (error[:300], attempts, now + delay, time.time(), dispatch_id),
-        )
-        db.record_audit(
-            self._conn,
-            "skein",
-            "pr_error",
-            {
-                "ticket_id": current["ticket_id"],
-                "dispatch_id": dispatch_id,
-                "attempts": attempts,
-                "error": error[:300],
-            },
-        )
+        self._pull_requests.record_failure(current, dispatch_id, error, now)
 
     def _record_verification(
-        self,
-        dispatch: sqlite3.Row,
-        result: dict,
-        conn: sqlite3.Connection | None = None,
+        self, dispatch: sqlite3.Row, result: dict, conn: sqlite3.Connection | None = None
     ) -> None:
-        conn = conn if conn is not None else self._conn
-        verification = result.get("verification")
-        if not isinstance(verification, dict):
-            return
-        state = str(verification.get("state") or "error")
-        if state not in ("passed", "failed", "error"):
-            state = "error"
-        now = time.time()
-        conn.execute(
-            "INSERT INTO verifications"
-            " (id, ticket_id, dispatch_id, head_sha, state, command, exit_code, log_tail,"
-            "  started_at, finished_at, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                db.new_id(),
-                dispatch["ticket_id"],
-                dispatch["id"],
-                str(verification.get("head_sha") or result.get("head_sha") or ""),
-                state,
-                str(verification.get("command") or "")[:1000],
-                verification.get("exit_code"),
-                str(verification.get("log_tail") or "")[:4000],
-                verification.get("started_at"),
-                verification.get("finished_at"),
-                now,
-            ),
-        )
-        db.record_audit(
-            conn,
-            "node",
-            "verification",
-            {
-                "ticket_id": dispatch["ticket_id"],
-                "dispatch_id": dispatch["id"],
-                "state": state,
-            },
-        )
+        self._results.record_verification(dispatch, result, conn=conn)
 
     def _schedule_control_verification(self, dispatch_id: str, ticket_id: str) -> None:
-        """Start one independent check per candidate head, off the event loop.
-
-        The pending row is written before the thread starts so a second result cannot
-        schedule a duplicate, and so a crashed check is visible instead of silently absent.
-        """
-        verifier = self._verifier
-        if verifier is None:
-            return
-        row = self._conn.execute(
-            "SELECT d.repo_target, d.head_sha, d.state, t.status, t.execution"
-            " FROM dispatches AS d JOIN tickets AS t ON t.id = d.ticket_id"
-            " WHERE d.id = ? AND d.ticket_id = ?",
-            (dispatch_id, ticket_id),
-        ).fetchone()
-        if row is None:
-            return
-        if str(row["status"]) not in ("review", "revising"):
-            return
-        candidate = store.current_candidate(self._conn, ticket_id)
-        if candidate is not None:
-            # The candidate is the review anchor and can outlive a failed dispatch.
-            if str(candidate["dispatch_id"]) != dispatch_id:
-                return
-            head_sha = str(candidate["head_sha"] or "")
-            repo_target = str(candidate["repo_target"] or row["repo_target"] or "")
-        else:
-            if str(row["state"]) != "done":
-                return
-            head_sha = str(row["head_sha"] or "")
-            repo_target = str(row["repo_target"] or "")
-        if not head_sha:
-            return
-        key = (dispatch_id, head_sha)
-        if key in self._control_inflight:
-            return
-        existing = self._conn.execute(
-            "SELECT state FROM control_verifications"
-            " WHERE dispatch_id = ? AND head_sha = ?"
-            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            key,
-        ).fetchone()
-        if existing is not None and str(existing["state"]) in (
-            "pending",
-            "passed",
-            "failed",
-        ):
-            return
-        node = self._conn.execute(
-            "SELECT state FROM verifications WHERE dispatch_id = ? AND head_sha = ?"
-            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            key,
-        ).fetchone()
-        node_state = str(node["state"]) if node is not None else ""
-        verification_id = db.new_id()
-        try:
-            self._conn.execute(
-                "INSERT INTO control_verifications"
-                " (id, ticket_id, dispatch_id, repo_target, head_sha, node_state, state,"
-                "  created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
-                (
-                    verification_id,
-                    ticket_id,
-                    dispatch_id,
-                    repo_target,
-                    head_sha,
-                    node_state,
-                    time.time(),
-                ),
-            )
-        except sqlite3.Error:
-            log.exception("could not record a control verification for %s", dispatch_id)
-            return
-        self._control_inflight.add(key)
-        command = str(change_execution.load(row["execution"]).get("verify_command") or "")
-        threading.Thread(
-            target=self._run_control_verification,
-            args=(
-                verification_id,
-                key,
-                ticket_id,
-                repo_target,
-                head_sha,
-                node_state,
-                command,
-            ),
-            name=f"skein-verify-{dispatch_id[:8]}",
-            daemon=True,
-        ).start()
+        self._control_verifier.schedule(dispatch_id, ticket_id)
 
     def _run_control_verification(
         self,
@@ -1470,139 +1008,22 @@ class ChannelHub:
         node_state: str,
         command: str = "",
     ) -> None:
-        started = time.time()
-        verifier = self._verifier
-        try:
-            if verifier is None:
-                result = VerificationResult(
-                    state="error",
-                    head_sha=head_sha,
-                    reason="verifier_off",
-                    started_at=started,
-                    finished_at=time.time(),
-                )
-            else:
-                result = verifier.verify(
-                    repo_target=repo_target, head_sha=head_sha, command=command
-                )
-        except Exception as exc:  # a backend bug must not kill the review path
-            log.exception("control verification crashed for %s", head_sha)
-            result = VerificationResult(
-                state="error",
-                head_sha=head_sha,
-                reason="verifier_exception",
-                log_tail=str(exc)[:4000],
-                started_at=started,
-                finished_at=time.time(),
-            )
-        state = result.state if result.state in ("passed", "failed", "error") else "error"
-        mismatch = 1 if node_state == "passed" and state != "passed" else 0
-        conn: sqlite3.Connection | None = None
-        try:
-            with db.write_connection(self._conn) as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                changed = conn.execute(
-                    "UPDATE control_verifications SET state = ?, command = ?,"
-                    " exit_code = ?, log_tail = ?, reason = ?, mismatch = ?, started_at = ?,"
-                    " finished_at = ? WHERE id = ? AND state = 'pending'",
-                    (
-                        state,
-                        str(result.command or "")[:1000],
-                        result.exit_code,
-                        str(result.log_tail or "")[:4000],
-                        str(result.reason or "")[:500],
-                        mismatch,
-                        result.started_at,
-                        result.finished_at,
-                        verification_id,
-                    ),
-                ).rowcount
-                if changed:
-                    detail = {
-                        "ticket_id": ticket_id,
-                        "dispatch_id": key[0],
-                        "head_sha": head_sha,
-                        "state": state,
-                        "node_state": node_state,
-                        "reason": str(result.reason or ""),
-                    }
-                    db.record_audit(conn, "control", "verification.control", detail)
-                    if mismatch:
-                        db.record_audit(conn, "control", "verification.mismatch", detail)
-                conn.execute("COMMIT")
-        except Exception:  # keep the thread's failure out of the event loop
-            if conn is not None:
-                try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-            log.exception("could not persist control verification %s", verification_id)
-        finally:
-            self._control_inflight.discard(key)
+        self._control_verifier.run(
+            verification_id,
+            key,
+            ticket_id,
+            repo_target,
+            head_sha,
+            node_state,
+            command,
+        )
 
     def recover_control_verifications(
         self, *, stale_after_s: float = 0.0, retry_errors: bool = False
     ) -> int:
-        """Recover interrupted checks and schedule candidate heads that never had one.
-
-        Startup calls this with ``stale_after_s=0`` because no check can still be running
-        in a new process; the periodic loop passes a cutoff longer than the verifier
-        timeout. ``retry_errors`` is startup-only: it gives a check that failed for a
-        fixable reason (missing repo mapping, stale clone) one more run after the operator
-        changes the configuration. It is not used periodically, so a persistent error does
-        not create a new row every minute.
-        """
-        if self._verifier is None:
-            return 0
-        cutoff = time.time() - max(0.0, stale_after_s)
-        pending = self._conn.execute(
-            "SELECT id, dispatch_id, ticket_id, head_sha FROM control_verifications"
-            " WHERE state = 'pending' AND created_at <= ?",
-            (cutoff,),
-        ).fetchall()
-        for row in pending:
-            self._conn.execute(
-                "UPDATE control_verifications SET state = 'error', reason = 'interrupted',"
-                " finished_at = ? WHERE id = ? AND state = 'pending'",
-                (time.time(), row["id"]),
-            )
-            self._control_inflight.discard((str(row["dispatch_id"]), str(row["head_sha"])))
-        scheduled = 0
-        for row in pending:
-            self._schedule_control_verification(
-                str(row["dispatch_id"]), str(row["ticket_id"])
-            )
-            scheduled += 1
-        if retry_errors:
-            errors = self._conn.execute(
-                "SELECT c.dispatch_id, c.ticket_id FROM control_verifications AS c"
-                " JOIN tickets AS t ON t.id = c.ticket_id"
-                " WHERE c.state = 'error' AND t.status IN ('review', 'revising')"
-                " AND NOT EXISTS (SELECT 1 FROM control_verifications AS n"
-                "  WHERE n.dispatch_id = c.dispatch_id AND n.head_sha = c.head_sha"
-                "  AND n.rowid > c.rowid)"
-            ).fetchall()
-            for row in errors:
-                self._schedule_control_verification(
-                    str(row["dispatch_id"]), str(row["ticket_id"])
-                )
-                scheduled += 1
-        # The review anchor is the candidate: it can outlive a failed dispatch (a steer on
-        # an in-flight dispatch, then a node loss). Do not require the dispatch to be done.
-        missing = self._conn.execute(
-            "SELECT c.dispatch_id, c.ticket_id FROM candidates AS c"
-            " JOIN tickets AS t ON t.id = c.ticket_id"
-            " WHERE c.state = 'ready' AND c.head_sha != ''"
-            " AND t.status IN ('review', 'revising')"
-            " AND NOT EXISTS (SELECT 1 FROM control_verifications AS v"
-            "  WHERE v.dispatch_id = c.dispatch_id AND v.head_sha = c.head_sha)"
-        ).fetchall()
-        for row in missing:
-            self._schedule_control_verification(
-                str(row["dispatch_id"]), str(row["ticket_id"])
-            )
-            scheduled += 1
-        return scheduled
+        return self._control_verifier.recover(
+            stale_after_s=stale_after_s, retry_errors=retry_errors
+        )
 
     def _on_nack(self, msg: dict, worker: sqlite3.Row) -> None:
         dispatch = self._latest_dispatch(str(worker["id"]))
@@ -1646,10 +1067,9 @@ class ChannelHub:
         ticket_id = str(dispatch["ticket_id"])
         trigger_id = str(dispatch["resume_trigger_id"] or "")
         now = time.time()
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        with db.write_transaction(self._conn) as tx:
             attempts = int(
-                self._conn.execute(
+                tx.execute(
                     "SELECT resume_attempts FROM triggers WHERE id = ?", (trigger_id,)
                 ).fetchone()[0]
                 if trigger_id
@@ -1657,44 +1077,44 @@ class ChannelHub:
             )
             attempts += 1
             exhausted = attempts >= self.RESUME_ATTEMPT_CAP
-            self._conn.execute(
+            tx.execute(
                 "UPDATE dispatches SET state = 'failed', detail = ?, updated_at = ?"
                 " WHERE id = ? AND state NOT IN ('done', 'failed', 'cancelled')",
                 (f"{reason} (attempt {attempts})", now, dispatch_id),
             )
-            self._conn.execute(
+            tx.execute(
                 "UPDATE workers SET state = 'released', updated_at = ?"
                 " WHERE id = ? AND state = 'creating'",
                 (now, worker_id),
             )
             if trigger_id:
-                self._conn.execute(
+                tx.execute(
                     "UPDATE triggers SET resume_attempts = ?, updated_at = ? WHERE id = ?",
                     (attempts, now, trigger_id),
                 )
             if exhausted:
                 if trigger_id:
-                    self._conn.execute(
+                    tx.execute(
                         "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"
                         " WHERE id = ? AND state = 'resume'",
                         ("resume_unavailable", now, trigger_id),
                     )
                 # The ticket goes back to the state a person can act on.
                 store.transition_ticket(
-                    self._conn, ticket_id, ("revising",), "review"
+                    tx, ticket_id, ("revising",), "review"
                 )
             else:
                 if trigger_id:
-                    self._conn.execute(
+                    tx.execute(
                         "UPDATE triggers SET state = 'resume', reason = ?, updated_at = ?"
                         " WHERE id = ?",
                         (reason, now, trigger_id),
                     )
                 store.transition_ticket(
-                    self._conn, ticket_id, ("revising",), "review"
+                    tx, ticket_id, ("revising",), "review"
                 )
             db.record_audit(
-                self._conn,
+                tx,
                 "node",
                 "dispatch.resume_failed",
                 {
@@ -1707,11 +1127,6 @@ class ChannelHub:
                     "exhausted": exhausted,
                 },
             )
-            self._conn.execute("COMMIT")
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.execute("ROLLBACK")
-            raise
 
     async def _on_steer(self, msg: dict, kind: str) -> None:
         trigger_id = str(msg.get("trigger_id") or "")
@@ -1731,165 +1146,17 @@ class ChannelHub:
         await self._ack_worker(worker_id, "steer.ack", trigger_id=trigger_id)
 
     def _mark_steer_accepted(self, worker_id: str, trigger_id: str) -> None:
-        """Record durable acceptance of the worker's own still-delivering trigger.
-
-        The state stays ``delivering`` so existing readers see an in-flight follow-up;
-        the reason becomes the stable accepted fact that stops every later resend, even
-        on a new connection. Late replays of other workers' deliveries change nothing.
-        """
-        changed = self._conn.execute(
-            "UPDATE triggers SET reason = ?, updated_at = ?"
-            " WHERE id = ? AND state = 'delivering' AND worker_id = ? AND reason != ?",
-            (STEER_ACCEPTED_REASON, time.time(), trigger_id, worker_id, STEER_ACCEPTED_REASON),
-        ).rowcount
-        if changed == 1:
-            self._forget_steer(trigger_id)
-            db.record_audit(
-                self._conn,
-                "node",
-                "trigger.steer_accepted",
-                {"trigger_id": trigger_id, "worker_id": worker_id},
-            )
+        self._steer.mark_accepted(worker_id, trigger_id)
 
     def _apply_steer(
         self, worker_id: str, trigger_id: str, result: dict
     ) -> tuple[str, sqlite3.Row | None]:
-        """Claim and apply one ``steer_applied`` frame without awaiting.
-
-        A frame may only touch a delivering trigger owned by this worker and the single
-        eligible dispatch: in flight with an assigned/running/revising ticket, or done
-        with its ticket in review or revising. Replays, unknown ids and other workers'
-        deliveries change nothing; a late owned delivery becomes ``steer_late`` and a
-        failed turn ``steer_failed``.
-        """
-        now = time.time()
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            trigger = self._conn.execute(
-                "SELECT state, worker_id FROM triggers WHERE id = ?", (trigger_id,)
-            ).fetchone()
-            if trigger is None:
-                self._conn.execute("COMMIT")
-                return "unknown", None
-            if str(trigger["state"]) == "done":
-                self._conn.execute("COMMIT")
-                return "replay", None
-            if (
-                str(trigger["state"]) != "delivering"
-                or str(trigger["worker_id"] or "") != worker_id
-            ):
-                self._conn.execute("COMMIT")
-                return "ignored", None
-            dispatch = self._eligible_steer_dispatch(worker_id, trigger_id)
-            if dispatch is None:
-                self._return_steer(trigger_id, worker_id, "steer_late", now)
-                self._conn.execute("COMMIT")
-                return "late", None
-            if result.get("ok") is False or not str(result.get("head_sha") or ""):
-                self._return_steer(
-                    trigger_id,
-                    worker_id,
-                    "steer_failed",
-                    now,
-                    {"dispatch_id": str(dispatch["id"])},
-                )
-                self._conn.execute("COMMIT")
-                return "failed", None
-            # "Applied" is not "satisfied": record whether the follow-up actually moved
-            # the candidate head, with the worker's own note beside the outcome.
-            changed = str(result.get("head_sha") or "") != str(dispatch["head_sha"] or "")
-            claimed = self._conn.execute(
-                "UPDATE triggers SET state = 'done', outcome = ?, outcome_note = ?,"
-                " updated_at = ? WHERE id = ? AND state = 'delivering' AND worker_id = ?",
-                (
-                    "changed" if changed else "unchanged",
-                    str(result.get("summary") or "")[:500],
-                    now,
-                    trigger_id,
-                    worker_id,
-                ),
-            )
-            if claimed.rowcount != 1:
-                self._conn.execute("ROLLBACK")
-                return "replay", None
-            self._update_dispatch_result(dispatch, result, now)
-            self._record_verification(dispatch, result)
-            self._record_candidate(self._conn, dispatch, result)
-            # A requested change has landed (with or without a new commit): the ticket
-            # returns to review, where the new candidate head can be judged again.
-            store.transition_ticket(
-                self._conn, str(dispatch["ticket_id"]), ("revising",), "review"
-            )
-            self._conn.execute(
-                "UPDATE workers SET branch = ?, head_sha = ?, last_seen = ?, updated_at = ?"
-                " WHERE id = ? AND state IN ('idle', 'busy')",
-                (
-                    str(result.get("branch") or ""),
-                    str(result.get("head_sha") or ""),
-                    now,
-                    now,
-                    worker_id,
-                ),
-            )
-            db.record_audit(
-                self._conn,
-                "node",
-                "trigger.steer_applied",
-                {
-                    "trigger_id": trigger_id,
-                    "worker_id": worker_id,
-                    "dispatch_id": str(dispatch["id"]),
-                    "outcome": "changed" if changed else "unchanged",
-                },
-            )
-            self._conn.execute("COMMIT")
-            candidate = store.current_candidate(self._conn, str(dispatch["ticket_id"]))
-            self._notify_candidate(
-                candidate,
-                verification=str((result.get("verification") or {}).get("state") or ""),
-            )
-            self._schedule_control_verification(
-                str(dispatch["id"]), str(dispatch["ticket_id"])
-            )
-            return "applied", dispatch
-        except Exception:
-            self._conn.execute("ROLLBACK")
-            raise
+        return self._steer.apply(worker_id, trigger_id, result)
 
     def _eligible_steer_dispatch(
-        self, worker_id: str, trigger_id: str
+        self, worker_id: str, trigger_id: str, *, conn: sqlite3.Connection | None = None
     ) -> sqlite3.Row | None:
-        """The one dispatch this worker's delivering trigger may update, if any.
-
-        Only the ticket's most recently created dispatch is authoritative: an older
-        attempt's retained worker cannot revise the result of a newer attempt.
-        """
-        return self._conn.execute(
-            "SELECT d.* FROM dispatches AS d"
-            " JOIN tickets AS t ON t.id = d.ticket_id"
-            " JOIN workers AS w ON w.id = d.worker_id"
-            " JOIN triggers AS tr ON tr.id = ?"
-            " JOIN thread_bindings AS b"
-            "  ON b.work_kind = 'ticket' AND b.work_id = d.ticket_id"
-            "  AND b.mode = 'write' AND b.state = 'active' AND b.worker_id = w.id"
-            " WHERE d.worker_id = ?"
-            "  AND tr.state = 'delivering' AND tr.worker_id = w.id"
-            "  AND tr.ticket_id = d.ticket_id"
-            "  AND w.state IN ('idle', 'busy')"
-            "  AND w.ticket_id = d.ticket_id AND w.thread_id = t.thread_id"
-            "  AND ("
-            "       (d.state IN ('pending', 'created', 'dispatched')"
-            "        AND t.status IN ('assigned', 'running', 'revising'))"
-            "    OR (d.state = 'done' AND t.status IN ('review', 'revising'))"
-            "  )"
-            "  AND d.id = ("
-            "       SELECT newer.id FROM dispatches AS newer"
-            "        WHERE newer.ticket_id = d.ticket_id"
-            "        ORDER BY newer.created_at DESC, newer.rowid DESC LIMIT 1"
-            "  )"
-            " ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
-            (trigger_id, worker_id),
-        ).fetchone()
+        return self._steer.eligible(worker_id, trigger_id, conn=conn)
 
     def _return_steer(
         self,
@@ -1898,47 +1165,22 @@ class ChannelHub:
         reason: str,
         now: float,
         detail: dict | None = None,
+        *,
+        conn: sqlite3.Connection | None = None,
     ) -> bool:
-        """Return an owned still-delivering trigger; leave every other state untouched."""
-        changed = self._conn.execute(
-            "UPDATE triggers SET state = 'routed', reason = ?, updated_at = ?"
-            " WHERE id = ? AND state = 'delivering' AND worker_id = ?",
-            (reason, now, trigger_id, worker_id),
-        ).rowcount
-        if changed == 1:
-            self._forget_steer(trigger_id)
-            db.record_audit(
-                self._conn,
-                "node",
-                f"trigger.{reason}",
-                {"trigger_id": trigger_id, "worker_id": worker_id, **(detail or {})},
-            )
-        return changed == 1
+        return self._steer.return_steer(
+            trigger_id, worker_id, reason, now, detail, conn=conn
+        )
 
     def _update_dispatch_result(
-        self, dispatch: sqlite3.Row, result: dict, now: float
+        self,
+        dispatch: sqlite3.Row,
+        result: dict,
+        now: float,
+        *,
+        conn: sqlite3.Connection | None = None,
     ) -> None:
-        # A follow-up that changed nothing reports pushed=False for its own turn, yet the
-        # head it names is the one already on the origin: the delivery stays pushed.
-        head_sha = str(result.get("head_sha") or "")
-        pushed = bool(result.get("pushed")) or (
-            int(dispatch["pushed"] or 0) == 1
-            and bool(head_sha)
-            and head_sha == str(dispatch["head_sha"] or "")
-        )
-        self._conn.execute(
-            "UPDATE dispatches SET result = ?, head_sha = ?, pushed = ?, push_error = ?,"
-            " updated_at = ? WHERE id = ? AND state = ?",
-            (
-                json.dumps(result, ensure_ascii=False),
-                head_sha,
-                1 if pushed else 0,
-                str(result.get("push_error") or ""),
-                now,
-                dispatch["id"],
-                dispatch["state"],
-            ),
-        )
+        self._steer.update_dispatch_result(dispatch, result, now, conn=conn)
 
     def _on_out_of_scope(self, msg: dict, worker: sqlite3.Row | None) -> None:
         trigger_id = str(msg.get("trigger_id") or "")
@@ -2047,61 +1289,12 @@ class ChannelHub:
         return TriggerDelivery("routed", reason)
 
     async def steer(self, worker_id: str, trigger_id: str, text: str) -> bool:
-        node_id = self._steer_route(worker_id, trigger_id)
-        if node_id is None:
-            return False
-        ws = self._sockets.get(node_id)
-        if ws is None:
-            return False
-        return await self._send_steer(ws, worker_id, trigger_id, text)
+        return await self._steer.steer(worker_id, trigger_id, text)
 
     async def _send_steer(
         self, ws: WebSocket, worker_id: str, trigger_id: str, text: str
     ) -> bool:
-        """Send one steer frame unless the trigger is already accepted or in flight.
-
-        Concurrent callers on the same socket await the first send's outcome instead of
-        emitting a second frame. A failed send returns ``False`` without persisting a
-        success fact, so a later submission can try again.
-        """
-        row = self._trigger(trigger_id)
-        if row is None or str(row["state"]) != "delivering":
-            return False
-        if str(row["reason"]) == STEER_ACCEPTED_REASON:
-            return True
-        pending = self._steer_sends.get(trigger_id)
-        if pending is not None and pending[0] is ws:
-            # An HTTP caller disconnecting must not cancel another caller's send.
-            return await asyncio.shield(pending[1])
-        future = asyncio.get_running_loop().create_future()
-        entry = (ws, future)
-        self._steer_sends[trigger_id] = entry
-        sent = False
-        try:
-            await ws.send_json(
-                {
-                    "t": "worker.steer",
-                    "worker_id": worker_id,
-                    "trigger_id": trigger_id,
-                    "text": text[:4000],
-                }
-            )
-            sent = True
-        except Exception as exc:  # noqa: BLE001
-            log.debug("worker.steer send failed: %s", exc)
-        finally:
-            future.set_result(sent)
-            # A newer connection may already be retrying the same trigger.
-            if not sent and self._steer_sends.get(trigger_id) is entry:
-                self._forget_steer(trigger_id)
-        if sent:
-            db.record_audit(
-                self._conn,
-                "skein",
-                "trigger.steer",
-                {"trigger_id": trigger_id, "worker_id": worker_id},
-            )
-        return sent
+        return await self._steer.send_steer(ws, worker_id, trigger_id, text)
 
     async def _resume_steers(self, node_id: str, ws: WebSocket) -> None:
         """Resend unaccepted deliveries for this node's live write bindings, once.
@@ -2137,18 +1330,6 @@ class ChannelHub:
             "SELECT * FROM triggers WHERE id = ?", (trigger_id,)
         ).fetchone()
 
-    def _steer_route(self, worker_id: str, trigger_id: str) -> str | None:
-        dispatch = self._eligible_steer_dispatch(worker_id, trigger_id)
-        if dispatch is None:
-            return None
-        node_id = str(dispatch["node_id"])
-        node = self._conn.execute(
-            "SELECT capabilities FROM nodes WHERE id = ?", (node_id,)
-        ).fetchone()
-        if node is not None and "steer" in json.loads(node["capabilities"] or "[]"):
-            return node_id
-        return None
-
     def _read_delivery(self, trigger_id: str, direct: bool = False) -> TriggerDelivery:
         row = self._trigger(trigger_id)
         if row is None:
@@ -2158,19 +1339,16 @@ class ChannelHub:
             str(row["state"]), str(row["reason"]), direct or accepted, False
         )
 
+    def _steer_route(self, worker_id: str, trigger_id: str) -> str | None:
+        return self._steer.steer_route(worker_id, trigger_id)
+
     def _forget_steer(self, trigger_id: str) -> None:
-        self._steer_sends.pop(trigger_id, None)
+        self._steer.forget(trigger_id)
 
     def _forget_worker_steers(
         self, worker_id: str, conn: sqlite3.Connection | None = None
     ) -> None:
-        conn = conn if conn is not None else self._conn
-        rows = conn.execute(
-            "SELECT id FROM triggers WHERE worker_id = ? AND state = 'delivering'",
-            (worker_id,),
-        ).fetchall()
-        for row in rows:
-            self._forget_steer(str(row["id"]))
+        self._steer.forget_worker_steers(worker_id, conn=conn)
 
     async def release_worker(self, worker_id: str, reason: str = "human") -> None:
         worker = self._conn.execute(
@@ -2192,7 +1370,10 @@ class ChannelHub:
         reason: str,
         conn: sqlite3.Connection | None = None,
     ) -> None:
-        conn = conn if conn is not None else self._conn
+        if conn is None:
+            with db.write_transaction(self._conn) as tx:
+                self._release_worker_rows(worker_id, reason, conn=tx)
+            return
         now = time.time()
         self._forget_worker_steers(worker_id, conn)
         conn.execute(
@@ -2262,34 +1443,12 @@ class ChannelHub:
         return True
 
     def _fail_dispatch(self, dispatch_id: str, reason: str) -> bool:
-        """Fail one active dispatch and restage its ticket only if that change landed.
-
-        A dispatch that is already terminal (a cancelled or finished attempt) must not
-        restage the ticket: a replacement dispatch may own that ticket by now.
-        """
-        dispatch = self._dispatch(dispatch_id)
-        if dispatch is None:
-            return False
-        with db.write_connection(self._conn) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if not scheduler.update_dispatch(
-                conn, dispatch_id, state="failed", detail=reason[:500], keep_final=True
-            ):
-                return False
-            ticket_id = str(dispatch["ticket_id"])
-            candidate = store.current_candidate(conn, ticket_id)
-            if str(dispatch["resume_head_sha"] or "") or candidate is not None:
-                store.transition_ticket(
-                    conn, ticket_id, ("assigned", "running", "revising"), "review"
-                )
-            else:
-                store.transition_ticket(
-                    conn, ticket_id, ("assigned", "running"), "staged"
-                )
-            # The failed worker must not keep the ticket's write binding: a
-            # replacement worker's activation would violate the v6 single-writer index.
-            store.release_writer(conn, worker_id=str(dispatch["worker_id"]))
-        return True
+        """Fail one active dispatch and restage/review its ticket only if that landed."""
+        with db.write_transaction(self._conn) as tx:
+            return (
+                dispatch_lifecycle.fail_active_dispatch(tx, dispatch_id, reason=reason)
+                is not None
+            )
 
     def _dispatch(self, dispatch_id: str) -> sqlite3.Row | None:
         return self._conn.execute(

@@ -127,68 +127,63 @@ def create_action(
         return _fail("mode_invalid")
     if action_kind not in ACTION_KINDS:
         return _fail("action_kind_invalid")
-    conn.execute("BEGIN IMMEDIATE")
     try:
-        existing = _action_by_key(conn, idempotency_key)
-        if existing is not None:
-            conn.execute("ROLLBACK")
-            return {"ok": True, "action": existing, "created": False}
-        reason = _validate_new(
-            conn,
-            incident_id=incident_id,
-            runbook_id=runbook_id,
-            version=version,
-            action_kind=action_kind,
-            action_name=action_name,
-            target=target,
-            targets=targets,
-        )
-        if reason:
-            conn.execute("ROLLBACK")
-            return _fail(reason)
-        action_id = db.new_id()
-        now = time.time()
-        conn.execute(
-            "INSERT INTO recovery_actions"
-            " (id, incident_id, runbook_id, runbook_version, action_kind, action_name,"
-            "  target, mode, state, idempotency_key, actor, attempts, observation_state,"
-            "  created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'authorized', ?, ?, 0, '', ?, ?)",
-            (
+        with db.write_transaction(conn) as tx:
+            existing = _action_by_key(tx, idempotency_key)
+            if existing is not None:
+                return {"ok": True, "action": existing, "created": False}
+            reason = _validate_new(
+                tx,
+                incident_id=incident_id,
+                runbook_id=runbook_id,
+                version=version,
+                action_kind=action_kind,
+                action_name=action_name,
+                target=target,
+                targets=targets,
+            )
+            if reason:
+                return _fail(reason)
+            action_id = db.new_id()
+            now = time.time()
+            tx.execute(
+                "INSERT INTO recovery_actions"
+                " (id, incident_id, runbook_id, runbook_version, action_kind, action_name,"
+                "  target, mode, state, idempotency_key, actor, attempts, observation_state,"
+                "  created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'authorized', ?, ?, 0, '', ?, ?)",
+                (
+                    action_id,
+                    incident_id,
+                    runbook_id,
+                    version,
+                    action_kind,
+                    action_name,
+                    target,
+                    mode,
+                    idempotency_key,
+                    actor,
+                    now,
+                    now,
+                ),
+            )
+            _ledger(
+                tx,
                 action_id,
-                incident_id,
-                runbook_id,
-                version,
-                action_kind,
-                action_name,
-                target,
-                mode,
-                idempotency_key,
-                actor,
-                now,
-                now,
-            ),
-        )
-        _ledger(
-            conn,
-            action_id,
-            kind="authorize",
-            decision=action_kind,
-            actor=actor,
-            evidence={
-                "action_kind": action_kind,
-                "action_name": action_name,
-                "target": target,
-                "runbook_id": runbook_id,
-                "version": version,
-                "mode": mode,
-            },
-        )
-        action = _action(conn, action_id)
-        conn.execute("COMMIT")
+                kind="authorize",
+                decision=action_kind,
+                actor=actor,
+                evidence={
+                    "action_kind": action_kind,
+                    "action_name": action_name,
+                    "target": target,
+                    "runbook_id": runbook_id,
+                    "version": version,
+                    "mode": mode,
+                },
+            )
+            action = _action(tx, action_id)
     except sqlite3.IntegrityError as exc:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
         existing = _action_by_key(conn, idempotency_key)
         if existing is not None:
             return {"ok": True, "action": existing, "created": False}
@@ -196,10 +191,6 @@ def create_action(
         if "FOREIGN KEY" in message:
             raise
         return _fail("target_busy")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return {"ok": True, "action": action, "created": True}
 
 
@@ -238,20 +229,17 @@ def reconcile(
     an unknown attempt is recorded as failed, then re-authorized or escalated.
     """
     del adapter
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        action = _action(conn, action_id)
+    with db.write_transaction(conn) as tx:
+        action = _action(tx, action_id)
         if action is None:
-            conn.execute("ROLLBACK")
             return _fail("action_not_found")
         if action["state"] != "unknown":
-            conn.execute("ROLLBACK")
             return _fail("not_unknown")
-        _mark_attempts_failed(conn, action_id, now)
-        version = _version(conn, action["runbook_id"], int(action["runbook_version"]))
+        _mark_attempts_failed(tx, action_id, now)
+        version = _version(tx, action["runbook_id"], int(action["runbook_version"]))
         max_attempts = int(version["max_attempts"]) if version else 3
         _ledger(
-            conn,
+            tx,
             action_id,
             kind="reconcile",
             decision="failed",
@@ -261,7 +249,7 @@ def reconcile(
         )
         if int(action["attempts"]) >= max_attempts:
             _escalate_locked(
-                conn,
+                tx,
                 action,
                 actor=actor,
                 reason="max_attempts",
@@ -269,16 +257,11 @@ def reconcile(
                 actor_kind="human",
             )
         else:
-            conn.execute(
+            tx.execute(
                 "UPDATE recovery_actions SET state = 'authorized', updated_at = ? WHERE id = ?",
                 (now, action_id),
             )
-        updated = _action(conn, action_id)
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+        updated = _action(tx, action_id)
     return _ok(updated)
 
 
@@ -291,43 +274,30 @@ def escalate(
     now: float,
     actor_kind: str = "human",
 ) -> dict:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        action = _action(conn, action_id)
+    with db.write_transaction(conn) as tx:
+        action = _action(tx, action_id)
         if action is None:
-            conn.execute("ROLLBACK")
             return _fail("action_not_found")
         _escalate_locked(
-            conn,
+            tx,
             action,
             actor=actor,
             reason=reason,
             now=now,
             actor_kind=actor_kind,
         )
-        updated = _action(conn, action_id)
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+        updated = _action(tx, action_id)
     return _ok(updated)
 
 
 def restart_sweep(conn: sqlite3.Connection, *, now: float) -> int:
     """An attempt left ``executing`` by a crash is ``unknown`` until someone reconciles it."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        cursor = conn.execute(
+    with db.write_transaction(conn) as tx:
+        cursor = tx.execute(
             "UPDATE recovery_actions SET state = 'unknown', updated_at = ? WHERE state = 'executing'",
             (now,),
         )
         count = int(cursor.rowcount)
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return count
 
 
@@ -413,60 +383,48 @@ def list_actions(conn: sqlite3.Connection, incident_id: str) -> dict | None:
 
 
 def _claim(conn: sqlite3.Connection, action_id: str, now: float) -> dict:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        action = _action(conn, action_id)
+    with db.write_transaction(conn) as tx:
+        action = _action(tx, action_id)
         if action is None:
-            conn.execute("ROLLBACK")
             return _fail("action_not_found")
         if action["mode"] != "execute":
-            conn.execute("ROLLBACK")
             return _fail("mode_not_execute")
         if action["state"] == "unknown":
-            conn.execute("ROLLBACK")
             return _fail("must_reconcile")
         if action["state"] != "authorized":
-            conn.execute("ROLLBACK")
             return _fail("not_authorized")
-        version = _version(conn, action["runbook_id"], int(action["runbook_version"]))
+        version = _version(tx, action["runbook_id"], int(action["runbook_version"]))
         max_attempts = int(version["max_attempts"]) if version else 3
         if int(action["attempts"]) >= max_attempts:
             _escalate_locked(
-                conn,
+                tx,
                 action,
                 actor="recovery",
                 reason="max_attempts",
                 now=now,
                 actor_kind="system",
             )
-            updated = _action(conn, action_id)
-            conn.execute("COMMIT")
+            updated = _action(tx, action_id)
             return _ok(updated)
         attempt_n = int(action["attempts"]) + 1
-        cursor = conn.execute(
+        cursor = tx.execute(
             "UPDATE recovery_actions SET state = 'executing', attempts = ?, updated_at = ?"
             " WHERE id = ? AND state = 'authorized'",
             (attempt_n, now, action_id),
         )
         if cursor.rowcount != 1:
-            current = _action(conn, action_id)
-            conn.execute("ROLLBACK")
+            current = _action(tx, action_id)
             if current and current["state"] == "unknown":
                 return _fail("must_reconcile")
             return _fail("not_authorized")
         attempt_id = db.new_id()
-        conn.execute(
+        tx.execute(
             "INSERT INTO recovery_attempts"
             " (id, action_id, attempt, state, output, started_at, finished_at)"
             " VALUES (?, ?, ?, 'executing', '', ?, NULL)",
             (attempt_id, action_id, attempt_n, now),
         )
-        claimed = _action(conn, action_id)
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+        claimed = _action(tx, action_id)
     return {
         "ok": True,
         "run": True,
@@ -488,25 +446,22 @@ def _finish_attempt(
     outcome = (state or "").strip().lower()
     if outcome not in _ATTEMPT_STATES:
         outcome = "unknown"
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        conn.execute(
+    with db.write_transaction(conn) as tx:
+        tx.execute(
             "UPDATE recovery_attempts SET state = ?, output = ?, finished_at = ? WHERE id = ?",
             (outcome, _clip(output), now, attempt_id),
         )
-        current = _action(conn, action["id"])
+        current = _action(tx, action["id"])
         if current is None:
-            conn.execute("COMMIT")
             return _fail("action_not_found")
         if current["state"] != "executing":
-            conn.execute("COMMIT")
             return _ok(current)
         if outcome == "succeeded":
-            _succeed_locked(conn, current, now)
+            _succeed_locked(tx, current, now)
         elif outcome == "failed":
             if int(current["attempts"]) >= max_attempts:
                 _escalate_locked(
-                    conn,
+                    tx,
                     current,
                     actor="recovery",
                     reason="max_attempts",
@@ -514,23 +469,18 @@ def _finish_attempt(
                     actor_kind="system",
                 )
             else:
-                conn.execute(
+                tx.execute(
                     "UPDATE recovery_actions SET state = 'authorized', updated_at = ?"
                     " WHERE id = ? AND state = 'executing'",
                     (now, current["id"]),
                 )
         else:
-            conn.execute(
+            tx.execute(
                 "UPDATE recovery_actions SET state = 'unknown', updated_at = ?"
                 " WHERE id = ? AND state = 'executing'",
                 (now, current["id"]),
             )
-        updated = _action(conn, current["id"])
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+        updated = _action(tx, current["id"])
     return _ok(updated)
 
 
@@ -590,16 +540,14 @@ def _observe_one(conn: sqlite3.Connection, action_id: str, adapter: Any, now: fl
         passed = (state or "").strip().lower() == "succeeded"
     else:
         passed = True
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        current = _action(conn, action_id)
+    with db.write_transaction(conn) as tx:
+        current = _action(tx, action_id)
         if current is None or current["observation_state"] != "observing":
-            conn.execute("ROLLBACK")
             return None
         started = current["observe_started_at"]
         if started is None:
             started = now
-            conn.execute(
+            tx.execute(
                 "UPDATE recovery_actions SET observe_started_at = ? WHERE id = ?",
                 (now, action_id),
             )
@@ -611,13 +559,13 @@ def _observe_one(conn: sqlite3.Connection, action_id: str, adapter: Any, now: fl
             "output": _clip(output, 500),
         }
         if passed and elapsed >= window:
-            conn.execute(
+            tx.execute(
                 "UPDATE recovery_actions SET observation_state = 'recovered', updated_at = ?"
                 " WHERE id = ?",
                 (now, action_id),
             )
             _move_incident(
-                conn,
+                tx,
                 current["incident_id"],
                 "recovered",
                 now=now,
@@ -628,7 +576,7 @@ def _observe_one(conn: sqlite3.Connection, action_id: str, adapter: Any, now: fl
             outcome = "recovered"
         elif not passed and elapsed >= window:
             _escalate_locked(
-                conn,
+                tx,
                 current,
                 actor="recovery",
                 reason="observation_failed",
@@ -637,18 +585,13 @@ def _observe_one(conn: sqlite3.Connection, action_id: str, adapter: Any, now: fl
             )
             outcome = "escalated"
         elif not passed:
-            conn.execute(
+            tx.execute(
                 "UPDATE recovery_actions SET observe_started_at = ?, updated_at = ? WHERE id = ?",
                 (now, now, action_id),
             )
             outcome = "reset"
         else:
             outcome = "pending"
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return outcome
 
 

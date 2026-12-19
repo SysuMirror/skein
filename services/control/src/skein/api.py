@@ -15,6 +15,7 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,7 +29,6 @@ from skein import (
     __version__,
     admission,
     db,
-    github_webhook,
     inbox,
     llm_trace,
     logbuf,
@@ -69,9 +69,11 @@ from skein.auth import (
     Principal,
 )
 from skein.auth_middleware import AuthMiddleware
+from skein.background import TaskSupervisor
 from skein.channel import ChannelHub
 from skein.connectors import ConnectorStore
 from skein.connectors_api import create_manage_router
+from skein.github_webhook_api import install_github_webhook
 from skein.incidents_api import create_incidents_router
 from skein.llm import OpenAICompatModel
 from skein.memory_api import create_memory_router
@@ -80,8 +82,7 @@ from skein.node_tokens import NodeTokenStore
 from skein.node_tokens_api import create_node_token_router
 from skein.notify import Notifier
 from skein.observations_api import create_observations_router
-from skein.pr_review import create_pr_review_router, record_webhook_pull_request
-from skein.ratelimit import RateLimiter
+from skein.pr_review import create_pr_review_router
 from skein.recovery_api import create_recovery_router
 from skein.router import Router
 from skein.schemas import StrictModel
@@ -297,6 +298,8 @@ def create_app(
     intake_enabled = bool(
         router_intake and model is not None and router_model and router_mode == "model"
     )
+    supervisor = TaskSupervisor("skein-control")
+    app.state.recovery_tasks = supervisor.tasks
     router = Router(
         conn,
         hub,
@@ -513,36 +516,40 @@ def create_app(
                 log.exception("recovery executor failed")
             await asyncio.sleep(15)
 
-    @app.on_event("startup")
-    async def start_recovery() -> None:
+    async def startup() -> None:
         recovered = await asyncio.to_thread(
             hub.recover_control_verifications, stale_after_s=0, retry_errors=True
         )
         if recovered:
             log.info("recovered or scheduled %s control verification(s)", recovered)
-        # A chat turn left running by a crash would block the session forever.
-        await asyncio.to_thread(router.sweep_stale)
+        # A chat job/turn left running by a crash must not block the session forever.
+        await asyncio.to_thread(router.recover_startup)
         await asyncio.to_thread(recovery_exec.restart_sweep, conn, now=time.time())
-        app.state.recovery_tasks = [
-            asyncio.create_task(recovery_loop()),
-            asyncio.create_task(pr_recovery_loop()),
-            asyncio.create_task(callback_outbox_loop()),
-            asyncio.create_task(control_verification_loop()),
-            asyncio.create_task(router.run_chat_queue()),
-        ]
+        supervisor.spawn(recovery_loop(), name="dispatch-recovery")
+        supervisor.spawn(pr_recovery_loop(), name="pr-recovery")
+        supervisor.spawn(callback_outbox_loop(), name="callback-outbox")
+        supervisor.spawn(control_verification_loop(), name="control-verification")
+        supervisor.spawn(router.run_chat_queue(), name="router-chat-jobs")
         if recovery_mode in ("observe", "execute"):
-            app.state.recovery_tasks.append(asyncio.create_task(recovery_executor_loop()))
+            supervisor.spawn(recovery_executor_loop(), name="recovery-executor")
+        if router_mode != "off":
+            supervisor.spawn(router.run_forever(), name="router-proactive")
 
-    @app.on_event("shutdown")
-    async def close_authenticator() -> None:
-        tasks = list(getattr(app.state, "recovery_tasks", []))
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+    async def shutdown() -> None:
+        await supervisor.shutdown()
         close = getattr(authenticator, "aclose", None)
         if callable(close):
             await close()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await startup()
+        try:
+            yield
+        finally:
+            await shutdown()
+
+    app.router.lifespan_context = lifespan
 
     app.include_router(
         create_ui_router(
@@ -594,176 +601,19 @@ def create_app(
         router_intake=intake_enabled,
     )
 
-    # Signed GitHub ingress (WP-2). No secret configured: the route does not exist.
-    if github_webhook_secret:
-        allowed_repos = {
-            slug
-            for slug in (
-                str(getattr(target, "slug", target) or "").strip().lower()
-                for target in (github_repos or {}).values()
-            )
-            if slug
-        }
-        webhook_limiter = (
-            RateLimiter(github_webhook_rate_limit, 60)
-            if github_webhook_rate_limit > 0
-            else None
-        )
-
-        def _client_ip(request: Request) -> str:
-            forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-            if forwarded:
-                return forwarded
-            return request.client.host if request.client else "unknown"
-
-        def _webhook_ignored(event_name: str, payload: dict, reason: str) -> JSONResponse:
-            db.record_audit(
-                conn,
-                "github",
-                "github.webhook",
-                {
-                    "event": event_name,
-                    "action": str(payload.get("action") or ""),
-                    "reason": reason,
-                },
-            )
-            return JSONResponse(status_code=202, content={"delivered": True, "ignored": reason})
-
-        @app.post("/api/v1/github/webhook")
-        async def receive_github_webhook(request: Request) -> JSONResponse:
-            if webhook_limiter is not None:
-                allowed, retry_after = webhook_limiter.hit(_client_ip(request))
-                if not allowed:
-                    return JSONResponse(
-                        status_code=429,
-                        content={"detail": "webhook rate limit exceeded"},
-                        headers={"Retry-After": str(int(retry_after) + 1)},
-                    )
-            body = await request.body()
-            if not github_webhook.verify_signature(
-                github_webhook_secret,
-                body,
-                request.headers.get("x-hub-signature-256", ""),
-            ):
-                return JSONResponse(status_code=401, content={"detail": "invalid signature"})
-            try:
-                payload = json.loads(body)
-            except ValueError:
-                payload = None
-            if not isinstance(payload, dict):
-                return JSONResponse(
-                    status_code=202, content={"delivered": True, "ignored": "malformed_payload"}
-                )
-            event_name = request.headers.get("x-github-event", "")
-            if pr_review_enabled and event_name == "pull_request":
-                record_webhook_pull_request(conn, payload, allowed_repos)
-            normalized = github_webhook.normalize(
-                event_name,
-                str(payload.get("action") or ""),
-                payload,
-                bot_login=github_bot_login,
-                trusted_associations=github_trusted_associations,
-            )
-            if isinstance(normalized, github_webhook.Ignored):
-                return _webhook_ignored(event_name, payload, normalized.reason)
-            if normalized.repo.lower() not in allowed_repos:
-                return _webhook_ignored(event_name, payload, "repo_not_mapped")
-
-            thread_key = normalized.thread_key
-            if normalized.kind == "pull_request":
-                pull = payload.get("pull_request")
-                pull_body = str(pull.get("body") or "") if isinstance(pull, dict) else ""
-                known_keys = {
-                    str(row[0])
-                    for row in conn.execute(
-                        "SELECT thread_key FROM threads WHERE source = 'github'"
-                    )
-                }
-                thread_key = github_webhook.resolve_thread_key(
-                    normalized.repo, normalized.number, pull_body, known_keys
-                )
-            try:
-                result = triggers.ingest(
-                    conn,
-                    triggers.TriggerIn(
-                        source="github",
-                        external_id=normalized.external_id,
-                        thread_key=thread_key,
-                        title=normalized.title,
-                        actor=normalized.actor,
-                        text=normalized.text,
-                        mentioned=normalized.mentioned,
-                        payload={
-                            "event": event_name,
-                            "action": str(payload.get("action") or ""),
-                            "repo": normalized.repo,
-                            "number": normalized.number,
-                            "kind": normalized.kind,
-                            "html_url": normalized.url,
-                        },
-                        event_type=normalized.event_type,
-                        audience=normalized.audience,
-                        source_url=normalized.source_url,
-                        channel_message_id=normalized.channel_message_id,
-                        verified_by="hmac",
-                        record_only=normalized.record_only,
-                    ),
-                    router_intake=intake_enabled,
-                )
-            except triggers.TriggerConflict:
-                # GitHub redelivers and rewrites nothing; the stored row is the truth.
-                row = conn.execute(
-                    "SELECT id FROM triggers WHERE source = 'github' AND external_id = ?",
-                    (normalized.external_id,),
-                ).fetchone()
-                if row is None:
-                    raise HTTPException(status_code=409, detail="trigger_conflict") from None
-                result = triggers.IngestResult(
-                    trigger_id=str(row["id"]),
-                    created=False,
-                    state="recorded",
-                    reason="trigger_conflict",
-                )
-            if result.created:
-                row = conn.execute(
-                    "SELECT thread_id FROM triggers WHERE id = ?", (result.trigger_id,)
-                ).fetchone()
-                now = time.time()
-                with db.write_connection(conn) as writer, writer:
-                    writer.execute("BEGIN IMMEDIATE")
-                    store.upsert_thread_link(
-                        writer,
-                        thread_id=str(row["thread_id"]),
-                        source="github",
-                        repo=normalized.repo,
-                        kind=normalized.kind,
-                        number=normalized.number,
-                        url=normalized.url,
-                        audience=normalized.audience,
-                        now=now,
-                    )
-            if result.created and result.ticket_id:
-                notifier.queue_ticket_reply(result.ticket_id, "ticket.received")
-            delivery = await hub.deliver(result.trigger_id)
-            if delivery.retryable:
-                return JSONResponse(
-                    status_code=503,
-                    content={"detail": "steer_pending; GitHub will retry"},
-                )
-            return JSONResponse(
-                status_code=202,
-                content={
-                    "delivered": True,
-                    "ignored": None,
-                    "created": result.created,
-                    "trigger": {
-                        "id": result.trigger_id,
-                        "state": delivery.state,
-                        "reason": delivery.reason,
-                    },
-                    "direct": delivery.direct,
-                },
-            )
+    install_github_webhook(
+        app,
+        conn,
+        hub=hub,
+        notifier=notifier,
+        secret=github_webhook_secret,
+        bot_login=github_bot_login,
+        trusted_associations=github_trusted_associations,
+        rate_limit=github_webhook_rate_limit,
+        github_repos=github_repos,
+        pr_review_enabled=pr_review_enabled,
+        router_intake=intake_enabled,
+    )
 
     @app.get("/internal/summary", dependencies=[require(READ)])
     def internal_summary() -> dict:
@@ -964,13 +814,6 @@ def create_app(
             and body.execution is None
         ):
             raise HTTPException(status_code=422, detail="nothing_to_update")
-        found = conn.execute(
-            "SELECT id, status FROM tickets WHERE id = ?", (ticket_id,)
-        ).fetchone()
-        if found is None:
-            raise HTTPException(status_code=404, detail="ticket_not_found")
-        if str(found["status"]) in store.CLOSED_TICKET_STATES:
-            raise HTTPException(status_code=409, detail="ticket_closed")
         stored_scope = ""
         if body.scope is not None:
             try:
@@ -987,8 +830,7 @@ def create_app(
                 )
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        assignments: list[str] = []
-        params: list[object] = []
+        changes: dict[str, str] = {}
         if body.service_id is not None:
             ref = body.service_id.strip()
             if ref:
@@ -998,29 +840,22 @@ def create_app(
                 stored_service = str(service["id"])
             else:
                 stored_service = ""
-            assignments.append("service_id = ?")
-            params.append(stored_service)
+            changes["service_id"] = stored_service
         if body.reproduction is not None:
-            assignments.append("reproduction = ?")
-            params.append(body.reproduction)
+            changes["reproduction"] = body.reproduction
         if body.acceptance is not None:
-            assignments.append("acceptance = ?")
-            params.append(
-                json.dumps(store.clean_acceptance(body.acceptance), ensure_ascii=False)
+            changes["acceptance"] = json.dumps(
+                store.clean_acceptance(body.acceptance), ensure_ascii=False
             )
         if body.scope is not None:
-            assignments.append("scope = ?")
-            params.append(stored_scope)
+            changes["scope"] = stored_scope
         if body.execution is not None:
-            assignments.append("execution = ?")
-            params.append(stored_execution)
-        assignments.append("updated_at = ?")
-        params.append(time.time())
-        params.append(ticket_id)
-        conn.execute(
-            f"UPDATE tickets SET {', '.join(assignments)} WHERE id = ?",
-            params,
-        )
+            changes["execution"] = stored_execution
+        outcome = store.update_ticket_fields(conn, ticket_id, changes)
+        if outcome == "missing":
+            raise HTTPException(status_code=404, detail="ticket_not_found")
+        if outcome == "closed":
+            raise HTTPException(status_code=409, detail="ticket_closed")
         return ticket_detail(
             conn,
             ticket_id,
@@ -1075,17 +910,7 @@ def create_app(
 
     @app.get("/internal/bindings", dependencies=[require(READ)])
     def list_bindings(thread_id: str = "", limit: int = 200) -> dict:
-        sql = (
-            "SELECT thread_id, work_kind, work_id, mode, state, worker_id, created_at,"
-            " released_at FROM thread_bindings"
-        )
-        params: list[object] = []
-        if thread_id:
-            sql += " WHERE thread_id = ?"
-            params.append(thread_id)
-        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 500)))
-        return {"bindings": [dict(row) for row in conn.execute(sql, tuple(params))]}
+        return {"bindings": store.list_bindings(conn, thread_id=thread_id, limit=limit)}
 
     @app.post("/internal/bindings")
     def create_binding(body: BindingIn, principal: Principal = binding_permission) -> dict:
@@ -1124,8 +949,7 @@ def create_app(
     def retry_outbox(row_id: str, _: Principal = connector_manage) -> dict:
         exists = False
         retried = False
-        with db.write_connection(conn) as writer, writer:
-            writer.execute("BEGIN IMMEDIATE")
+        with db.write_transaction(conn) as writer:
             cursor = writer.execute(
                 "UPDATE outbox SET state = 'pending', next_attempt_at = 0,"
                 " updated_at = ? WHERE id = ? AND state = 'failed'",
@@ -1139,7 +963,6 @@ def create_app(
                     ).fetchone()
                     is not None
                 )
-            writer.execute("COMMIT")
         if not retried:
             if not exists:
                 raise HTTPException(status_code=404, detail="no_such_outbox_row")
@@ -1434,12 +1257,6 @@ def create_app(
         except TurnConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"worker_id": turn.worker_id, "turn_index": turn.turn_index, "sha256": turn.sha256}
-
-    if router_mode != "off":
-
-        @app.on_event("startup")
-        async def start_router() -> None:
-            asyncio.create_task(router.run_forever())
 
     console_root = (
         Path(console_dir) if console_dir else Path(__file__).resolve().parents[3] / "console"

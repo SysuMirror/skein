@@ -237,19 +237,14 @@ def save_policies(
     from skein import store
 
     parsed = parse_policies(body)
-    before = load_policies(conn)
     payload = json.dumps(parsed, ensure_ascii=False)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        store.kv_set(conn, POLICIES_KEY, payload)
+    with db.write_transaction(conn) as tx:
+        before = load_policies(tx)
+        store.kv_set(tx, POLICIES_KEY, payload)
         db.record_audit(
-            conn,
+            tx,
             actor or "human",
             "admission.update",
             {"before": before, "after": parsed},
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     return parsed

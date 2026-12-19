@@ -190,6 +190,45 @@ def set_ticket_execution(
     return normalized
 
 
+_PATCHABLE_TICKET_COLUMNS = frozenset(
+    {"service_id", "reproduction", "acceptance", "scope", "execution"}
+)
+
+
+def update_ticket_fields(
+    conn: sqlite3.Connection,
+    ticket_id: str,
+    changes: dict[str, str],
+    *,
+    now: float | None = None,
+) -> str:
+    """Apply already-normalized field updates atomically.
+
+    Returns ``"ok"``, ``"unchanged"``, ``"missing"`` or ``"closed"``; the caller maps
+    the statuses to API responses. Only whitelisted columns are writable here.
+    """
+    unknown = set(changes) - _PATCHABLE_TICKET_COLUMNS
+    if unknown:
+        raise ValueError(f"unpatchable ticket fields: {', '.join(sorted(unknown))}")
+    with db.write_transaction(conn) as tx:
+        found = tx.execute(
+            "SELECT status FROM tickets WHERE id = ?", (ticket_id,)
+        ).fetchone()
+        if found is None:
+            return "missing"
+        if str(found["status"]) in CLOSED_TICKET_STATES:
+            return "closed"
+        if not changes:
+            return "unchanged"
+        assignments = [f"{name} = ?" for name in changes]
+        params: list[object] = [*changes.values(), now if now is not None else time.time(), ticket_id]
+        tx.execute(
+            f"UPDATE tickets SET {', '.join(assignments)}, updated_at = ? WHERE id = ?",
+            params,
+        )
+    return "ok"
+
+
 def set_ticket_parent(conn: sqlite3.Connection, ticket_id: str, parent_ticket_id: str) -> None:
     """Link a ticket to the ticket it was split from."""
     conn.execute(
@@ -596,6 +635,22 @@ def _bind_thread_rows(
     return {"ok": True, "reason": "", "binding": None, "conflict": conflict}
 
 
+def list_bindings(
+    conn: sqlite3.Connection, thread_id: str = "", limit: int = 200
+) -> list[dict]:
+    sql = (
+        "SELECT thread_id, work_kind, work_id, mode, state, worker_id, created_at,"
+        " released_at FROM thread_bindings"
+    )
+    params: list[object] = []
+    if thread_id:
+        sql += " WHERE thread_id = ?"
+        params.append(thread_id)
+    sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 500)))
+    return [dict(row) for row in conn.execute(sql, tuple(params))]
+
+
 def bind_thread(
     conn: sqlite3.Connection,
     thread_id: str,
@@ -612,24 +667,11 @@ def bind_thread(
     different binding is a conflict that is never preempted — the caller reports it and a
     person decides. Either way the outcome is audited.
     """
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        result = _bind_thread_rows(
-            conn, thread_id, work_kind, work_id,
+    with db.write_transaction(conn) as tx:
+        return _bind_thread_rows(
+            tx, thread_id, work_kind, work_id,
             actor=actor, demote_conflicts=demote_conflicts,
         )
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-    if not result["ok"]:
-        conn.execute("ROLLBACK")
-        if result.get("audit") is not None:
-            # The refusal is an outcome worth keeping even though nothing changed.
-            db.record_audit(conn, actor, "binding.conflict", dict(result["audit"]))
-        return result
-    conn.execute("COMMIT")
-    return result
 
 
 def release_thread(
@@ -642,9 +684,8 @@ def release_thread(
 ) -> bool:
     """Release one binding of a Thread. Returns False when there was nothing to release."""
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        cursor = conn.execute(
+    with db.write_transaction(conn) as tx:
+        cursor = tx.execute(
             "UPDATE thread_bindings SET state = 'released', released_at = ?,"
             " worker_id = ''"
             " WHERE thread_id = ? AND work_kind = ? AND work_id = ? AND state = 'active'",
@@ -653,16 +694,11 @@ def release_thread(
         released = cursor.rowcount > 0
         if released:
             db.record_audit(
-                conn,
+                tx,
                 actor,
                 "binding.release",
                 {"thread_id": thread_id, "work_kind": work_kind, "work_id": work_id},
             )
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return released
 
 
@@ -850,141 +886,121 @@ def apply_review(
     """
     if decision not in ("approve", "reject", "request_changes"):
         raise ValueError(f"unknown review decision: {decision}")
-    with db.write_connection(conn) as review_conn:
-        review_conn.execute("BEGIN IMMEDIATE")
-        try:
-            if decision_id and review_conn.execute(
-                "SELECT 1 FROM authorization_decisions WHERE id = ?", (decision_id,)
-            ).fetchone():
-                review_conn.execute("ROLLBACK")
-                return ""
-            ticket = review_conn.execute(
-                "SELECT status, scope FROM tickets WHERE id = ?", (ticket_id,)
-            ).fetchone()
-            allowed_statuses = (
-                ("review", "revising", "staged")
-                if decision == "reject"
-                else ("review", "revising")
-            )
-            if ticket is None or str(ticket["status"]) not in allowed_statuses:
-                review_conn.execute("ROLLBACK")
-                return "ticket_not_in_review"
-            current_status = str(ticket["status"])
-            if current_status == "revising" and decision in ("approve", "request_changes"):
-                review_conn.execute("ROLLBACK")
-                return "followup_pending"
-            evidence = review_evidence(review_conn, ticket_id)
-            current = evidence["dispatch"]
-            current_id = str(current["id"]) if current is not None else ""
-            current_head = str(evidence["head_sha"])
-            current_candidate = evidence["candidate"]
-            current_candidate_id = (
-                str(current_candidate["id"]) if current_candidate is not None else ""
-            )
-            if candidate_id is not None and candidate_id != current_candidate_id:
-                review_conn.execute("ROLLBACK")
-                return "review_changed"
-            if (dispatch_id is not None and dispatch_id != current_id) or (
-                head_sha is not None and head_sha != current_head
-            ):
-                review_conn.execute("ROLLBACK")
-                return "review_changed"
-            if decision == "approve":
-                if require_verification and evidence["state"] != "passed":
-                    review_conn.execute("ROLLBACK")
-                    return "verification_required"
-                if (
-                    require_control_verification
-                    and evidence["control_state"] != "passed"
-                ):
-                    review_conn.execute("ROLLBACK")
-                    return "control_verification_required"
-                if require_delivery:
-                    dispatch = evidence["dispatch"]
-                    if dispatch is None or not int(dispatch["pushed"] or 0):
-                        review_conn.execute("ROLLBACK")
-                        return "delivery_required"
-                    if require_pr and not str(dispatch["pr_url"] or ""):
-                        review_conn.execute("ROLLBACK")
-                        return "pr_required"
-                if review_followup_pending(review_conn, ticket_id):
-                    review_conn.execute("ROLLBACK")
-                    return "followup_pending"
-                scope_rules = change_scope.load(ticket["scope"])
-                if change_scope.restricted(scope_rules):
-                    dispatch = evidence["dispatch"]
-                    result: dict = (
-                        db.json_object(dispatch["result"]) if dispatch is not None else {}
-                    )
-                    view = change_scope.evaluate(
-                        scope_rules,
-                        result.get("changed_files") if isinstance(result, dict) else None,
-                    )
-                    if view["unverified"]:
-                        review_conn.execute("ROLLBACK")
-                        return "scope_unverified"
-                    if not view["ok"]:
-                        review_conn.execute("ROLLBACK")
-                        return "scope_violation"
-            to_state = {"approve": "done", "reject": "rejected"}.get(
-                decision, "revising"
-            )
-            from_states = {
-                "approve": ("review", "revising"),
-                "reject": ("review", "revising", "staged"),
-                "request_changes": ("review",),
-            }[decision]
-            if not transition_ticket(review_conn, ticket_id, from_states, to_state):
-                review_conn.execute("ROLLBACK")
-                return "ticket_not_in_review"
-            db.record_audit(
-                review_conn,
-                actor,
-                "review",
-                {
-                    "ticket_id": ticket_id,
-                    "decision": decision,
-                    "candidate_id": current_candidate_id,
-                    "dispatch_id": current_id,
-                    "head_sha": current_head,
-                    "verification_state": evidence["state"],
-                    "require_verification": bool(require_verification),
-                    "control_verification_state": evidence["control_state"],
-                    "require_control_verification": bool(require_control_verification),
-                    "status": to_state,
-                },
-            )
-            # The review outcome is an authorization decision: same transaction,
-            # versioned, queryable by work record and head.
-            record_authorization(
-                review_conn,
-                work_kind="ticket",
-                work_id=ticket_id,
-                kind="review",
-                decision=decision,
-                actor=actor,
-                candidate_id=current_candidate_id,
-                dispatch_id=current_id,
-                head_sha=current_head,
-                scope="ticket.review",
-                reason=reason.strip()[:4000],
-                evidence={
-                    "verification_state": evidence["state"],
-                    "control_verification_state": evidence["control_state"],
-                    "status": to_state,
-                },
-                decision_id=decision_id,
-            )
-            if decision in ("approve", "reject"):
-                routing.resolve_ticket_holds(
-                    review_conn, ticket_id, note=f"ticket {to_state}"
-                )
-            review_conn.execute("COMMIT")
+    with db.write_transaction(conn) as review_conn:
+        if decision_id and review_conn.execute(
+            "SELECT 1 FROM authorization_decisions WHERE id = ?", (decision_id,)
+        ).fetchone():
             return ""
-        except Exception:
-            review_conn.execute("ROLLBACK")
-            raise
-
+        ticket = review_conn.execute(
+            "SELECT status, scope FROM tickets WHERE id = ?", (ticket_id,)
+        ).fetchone()
+        allowed_statuses = (
+            ("review", "revising", "staged")
+            if decision == "reject"
+            else ("review", "revising")
+        )
+        if ticket is None or str(ticket["status"]) not in allowed_statuses:
+            return "ticket_not_in_review"
+        current_status = str(ticket["status"])
+        if current_status == "revising" and decision in ("approve", "request_changes"):
+            return "followup_pending"
+        evidence = review_evidence(review_conn, ticket_id)
+        current = evidence["dispatch"]
+        current_id = str(current["id"]) if current is not None else ""
+        current_head = str(evidence["head_sha"])
+        current_candidate = evidence["candidate"]
+        current_candidate_id = (
+            str(current_candidate["id"]) if current_candidate is not None else ""
+        )
+        if candidate_id is not None and candidate_id != current_candidate_id:
+            return "review_changed"
+        if (dispatch_id is not None and dispatch_id != current_id) or (
+            head_sha is not None and head_sha != current_head
+        ):
+            return "review_changed"
+        if decision == "approve":
+            if require_verification and evidence["state"] != "passed":
+                return "verification_required"
+            if (
+                require_control_verification
+                and evidence["control_state"] != "passed"
+            ):
+                return "control_verification_required"
+            if require_delivery:
+                dispatch = evidence["dispatch"]
+                if dispatch is None or not int(dispatch["pushed"] or 0):
+                    return "delivery_required"
+                if require_pr and not str(dispatch["pr_url"] or ""):
+                    return "pr_required"
+            if review_followup_pending(review_conn, ticket_id):
+                return "followup_pending"
+            scope_rules = change_scope.load(ticket["scope"])
+            if change_scope.restricted(scope_rules):
+                dispatch = evidence["dispatch"]
+                result: dict = (
+                    db.json_object(dispatch["result"]) if dispatch is not None else {}
+                )
+                view = change_scope.evaluate(
+                    scope_rules,
+                    result.get("changed_files") if isinstance(result, dict) else None,
+                )
+                if view["unverified"]:
+                    return "scope_unverified"
+                if not view["ok"]:
+                    return "scope_violation"
+        to_state = {"approve": "done", "reject": "rejected"}.get(
+            decision, "revising"
+        )
+        from_states = {
+            "approve": ("review", "revising"),
+            "reject": ("review", "revising", "staged"),
+            "request_changes": ("review",),
+        }[decision]
+        if not transition_ticket(review_conn, ticket_id, from_states, to_state):
+            return "ticket_not_in_review"
+        db.record_audit(
+            review_conn,
+            actor,
+            "review",
+            {
+                "ticket_id": ticket_id,
+                "decision": decision,
+                "candidate_id": current_candidate_id,
+                "dispatch_id": current_id,
+                "head_sha": current_head,
+                "verification_state": evidence["state"],
+                "require_verification": bool(require_verification),
+                "control_verification_state": evidence["control_state"],
+                "require_control_verification": bool(require_control_verification),
+                "status": to_state,
+            },
+        )
+        # The review outcome is an authorization decision: same transaction,
+        # versioned, queryable by work record and head.
+        record_authorization(
+            review_conn,
+            work_kind="ticket",
+            work_id=ticket_id,
+            kind="review",
+            decision=decision,
+            actor=actor,
+            candidate_id=current_candidate_id,
+            dispatch_id=current_id,
+            head_sha=current_head,
+            scope="ticket.review",
+            reason=reason.strip()[:4000],
+            evidence={
+                "verification_state": evidence["state"],
+                "control_verification_state": evidence["control_state"],
+                "status": to_state,
+            },
+            decision_id=decision_id,
+        )
+        if decision in ("approve", "reject"):
+            routing.resolve_ticket_holds(
+                review_conn, ticket_id, note=f"ticket {to_state}"
+            )
+        return ""
 
 def close_staged_ticket(
     conn: sqlite3.Connection, ticket_id: str, *, actor: str = "human"

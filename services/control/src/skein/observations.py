@@ -87,15 +87,13 @@ def subscribe(
             "thread": _thread_view(thread),
         }
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        existing = conn.execute(
+    with db.write_transaction(conn) as tx:
+        existing = tx.execute(
             "SELECT mode, state FROM thread_bindings"
             " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?",
             (thread_row_id, ticket_id),
         ).fetchone()
         if existing is not None and existing["state"] == "active" and existing["mode"] == "write":
-            conn.execute("COMMIT")
             return {
                 "ok": True,
                 "noop": True,
@@ -105,7 +103,7 @@ def subscribe(
             }
         if existing is None:
             count = int(
-                conn.execute(
+                tx.execute(
                     "SELECT COUNT(*) FROM thread_bindings"
                     " WHERE thread_id = ? AND work_kind = 'ticket'"
                     " AND mode = 'observe' AND state = 'active'",
@@ -113,23 +111,22 @@ def subscribe(
                 ).fetchone()[0]
             )
             if count >= MAX_OBSERVERS_PER_THREAD:
-                conn.execute("ROLLBACK")
                 raise ValueError("too_many_observers")
-            conn.execute(
+            tx.execute(
                 "INSERT INTO thread_bindings"
                 " (thread_id, work_kind, work_id, mode, state, created_at, worker_id)"
                 " VALUES (?, 'ticket', ?, 'observe', 'active', ?, '')",
                 (thread_row_id, ticket_id, now),
             )
         else:
-            conn.execute(
+            tx.execute(
                 "UPDATE thread_bindings SET mode = 'observe', state = 'active',"
                 " released_at = NULL, worker_id = ''"
                 " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?",
                 (thread_row_id, ticket_id),
             )
         db.record_audit(
-            conn,
+            tx,
             actor.strip()[:120] or "skein",
             "observation.subscribe",
             {
@@ -139,11 +136,6 @@ def subscribe(
                 "thread_key": str(thread["thread_key"]),
             },
         )
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return {
         "ok": True,
         "noop": False,
@@ -161,9 +153,8 @@ def unsubscribe(
     if ticket is None or not thread_id.strip():
         return False
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        changed = conn.execute(
+    with db.write_transaction(conn) as tx:
+        changed = tx.execute(
             "UPDATE thread_bindings SET state = 'released', released_at = ?,"
             " worker_id = '' WHERE thread_id = ? AND work_kind = 'ticket'"
             " AND work_id = ? AND mode = 'observe' AND state = 'active'",
@@ -171,16 +162,11 @@ def unsubscribe(
         ).rowcount
         if changed:
             db.record_audit(
-                conn,
+                tx,
                 actor.strip()[:120] or "skein",
                 "observation.unsubscribe",
                 {"ticket_id": str(ticket["id"]), "thread_id": thread_id.strip()},
             )
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return changed == 1
 
 

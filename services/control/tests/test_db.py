@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -122,4 +123,43 @@ def test_ticket_ref_and_active_ticket(tmp_path):
     assert store.active_ticket_for_thread(conn, thread_id)["id"] == ticket_id
     store.transition_ticket(conn, ticket_id, ("staged",), "rejected")
     assert store.active_ticket_for_thread(conn, thread_id) is None
+    conn.close()
+
+
+def test_write_transaction_serializes_concurrent_writers(tmp_path):
+    conn = fresh(tmp_path)
+    start = threading.Event()
+    results: list[tuple[int, str]] = []
+    errors: list[BaseException] = []
+
+    def writer(index: int) -> None:
+        start.wait()
+        try:
+            with db.write_transaction(conn) as tx:
+                tx.execute("INSERT INTO kv (key, value) VALUES (?, ?)", (f"k{index}-a", "1"))
+                time.sleep(0.05)
+                tx.execute("INSERT INTO kv (key, value) VALUES (?, ?)", (f"k{index}-b", "2"))
+            results.append((index, "ok"))
+        except Exception as exc:  # noqa: BLE001 - pragma: no cover - assertion reports the error
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(index,)) for index in range(4)]
+    for thread in threads:
+        thread.start()
+    start.set()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert sorted(results) == [(index, "ok") for index in range(4)]
+    keys = {row[0] for row in conn.execute("SELECT key FROM kv")}
+    assert keys == {f"k{i}-{part}" for i in range(4) for part in ("a", "b")}
+    conn.close()
+
+
+def test_write_transaction_rolls_back_on_error(tmp_path):
+    conn = fresh(tmp_path)
+    with pytest.raises(RuntimeError, match="boom"), db.write_transaction(conn) as tx:
+        tx.execute("INSERT INTO kv (key, value) VALUES ('rolled-back', '1')")
+        raise RuntimeError("boom")
+    assert conn.execute("SELECT 1 FROM kv WHERE key = 'rolled-back'").fetchone() is None
     conn.close()

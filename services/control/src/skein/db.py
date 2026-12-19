@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 SCHEMA_VERSION = 15
@@ -585,7 +586,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
 def database_path(conn: sqlite3.Connection) -> str:
     """The file backing the main database, or ``""`` for an in-memory database.
 
-    PRAGMA rows are read positionally: ``migrate()`` and ``write_connection()`` also
+    PRAGMA rows are read positionally: ``migrate()`` and ``write_transaction()`` also
     run on plain ``sqlite3.connect`` handles without a row factory.
     """
     for row in conn.execute("PRAGMA database_list"):
@@ -594,20 +595,30 @@ def database_path(conn: sqlite3.Connection) -> str:
     return ""
 
 
-@contextmanager
-def write_connection(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Yield a connection for one short write transaction.
+_MEMORY_WRITE_LOCK = threading.RLock()
 
-    The process connection is shared with background threads. A file-backed database gets
-    its own connection, whose transaction cannot collide with them; an in-memory database
-    has only the caller's connection and keeps using it.
+
+@contextmanager
+def write_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Yield a connection inside one ``BEGIN IMMEDIATE`` transaction.
+
+    File-backed databases get a fresh short-lived connection, so concurrent route and
+    background writes never share transaction state. In-memory databases keep the shared
+    connection and serialize writers with a process lock.
     """
     path = database_path(conn)
-    if not path:
-        yield conn
-        return
-    with closing(connect(path)) as private:
-        yield private
+    with (closing(connect(path)) if path else nullcontext(conn)) as target:
+        guard = nullcontext() if path else _MEMORY_WRITE_LOCK
+        with guard:
+            target.execute("BEGIN IMMEDIATE")
+            try:
+                yield target
+            except BaseException:
+                if target.in_transaction:
+                    target.execute("ROLLBACK")
+                raise
+            else:
+                target.execute("COMMIT")
 
 
 @contextmanager
@@ -669,21 +680,6 @@ def _statements(ddl: str) -> list[str]:
     if tail:
         raise ValueError(f"incomplete SQL statement in schema DDL: {tail!r}")
     return out
-
-
-@contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Run one explicit ``BEGIN IMMEDIATE`` transaction on the caller's connection."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield conn
-    except BaseException:
-        # SQLite rolls the transaction back itself on some failures (and a bare
-        # ROLLBACK would then mask the original error with "no transaction is active").
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
 
 
 def json_object(value: object) -> dict:
@@ -1502,22 +1498,22 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         return SCHEMA_VERSION
     if backup and 0 < current < SCHEMA_VERSION:
         _backup_before_upgrade(conn, current)
-    with transaction(conn):
+    with write_transaction(conn) as tx:
         for statement in _statements(SCHEMA):
-            conn.execute(statement)
-        conn.execute(SCHEMA_MIGRATIONS_TABLE)
-        _apply_v5_dispatch_pr_retry(conn)
-        _apply_v6_bindings_and_ledgers(conn)
-        _apply_v7_outbox_updated(conn)
-        _apply_v8_p2_tables(conn)
-        _apply_v9_scope_and_followup(conn)
-        _apply_v10_execution_and_baselines(conn)
-        _apply_v11_watchdog_findings(conn)
-        _apply_v12_memories(conn)
-        _apply_v13_thread_observations(conn)
-        _apply_v14_router_chat_jobs(conn)
-        _apply_v15_unified_bindings(conn)
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            tx.execute(statement)
+        tx.execute(SCHEMA_MIGRATIONS_TABLE)
+        _apply_v5_dispatch_pr_retry(tx)
+        _apply_v6_bindings_and_ledgers(tx)
+        _apply_v7_outbox_updated(tx)
+        _apply_v8_p2_tables(tx)
+        _apply_v9_scope_and_followup(tx)
+        _apply_v10_execution_and_baselines(tx)
+        _apply_v11_watchdog_findings(tx)
+        _apply_v12_memories(tx)
+        _apply_v13_thread_observations(tx)
+        _apply_v14_router_chat_jobs(tx)
+        _apply_v15_unified_bindings(tx)
+        tx.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 
 

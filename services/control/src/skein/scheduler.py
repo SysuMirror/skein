@@ -168,10 +168,12 @@ def update_dispatch(
     state: str | None = None,
     detail: str | None = None,
     keep_final: bool = False,
+    *,
+    now: float | None = None,
 ) -> bool:
     """Update a dispatch, optionally refusing to overwrite a terminal state."""
     sets = ["updated_at = ?"]
-    params: list[object] = [time.time()]
+    params: list[object] = [time.time() if now is None else now]
     if state is not None:
         sets.append("state = ?")
         params.append(state)

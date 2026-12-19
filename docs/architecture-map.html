@@ -107,7 +107,7 @@
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v15</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 961 passed · 6 skipped</span>
+      <span class="chip"><b>control</b> 969 passed · 6 skipped</span>
       <span class="chip"><b>node</b> 81 passed</span>
     </div>
   </div>
@@ -167,7 +167,7 @@
     console: {label: 'Console 控制台', sub: 'Router 对话 · 跟进 · 验收', x: 38, y: 95, w: 194, h: 56,
       mod: 'services/console/src/ · api.ts · live.ts', desc: 'Vue 3 + naive-ui 单页应用（router.ts 路由）：/inbox 待办、/agent/:session Router 会话、/tickets、/tickets/:id 评审工作区、/fleet、/nodes、/workers、/events、/calls、/signals、/connectors、/external-prs、/about；经 /internal/stream SSE 接收快照，轮询兜底。'},
     github: {label: 'GitHub Webhook', sub: 'HMAC · 白名单 · echo', x: 38, y: 175, w: 194, h: 56,
-      mod: 'github_webhook.py · api.py', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论、review 与 pull_request 事件；评论建票标题剥离 @mention 与 Markdown 取评论首行需求，issue/PR 标题留作正文上下文；不可信作者仅作证据，固定仓库白名单。'},
+      mod: 'github_webhook.py · github_webhook_api.py · api.py', desc: '验签 X-Hub-Signature-256，归一化 issue/PR 评论、review 与 pull_request 事件；评论建票标题剥离 @mention 与 Markdown 取评论首行需求，issue/PR 标题留作正文上下文；不可信作者仅作证据，固定仓库白名单。'},
     forum: {label: 'Forum Connector', sub: '轮询 · 回调回复', x: 38, y: 255, w: 194, h: 56,
       mod: 'services/connectors/forum/', desc: '独立进程（connector.py 轮询、forum_client.py 调用论坛 HTTP、transform.py 归一化）经公开 API 提交 trigger；收到 outbox 回调后带 delivery marker 贴回原讨论。'},
     publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等 · 限流', x: 38, y: 335, w: 194, h: 56,
@@ -193,7 +193,7 @@
       mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py · schemas.py · node_tokens.py · node_tokens_api.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）；按节点可吊销令牌经 X-Skein-Node-Token 校验。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 全双工对话任务', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py · routing.py · chat_jobs.py', desc: '全局入口 Agent：SKEIN_ROUTER_INTAKE=1 时按批对 state=queued 的新 Thread 事件做语义准入，模型一次决定 ticket/record/ignore 并写入 routing_decisions 与 intake turn（结构化 acceptance/scope/execution 经校验后建票或并入已有 Ticket）；确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；rules 模式 chat 仅返回确定性命令、不调用模型；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；chat 支持 search 目录检索、remember/recall/forget 持久记忆与最多两轮只读 follow-up 串行调用（recall / search → inspect），后续轮不执行副作用动作；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；/internal/router/chat/async 提供持久 router_chat_jobs 队列（同会话无 running 时串行消费，可查询/取消运行或排队任务，client_message_id 幂等）；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py · router_prompts.py · router_actions.py · router_commands.py · routing.py · chat_jobs.py', desc: '全局入口 Agent：SKEIN_ROUTER_INTAKE=1 时按批对 state=queued 的新 Thread 事件做语义准入，模型一次决定 ticket/record/ignore 并写入 routing_decisions 与 intake turn（结构化 acceptance/scope/execution 经校验后建票或并入已有 Ticket）；确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；rules 模式 chat 仅返回确定性命令、不调用模型；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；chat 支持 search 目录检索、remember/recall/forget 持久记忆与最多两轮只读 follow-up 串行调用（recall / search → inspect），后续轮不执行副作用动作；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；/internal/router/chat/async 提供持久 router_chat_jobs 队列（同会话无 running 时串行消费，可查询/取消运行或排队任务，client_message_id 幂等）；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle + Router 记忆', sub: '只读投影 · memory · observations · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
       mod: 'context.py · text.py · memory.py · memory_api.py · observations.py · observations_api.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/repo/memory/decision/delivery/service/incident/link/routing/observation/discussion），observation 切片内联关注 Thread 的最近 5 条观察，brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线，memory 切片内联 global/ticket/thread 记忆；共享 text.py 提供脱敏/LIKE 转义/工单标题提取，脱敏并受 item/char 预算限制；供 Router inspect 读取，search_directory 提供跨 Thread 关键词目录检索供 search 使用；memories 表存显式 scoped 记忆（key 幂等、tags/refs/TTL、软删除、审计），/internal/memories 与 Router remember/recall/forget 共用，thread_observations 存跨 Thread 观察，不做自动对话归档或向量库。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
@@ -209,15 +209,15 @@
       mod: 'api.py · store.py · access.py', desc: '只有已登录人可 approve / reject / request_changes；approve 检查验证、交付、候选一致性与范围规则（scope_violation / scope_unverified），成功后释放 worker 与写订阅；request_changes 记入账本、置工单为 revising，并把意见交给保留的 worker 或从候选续办；reject 也可关闭暂存工单并清理其挂起确认。'},
 
     dispatch: {label: 'Durable Dispatch', sub: '先落库再发送 · capabilities · drain', x: 988, y: 95, w: 249, h: 56,
-      mod: 'channel.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按 repo_target/容量/required_capabilities 选址（能力不满足返回 no_capable_node）、跨节点 resume 携带候选 head 与决策上下文；/internal/nodes/{id}/drain|resume 控制节点退出/恢复新派工，心跳与重注册保持 draining。'},
+      mod: 'channel.py · dispatch_lifecycle.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按 repo_target/容量/required_capabilities 选址（能力不满足返回 no_capable_node）、跨节点 resume 携带候选 head 与决策上下文；/internal/nodes/{id}/drain|resume 控制节点退出/恢复新派工，心跳与重注册保持 draining。'},
     verification: {label: '验证与回执', sub: 'node + control_verifications', x: 988, y: 175, w: 249, h: 56,
-      mod: 'verifier.py · store.py · channel.py', desc: '节点回执与控制面独立验证分开存储；本地 verifier 在一次性 worktree 用同一命令（或工单 execution.verify_command）复核同一 head_sha；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
+      mod: 'verifier.py · control_verification.py · store.py · channel.py', desc: '节点回执与控制面独立验证分开存储；本地 verifier 在一次性 worktree 用同一命令（或工单 execution.verify_command）复核同一 head_sha；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
     forge: {label: 'Draft PR · Forge', sub: '重试 · pr_error · base', x: 988, y: 255, w: 249, h: 56,
-      mod: 'forge.py', desc: '可插拔代码托管客户端（ForgeClient 协议 + FORGES 注册）；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
+      mod: 'forge.py · pull_requests.py', desc: '可插拔代码托管客户端（ForgeClient 协议 + FORGES 注册）；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
     externalpr: {label: '外部 PR 审阅', sub: 'pr_reviews · 新 head 失效', x: 988, y: 335, w: 249, h: 56,
       mod: 'pr_review.py · api.py', desc: '签名 pull_request webhook 注册外部 PR；HTTP 只读 diff/CI；新 head 使旧裁决 stale；/internal/external-prs/{id}/reviews 记录裁决，勾选开关后才发一条公开评论。'},
     repair: {label: '孤儿修复 · 对账', sub: 'repair.py · PR retry · 后台循环', x: 988, y: 495, w: 249, h: 56,
-      mod: 'repair.py · channel.py · api.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；控制面后台循环还推进 PR 重试、outbox 回调重试、控制面验证调度与恢复/PR 巡检（channel.py · api.py）。'},
+      mod: 'repair.py · dispatch_lifecycle.py · result_flow.py · steer_flow.py · channel.py · api.py · background.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；派工失败转移由 dispatch_lifecycle 共享，结果结算与 steer 分别由 result_flow/steer_flow 负责；控制面后台循环由 background.py TaskSupervisor 统一托管并随 lifespan 启停，仍推进 PR 重试、outbox 回调重试、控制面验证调度与恢复/PR 巡检。'},
 
     nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
       mod: 'services/node-agent/node-agent.mjs · state-file.mjs · outbox.mjs · recovery.mjs · steer-inbox.mjs', desc: '节点主动拨入 /api/agent/channel：node.register/heartbeat，接收 worker.create/dispatch/worker.steer/worker.release/cancel/baseline.probe，上报 worker.created/ack/progress/result/steer_accepted/steer_applied/baseline/worker.create_failed/worker.released，并对 result/steer 回 ack；dispatch prompt 会带入 ticket.observations（关注 Thread 的只读更新）；BASELINE_COMMAND 时注册后探测仓库基线；本地保存执行租约、outbox 重放、steer 队列与恢复元数据。'},
@@ -228,7 +228,7 @@
     verifycmd: {label: 'VERIFY_COMMAND', sub: '退出码 · 日志 · head_sha', x: 1333, y: 335, w: 249, h: 56,
       mod: 'verify.mjs · result-evidence.mjs · git-run.mjs', desc: '在 worker worktree 中运行节点自测（或工单 execution.verify_command 覆盖）并收集命令/退出码/日志尾部/head_sha，作为节点回执返回控制面。'},
     push: {label: 'Push 分支', sub: '超时可按验证结果找回', x: 1333, y: 415, w: 249, h: 56,
-      mod: 'result-evidence.mjs · git-run.mjs · channel.py · node-agent.mjs', desc: 'PUSH_BRANCH=1 时推送精确 head_sha 到修复分支；控制面要求独立验证与门禁同时开启。agent 超时后节点杀掉整棵进程树并如实报告；WORKER_SALVAGE_ON_TIMEOUT=1 时先对 worktree 原样跑验证，通过才提交并交人审。'},
+      mod: 'result-evidence.mjs · git-run.mjs · channel.py · node-agent.mjs', desc: 'PUSH_BRANCH=1 时推送精确 head_sha 到修复分支；控制面要求独立验证与门禁同时开启。agent 超时或超出 token 预算后节点先 SIGTERM、10 秒未退出再 SIGKILL 杀掉整棵进程树并如实报告；WORKER_SALVAGE_ON_TIMEOUT=1 时先对 worktree 原样跑验证，通过才提交并交人审。'},
     sandbox: {label: 'systemd-run 沙箱 · 可选', sub: '默认关 · sandbox capability', x: 1333, y: 495, w: 249, h: 56,
       mod: 'sandbox.mjs', desc: 'L1 进程沙箱（资源限制/只读文件系统/能力收紧），默认关闭；启用时节点在 node.register 广播 sandbox capability，供工单 execution.required_capabilities 选址；多数容器环境以专用容器本身作为 L0 边界。'},
     baseline: {label: '仓库基线 probeBaseline', sub: '临时 worktree · 超时记 timeout', x: 1333, y: 575, w: 249, h: 56,

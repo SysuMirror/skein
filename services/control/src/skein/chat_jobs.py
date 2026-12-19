@@ -66,14 +66,12 @@ def enqueue(
 ) -> tuple[dict[str, Any], bool]:
     """Insert a queued job; an identical client_message_id returns the existing job."""
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        existing = find_by_client_message(conn, session_id, client_message_id)
+    with db.write_transaction(conn) as tx:
+        existing = find_by_client_message(tx, session_id, client_message_id)
         if existing is not None:
-            conn.execute("COMMIT")
             return existing, False
         job_id = db.new_id()
-        conn.execute(
+        tx.execute(
             "INSERT INTO router_chat_jobs"
             " (id, session_id, principal, message, client_message_id, state,"
             "  created_at, updated_at)"
@@ -89,16 +87,11 @@ def enqueue(
             ),
         )
         db.record_audit(
-            conn,
+            tx,
             str(principal.get("sub") or "router"),
             "router.chat_job_enqueue",
             {"job_id": job_id, "session_id": session_id},
         )
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     row = conn.execute("SELECT * FROM router_chat_jobs WHERE id = ?", (job_id,)).fetchone()
     return _view(row), True
 
@@ -124,21 +117,20 @@ def list_jobs(
 def claim_next(conn: sqlite3.Connection) -> dict[str, Any] | None:
     """Claim the oldest queued job whose session has no running turn."""
     now = time.time()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        rows = conn.execute(
+    with db.write_transaction(conn) as tx:
+        rows = tx.execute(
             "SELECT * FROM router_chat_jobs WHERE state = 'queued'"
             " ORDER BY created_at ASC, rowid ASC LIMIT 100"
         ).fetchall()
         chosen: str | None = None
         for row in rows:
-            busy = conn.execute(
+            busy = tx.execute(
                 "SELECT 1 FROM router_turns WHERE session_id = ? AND state = 'running'",
                 (str(row["session_id"]),),
             ).fetchone()
             if busy is not None:
                 continue
-            cursor = conn.execute(
+            cursor = tx.execute(
                 "UPDATE router_chat_jobs SET state = 'running', started_at = ?,"
                 " updated_at = ? WHERE id = ? AND state = 'queued'",
                 (now, now, str(row["id"])),
@@ -146,11 +138,6 @@ def claim_next(conn: sqlite3.Connection) -> dict[str, Any] | None:
             if cursor.rowcount == 1:
                 chosen = str(row["id"])
                 break
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     return get(conn, chosen) if chosen else None
 
 
@@ -167,29 +154,29 @@ def finish(
     if state not in ("done", "failed", "cancelled"):
         raise ValueError(f"invalid job state: {state}")
     now = time.time()
-    cursor = conn.execute(
-        "UPDATE router_chat_jobs SET state = ?, reply = ?, actions = ?, tools = ?,"
-        " error = ?, finished_at = ?, updated_at = ?"
-        " WHERE id = ? AND state IN ('queued', 'running')",
-        (
-            state,
-            reply[:16000],
-            json.dumps(actions or [], ensure_ascii=False),
-            json.dumps(tools or [], ensure_ascii=False),
-            error[:1000],
-            now,
-            now,
-            job_id,
-        ),
-    )
-    if cursor.rowcount != 1:
-        return get(conn, job_id)
-    db.record_audit(
-        conn,
-        "router",
-        "router.chat_job_" + state,
-        {"job_id": job_id, "error": error[:200]},
-    )
+    with db.write_transaction(conn) as tx:
+        cursor = tx.execute(
+            "UPDATE router_chat_jobs SET state = ?, reply = ?, actions = ?, tools = ?,"
+            " error = ?, finished_at = ?, updated_at = ?"
+            " WHERE id = ? AND state IN ('queued', 'running')",
+            (
+                state,
+                reply[:16000],
+                json.dumps(actions or [], ensure_ascii=False),
+                json.dumps(tools or [], ensure_ascii=False),
+                error[:1000],
+                now,
+                now,
+                job_id,
+            ),
+        )
+        if cursor.rowcount == 1:
+            db.record_audit(
+                tx,
+                "router",
+                "router.chat_job_" + state,
+                {"job_id": job_id, "error": error[:200]},
+            )
     return get(conn, job_id)
 
 
@@ -200,22 +187,70 @@ def request_cancel(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | No
     if row["state"] in TERMINAL:
         return row
     now = time.time()
-    if row["state"] == "queued":
-        conn.execute(
-            "UPDATE router_chat_jobs SET state = 'cancelled', error = 'cancelled',"
-            " finished_at = ?, updated_at = ? WHERE id = ? AND state = 'queued'",
-            (now, now, job_id),
-        )
-        db.record_audit(conn, "router", "router.chat_job_cancel", {"job_id": job_id})
-    else:
-        conn.execute(
-            "UPDATE router_chat_jobs SET cancel_requested = 1, updated_at = ?"
-            " WHERE id = ? AND state = 'running'",
-            (now, job_id),
-        )
-        db.record_audit(conn, "router", "router.chat_job_stop", {"job_id": job_id})
+    with db.write_transaction(conn) as tx:
+        if row["state"] == "queued":
+            tx.execute(
+                "UPDATE router_chat_jobs SET state = 'cancelled', error = 'cancelled',"
+                " finished_at = ?, updated_at = ? WHERE id = ? AND state = 'queued'",
+                (now, now, job_id),
+            )
+            db.record_audit(tx, "router", "router.chat_job_cancel", {"job_id": job_id})
+        else:
+            tx.execute(
+                "UPDATE router_chat_jobs SET cancel_requested = 1, updated_at = ?"
+                " WHERE id = ? AND state = 'running'",
+                (now, job_id),
+            )
+            db.record_audit(tx, "router", "router.chat_job_stop", {"job_id": job_id})
     return get(conn, job_id)
 
 
 def mark_cancelled(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
     return finish(conn, job_id, "cancelled", error="cancelled")
+
+
+def recover_interrupted(conn: sqlite3.Connection, *, now: float | None = None) -> list[dict]:
+    """Settle every job a crash left ``running`` and clear its unfinished turn.
+
+    A fresh process has no task behind a ``running`` row, so keeping it would leave it
+    non-terminal forever. A stop requested before the crash settles as ``cancelled``;
+    everything else becomes ``failed`` with ``error='interrupted'``.
+    """
+    current = time.time() if now is None else now
+    recovered: list[dict] = []
+    with db.write_transaction(conn) as tx:
+        rows = tx.execute(
+            "SELECT id, session_id, cancel_requested FROM router_chat_jobs"
+            " WHERE state = 'running' ORDER BY created_at, rowid"
+        ).fetchall()
+        for row in rows:
+            job_id = str(row["id"])
+            session_id = str(row["session_id"])
+            cancelled = bool(int(row["cancel_requested"] or 0))
+            state = "cancelled" if cancelled else "failed"
+            error = "cancelled" if cancelled else "interrupted"
+            tx.execute(
+                "UPDATE router_chat_jobs SET state = ?, error = ?, finished_at = ?,"
+                " updated_at = ? WHERE id = ? AND state = 'running'",
+                (state, error, current, current, job_id),
+            )
+            tx.execute(
+                "UPDATE router_turns SET state = 'failed', error = ?, finished_at = ?"
+                " WHERE session_id = ? AND state = 'running'",
+                (error, current, session_id),
+            )
+            db.record_audit(
+                tx,
+                "router",
+                "router.chat_job_" + state,
+                {"job_id": job_id, "error": error},
+            )
+            recovered.append(
+                {
+                    "job_id": job_id,
+                    "session_id": session_id,
+                    "state": state,
+                    "error": error,
+                }
+            )
+    return recovered

@@ -153,8 +153,8 @@ def upsert_service(
     cleaned = _require_name(name)
     deps = _clean_dependencies(dependencies)
     now = time.time()
-    with db.transaction(conn):
-        existing = _select_by_name(conn, cleaned)
+    with db.write_transaction(conn) as tx:
+        existing = _select_by_name(tx, cleaned)
         if existing is None:
             service_id = db.new_id()
             fields = {
@@ -167,7 +167,7 @@ def upsert_service(
                 "dependencies": deps or [],
             }
             _write(
-                conn,
+                tx,
                 service_id,
                 fields,
                 created_at=now,
@@ -190,14 +190,14 @@ def upsert_service(
                 deps,
             )
             _write(
-                conn,
+                tx,
                 service_id,
                 fields,
                 created_at=float(current["created_at"]),
                 updated_at=now,
                 insert=False,
             )
-        stored = _select_by_id(conn, service_id)
+        stored = _select_by_id(tx, service_id)
     if stored is None:
         raise RuntimeError("service disappeared during upsert")
     return _row(stored)
@@ -218,8 +218,8 @@ def update_service(
     """Overlay non-empty fields onto one id. ``None`` when that id does not exist."""
     deps = _clean_dependencies(dependencies)
     now = time.time()
-    with db.transaction(conn):
-        existing = _select_by_id(conn, service_id)
+    with db.write_transaction(conn) as tx:
+        existing = _select_by_id(tx, service_id)
         if existing is None:
             return None
         current = _row(existing)
@@ -236,21 +236,21 @@ def update_service(
             deps,
         )
         if fields["name"] != current["name"]:
-            taken = conn.execute(
+            taken = tx.execute(
                 "SELECT id FROM services WHERE name = ? AND id <> ?",
                 (fields["name"], service_id),
             ).fetchone()
             if taken is not None:
                 raise ValueError("name already exists")
         _write(
-            conn,
+            tx,
             service_id,
             fields,
             created_at=float(current["created_at"]),
             updated_at=now,
             insert=False,
         )
-        stored = _select_by_id(conn, service_id)
+        stored = _select_by_id(tx, service_id)
     if stored is None:
         return None
     return _row(stored)

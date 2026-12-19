@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
+
+import pytest
 
 from skein import db, repair, scheduler, store
 
@@ -85,4 +88,18 @@ def test_orphan_recovery_keeps_the_current_candidate(tmp_path):
         "SELECT state FROM candidates WHERE id = ?", (candidate_id,)
     ).fetchone()[0] == "ready"
     assert conn.execute("SELECT state FROM workers WHERE id = 'w-1'").fetchone()[0] == "released"
+    conn.close()
+
+
+def test_repair_is_atomic_when_a_later_update_fails(tmp_path):
+    conn, ticket_id = make_dispatch(tmp_path)
+    conn.execute(
+        "CREATE TRIGGER block_worker_release BEFORE UPDATE OF state ON workers"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        repair.converge(conn, now=time.time() + repair.NODE_GRACE_S + 1)
+    assert conn.execute("SELECT state FROM dispatches WHERE id = 'd-1'").fetchone()[0] == "dispatched"
+    assert conn.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()[0] == "assigned"
+    assert conn.execute("SELECT state FROM workers WHERE id = 'w-1'").fetchone()[0] == "busy"
     conn.close()

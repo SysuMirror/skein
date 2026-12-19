@@ -169,6 +169,61 @@ def test_cancelling_the_queue_task_cancels_the_job_and_propagates(conn):
     asyncio.run(scenario())
 
 
+def test_recover_startup_settles_interrupted_jobs_and_turns(conn):
+    model = SlowModel()
+    router = _router(conn, model)
+    first, _ = chat_jobs.enqueue(conn, "s-crash", {"sub": "u1"}, "one")
+    chat_jobs.claim_next(conn)
+    router._ensure_session("s-crash")
+    router._record_turn("t-crash", "s-crash", "running", 0, [], [], "m", 0, 0, 0)
+    cancelled, _ = chat_jobs.enqueue(conn, "s-cancel", {"sub": "u1"}, "two")
+    chat_jobs.claim_next(conn)
+    conn.execute(
+        "UPDATE router_chat_jobs SET cancel_requested = 1 WHERE id = ?",
+        (cancelled["id"],),
+    )
+    queued, _ = chat_jobs.enqueue(conn, "s-queued", {"sub": "u1"}, "three")
+
+    recovered = router.recover_startup()
+    assert {item["job_id"] for item in recovered["jobs"]} == {first["id"], cancelled["id"]}
+    crashed = router.chat_job(first["id"])
+    assert (crashed["state"], crashed["error"]) == ("failed", "interrupted")
+    stopped = router.chat_job(cancelled["id"])
+    assert (stopped["state"], stopped["error"]) == ("cancelled", "cancelled")
+    assert router.chat_job(queued["id"])["state"] == "queued"
+    turn = conn.execute("SELECT state, error FROM router_turns WHERE id = 't-crash'").fetchone()
+    assert (turn["state"], turn["error"]) == ("failed", "interrupted")
+
+
+def test_stopping_a_running_job_without_a_live_task_settles_it(conn):
+    router = _router(conn, SlowModel())
+    job, _ = chat_jobs.enqueue(conn, "s-dead", {"sub": "u1"}, "one")
+    chat_jobs.claim_next(conn)
+    stopped = router.cancel_chat_job(job["id"])
+    assert (stopped["state"], stopped["error"]) == ("cancelled", "cancelled")
+
+
+def test_unexpected_chat_error_finalizes_the_turn(conn):
+    model = SequenceModel([RuntimeError("boom"), {"reply": "ok", "actions": []}])
+    router = _router(conn, model)
+    principal = Principal(sub="u1", role="admin")
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(router.chat(principal, "s-err", "first"))
+    turn = conn.execute(
+        "SELECT state, error FROM router_turns WHERE session_id = 's-err'"
+    ).fetchone()
+    assert turn["state"] == "failed" and "RuntimeError: boom" in turn["error"]
+    result = asyncio.run(router.chat(principal, "s-err", "second"))
+    assert result["reply"] == "ok"
+    states = [
+        row["state"]
+        for row in conn.execute(
+            "SELECT state FROM router_turns WHERE session_id = 's-err' ORDER BY rowid"
+        )
+    ]
+    assert states == ["failed", "done"]
+
+
 def test_chat_jobs_store_is_durable_and_lists_recent(conn):
     principal = {"sub": "u1", "role": "admin", "kind": "session"}
     first, created = chat_jobs.enqueue(conn, "s1", principal, "one", "c1")

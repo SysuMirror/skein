@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from skein import db, store
+from skein import db, dispatch_lifecycle
 
 NODE_GRACE_S = 60.0
 DISPATCH_MAX_AGE_S = 2 * 3600
@@ -37,58 +37,44 @@ def converge(conn: sqlite3.Connection, *, now: float | None = None) -> list[dict
     """Fail every orphaned dispatch, requeue its ticket, and release its worker."""
     current = time.time() if now is None else now
     changed: list[dict] = []
-    for row in orphaned(conn, current):
-        offline = str(row["status"]) != "online" or float(row["last_seen"]) < (
-            current - NODE_GRACE_S
-        )
-        reason = "node_offline" if offline else "dispatch_timeout"
-        cursor = conn.execute(
-            "UPDATE dispatches SET state = 'failed', detail = ?, updated_at = ?"
-            " WHERE id = ? AND state IN ('pending', 'created', 'dispatched')",
-            (reason, current, row["id"]),
-        )
-        if cursor.rowcount != 1:
-            continue
-        ticket_id = str(row["ticket_id"])
-        candidate = store.current_candidate(conn, ticket_id)
-        if candidate is not None:
-            # The worker was not the only owner of the work: keep the candidate as the
-            # ticket's review anchor instead of sending it back to a candidate-less stage.
-            store.transition_ticket(
-                conn, ticket_id, ("assigned", "running", "revising"), "review"
+    with db.write_transaction(conn) as tx:
+        for row in orphaned(tx, current):
+            offline = str(row["status"]) != "online" or float(row["last_seen"]) < (
+                current - NODE_GRACE_S
             )
-        else:
-            store.transition_ticket(
-                conn, ticket_id, ("assigned", "running"), "staged"
+            reason = "node_offline" if offline else "dispatch_timeout"
+            result = dispatch_lifecycle.fail_active_dispatch(
+                tx, str(row["id"]), reason=reason, now=current
             )
-        conn.execute(
-            "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
-            (current, row["worker_id"]),
-        )
-        store.release_writer(conn, worker_id=str(row["worker_id"]))
-        db.record_audit(
-            conn,
-            "skein",
-            "dispatch.orphaned",
-            {
-                "dispatch_id": row["id"],
-                "ticket_id": row["ticket_id"],
-                "worker_id": row["worker_id"],
-                "node_id": row["node_id"],
-                "reason": reason,
-                "candidate_id": candidate["id"] if candidate is not None else "",
-            },
-        )
-        changed.append(
-            {
-                "dispatch_id": str(row["id"]),
-                "ticket_id": str(row["ticket_id"]),
-                "worker_id": str(row["worker_id"]),
-                "node_id": str(row["node_id"]),
-                "reason": reason,
-            }
-        )
+            if result is None:
+                continue
+            tx.execute(
+                "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
+                (current, row["worker_id"]),
+            )
+            candidate = result["candidate"]
+            db.record_audit(
+                tx,
+                "skein",
+                "dispatch.orphaned",
+                {
+                    "dispatch_id": row["id"],
+                    "ticket_id": row["ticket_id"],
+                    "worker_id": row["worker_id"],
+                    "node_id": row["node_id"],
+                    "reason": reason,
+                    "candidate_id": candidate["id"] if candidate is not None else "",
+                },
+            )
+            changed.append(
+                {
+                    "dispatch_id": str(row["id"]),
+                    "ticket_id": row["ticket_id"],
+                    "worker_id": str(row["worker_id"]),
+                    "node_id": row["node_id"],
+                    "reason": reason,
+                }
+            )
     return changed
-
 
 __all__ = ["DISPATCH_MAX_AGE_S", "NODE_GRACE_S", "converge", "orphaned"]

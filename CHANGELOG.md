@@ -8,12 +8,32 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- SQLite durability and concurrency: all explicit multi-statement writes now go through
+  `db.write_transaction`, which uses a short-lived serialized connection (`BEGIN IMMEDIATE`)
+  for file-backed databases and a locked shared connection for in-memory tests, eliminating
+  cross-thread transaction conflicts from the shared connection. `repair.converge` runs as
+  one atomic transaction and reuse the shared dispatch-failure transition.
+- Router chat job/turn recovery: startup marks orphaned `running` chat jobs and turns as
+  failed/cancelled (`recover_startup`), stopping a running job with no live task settles it
+  instead of leaving it stuck, and unexpected exceptions in chat, command and model ticks
+  finalize the turn/decision as failed before re-raising.
+- Node agent timeout and token-budget stops now escalate from SIGTERM to SIGKILL after a
+  10-second grace period so a hung worker process tree cannot linger.
+
 - Python 3.10 compatibility for the Router chat job queue: distinguish a cancelled job
   task from cancellation of the queue task without `asyncio.Task.cancelling()` (3.11+),
   so the `control (py3.10)` CI job passes.
 
 ### Changed
 
+- Architecture review P1 refactors: extracted `ChannelHub` collaborators
+  (`control_verification.py`, `pull_requests.py`, `result_flow.py`, `steer_flow.py`) and the
+  shared `dispatch_lifecycle.py` failure transition; split the Router into prompt helpers
+  (`router_prompts.py`), tool executor (`router_actions.py`) and deterministic commands
+  (`router_commands.py`); added `background.py` with a `TaskSupervisor` and lifespan-managed
+  startup/shutdown so every background loop (including `router.run_forever`) is tracked and
+  cancelled cleanly; moved GitHub webhook route wiring to `github_webhook_api.py`; moved
+  ticket PATCH and binding listing SQL into `store.py`.
 - Cleanup: removed more historical baggage: dropped the forum-specific `forum_status`
   ticket field and its `incidents.forum_status` helper, the unused `release.confirmed`
   reply event, and the legacy `review.subscription` ticket-detail field; corrected forum

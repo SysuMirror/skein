@@ -10,167 +10,37 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import sqlite3
 import time
 from typing import Any
 
-from skein import chat_jobs, context, db, memory, routing, store, triggers
-from skein import execution as change_execution
-from skein import scope as change_scope
+from skein import chat_jobs, db, routing, store, triggers
 from skein.auth import Principal
 from skein.channel import ChannelHub
 from skein.llm import ChatModel, ModelError, parse_json_object
+from skein.router_actions import RouterActions
+from skein.router_commands import RouterCommands
 
 log = logging.getLogger("skein.router")
 
 PAUSED_KEY = "router:paused"
 BLOCKED_KEY = "router:blocked"
 
-COMMAND_HELP = (
-    "Deterministic commands (no model call): /status, /pending, /ticket <code>,"
-    " /dispatch <code> [repo_target], /dispatch all [repo_target], /cancel <code>"
-    " (cancels a live dispatch, or closes a staged ticket), /help."
-    " Anything else goes to the model."
+from skein.router_prompts import (
+    COMMAND_HELP,
+    INTAKE_SESSION,
+    INTAKE_SYSTEM,
+    MAX_AUTO_RETRIES,
+    MODEL_TICK_INTERVAL,
+    NO_REPLY,
+    PROACTIVE_INSTRUCTION,
+    RETRY_BACKOFF_S,
+    SYSTEM,
+    inspect_reply,
+    mentioned_tickets,
+    outcome_reply,
+    tool_call,
 )
-
-SYSTEM = """You are Skein's Router, the only agent a person talks to.
-You do not write code, run shell commands, open pull requests, or merge. The control plane
-enforces permissions; a worker does the code change.
-
-Answer briefly and concretely. If the person asks for work, you may create a ticket and/or
-dispatch it. Never claim that something was merged.
-
-Reply with one JSON object:
-{"reply": "short answer for the person", "actions": [{"tool": "create_ticket|split_ticket|dispatch|cancel|inspect|search|recall|remember|forget", "args": {...}}]}
-Use an empty actions list when no action is needed.
-Tools:
-- search {"query": "words from a title, summary, code or message", "status": "optional ticket status", "limit": 5} (search the ticket directory across threads; returns compact entries with thread/related ticket codes that you can inspect next)
-- inspect {"ticket": "SK-... or id"} (returns the ticket and its bounded context bundle)
-- recall {"query": "words", "scope": "optional global|thread|ticket", "scope_id": "ticket code or thread id", "tag": "optional tag", "limit": 5} (read-only durable memory recall; use it when the person refers to past decisions or preferences, and follow any refs it returns with inspect/search)
-- remember {"content": "fact, preference or decision", "scope": "global|thread|ticket", "scope_id": "required for thread/ticket", "key": "optional stable key to update", "tags": ["..."], "ttl_s": 0} (store a durable memory when the person asks you to remember something or confirms a lasting decision; omit ttl_s unless it should expire)
-- forget {"id": "memory id"} (soft-delete one memory)
-- create_ticket {"title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}, "thread_key": "..."} (scope patterns are repo-relative paths the change must stay within or must not touch; execution overrides the node's verify command, timeouts and strict tool mode for this ticket; all of them are optional)
-- split_ticket {"ticket": "SK-... or id (a staged ticket)", "parts": [{"title": "...", "summary": "...", "acceptance": ["..."], "scope": {...}, "execution": {...}}, ...]} (split a staged ticket that is too big into 2 to 8 smaller tickets; the original becomes split and every part is its own staged ticket with its own thread)
-- dispatch {"ticket": "SK-... or id", "repo_target": "..."}
-- cancel {"ticket": "SK-... or id"}
-"""
-
-MODEL_TICK_INTERVAL = 30.0
-# A failed dispatch is not retried at once, and not forever: after the backoff the
-# proactive loop may try again, up to MAX_AUTO_RETRIES failed dispatches per ticket.
-RETRY_BACKOFF_S = 300.0
-MAX_AUTO_RETRIES = 3
-MAX_SPLIT_PARTS = 8
-
-PROACTIVE_INSTRUCTION = """\
-This is a proactive tick, not a chat turn. No person is waiting for a reply, so the
-"reply" field is only an internal note. Only the dispatch and cancel tools are allowed
-here; do not create tickets.
-"""
-
-INTAKE_SYSTEM = """You are Skein's Router performing semantic intake on a batch of inbound
-events that already passed the deterministic admission rules. You do not run shell
-commands, edit files, open pull requests, or merge. For each event decide whether it should
-become a ticket, be recorded as evidence only, or be ignored as noise.
-
-Reply with one JSON object:
-{"decisions": [{"trigger": "<trigger id>", "action": "ticket|record|ignore", "reason": "short reason", "title": "...", "summary": "...", "acceptance": ["checkable criterion", ...], "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "execution": {"verify_command": "...", "task_timeout_ms": 480000, "verify_timeout_ms": 300000, "strict_tools": true}}]}
-Include exactly one decision for every trigger id in the batch.
-- ticket: an actionable software change with a clear deliverable. Write a concise title
-  (<=120 chars), a factual summary, and checkable acceptance criteria. Add scope or
-  execution overrides only when the event specifies them or they are clearly implied; omit
-  any optional key you cannot justify (token_budget must be >= 10000 if present).
-- record: keep as evidence or an ambiguous note without opening work.
-- ignore: noise, spam, duplicates, or nothing actionable.
-Do not invent facts that are not in the event. Keep the event's language. Reply with JSON
-only.
-"""
-
-INTAKE_SESSION = "intake"
-NO_REPLY = "I do not have a reply."
-_TICKET_CODE = re.compile(r"\bSK-[A-Z0-9]{4,16}\b", re.IGNORECASE)
-
-
-def _mentioned_tickets(message: str) -> list[str]:
-    seen: list[str] = []
-    for code in _TICKET_CODE.findall(message or ""):
-        code = code.upper()
-        if code not in seen:
-            seen.append(code)
-    return seen[:4]
-
-
-def inspect_reply(items: list[dict]) -> str:
-    """A status answer built from inspect/search results, for when the model gives none."""
-    lines = []
-    for item in items:
-        if item.get("tool") == "search":
-            results = item.get("results") or []
-            if not results:
-                lines.append(f"No tickets match {item.get('query', '')!r}.")
-            for row in results[:5]:
-                lines.append(
-                    f"{row.get('code')} — {row.get('title')}. Status: {row.get('status')}."
-                )
-            continue
-        if item.get("tool") == "recall":
-            memories = item.get("memories") or []
-            if not memories:
-                lines.append(f"No memories match {item.get('query', '')!r}.")
-            for row in memories[:5]:
-                scope = str(row.get("scope") or "global")
-                where = scope + (f":{row['scope_id']}" if row.get("scope_id") else "")
-                lines.append(
-                    f"[{where}] {row.get('snippet') or row.get('content', '')}"
-                )
-            continue
-        ticket = item.get("ticket") or {}
-        bundle = item.get("context") or {}
-        line = (
-            f"{ticket.get('code')} — {ticket.get('title')}."
-            f" Status: {ticket.get('status')}."
-        )
-        for piece in bundle.get("slices", []):
-            if piece.get("kind") == "delivery":
-                line += " " + str(piece.get("text") or "")[:300]
-                break
-        lines.append(line)
-    return "\n".join(lines)
-
-
-def tool_call(action: dict) -> tuple[str, dict]:
-    """The name and arguments of a model-chosen action.
-
-    Not every model nests the arguments under ``args``; a flat object is accepted too,
-    so a tool call is executed as the model meant it instead of failing on its shape.
-    """
-    name = str(action.get("tool") or action.get("name") or "")
-    args = action.get("args") if isinstance(action.get("args"), dict) else None
-    if args is None:
-        args = {
-            key: value
-            for key, value in action.items()
-            if key not in ("tool", "name", "args", "confidence")
-        }
-    return name, args
-
-
-def outcome_reply(executed: list[dict], header: str = "Not every action completed:") -> str:
-    """A deterministic report of the actions that ran and the ones that failed."""
-    lines = []
-    for item in executed:
-        name = str(item.get("tool") or "unknown")
-        if item.get("error"):
-            lines.append(f"[failed] {name}: {item['error']}")
-            continue
-        detail = ", ".join(
-            f"{key}={value}"
-            for key, value in item.items()
-            if key not in ("tool", "error") and not isinstance(value, (dict, list))
-        )
-        lines.append(f"[done] {name}" + (f" ({detail})" if detail else ""))
-    return header + "\n" + "\n".join(lines)
 
 
 class Router:
@@ -204,6 +74,10 @@ class Router:
         self._last_model_tick = 0.0
         self._last_intake_error = 0.0
         self._job_tasks: dict[str, asyncio.Task] = {}
+        self._commands = RouterCommands(self)
+        self._actions = RouterActions(
+            conn, hub, mode=self._mode, min_confidence=self._min_confidence
+        )
 
     def _model_ready(self) -> bool:
         return self._model_client is not None and bool(self._model)
@@ -294,16 +168,21 @@ class Router:
             turn_id, session_id, "running", 0, [], [], self._model, 0, 0, 0,
             client_message_id=client_message_id,
         )
-        history = self._history(session_id, limit=20)
-        state = self._state_context()
-        messages = [
-            {
-                "role": "system",
-                "content": SYSTEM + "\n\nCurrent state:\n" + json.dumps(state, ensure_ascii=False),
-            },
-            *history,
-        ]
+        prompt_tokens = 0
+        completion_tokens = 0
+        executed: list[dict] = []
+        decisions: list[dict] = []
+        created: dict[str, str] = {}
         try:
+            history = self._history(session_id, limit=20)
+            state = self._state_context()
+            messages = [
+                {
+                    "role": "system",
+                    "content": SYSTEM + "\n\nCurrent state:\n" + json.dumps(state, ensure_ascii=False),
+                },
+                *history,
+            ]
             result = await self._model_client.complete(self._model, messages)
             prompt_tokens = result.prompt_tokens
             completion_tokens = result.completion_tokens
@@ -321,9 +200,6 @@ class Router:
                 reply = raw_reply if raw_reply and not raw_reply.startswith("{") else NO_REPLY
             actions = parsed.get("actions")
             actions = actions if isinstance(actions, list) else []
-            executed: list[dict] = []
-            decisions: list[dict] = []
-            created: dict[str, str] = {}
 
             async def execute_actions(raw_actions: list, *, read_only: bool = False) -> None:
                 for action in raw_actions[:4]:
@@ -350,7 +226,7 @@ class Router:
                 for item in executed
                 if item.get("tool") == "inspect" and not item.get("error")
             }
-            for code in _mentioned_tickets(message):
+            for code in mentioned_tickets(message):
                 if code in inspected:
                     continue
                 await execute_actions([{"tool": "inspect", "args": {"ticket": code}}])
@@ -492,6 +368,23 @@ class Router:
                 "replayed": False,
                 "degraded": True,
             }
+        except Exception as exc:
+            log.exception("router chat turn failed")
+            try:
+                self._finish_turn(
+                    turn_id,
+                    session_id,
+                    "failed",
+                    executed,
+                    self._model,
+                    prompt_tokens,
+                    completion_tokens,
+                    int((time.monotonic() - started) * 1000),
+                    f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:
+                log.exception("could not finalize failed router turn %s", turn_id)
+            raise
 
     async def _recorded_execute(
         self,
@@ -506,135 +399,17 @@ class Router:
         created: dict[str, str] | None = None,
         confirmed: bool = False,
     ) -> tuple[dict, dict | None]:
-        """Record, validate, execute — one ledger row per model-chosen action.
-
-        Unknown or stale references and low-confidence choices never execute: they
-        are recorded as ``rejected`` / ``pending_human`` decisions instead.
-        """
-        name, args = tool_call(action)
-        ref = str(args.get("ticket") or "").strip()
-        confidence = 0.0
-        try:
-            confidence = max(0.0, min(float(action.get("confidence") or 0), 1.0))
-        except (TypeError, ValueError):
-            confidence = 0.0
-        ticket = store.ticket_ref(self._conn, ref) if ref else None
-        # A model names a ticket it created earlier in this turn by the thread key it
-        # chose; it cannot know the code the control plane assigned yet.
-        if ticket is None and ref and created and created.get(ref):
-            ticket = store.ticket_ref(self._conn, created[ref])
-            if ticket is not None:
-                args = {**args, "ticket": str(ticket["code"])}
-                action = {**action, "args": args}
-                ref = str(ticket["code"])
-        common: dict = {
-            "scope": scope,
-            "session_id": session_id if scope == "chat" else "",
-            "turn_id": turn_id,
-            "args": args,
-            "refs": [ref] if ref else [],
-            "mode": self._mode,
-            "confidence": confidence,
-            "input_text": json.dumps(action, ensure_ascii=False)[:2000],
-            "ticket_id": str(ticket["id"]) if ticket is not None else "",
-        }
-        if ref and ticket is None:
-            recorded = routing.record_decision(
-                self._conn,
-                action=name or "unknown",
-                state="rejected",
-                validation_error="unknown_ref",
-                reason="ticket reference not found",
-                **common,
-            )
-            return (
-                {"tool": name, "error": "unknown ticket reference", "args": args},
-                recorded["decision"],
-            )
-        if ticket is not None and batch is not None and str(ticket["id"]) not in batch:
-            recorded = routing.record_decision(
-                self._conn,
-                action=name or "unknown",
-                state="rejected",
-                validation_error="ticket_not_in_batch",
-                reason="the ticket is not part of this batch",
-                **common,
-            )
-            return (
-                {"tool": name, "error": "ticket not in batch", "args": args},
-                recorded["decision"],
-            )
-        if self._min_confidence and confidence < self._min_confidence:
-            recorded = routing.record_decision(
-                self._conn,
-                action=name or "unknown",
-                state="pending_human",
-                replay_key=f"low_confidence:{session_id}:{ref or name}",
-                reason="below_min_confidence",
-                **common,
-            )
-            return (
-                {"tool": name, "error": "parked for a person: low confidence", "args": args},
-                None if recorded["duplicate"] else recorded["decision"],
-            )
-        # In a conversation the model may name any staged ticket it has seen. Acting on
-        # one the person did not name (and this turn did not create) would start work
-        # nobody asked for, so that choice waits for an explicit confirmation. An
-        # explicit command such as /dispatch all confirms every staged ticket itself.
-        if (
-            not confirmed
-            and scope == "chat"
-            and name in ("dispatch", "cancel", "split_ticket")
-            and ticket is not None
-            and not (
-                str(ticket["code"]).upper() in _mentioned_tickets(input_text)
-                or str(ticket["id"]) in (created or {}).values()
-            )
-        ):
-            recorded = routing.record_decision(
-                self._conn,
-                action=name,
-                state="pending_human",
-                replay_key=f"{name}_confirm:{ticket['id']}",
-                reason="ticket_not_named",
-                **common,
-            )
-            error = (
-                "not split: this ticket was not named in the message; name the ticket code to confirm"
-                if name == "split_ticket"
-                else (
-                    f"not {name}ed: this ticket was not named in the message;"
-                    f" confirm with /{name} {ticket['code']}"
-                )
-            )
-            return (
-                {"tool": name, "error": error, "args": args},
-                None if recorded["duplicate"] else recorded["decision"],
-            )
-        recorded = routing.record_decision(
-            self._conn, action=name or "unknown", state="running", **common
+        return await self._actions.recorded_execute(
+            action,
+            principal,
+            turn_id,
+            session_id,
+            input_text,
+            batch=batch,
+            scope=scope,
+            created=created,
+            confirmed=confirmed,
         )
-        item = await self._execute(action, principal)
-        routing.finish_decision(
-            self._conn,
-            str(recorded["decision"]["id"]),
-            state="failed" if item.get("error") else "done",
-            validation_error=str(item.get("error") or ""),
-            result=item,
-        )
-        finished = routing.get_decision(self._conn, str(recorded["decision"]["id"]))
-        if not item.get("error") and ticket is not None and name in (
-            "dispatch",
-            "cancel",
-            "split_ticket",
-        ):
-            # The action a parked confirmation or a failure hold asked for has happened.
-            keys = [f"{name}_confirm:{ticket['id']}"]
-            if name in ("dispatch", "cancel"):
-                keys.append(f"dispatch_blocked:{ticket['id']}")
-            for key in keys:
-                routing.resolve_pending(self._conn, replay_key=key, note="ticket acted on")
-        return item, finished if finished is not None else recorded["decision"]
 
     async def _command_turn(
         self,
@@ -644,66 +419,9 @@ class Router:
         command: dict,
         client_message_id: str,
     ) -> dict:
-        """A deterministic command: no model call, one recorded turn, decisions for
-        dispatch/cancel."""
-        turn_id = db.new_id()
-        self._record_turn(
-            turn_id, session_id, "running", 0, [], [], "", 0, 0, 0,
-            client_message_id=client_message_id,
+        return await self._commands._command_turn(
+            principal, session_id, message, command, client_message_id
         )
-        self._save(session_id, "user", message)
-        kind = str(command["kind"])
-        decisions: list[dict] = []
-        actions: list[dict] = []
-        if kind == "status":
-            reply = self._status_reply()
-        elif kind == "pending":
-            rows = routing.decisions(self._conn, state="pending_human", limit=20)
-            reply = self._pending_reply(rows)
-        elif kind == "ticket":
-            reply = self._ticket_reply(str(command.get("ref") or ""))
-        elif kind == "dispatch_all":
-            reply, actions, decisions = await self._dispatch_all(
-                principal,
-                session_id,
-                turn_id,
-                message,
-                str(command.get("repo_target") or ""),
-            )
-        elif kind in ("dispatch", "cancel"):
-            ref = str(command.get("ref") or "")
-            action = {
-                "tool": kind,
-                "args": (
-                    {"ticket": ref, "repo_target": str(command.get("repo_target") or "")}
-                    if kind == "dispatch"
-                    else {"ticket": ref}
-                ),
-            }
-            item, decision = await self._recorded_execute(
-                action, principal, turn_id, session_id, message
-            )
-            actions.append(item)
-            if decision is not None:
-                decisions.append(decision)
-            reply = f"{kind} {ref}: " + (
-                str(item.get("error") or "ok")
-                if item.get("error")
-                else self._action_summary(item)
-            )
-        else:  # help
-            reply = COMMAND_HELP
-        self._save(session_id, "assistant", reply)
-        self._finish_turn(
-            turn_id, session_id, "done", actions, "deterministic", 0, 0, 0
-        )
-        return {
-            "reply": reply,
-            "actions": actions,
-            "tools": [a.get("tool") for a in actions],
-            "decisions": decisions,
-            "replayed": False,
-        }
 
     async def _dispatch_all(
         self,
@@ -713,422 +431,27 @@ class Router:
         message: str,
         repo_target: str,
     ) -> tuple[str, list[dict], list[dict]]:
-        """The explicit outlet for ``/dispatch all``: every staged ticket, one command.
-
-        This is the person's own confirmation of the staged tickets a chat dispatch can
-        only park one by one, so the per-ticket guard does not apply. The active cap
-        still holds: a ticket over it is reported rather than dispatched.
-        """
-        target = repo_target.strip()
-        if not target:
-            targets = self._hub.available_repo_targets()
-            if len(targets) != 1:
-                return (
-                    (
-                        "/dispatch all needs a repository: /dispatch all <repo_target>."
-                        f" Online: {', '.join(targets) or 'none'}."
-                    ),
-                    [],
-                    [],
-                )
-            target = targets[0]
-        rows = self._conn.execute(
-            "SELECT id, code FROM tickets WHERE status = 'staged'"
-            " ORDER BY created_at, rowid"
-        ).fetchall()
-        if not rows:
-            return "No staged tickets to dispatch.", [], []
-        actions: list[dict] = []
-        decisions: list[dict] = []
-        dispatched: list[str] = []
-        problems: list[str] = []
-        for row in rows:
-            code = str(row["code"])
-            if self._max_active and self._active_dispatches() >= self._max_active:
-                problems.append(f"{code}: active_cap")
-                continue
-            action = {
-                "tool": "dispatch",
-                "args": {"ticket": code, "repo_target": target},
-            }
-            item, decision = await self._recorded_execute(
-                action, principal, turn_id, session_id, message, confirmed=True
-            )
-            actions.append(item)
-            if decision is not None:
-                decisions.append(decision)
-            if item.get("error") or item.get("ok") is False:
-                reason = item.get("error") or item.get("reason") or "failed"
-                problems.append(f"{code}: {reason}")
-            else:
-                dispatched.append(code)
-        reply = f"dispatch all: {len(dispatched)} dispatched to {target}"
-        reply += f" ({', '.join(dispatched)})." if dispatched else "."
-        if problems:
-            reply += " Not dispatched: " + "; ".join(problems) + "."
-        return reply, actions, decisions
+        return await self._commands._dispatch_all(
+            principal, session_id, turn_id, message, repo_target
+        )
 
     def _action_summary(self, item: dict) -> str:
-        if item.get("closed") is True:
-            return "closed"
-        if item.get("ok") is True or item.get("cancelled") is True:
-            return "ok"
-        return "accepted"
+        return self._commands._action_summary(item)
 
     def _status_reply(self) -> str:
-        state = self._state_context()
-        tickets = ", ".join(f"{k}={v}" for k, v in sorted(state["tickets"].items())) or "none"
-        targets = ", ".join(state["repo_targets"]) or "none"
-        pending = routing.pending_count(self._conn)
-        return (
-            f"Tickets: {tickets}. Online repository targets: {targets}."
-            f" Pending decisions: {pending}. Router mode: {self.state()['effective_mode']}."
-        )
+        return self._commands._status_reply()
 
     def _pending_reply(self, rows: list[dict]) -> str:
-        if not rows:
-            return "No decisions are waiting for a person."
-        lines = []
-        for row in rows[:10]:
-            args = row.get("args") if isinstance(row.get("args"), dict) else {}
-            ref = str(args.get("ticket") or row.get("ticket_id") or row.get("session_id") or "-")
-            line = (
-                f"{row['action']} on {ref}"
-                f" ({row['reason'] or row['validation_error'] or 'needs review'})"
-            )
-            last_error = str(args.get("last_error") or "").strip()
-            if last_error:
-                line += f": last error: {last_error[:160]}"
-            lines.append(line)
-        more = f" … and {len(rows) - 10} more" if len(rows) > 10 else ""
-        return "Waiting for a person:\n" + "\n".join(lines) + more
+        return self._commands._pending_reply(rows)
 
     def _ticket_reply(self, ref: str) -> str:
-        ticket = store.ticket_ref(self._conn, ref)
-        if ticket is None:
-            return f"No ticket matches {ref}."
-        candidate = store.current_candidate(self._conn, str(ticket["id"]))
-        head = str(candidate["head_sha"] or "")[:10] if candidate is not None else ""
-        return (
-            f"{ticket['code']} — {ticket['title']}. Status: {ticket['status']}."
-            + (f" Candidate head: {head}." if head else "")
-        )
+        return self._commands._ticket_reply(ref)
 
     def _turn_reply(self, session_id: str, turn: dict) -> str:
-        row = self._conn.execute(
-            "SELECT content FROM router_messages"
-            " WHERE session_id = ? AND role = 'assistant' AND created_at >= ?"
-            " ORDER BY rowid LIMIT 1",
-            (session_id, float(turn["started_at"])),
-        ).fetchone()
-        return str(row["content"]) if row is not None else "(recorded turn has no reply)"
+        return self._commands._turn_reply(session_id, turn)
 
     async def _execute(self, action: dict, principal: Any) -> dict:
-        name, args = tool_call(action)
-        try:
-            if name == "create_ticket":
-                title = str(args.get("title") or "").strip()
-                if not title:
-                    return {"tool": name, "error": "title is required"}
-                summary = str(args.get("summary") or "")
-                thread_key = str(args.get("thread_key") or "").strip() or f"chat:{db.new_id()[:8]}"
-                acceptance = store.clean_acceptance(args.get("acceptance"))
-                raw_scope = args.get("scope")
-                rules: dict | None = None
-                if raw_scope not in (None, {}, ""):
-                    try:
-                        rules = change_scope.normalize(raw_scope)
-                    except (TypeError, ValueError) as exc:
-                        return {"tool": name, "error": f"invalid scope: {exc}"}
-                raw_execution = args.get("execution")
-                overrides: dict | None = None
-                if raw_execution not in (None, {}, ""):
-                    try:
-                        overrides = change_execution.normalize(raw_execution)
-                    except (TypeError, ValueError) as exc:
-                        return {"tool": name, "error": f"invalid execution: {exc}"}
-                result = triggers.ingest(
-                    self._conn,
-                    triggers.TriggerIn(
-                        source="chat",
-                        external_id=f"chat:{db.new_id()}",
-                        thread_key=thread_key,
-                        title=title,
-                        actor=str(getattr(principal, "sub", "") or ""),
-                        text=summary or title,
-                        mentioned=True,
-                    ),
-                )
-                if not result.ticket_id:
-                    # Admission can record the trigger without creating a ticket; that
-                    # is not a success the person should be told about as one.
-                    return {
-                        "tool": name,
-                        "error": f"ticket_not_created ({result.reason or result.state})",
-                        "trigger_id": result.trigger_id,
-                    }
-                if acceptance:
-                    store.set_ticket_acceptance(
-                        self._conn, str(result.ticket_id), acceptance
-                    )
-                if rules is not None and change_scope.restricted(rules):
-                    store.set_ticket_scope(self._conn, str(result.ticket_id), rules)
-                if overrides:
-                    store.set_ticket_execution(
-                        self._conn, str(result.ticket_id), overrides
-                    )
-                created_ticket = store.ticket_ref(self._conn, str(result.ticket_id))
-                return {
-                    "tool": name,
-                    "trigger_id": result.trigger_id,
-                    "ticket_id": result.ticket_id,
-                    "ticket_code": str(created_ticket["code"]) if created_ticket else "",
-                    "thread_key": thread_key,
-                }
-            if name == "split_ticket":
-                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
-                if ticket is None:
-                    return {"tool": name, "error": "ticket_not_found"}
-                if str(ticket["status"]) != "staged":
-                    return {"tool": name, "error": f"not_staged ({ticket['status']})"}
-                parts = args.get("parts")
-                if not isinstance(parts, list) or not 2 <= len(parts) <= MAX_SPLIT_PARTS:
-                    return {
-                        "tool": name,
-                        "error": f"parts must be a list of 2 to {MAX_SPLIT_PARTS} ticket specs",
-                    }
-                specs: list[dict] = []
-                for index, part in enumerate(parts, start=1):
-                    if not isinstance(part, dict):
-                        return {"tool": name, "error": f"part {index}: must be an object"}
-                    part_title = str(part.get("title") or "").strip()[:200]
-                    if not part_title:
-                        return {"tool": name, "error": f"part {index}: title is required"}
-                    part_summary = str(part.get("summary") or "")
-                    if len((part_summary or part_title).strip()) < 2:
-                        return {"tool": name, "error": f"part {index}: summary is too short"}
-                    part_scope: dict | None = None
-                    raw_part_scope = part.get("scope")
-                    if raw_part_scope not in (None, {}, ""):
-                        try:
-                            part_scope = change_scope.normalize(raw_part_scope)
-                        except (TypeError, ValueError) as exc:
-                            return {"tool": name, "error": f"part {index}: invalid scope: {exc}"}
-                    part_execution: dict | None = None
-                    raw_part_execution = part.get("execution")
-                    if raw_part_execution not in (None, {}, ""):
-                        try:
-                            part_execution = change_execution.normalize(raw_part_execution)
-                        except (TypeError, ValueError) as exc:
-                            return {
-                                "tool": name,
-                                "error": f"part {index}: invalid execution: {exc}",
-                            }
-                    specs.append(
-                        {
-                            "title": part_title,
-                            "summary": part_summary,
-                            "acceptance": store.clean_acceptance(part.get("acceptance")),
-                            "scope": part_scope,
-                            "execution": part_execution,
-                        }
-                    )
-                thread_row = self._conn.execute(
-                    "SELECT source, thread_key FROM threads WHERE id = ?",
-                    (str(ticket["thread_id"]),),
-                ).fetchone()
-                if thread_row is None:
-                    return {"tool": name, "error": "thread_missing"}
-                thread_source = str(thread_row["source"])
-                base_key = str(thread_row["thread_key"])
-                actor = str(getattr(principal, "sub", "") or "")
-                children: list[str] = []
-                for index, spec in enumerate(specs, start=1):
-                    suffix = f"#part-{index}"
-                    thread_key = base_key[: 256 - len(suffix)] + suffix
-                    ingested = triggers.ingest(
-                        self._conn,
-                        triggers.TriggerIn(
-                            source="chat",
-                            external_id=f"chat:{db.new_id()}",
-                            thread_key=thread_key,
-                            thread_source=thread_source,
-                            title=spec["title"],
-                            actor=actor,
-                            text=spec["summary"] or spec["title"],
-                            mentioned=True,
-                        ),
-                    )
-                    if not ingested.ticket_id:
-                        return {
-                            "tool": name,
-                            "error": (
-                                f"part {index} was not admitted"
-                                f" ({ingested.reason or ingested.state});"
-                                f" created: {', '.join(children) or 'none'}"
-                            ),
-                            "children": ", ".join(children),
-                        }
-                    child_id = str(ingested.ticket_id)
-                    store.set_ticket_parent(self._conn, child_id, str(ticket["id"]))
-                    if spec["acceptance"]:
-                        store.set_ticket_acceptance(self._conn, child_id, spec["acceptance"])
-                    if spec["scope"] is not None and change_scope.restricted(spec["scope"]):
-                        store.set_ticket_scope(self._conn, child_id, spec["scope"])
-                    if spec["execution"]:
-                        store.set_ticket_execution(self._conn, child_id, spec["execution"])
-                    child = store.ticket_ref(self._conn, child_id)
-                    children.append(str(child["code"]) if child is not None else "")
-                if not store.transition_ticket(
-                    self._conn, str(ticket["id"]), ("staged",), "split"
-                ):
-                    return {
-                        "tool": name,
-                        "error": "not_staged (the ticket changed while splitting)",
-                        "children": ", ".join(children),
-                    }
-                db.record_audit(
-                    self._conn,
-                    "router",
-                    "ticket.split",
-                    {"ticket_id": str(ticket["id"]), "children": children},
-                )
-                return {
-                    "tool": name,
-                    "ticket_code": str(ticket["code"]),
-                    "ticket_id": str(ticket["id"]),
-                    "children": ", ".join(children),
-                    "count": len(children),
-                }
-            if name == "dispatch":
-                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
-                if ticket is None:
-                    return {"tool": name, "error": "ticket_not_found"}
-                repo_target = str(args.get("repo_target") or "")
-                if not repo_target:
-                    targets = self._hub.available_repo_targets()
-                    if len(targets) != 1:
-                        return {"tool": name, "error": "repo_target_required", "repo_targets": targets}
-                    repo_target = targets[0]
-                result = await self._hub.dispatch_ticket(str(ticket["id"]), repo_target)
-                return {"tool": name, **result}
-            if name == "cancel":
-                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
-                if ticket is None:
-                    return {"tool": name, "error": "ticket_not_found"}
-                if await self._hub.cancel_ticket(str(ticket["id"])):
-                    return {"tool": name, "cancelled": True}
-                if str(ticket["status"]) == "staged":
-                    conflict = store.close_staged_ticket(
-                        self._conn,
-                        str(ticket["id"]),
-                        actor=str(getattr(principal, "label", "") or ""),
-                    )
-                    if conflict:
-                        return {"tool": name, "error": conflict}
-                    return {"tool": name, "cancelled": True, "closed": True}
-                return {"tool": name, "error": "no_live_dispatch"}
-            if name == "inspect":
-                ticket = store.ticket_ref(self._conn, str(args.get("ticket") or ""))
-                if ticket is None:
-                    return {"tool": name, "error": "ticket_not_found"}
-                return {
-                    "tool": name,
-                    "ticket": dict(ticket),
-                    "context": context.build_ticket_context(
-                        self._conn, str(ticket["id"]), max_items=12, max_chars=2500
-                    ),
-                }
-            if name == "search":
-                query = str(args.get("query") or args.get("q") or "").strip()[:200]
-                status = str(args.get("status") or "").strip()[:32]
-                raw_limit = args.get("limit", 5)
-                try:
-                    limit = max(1, min(int(raw_limit), 10))
-                except (TypeError, ValueError):
-                    limit = 5
-                results = context.search_directory(
-                    self._conn, query, status=status, limit=limit
-                )
-                return {
-                    "tool": name,
-                    "query": query,
-                    "status": status,
-                    "count": len(results),
-                    "results": results,
-                }
-            if name == "recall":
-                query = str(args.get("query") or args.get("q") or "").strip()[:200]
-                raw_limit = args.get("limit", 5)
-                try:
-                    limit = max(1, min(int(raw_limit), 10))
-                except (TypeError, ValueError):
-                    limit = 5
-                try:
-                    memories = memory.recall(
-                        self._conn,
-                        query,
-                        scope=str(args.get("scope") or ""),
-                        scope_id=str(args.get("scope_id") or ""),
-                        tag=str(args.get("tag") or ""),
-                        limit=limit,
-                    )
-                except ValueError as exc:
-                    return {"tool": name, "error": str(exc)}
-                return {
-                    "tool": name,
-                    "query": query,
-                    "count": len(memories),
-                    "memories": memories,
-                }
-            if name == "remember":
-                content = str(args.get("content") or "").strip()
-                if not content:
-                    return {"tool": name, "error": "content is required"}
-                raw_ttl = args.get("ttl_s")
-                if raw_ttl in (None, 0, "", 0.0):
-                    ttl_s = None
-                else:
-                    try:
-                        ttl_s = float(raw_ttl)
-                    except (TypeError, ValueError):
-                        return {"tool": name, "error": "ttl_s must be a number"}
-                try:
-                    stored = memory.remember(
-                        self._conn,
-                        content,
-                        scope=str(args.get("scope") or "global"),
-                        scope_id=str(args.get("scope_id") or ""),
-                        key=str(args.get("key") or ""),
-                        tags=args.get("tags"),
-                        refs=args.get("refs"),
-                        confidence=args.get("confidence", 1.0),
-                        ttl_s=ttl_s,
-                        source="router",
-                        actor=str(getattr(principal, "label", "") or ""),
-                    )
-                except ValueError as exc:
-                    return {"tool": name, "error": str(exc)}
-                return {"tool": name, "memory": stored}
-            if name == "forget":
-                memory_id = str(args.get("id") or args.get("memory") or "").strip()
-                if not memory_id:
-                    return {"tool": name, "error": "memory id is required"}
-                forgotten = memory.forget(
-                    self._conn,
-                    memory_id,
-                    actor=str(getattr(principal, "label", "") or ""),
-                )
-                if not forgotten:
-                    return {"tool": name, "error": "memory_not_found"}
-                return {"tool": name, "forgotten": True, "memory_id": memory_id}
-            return {"tool": name, "error": f"unknown tool: {name}"}
-        except Exception as exc:  # noqa: BLE001
-            return {"tool": name, "error": f"{type(exc).__name__}: {exc}"}
-        finally:
-            db.record_audit(
-                self._conn, "router", "router.tool", {"tool": name, "args": args}
-            )
+        return await self._actions.execute(action, principal)
 
     # ---------------- proactive loop ----------------
 
@@ -1607,8 +930,14 @@ class Router:
         turn_id = db.new_id()
         self._record_turn(turn_id, "primary", "running", len(staged), [], [], self._model, 0, 0, 0)
         started = time.monotonic()
+        prompt_tokens = 0
+        completion_tokens = 0
+        executed: list[dict] = []
+        dispatched: list[dict] = []
         try:
             result = await self._model_client.complete(self._model, messages)
+            prompt_tokens = result.prompt_tokens
+            completion_tokens = result.completion_tokens
             parsed = parse_json_object(result.content) or {}
             actions = parsed.get("actions")
             actions = actions if isinstance(actions, list) else []
@@ -1624,8 +953,6 @@ class Router:
             batch_ids = {str(row["id"]) for row in staged} | {
                 str(row["code"]) for row in staged
             }
-            executed: list[dict] = []
-            dispatched: list[dict] = []
             for action in candidates:
                 name, args = tool_call(action)
                 ref = str(args.get("ticket") or "")
@@ -1659,8 +986,8 @@ class Router:
                 "done",
                 executed,
                 self._model,
-                result.prompt_tokens,
-                result.completion_tokens,
+                prompt_tokens,
+                completion_tokens,
                 int((time.monotonic() - started) * 1000),
             )
             return dispatched
@@ -1689,6 +1016,23 @@ class Router:
                 str(exc),
             )
             return []
+        except Exception as exc:
+            log.exception("router proactive tick failed")
+            try:
+                self._finish_turn(
+                    turn_id,
+                    "primary",
+                    "failed",
+                    executed,
+                    self._model,
+                    prompt_tokens,
+                    completion_tokens,
+                    int((time.monotonic() - started) * 1000),
+                    f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:
+                log.exception("could not finalize failed router tick %s", turn_id)
+            raise
 
     # ---------------- full-duplex chat jobs ----------------
 
@@ -1739,6 +1083,11 @@ class Router:
             task = self._job_tasks.get(job_id)
             if task is not None and not task.done():
                 task.cancel()
+            elif job.get("state") == "running":
+                # A running row with no in-memory task is an orphan from a crash or a
+                # previous process; stop cannot wait for a task that no longer exists.
+                chat_jobs.finish(self._conn, job_id, "cancelled", error="cancelled")
+                self._abort_running_turn(str(job["session_id"]))
         return chat_jobs.get(self._conn, job_id) or job
 
     def _abort_running_turn(self, session_id: str) -> None:
@@ -1928,7 +1277,7 @@ class Router:
         )
 
     def sweep_stale(self, stale_s: float | None = None) -> list[str]:
-        """Startup recovery: a turn left running by a crash must not block forever."""
+        """Turn recovery: a turn left running longer than the stale window fails."""
         swept = routing.sweep_stale_turns(
             self._conn,
             stale_s=self._decision_stale if stale_s is None else stale_s,
@@ -1936,6 +1285,14 @@ class Router:
         if swept:
             log.warning("swept %d stale router turn(s) to failed", len(swept))
         return swept
+
+    def recover_startup(self) -> dict:
+        """Startup recovery: settle interrupted chat jobs, then sweep stale turns."""
+        jobs = chat_jobs.recover_interrupted(self._conn)
+        if jobs:
+            log.warning("recovered %d interrupted router chat job(s)", len(jobs))
+        turns = self.sweep_stale()
+        return {"jobs": jobs, "turns": turns}
 
     def _auto_dispatch_candidates(self, blocked_sources: list[str]) -> list[sqlite3.Row]:
         """Staged tickets the proactive loop may dispatch, oldest first.

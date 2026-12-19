@@ -401,15 +401,25 @@ function runAgent(
     let timedOut = false;
     let stoppedForBudget = false;
     let finalUsage = 0;
+    let killTimer = null;
     const tokenTrack = new UsageTracker({
       homeDir: home,
       sessionId: resume || '',
       resume: Boolean(resume),
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stopAgent = () => {
       killGroup(child, 'SIGTERM');
       killWorkerProcesses(workerId);
+      if (killTimer !== null) return;
+      killTimer = setTimeout(() => {
+        if (done) return;
+        killGroup(child, 'SIGKILL');
+        killWorkerProcesses(workerId);
+      }, 10_000);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopAgent();
       errored = `agent timed out after ${Math.round(timeoutMs / 1000)}s`;
     }, timeoutMs);
     const checkTokenBudget = () => {
@@ -418,8 +428,7 @@ function runAgent(
       if (tokens > tokenBudget && !done && !stoppedForBudget) {
         stoppedForBudget = true;
         errored = `agent stopped after exceeding the token budget (${tokens} > ${tokenBudget} tokens)`;
-        killGroup(child, 'SIGTERM');
-        killWorkerProcesses(workerId);
+        stopAgent();
       }
     };
     const usageTimer = setInterval(checkTokenBudget, 500);
@@ -429,6 +438,7 @@ function runAgent(
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(killTimer);
       clearInterval(usageTimer);
       busy.delete(workerId);
       const tracked = tokenTrack.refresh();
