@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 
-from skein import db, store
+from skein import db, routing, store
 from skein import execution as change_execution
 from skein.verifier import VerificationResult
 
@@ -182,6 +182,33 @@ class ControlVerificationService:
                     db.record_audit(conn, "control", "verification.control", detail)
                     if mismatch:
                         db.record_audit(conn, "control", "verification.mismatch", detail)
+                    if state != "passed" or mismatch:
+                        if mismatch:
+                            summary = (
+                                f"Control verification mismatch for head {head_sha[:12]}: "
+                                f"node=passed but control={state} ({str(result.reason or '')[:200]})"
+                            )
+                        else:
+                            summary = (
+                                f"Control verification {state} for head {head_sha[:12]}: "
+                                f"{str(result.reason or '')[:200]} "
+                                f"{str(result.log_tail or '')[-300:]}"
+                            )
+                        routing.record_worker_report(
+                            conn,
+                            ticket_id=ticket_id,
+                            worker_id="control",
+                            dispatch_id=key[0],
+                            report={
+                                "kind": "blocker",
+                                "severity": "critical",
+                                "summary": summary[:1000],
+                                "proposal": {
+                                    "summary": "Inspect the independent verification result and decide whether to request changes or rerun the verifier."
+                                },
+                                "needs_decision": True,
+                            },
+                        )
         except Exception:  # keep the thread's failure out of the event loop
             log.exception("could not persist control verification %s", verification_id)
         finally:

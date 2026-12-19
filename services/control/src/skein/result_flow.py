@@ -10,7 +10,8 @@ import json
 import sqlite3
 import time
 
-from skein import db, scheduler, store
+from skein import db, routing, scheduler, store
+from skein import scope as change_scope
 
 
 class ResultFlow:
@@ -126,6 +127,7 @@ class ResultFlow:
         )
         if moved:
             self.record_candidate(conn, dispatch, result)
+            self._report_scope_problem(conn, dispatch, result)
         else:
             db.record_audit(
                 conn,
@@ -174,6 +176,45 @@ class ResultFlow:
         ).fetchone()
         return bool(row is not None and row["current_candidate_id"])
 
+
+    def _report_scope_problem(
+        self,
+        conn: sqlite3.Connection,
+        dispatch: sqlite3.Row,
+        result: dict,
+    ) -> None:
+        changed_raw = result.get("changed_files")
+        if not isinstance(changed_raw, list) or not changed_raw:
+            return
+        ticket = conn.execute(
+            "SELECT scope FROM tickets WHERE id = ?", (dispatch["ticket_id"],)
+        ).fetchone()
+        if ticket is None:
+            return
+        view = change_scope.evaluate(ticket["scope"], changed_raw)
+        if not view["restricted"] or (view["ok"] and not view["unverified"]):
+            return
+        summary = (
+            "Candidate changes exceed the ticket scope: "
+            + ", ".join(str(item) for item in view.get("violations", [])[:8])
+            if view.get("violations")
+            else "Candidate changed files could not be verified against the ticket scope"
+        )
+        routing.record_worker_report(
+            conn,
+            ticket_id=str(dispatch["ticket_id"]),
+            worker_id=str(dispatch["worker_id"] or "skein"),
+            dispatch_id=str(dispatch["id"]),
+            report={
+                "kind": "concern",
+                "severity": "critical",
+                "summary": summary[:1000],
+                "proposal": {
+                    "summary": "Ask the worker to revert out-of-scope changes or get explicit scope approval."
+                },
+                "needs_decision": True,
+            },
+        )
 
     def record_candidate(
         self, conn: sqlite3.Connection, dispatch: sqlite3.Row, result: dict
@@ -260,6 +301,28 @@ class ResultFlow:
                 "state": state,
             },
         )
+        if state != "passed":
+            summary = (
+                f"Node verification {state} for head {str(verification.get('head_sha') or result.get('head_sha') or '')[:12]}: "
+                f"command={str(verification.get('command') or '')[:160]} "
+                f"exit_code={verification.get('exit_code')} "
+                f"log={str(verification.get('log_tail') or '')[-300:]}"
+            )
+            routing.record_worker_report(
+                conn,
+                ticket_id=str(dispatch["ticket_id"]),
+                worker_id=str(dispatch["worker_id"] or "skein"),
+                dispatch_id=str(dispatch["id"]),
+                report={
+                    "kind": "blocker",
+                    "severity": "critical",
+                    "summary": summary[:1000],
+                    "proposal": {
+                        "summary": "Inspect the failed verification output and steer the worker to fix it or rerun verification."
+                    },
+                    "needs_decision": True,
+                },
+            )
 
 
 

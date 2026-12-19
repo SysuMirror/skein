@@ -101,6 +101,7 @@ def test_brief_lists_active_dispatch_progress_and_redacts(conn):
     assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in active["detail"]
     assert brief["signals"] == []
     assert brief["open_findings"] == []
+    assert brief["open_worker_reports"] == []
 
 
 def test_finding_dedup_and_resolve(conn):
@@ -150,3 +151,30 @@ def test_finding_validates_severity_and_kind(conn):
         watchdog.create_finding(conn, summary="x", target_kind="planet")
     with pytest.raises(ValueError):
         watchdog.create_finding(conn, summary="   ")
+
+
+def test_brief_includes_redacted_open_worker_reports(conn):
+    conn, ticket_id = conn
+    token = "skein_ct_" + "c" * 40
+    from skein import routing
+
+    routing.record_worker_report(
+        conn,
+        ticket_id=ticket_id,
+        worker_id="w1",
+        dispatch_id="d1",
+        report={
+            "kind": "proposal",
+            "severity": "warning",
+            "summary": "scope needs approval " + token,
+            "proposal": {"summary": "extend scope to " + token},
+            "needs_decision": True,
+        },
+    )
+    brief = watchdog.brief(conn, limit=10)
+    assert len(brief["open_worker_reports"]) == 1
+    report = brief["open_worker_reports"][0]
+    assert report["ticket_code"].startswith("SK-")
+    assert report["kind"] == "proposal"
+    assert report["needs_decision"] is True
+    assert token not in json.dumps(report)

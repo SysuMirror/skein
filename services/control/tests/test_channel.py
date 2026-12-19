@@ -2263,3 +2263,149 @@ def test_dispatch_requires_ticket_capabilities(rig):
     )
     accepted = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
     assert accepted["ok"] is True
+
+
+def test_worker_report_is_recorded_and_visible_in_ticket_context(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, dispatched_info = dispatched(conn, hub, ws)
+    worker = worker_row(conn, dispatched_info["worker_id"])
+    hub._on_report(
+        {
+            "t": "worker.report",
+            "ticket_id": ticket_id,
+            "worker_id": worker["id"],
+            "dispatch_id": dispatched_info["dispatch_id"],
+            "report": {
+                "kind": "proposal",
+                "severity": "warning",
+                "summary": "Frontend work is outside the ticket scope",
+                "proposal": {"summary": "keep backend change and ask the client"},
+                "needs_decision": True,
+            },
+        },
+        worker,
+    )
+    rows = conn.execute(
+        "SELECT action, state, ticket_id, dispatch_id, args FROM routing_decisions"
+        " WHERE action = 'worker_report'"
+    ).fetchall()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["state"] == "pending_human"
+    assert row["ticket_id"] == ticket_id
+    assert row["dispatch_id"] == dispatched_info["dispatch_id"]
+    args = json.loads(row["args"])
+    assert args["kind"] == "proposal" and args["needs_decision"] is True
+    # Replaying the same report frame is idempotent.
+    hub._on_report(
+        {
+            "t": "worker.report",
+            "ticket_id": ticket_id,
+            "worker_id": worker["id"],
+            "dispatch_id": dispatched_info["dispatch_id"],
+            "report": {
+                "kind": "proposal",
+                "severity": "warning",
+                "summary": "Frontend work is outside the ticket scope",
+                "proposal": {"summary": "keep backend change and ask the client"},
+                "needs_decision": True,
+            },
+        },
+        worker,
+    )
+    assert conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE action = 'worker_report'"
+    ).fetchone()[0] == 1
+    bundle = context.build_ticket_context(conn, ticket_id)
+    reports = [item for item in bundle["slices"] if item["kind"] == "report"]
+    assert len(reports) == 1
+    assert "worker_report proposal/warning" in reports[0]["text"]
+    assert "ask the client" in reports[0]["text"]
+
+
+def test_worker_report_promotes_nested_needs_decision(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, dispatched_info = dispatched(conn, hub, ws)
+    worker = worker_row(conn, dispatched_info["worker_id"])
+    hub._on_report(
+        {
+            "t": "worker.report",
+            "ticket_id": ticket_id,
+            "worker_id": worker["id"],
+            "dispatch_id": dispatched_info["dispatch_id"],
+            "report": {
+                "kind": "proposal",
+                "severity": "warning",
+                "summary": "Need a scope extension",
+                "proposal": {"summary": "allow backend/app/ai/orchestrator.py", "needs_decision": True},
+            },
+        },
+        worker,
+    )
+    row = conn.execute(
+        "SELECT state, args FROM routing_decisions WHERE action = 'worker_report'"
+    ).fetchone()
+    assert row["state"] == "pending_human"
+    args = json.loads(row["args"])
+    assert args["needs_decision"] is True
+    assert "needs_decision" not in args["proposal"]
+
+
+def test_failed_node_verification_creates_upward_report(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    _ticket_id, info = dispatched(conn, hub, ws, external_id="event-verify-fail")
+    failed = {
+        **FIRST_RESULT,
+        "verification": {
+            "state": "failed",
+            "command": "python -m pytest -q",
+            "exit_code": 1,
+            "log_tail": "AssertionError: boom",
+            "head_sha": "abc1234",
+        },
+    }
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": info["worker_id"], "result": failed},
+            worker_row(conn, info["worker_id"]),
+        )
+    )
+    rows = conn.execute(
+        "SELECT state, args FROM routing_decisions WHERE action = 'worker_report'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["state"] == "pending_human"
+    args = json.loads(rows[0]["args"])
+    assert args["kind"] == "blocker"
+    assert args["needs_decision"] is True
+    assert "Node verification failed" in args["summary"]
+    assert "AssertionError: boom" in args["summary"]
+
+
+def test_out_of_scope_candidate_creates_upward_report(rig):
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws)
+    ticket_id, info = dispatched(conn, hub, ws, external_id="event-scope-bad")
+    store.set_ticket_scope(conn, ticket_id, {"allow": ["backend/**"], "deny": ["frontend/**"]})
+    result = {**FIRST_RESULT, "changed_files": ["frontend/App.vue"]}
+    asyncio.run(
+        hub._on_result(
+            {"t": "result", "worker_id": info["worker_id"], "result": result},
+            worker_row(conn, info["worker_id"]),
+        )
+    )
+    rows = conn.execute(
+        "SELECT state, args FROM routing_decisions WHERE action = 'worker_report'"
+    ).fetchall()
+    assert len(rows) == 1
+    args = json.loads(rows[0]["args"])
+    assert rows[0]["state"] == "pending_human"
+    assert "exceed the ticket scope" in args["summary"]
+    assert "frontend/App.vue" in args["summary"]

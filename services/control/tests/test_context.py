@@ -309,3 +309,33 @@ def test_bundle_inlines_scoped_memories(conn):
     assert any("Global note about uploads" in item["text"] for item in memories)
     assert any("Ticket note" in item["text"] for item in memories)
     assert bundle["slices"][0]["kind"] == "brief"
+
+
+def test_worker_report_slice_redacts_secret_proposal(conn):
+    ids = _seed_full(conn)
+    token = "skein_ct_" + "b" * 40
+    conn.execute(
+        "INSERT INTO routing_decisions"
+        " (id, scope, ticket_id, dispatch_id, source, actor, action, args, reason, state,"
+        "  created_at)"
+        " VALUES ('rep-1', 'worker', 'tk1', 'd-1', 'worker', 'w-1', 'worker_report', ?,"
+        "         'scope conflict', 'pending_human', ?)",
+        (
+            json.dumps(
+                {
+                    "kind": "concern",
+                    "severity": "warning",
+                    "summary": "scope conflict",
+                    "proposal": {"summary": "do not leak " + token},
+                    "needs_decision": True,
+                },
+                ensure_ascii=False,
+            ),
+            10.0,
+        ),
+    )
+    bundle = context.build_ticket_context(conn, ids["ticket_id"])
+    reports = [item for item in bundle["slices"] if item["kind"] == "report"]
+    assert len(reports) == 1
+    assert token not in reports[0]["text"]
+    assert "worker_report concern/warning" in reports[0]["text"]

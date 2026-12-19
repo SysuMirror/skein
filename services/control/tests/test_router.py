@@ -1,10 +1,11 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from skein import context, db, store
+from skein import context, db, routing, store
 from skein.auth import Principal
 from skein.llm import ChatResult, ModelError
 from skein.router import Router
@@ -14,6 +15,7 @@ class FakeHub:
     def __init__(self):
         self.dispatched = []
         self.cancelled = []
+        self.delivered = []
 
     def available_repo_targets(self):
         return ["app"]
@@ -25,6 +27,12 @@ class FakeHub:
     async def cancel_ticket(self, ticket_id):
         self.cancelled.append(ticket_id)
         return True
+
+    async def deliver(self, trigger_id):
+        self.delivered.append(trigger_id)
+        return SimpleNamespace(
+            state="delivering", reason="direct", direct=True, retryable=False
+        )
 
 
 class FakeModel:
@@ -436,6 +444,54 @@ def test_chat_flag_conflict_records_pending_human_decision(conn):
     assert pending[0]["action"] == "flag_conflict"
     assert pending[0]["reason"] == "opposite self-vote rules"
     assert set(json.loads(pending[0]["args"])["tickets"]) == set(codes)
+
+
+def test_model_tick_inspects_history_before_deciding(conn):
+    staged = make_ticket(conn, "event-staged")
+    old = make_ticket(conn, "event-old")
+    conn.execute(
+        "UPDATE tickets SET title = 'Existing self-vote rule', status = 'done' WHERE id = ?",
+        (old,),
+    )
+    codes = {
+        row["id"]: row["code"]
+        for row in conn.execute("SELECT id, code FROM tickets").fetchall()
+    }
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {
+                "reply": "Checking the existing rule first.",
+                "actions": [
+                    {"tool": "inspect", "args": {"ticket": codes[old]}}
+                ],
+            },
+            {
+                "reply": "History checked; dispatching the staged ticket.",
+                "actions": [
+                    {
+                        "tool": "dispatch",
+                        "args": {"ticket": codes[staged], "repo_target": "app"},
+                    }
+                ],
+            },
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    dispatched = asyncio.run(router.tick())
+
+    assert model.calls == 2
+    assert hub.dispatched == [(staged, "app")]
+    assert dispatched and dispatched[0]["ticket"] == codes[staged]
+    followup_text = model.requests[1][-1]["content"]
+    assert "Tool results:" in followup_text
+    assert codes[old] in followup_text
+    tools = json.loads(
+        conn.execute("SELECT tool_calls FROM router_turns").fetchone()["tool_calls"]
+    )
+    assert [item["tool"] for item in tools] == ["inspect", "dispatch"]
 
 
 def test_model_tick_with_no_staged_tickets_never_calls_the_model(conn):
@@ -1972,3 +2028,257 @@ def test_chat_remember_validates_scope_and_followup_cannot_write_memory(conn):
     from skein import memory
 
     assert memory.recall(conn, "side effect") == []
+
+
+def _active_ticket_with_worker(conn):
+    ticket_id = make_ticket(conn, "event-active")
+    thread_id = conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()["thread_id"]
+    store.bind_thread(conn, thread_id, "ticket", ticket_id)
+    now = time.time()
+    conn.execute(
+        "INSERT INTO workers"
+        " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
+        "  created_at, updated_at)"
+        " VALUES ('w-report', 'n1', 'app', ?, ?, 'busy', ?, ?, ?)",
+        (ticket_id, thread_id, now, now, now),
+    )
+    assert store.claim_writer(
+        conn, thread_id=thread_id, ticket_id=ticket_id, worker_id="w-report"
+    )
+    conn.execute(
+        "UPDATE tickets SET status = 'running', updated_at = ? WHERE id = ?",
+        (now, ticket_id),
+    )
+    return ticket_id, thread_id
+
+
+def _worker_report(conn, ticket_id, *, proposal=None, needs_decision=True):
+    recorded = routing.record_worker_report(
+        conn,
+        ticket_id=ticket_id,
+        worker_id="w-report",
+        dispatch_id="d-1",
+        report={
+            "kind": "proposal",
+            "severity": "warning",
+            "summary": "Scope needs to change to finish the ticket",
+            "proposal": proposal or {"summary": "extend the plan"},
+            "needs_decision": needs_decision,
+        },
+    )
+    assert recorded is not None
+    return str(recorded["decision"]["id"])
+
+
+def test_router_tick_escalates_worker_proposal_to_human(conn):
+    ticket_id, _thread_id = _active_ticket_with_worker(conn)
+    report_id = _worker_report(
+        conn,
+        ticket_id,
+        proposal={"scope": {"allow": ["backend/**"], "deny": []}},
+    )
+    model = FakeModel(
+        {
+            "reply": "Escalating the scope proposal.",
+            "actions": [
+                {
+                    "tool": "decide_report",
+                    "args": {
+                        "report": report_id,
+                        "decision": "escalate",
+                        "message": "Recommend allowing backend/** only and steering the worker.",
+                        "reason": "scope changes need client approval",
+                    },
+                }
+            ],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    assert asyncio.run(router.tick()) == []
+    report = routing.worker_report(conn, report_id)
+    assert report["state"] == "pending_human"
+    assert report["resolution"]["decision"] == "escalate"
+    assert "Recommend allowing" in report["resolution"]["recommendation"]
+    assert hub.delivered == []
+    assert routing.pending_count(conn) == 1
+
+
+def test_router_tick_approves_small_report_and_steers_worker(conn):
+    ticket_id, _thread_id = _active_ticket_with_worker(conn)
+    report_id = _worker_report(
+        conn,
+        ticket_id,
+        proposal={"summary": "Run only the focused test file first"},
+        needs_decision=True,
+    )
+    model = FakeModel(
+        {
+            "reply": "Proposal is within manager authority.",
+            "actions": [
+                {
+                    "tool": "decide_report",
+                    "args": {
+                        "report": report_id,
+                        "decision": "approve",
+                        "message": "Approved: run the focused test first, then finish.",
+                        "reason": "within current scope",
+                    },
+                }
+            ],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    assert asyncio.run(router.tick()) == []
+    assert len(hub.delivered) == 1
+    report = routing.worker_report(conn, report_id)
+    assert report["state"] == "done"
+    assert report["resolution"]["decision"] == "approve"
+    assert report["resolution"]["steer"]["state"] == "delivering"
+    trigger = conn.execute(
+        "SELECT state, reason, text FROM triggers WHERE source = 'router' ORDER BY created_at DESC LIMIT 1"
+    ).fetchone()
+    assert trigger["state"] == "delivering"
+    assert "Approved: run the focused" in trigger["text"]
+    assert routing.pending_count(conn) == 0
+
+
+def test_router_cannot_self_approve_supervisor_scope_proposal(conn):
+    ticket_id, _thread_id = _active_ticket_with_worker(conn)
+    report_id = _worker_report(
+        conn,
+        ticket_id,
+        proposal={"scope": {"allow": ["backend/**"], "deny": []}},
+    )
+    model = FakeModel(
+        {
+            "reply": "I will approve this myself.",
+            "actions": [
+                {
+                    "tool": "decide_report",
+                    "args": {
+                        "report": report_id,
+                        "decision": "approve",
+                        "message": "approved",
+                    },
+                }
+            ],
+        }
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    assert asyncio.run(router.tick()) == []
+    report = routing.worker_report(conn, report_id)
+    assert report["state"] == "pending_human"
+    assert report["resolution"] == {}
+    tools = json.loads(
+        conn.execute("SELECT tool_calls FROM router_turns").fetchone()["tool_calls"]
+    )
+    assert tools and tools[0]["error"] == "must_escalate_supervisor_approval"
+
+
+class BlankThenModel:
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls = 0
+
+    async def complete(self, model, messages):
+        self.calls += 1
+        if self.calls == 1:
+            return ChatResult("", 10, 5)
+        return ChatResult(json.dumps(self.payload), 10, 5)
+
+
+def test_model_tick_retries_an_empty_model_answer_once(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = BlankThenModel(
+        {
+            "reply": "Dispatching after retry.",
+            "actions": [{"tool": "dispatch", "args": {"ticket": code, "repo_target": "app"}}],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    asyncio.run(router.tick())
+
+    assert model.calls == 2
+    assert hub.dispatched == [(ticket_id, "app")]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM routing_decisions WHERE action = 'tick_stalled'"
+    ).fetchone()[0] == 0
+
+
+class ProseThenJsonModel:
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls = 0
+
+    async def complete(self, model, messages):
+        self.calls += 1
+        if self.calls == 1:
+            return ChatResult("Let me inspect the ticket first.", 10, 5)
+        return ChatResult(json.dumps(self.payload), 10, 5)
+
+
+def test_model_tick_corrects_prose_only_answer_into_json(conn):
+    ticket_id = make_ticket(conn)
+    code = conn.execute("SELECT code FROM tickets WHERE id = ?", (ticket_id,)).fetchone()["code"]
+    model = ProseThenJsonModel(
+        {
+            "reply": "Dispatching.",
+            "actions": [{"tool": "dispatch", "args": {"ticket": code, "repo_target": "app"}}],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    asyncio.run(router.tick())
+
+    assert model.calls == 2
+    assert hub.dispatched == [(ticket_id, "app")]
+
+
+def test_router_can_approve_an_info_concern_that_mentions_no_scope_change(conn):
+    ticket_id, _thread_id = _active_ticket_with_worker(conn)
+    report_id = _worker_report(
+        conn,
+        ticket_id,
+        proposal={"summary": "No scope change needed; optional cleanup later."},
+        needs_decision=False,
+    )
+    model = FakeModel(
+        {
+            "reply": "Approving the concern as no action needed.",
+            "actions": [
+                {
+                    "tool": "decide_report",
+                    "args": {
+                        "report": report_id,
+                        "decision": "approve",
+                        "message": "No scope change needed; continue the current plan.",
+                    },
+                }
+            ],
+        }
+    )
+    hub = FakeHub()
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+    router._last_model_tick = 0.0
+
+    asyncio.run(router.tick())
+
+    report = routing.worker_report(conn, report_id)
+    assert report["state"] == "done"
+    assert report["resolution"]["decision"] == "approve"

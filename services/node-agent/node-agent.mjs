@@ -23,6 +23,7 @@ import { runVerification as verifyCommand } from './verify.mjs';
 import { recoverInflightWorker, scanWorkersForRecovery } from './recovery.mjs';
 import { UsageTracker, runWithBudget } from './budget.mjs';
 import { probeBaseline } from './baseline.mjs';
+import { extractReports, REPORT_RULES } from './worker-reports.mjs';
 
 const env = process.env;
 const CONTROL_URL = (env.SKEIN_CONTROL_URL || '').replace(/\/+$/, '');
@@ -165,7 +166,8 @@ const WORKER_RULES = `You are a Skein worker. Work only in the current repositor
 3. Commit your work on the fix branch with the ticket code in the message.
 4. Do not push, deploy, merge, or change credentials. The control plane pushes the branch and opens the draft PR.
 5. If you are blocked (missing credentials, broken environment), stop and say exactly what is blocking you; never invent a result.
-6. Your final message is a short summary: what changed, how you tested it, and any remaining risk.`;
+6. Your final message is a short summary: what changed, how you tested it, and any remaining risk.
+${REPORT_RULES}`;
 
 const sandboxed = env.IS_SANDBOX === '1' || existsSync('/.dockerenv') || !!env.POD_NAME;
 
@@ -359,6 +361,7 @@ function runAgent(
     tools = '',
     timeoutMs = TASK_TIMEOUT_MS,
     tokenBudget = 0,
+    onReport = () => {},
   },
 ) {
   return new Promise((resolve) => {
@@ -402,6 +405,19 @@ function runAgent(
     let stoppedForBudget = false;
     let finalUsage = 0;
     let killTimer = null;
+    const reported = new Set();
+    const emitReports = (text) => {
+      for (const report of extractReports(text)) {
+        const key = JSON.stringify(report);
+        if (reported.has(key)) continue;
+        reported.add(key);
+        try {
+          onReport(report);
+        } catch {
+          // Reporting upward must never break the worker turn.
+        }
+      }
+    };
     const tokenTrack = new UsageTracker({
       homeDir: home,
       sessionId: resume || '',
@@ -469,7 +485,10 @@ function runAgent(
         tokenTrack.observe(assistant.id, assistant.usage ?? message.usage);
         checkTokenBudget();
         for (const content of assistant.content ?? []) {
-          if (content.type === 'text' && content.text) finalText = content.text;
+          if (content.type === 'text' && content.text) {
+            finalText = content.text;
+            emitReports(content.text);
+          }
           if (content.type === 'tool_use' && Date.now() - lastProgress > 2500) {
             lastProgress = Date.now();
             const brief =
@@ -488,7 +507,10 @@ function runAgent(
         if (!stoppedForBudget && !timedOut) {
           errored = message.subtype !== 'success' ? message.result || message.subtype : null;
         }
-        if (message.result) finalText = message.result;
+        if (message.result) {
+          finalText = message.result;
+          emitReports(message.result);
+        }
       }
     };
 
@@ -876,6 +898,14 @@ Complete this ticket.${advisoryResumeSuffix(worker, ticket)}`;
       tools,
       onProgress: (step, text) =>
         send({ t: 'progress', ticket_id: ticket.id, worker_id: workerId, step, message: text, pct: 50 }),
+      onReport: (report) =>
+        send({
+          t: 'worker.report',
+          ticket_id: ticket.id,
+          worker_id: workerId,
+          dispatch_id: dispatchId,
+          report,
+        }),
     });
     const tokensUsed = Number(result.tokens) || 0;
     if (turnAbandoned(workerId, worker, ticket.id)) {
@@ -1000,6 +1030,14 @@ async function processSteers(workerId) {
       workerId,
       home: worker.home,
       tools,
+      onReport: (report) =>
+        send({
+          t: 'worker.report',
+          ticket_id: worker.ticket_id,
+          worker_id: workerId,
+          dispatch_id: worker.inflight?.dispatch_id || worker.dispatch_id || '',
+          report,
+        }),
     });
     if (turnAbandoned(workerId, worker, worker.ticket_id)) {
       cancelled.delete(worker.ticket_id);

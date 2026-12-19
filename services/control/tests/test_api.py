@@ -1,11 +1,12 @@
 import base64
+import json
 import time
 
 import pytest
 from channel_helpers import steer_frames, subscribed_worker
 from helpers import header_config, machine, make_app, signed_in
 
-from skein import store
+from skein import routing, store
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.verifier import VerificationResult
 
@@ -1273,3 +1274,105 @@ def test_node_drain_and_resume_routes(tmp_path):
     assert resumed.json()["status"] == "online"
     assert rig.client.post("/internal/nodes/missing/drain", headers=machine()).status_code == 404
     assert rig.audit("node.drain")[0]["detail"]["node_id"] == "n1"
+
+
+def test_report_decision_endpoint_resolves_with_reviewer_permission(rig):
+    created = rig.client.post(
+        "/internal/triggers",
+        json={
+            "source": "community",
+            "external_id": "event-report",
+            "title": "Reported ticket",
+            "text": "Something needs a decision.",
+            "mentioned": True,
+        },
+        headers=machine(),
+    ).json()
+    ticket_id = created["ticket_id"]
+    recorded = routing.record_worker_report(
+        rig.conn,
+        ticket_id=ticket_id,
+        worker_id="w-report",
+        dispatch_id="d-report",
+        report={
+            "kind": "proposal",
+            "severity": "warning",
+            "summary": "Scope needs to change",
+            "proposal": {"scope": {"allow": ["backend/**"], "deny": []}},
+            "needs_decision": True,
+        },
+    )
+    assert recorded is not None
+    report_id = recorded["decision"]["id"]
+    assert rig.client.post(
+        f"/internal/reports/{report_id}/decision",
+        json={"decision": "approve"},
+        headers=machine(),
+    ).status_code == 403
+    assert rig.client.post(
+        f"/internal/reports/{report_id}/decision",
+        json={"decision": "approve"},
+        headers=signed_in("u2", "member"),
+    ).status_code == 403
+    approved = rig.client.post(
+        f"/internal/reports/{report_id}/decision",
+        json={"decision": "approve", "note": "Approved by owner"},
+        headers=signed_in("u1", "admin"),
+    )
+    assert approved.status_code == 200, approved.text
+    body = approved.json()
+    assert body["report"]["state"] == "done"
+    assert body["report"]["resolution"]["decision"] == "approve"
+    assert body["report"]["resolution"]["instruction"] == "Approved by owner"
+    assert body["applied"] == {"scope": {"allow": ["backend/**"], "deny": []}}
+    ticket = rig.conn.execute(
+        "SELECT scope FROM tickets WHERE id = ?", (ticket_id,)
+    ).fetchone()
+    assert json.loads(ticket["scope"]) == {"allow": ["backend/**"], "deny": []}
+    assert any(item["action"] == "report.apply" for item in rig.audit("report.apply"))
+    memory_row = rig.conn.execute(
+        "SELECT content, tags FROM memories WHERE key = ?",
+        (f"report-decision:{report_id}",),
+    ).fetchone()
+    assert memory_row is not None
+    assert "Report decision" in memory_row["content"]
+    assert "approve" in json.loads(memory_row["tags"])
+    again = rig.client.post(
+        f"/internal/reports/{report_id}/decision",
+        json={"decision": "reject"},
+        headers=signed_in("u1", "admin"),
+    )
+    assert (again.status_code, again.json()["detail"]) == (409, "report_already_resolved")
+
+
+def test_list_worker_reports_route_filters_and_redacts(rig):
+    ticket_id = _ticket_in_review(rig)
+    _record_report(rig.conn, ticket_id, "proposal", "scope conflict", needs_decision=True)
+    _record_report(rig.conn, ticket_id, "concern", "cleanup note", needs_decision=False)
+    listed = rig.client.get("/internal/reports", headers=signed_in("u2", "member"))
+    assert listed.status_code == 200
+    reports = listed.json()["reports"]
+    assert len(reports) == 2
+    assert reports[0]["ticket_id"] == ticket_id
+    assert reports[0]["kind"] == "concern"
+    filtered = rig.client.get(
+        "/internal/reports?state=pending_human", headers=signed_in("u2", "member")
+    ).json()["reports"]
+    assert len(filtered) == 1 and filtered[0]["state"] == "pending_human"
+    assert rig.client.get("/internal/reports").status_code == 401
+
+
+def _record_report(conn, ticket_id, kind, summary, *, needs_decision):
+    return routing.record_worker_report(
+        conn,
+        ticket_id=ticket_id,
+        worker_id="w-listing",
+        dispatch_id="d-listing",
+        report={
+            "kind": kind,
+            "severity": "warning",
+            "summary": summary,
+            "proposal": {"summary": "next step " + summary},
+            "needs_decision": needs_decision,
+        },
+    )

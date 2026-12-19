@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from skein import db
+from skein import db, routing
 from skein.text import redact
 
 
@@ -201,11 +201,32 @@ def brief(
                 "failed_at": row["updated_at"],
             }
         )
+    reports: list[dict] = []
+    for item in routing.open_worker_reports(conn, limit=min(size, 10)):
+        proposal = item.get("proposal")
+        reports.append(
+            {
+                "id": str(item["id"]),
+                "ticket_id": str(item.get("ticket_id") or ""),
+                "ticket_code": str(item.get("ticket_code") or ""),
+                "worker_id": str(item.get("worker_id") or ""),
+                "kind": str(item.get("kind") or ""),
+                "severity": str(item.get("severity") or ""),
+                "summary": redact(item.get("summary") or "")[:300],
+                "proposal": redact(json.dumps(proposal, ensure_ascii=False, sort_keys=True))[:400]
+                if isinstance(proposal, dict) and proposal
+                else "",
+                "needs_decision": bool(item.get("needs_decision")),
+                "state": str(item.get("state") or ""),
+                "age_s": int(now - float(item.get("created_at") or now)),
+            }
+        )
     return {
         "generated_at": now,
         "signals": signals(conn, now=now),
         "active_dispatches": active,
         "recent_failed": failed,
+        "open_worker_reports": reports,
         "open_findings": list_findings(conn, state="open", limit=size),
     }
 

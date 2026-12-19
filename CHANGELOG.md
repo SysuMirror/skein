@@ -8,6 +8,54 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Agentic company — iteration 10: consolidated the company model and layered upward
+  feedback contract in the architecture guide and map; final werewolf acceptance used
+  workspace-aware semantic intake for a replay-summary requirement and verified the full
+  worker → manager → supervisor → memory → observability trail.
+- Agentic company — iteration 7: final report decisions are remembered as ticket-scoped
+  durable memories (`report-decision:<id>`, tags `report-decision` + decision) and the
+  Context Bundle `report` slice shows the resolution (`decision by actor: instruction/note`),
+  giving cross-session handoff without a new store.
+- Agentic company — iteration 8: Watchdog brief now includes redacted
+  `open_worker_reports` (kind, severity, summary, proposal, needs_decision, age) and the
+  Watchdog agent prompt treats unresolved escalations/verification reports as important
+  context.
+- Agentic company — iteration 9: operator observability adds `GET /internal/reports`
+  (`state`/`ticket_id`/`limit` filters) over worker reports and escalations, and Router
+  prompts rank critical/urgent work (blocking escalations, failed verification, crashes)
+  before lower-priority staged work.
+- Agentic company — iteration 5: supervisor report decisions now apply structured worker
+  proposals. Approving a reviewable report validates and applies `scope`, `execution`
+  and/or `acceptance` from the proposal to the ticket (audited `report.apply`) before the
+  instruction follow-up is delivered; invalid proposals return 422 without resolving the
+  report.
+- Agentic company — iteration 6: verification and scope failures feed upward. Node
+  verification failure/error, control verification failure/mismatch and out-of-scope
+  candidate files create pending `worker_report` blocker/concern entries in the routing
+  ledger so Router ticks and the operator inbox surface them as employee reports.
+- Agentic company — iteration 4: Router semantic intake is now workspace-aware. The intake
+  model receives existing non-rejected tickets (code/title/status/summary/acceptance/scope),
+  open worker reports and repo targets with the queued triggers, and is prompted as a
+  manager to spot duplicate/conflicting work before deciding ticket/record/ignore. Proactive
+  ticks also retry blank model replies once and correct prose-only replies into the JSON
+  envelope; malformed nested `needs_decision` in worker proposals is promoted.
+- Agentic company — iteration 3: layered upward triage. Router proactive ticks now read
+  open `worker_report` entries and can call `decide_report` to approve/reject proposals
+  within manager authority (steering the worker) or escalate protected scope/acceptance/
+  verification/budget proposals to the client as `pending_human` with a recommendation;
+  `POST /internal/reports/{id}/decision` lets a human reviewer approve/reject an escalated
+  report and sends the resulting instruction to the worker.
+- Agentic company — iteration 2: worker upward feedback protocol. Workers can emit a
+  `SKEIN_REPORT:` marker (concern/proposal/blocker with a prepared proposal and
+  `needs_decision`); `worker-reports.mjs` parses/normalizes it, node-agent sends a
+  `worker.report` frame, control stores a `worker_report` routing decision and exposes it
+  in the Context Bundle `report` slice (pending human when a decision is requested).
+- Agentic company — iteration 1: reframed Router prompts around the client → Router
+  manager → workers organization and hard rules as fallback/observability; proactive
+  ticks now run up to two bounded read-only planning rounds (`inspect`, `search`,
+  `recall`) and feed results back before executing `dispatch`/`cancel`/`flag_conflict`.
+  A werewolf ticket referencing an earlier rule was inspected and dispatched by the live
+  manager loop.
 - Conflict-aware Router feedback: proactive model ticks now receive each staged ticket's
   summary, acceptance and scope; the new `flag_conflict` tool records a deduplicated
   `pending_human` decision and holds the affected staged tickets instead of dispatching

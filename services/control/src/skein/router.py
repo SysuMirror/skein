@@ -674,6 +674,39 @@ class Router:
                 decisions[ref] = item
         return decisions
 
+    def _intake_context(self) -> dict:
+        tickets = []
+        for row in self._conn.execute(
+            "SELECT code, title, status, summary, acceptance, scope, updated_at"
+            " FROM tickets WHERE status != 'rejected'"
+            " ORDER BY updated_at DESC, rowid DESC LIMIT 12"
+        ).fetchall():
+            tickets.append(
+                {
+                    "code": str(row["code"] or ""),
+                    "title": str(row["title"] or ""),
+                    "status": str(row["status"] or ""),
+                    "summary": str(row["summary"] or "")[:300],
+                    "acceptance": db.json_list(row["acceptance"]),
+                    "scope": db.json_object(row["scope"]),
+                }
+            )
+        reports = [
+            {
+                "id": item["id"],
+                "ticket_code": item.get("ticket_code", ""),
+                "kind": item["kind"],
+                "summary": item["summary"][:250],
+                "needs_decision": item["needs_decision"],
+            }
+            for item in routing.open_worker_reports(self._conn, limit=5)
+        ]
+        return {
+            "repo_targets": self._hub.available_repo_targets(),
+            "tickets": tickets,
+            "open_worker_reports": reports,
+        }
+
     async def _intake_tick(self) -> list[dict]:
         """Semantic slow path: one model call decides a batch of queued triggers."""
         if not self._intake or self._mode != "model" or not self._model_ready():
@@ -707,8 +740,12 @@ class Router:
             {"role": "system", "content": INTAKE_SYSTEM},
             {
                 "role": "user",
-                "content": "Inbound events:\n"
-                + json.dumps({"triggers": batch}, ensure_ascii=False),
+                "content": (
+                    "Workspace state:\n"
+                    + json.dumps(self._intake_context(), ensure_ascii=False)
+                    + "\n\nInbound events:\n"
+                    + json.dumps({"triggers": batch}, ensure_ascii=False)
+                ),
             },
         ]
         self._ensure_session(INTAKE_SESSION)
@@ -883,10 +920,6 @@ class Router:
         now = time.monotonic()
         if self._last_model_tick and now - self._last_model_tick < MODEL_TICK_INTERVAL:
             return []
-        active = self._active_dispatches()
-        if self._max_active and active >= self._max_active:
-            self._block("*", "active_cap")
-            return []
         blocked_sources: list[str] = []
         for row in self._conn.execute(
             "SELECT DISTINCT source FROM tickets"
@@ -911,8 +944,20 @@ class Router:
             }
             for row in self._auto_dispatch_candidates(blocked_sources)
         ]
-        if not staged:
+        open_reports = routing.open_worker_reports(self._conn, limit=5)
+        if not staged and not open_reports:
             return []
+        active = self._active_dispatches()
+        if self._max_active and active >= self._max_active:
+            self._block("*", "active_cap")
+            if not open_reports:
+                return []
+        report_section = (
+            "\n\nOpen worker reports:\n"
+            + json.dumps(open_reports, ensure_ascii=False)
+            if open_reports
+            else ""
+        )
         messages = [
             {
                 "role": "system",
@@ -925,13 +970,25 @@ class Router:
                     + json.dumps(self._state_context(), ensure_ascii=False)
                     + "\n\nStaged tickets:\n"
                     + json.dumps(staged, ensure_ascii=False)
+                    + report_section
                 ),
             },
         ]
         self._last_model_tick = time.monotonic()
         self._ensure_session("primary")
         turn_id = db.new_id()
-        self._record_turn(turn_id, "primary", "running", len(staged), [], [], self._model, 0, 0, 0)
+        self._record_turn(
+            turn_id,
+            "primary",
+            "running",
+            len(staged) + len(open_reports),
+            [],
+            [],
+            self._model,
+            0,
+            0,
+            0,
+        )
         started = time.monotonic()
         prompt_tokens = 0
         completion_tokens = 0
@@ -939,19 +996,101 @@ class Router:
         dispatched: list[dict] = []
         try:
             result = await self._model_client.complete(self._model, messages)
-            prompt_tokens = result.prompt_tokens
-            completion_tokens = result.completion_tokens
-            parsed = parse_json_object(result.content) or {}
-            actions = parsed.get("actions")
-            actions = actions if isinstance(actions, list) else []
-            # A proactive tick may only move existing work or flag a conflict. Do not
-            # let the model create tickets or inspect arbitrary state outside this contract.
-            allowed = {"dispatch", "cancel", "flag_conflict"}
+            prompt_tokens += result.prompt_tokens
+            completion_tokens += result.completion_tokens
+            if not str(result.content or "").strip():
+                # A reasoning model can spend the whole output budget thinking; retry
+                # once before reporting a stalled tick to a person.
+                result = await self._model_client.complete(self._model, messages)
+                prompt_tokens += result.prompt_tokens
+                completion_tokens += result.completion_tokens
+            if str(result.content or "").strip() and parse_json_object(result.content) is None:
+                # Nudge a model that answered with prose instead of the JSON envelope.
+                try:
+                    corrected = await self._model_client.complete(
+                        self._model,
+                        [
+                            *messages,
+                            {"role": "assistant", "content": str(result.content or "")},
+                            {
+                                "role": "user",
+                                "content": "Return only the JSON object described in the system prompt, with reply and actions. No prose.",
+                            },
+                        ],
+                    )
+                except ModelError:
+                    corrected = None
+                if corrected is not None:
+                    prompt_tokens += corrected.prompt_tokens
+                    completion_tokens += corrected.completion_tokens
+                    if parse_json_object(corrected.content) is not None:
+                        result = corrected
+
+            def _parse_actions(content: str) -> tuple[dict, list[dict]]:
+                parsed_obj = parse_json_object(content) or {}
+                raw_actions = parsed_obj.get("actions")
+                if not isinstance(raw_actions, list):
+                    raw_actions = []
+                return parsed_obj, [
+                    action for action in raw_actions if isinstance(action, dict)
+                ]
+
+            parsed, actions = _parse_actions(result.content)
+            reply = (
+                str(parsed.get("reply") or "").strip()
+                or str(result.content or "").strip()[:500]
+            )
+            read_tools = {"inspect", "search", "recall"}
+            read_results: list[dict] = []
+            # A manager may check the record before deciding. Feed up to two rounds of
+            # read-only tool results back to the model, then execute its final decision.
+            for _round in range(2):
+                read_actions = [
+                    action
+                    for action in actions[: max(8, self._max_batch)]
+                    if tool_call(action)[0] in read_tools
+                ]
+                if not read_actions:
+                    break
+                before = len(executed)
+                for action in read_actions[:2]:
+                    item, _decision = await self._recorded_execute(
+                        action, None, turn_id, "primary", "", batch=None, scope="tick"
+                    )
+                    executed.append(item)
+                new_results = [
+                    item
+                    for item in executed[before:]
+                    if item.get("tool") in read_tools and not item.get("error")
+                ]
+                if not new_results:
+                    break
+                read_results.extend(new_results)
+                conversation = [
+                    *messages,
+                    {"role": "assistant", "content": result.content},
+                    {
+                        "role": "user",
+                        "content": "Tool results:\n"
+                        + json.dumps(read_results, ensure_ascii=False),
+                    },
+                ]
+                try:
+                    result = await self._model_client.complete(self._model, conversation)
+                except ModelError:
+                    log.warning("router tick planning follow-up failed; keeping prior decision")
+                    break
+                prompt_tokens += result.prompt_tokens
+                completion_tokens += result.completion_tokens
+                parsed, actions = _parse_actions(result.content)
+                reply = str(parsed.get("reply") or "").strip() or reply
+            # A proactive tick may only move existing work, flag a conflict, or perform
+            # read-only planning; it may never create tickets or mutate ticket fields.
+            allowed = {"dispatch", "cancel", "flag_conflict", "decide_report"}
             candidates = [
                 action
                 for action in actions[: max(8, self._max_batch)]
-                if isinstance(action, dict)
-                and str(action.get("tool") or action.get("name") or "") in allowed
+                if tool_call(action)[0] in allowed
             ]
             batch_ids = {str(row["id"]) for row in staged} | {
                 str(row["code"]) for row in staged
@@ -1008,13 +1147,15 @@ class Router:
                 executed.append(item)
                 if not item.get("error") and ticket is not None:
                     acted_ticket_ids.add(str(ticket["id"]))
+                if not item.get("error") and item.get("ticket_id"):
+                    acted_ticket_ids.add(str(item["ticket_id"]))
                 if name == "dispatch" and not item.get("error"):
                     payload = {key: value for key, value in item.items() if key != "tool"}
                     dispatched.append({"ticket": ref, **payload})
             if acted_ticket_ids:
                 self._resolve_stall_holds(acted_ticket_ids)
-            if not candidates:
-                self._record_tick_stall(staged, parsed.get("reply"), actions)
+            if not candidates and staged:
+                self._record_tick_stall(staged, reply or parsed.get("reply"), actions)
             routing.resolve_pending(
                 self._conn, replay_key="model_unavailable:tick", note="model tick succeeded"
             )
@@ -1515,7 +1656,7 @@ class Router:
                     if ticket is not None and str(ticket["status"]) == "staged":
                         still_staged = True
                         break
-                if ids and not still_staged:
+                if not ids or not still_staged:
                     routing.resolve_pending(
                         self._conn, replay_key=key, note="no staged ticket remains"
                     )

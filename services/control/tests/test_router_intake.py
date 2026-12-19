@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from skein import db, triggers
+from skein import db, routing, triggers
 from skein.api import create_app
 from skein.config import Config
 from skein.connectors import ConnectorStore
@@ -357,3 +357,59 @@ def test_router_intake_config_requires_model_mode_and_gateway():
         Config.from_env({**base, "SKEIN_ROUTER_MODEL": ""})
     with pytest.raises(ValueError, match="SKEIN_ROUTER_INTAKE"):
         Config.from_env({**base, "SKEIN_LLM_KEY": ""})
+
+
+def test_intake_prompt_includes_workspace_tickets_and_reports(conn):
+    existing = triggers.ingest(
+        conn,
+        triggers.TriggerIn(
+            source="community",
+            external_id="existing-1",
+            thread_key="thread-existing",
+            title="Existing self-vote rule",
+            text="Keep the self-vote rule.",
+            mentioned=True,
+        ),
+    )
+    existing_ticket = conn.execute(
+        "SELECT id, code FROM tickets WHERE id = ?", (existing.ticket_id,)
+    ).fetchone()
+    routing.record_worker_report(
+        conn,
+        ticket_id=str(existing_ticket["id"]),
+        worker_id="w-existing",
+        dispatch_id="d-existing",
+        report={
+            "kind": "proposal",
+            "severity": "warning",
+            "summary": "Existing worker concern",
+            "proposal": {"summary": "extend scope"},
+            "needs_decision": True,
+        },
+    )
+    queued = queue(conn, "incoming-1", thread_key="thread-incoming", title="New request", text="Fix another thing.")
+    model = ScriptedModel(
+        [
+            {
+                "decisions": [
+                    {
+                        "trigger": queued.trigger_id,
+                        "action": "ticket",
+                        "reason": "new actionable work",
+                        "title": "Fix another thing",
+                        "summary": "Fix another thing.",
+                    }
+                ]
+            }
+        ]
+    )
+    router = Router(conn, FakeHub(), model_client=model, model="m", mode="model", intake=True)
+
+    asyncio.run(router._intake_tick())
+
+    prompt = model.requests[0][1]["content"]
+    assert "Workspace state:" in prompt
+    assert str(existing_ticket["code"]) in prompt
+    assert "Existing self-vote rule" in prompt
+    assert "Existing worker concern" in prompt
+    assert "Inbound events:" in prompt and queued.trigger_id in prompt

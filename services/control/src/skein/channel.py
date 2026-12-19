@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from skein import db, dispatch_lifecycle, observations, scheduler, store, triggers
+from skein import db, dispatch_lifecycle, observations, routing, scheduler, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.control_verification import ControlVerificationService
@@ -51,6 +51,7 @@ _WORKER_FRAMES = frozenset(
         "steer_applied",
         "worker.out_of_scope",
         "worker.released",
+        "worker.report",
     }
 )
 
@@ -363,6 +364,8 @@ class ChannelHub:
             self._on_out_of_scope(msg, worker)
         elif kind == "worker.released":
             self._on_released(msg, worker)
+        elif kind == "worker.report":
+            self._on_report(msg, worker)
         else:
             log.debug("unknown node frame t=%s node=%s", kind, node_id)
 
@@ -1199,6 +1202,43 @@ class ChannelHub:
                 "trigger.out_of_scope",
                 {"trigger_id": trigger_id, "worker_id": worker["id"]},
             )
+
+    def _on_report(self, msg: dict, worker: sqlite3.Row | None) -> None:
+        if worker is None:
+            return
+        ticket_id = str(worker["ticket_id"] or "")
+        reported_ticket = str(msg.get("ticket_id") or "")
+        if reported_ticket and ticket_id and reported_ticket != ticket_id:
+            db.record_audit(
+                self._conn,
+                "node",
+                "channel.reject",
+                {"t": "worker.report", "worker_id": worker["id"], "ticket_id": reported_ticket},
+            )
+            return
+        dispatch_id = str(msg.get("dispatch_id") or "")
+        recorded = routing.record_worker_report(
+            self._conn,
+            ticket_id=ticket_id,
+            worker_id=str(worker["id"]),
+            dispatch_id=dispatch_id,
+            report=msg.get("report"),
+        )
+        if recorded is None:
+            return
+        args = recorded["decision"].get("args") or {}
+        db.record_audit(
+            self._conn,
+            "node",
+            "worker.report",
+            {
+                "worker_id": worker["id"],
+                "ticket_id": ticket_id,
+                "dispatch_id": dispatch_id,
+                "kind": args.get("kind") if isinstance(args, dict) else "",
+                "needs_decision": bool(args.get("needs_decision")) if isinstance(args, dict) else False,
+            },
+        )
 
     def _on_released(self, msg: dict, worker: sqlite3.Row | None) -> None:
         if worker is None:

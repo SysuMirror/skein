@@ -319,6 +319,246 @@ def resolve_ticket_holds(
     return int(cursor.rowcount or 0)
 
 
+def record_worker_report(
+    conn: sqlite3.Connection,
+    *,
+    ticket_id: str,
+    worker_id: str,
+    dispatch_id: str = "",
+    report: object,
+) -> dict[str, Any] | None:
+    """Store one employee report from a worker in the routing decision ledger."""
+    if not isinstance(report, dict):
+        return None
+    kind = str(report.get("kind") or "concern").strip().lower()[:32] or "concern"
+    if kind not in ("concern", "proposal", "blocker", "handoff"):
+        kind = "concern"
+    severity = str(report.get("severity") or "warning").strip().lower()[:16] or "warning"
+    if severity not in ("info", "warning", "critical"):
+        severity = "warning"
+    summary = str(report.get("summary") or "").strip()[:1000]
+    if not summary:
+        return None
+    proposal_raw = report.get("proposal")
+    proposal = dict(proposal_raw) if isinstance(proposal_raw, dict) else {}
+    nested_decision = proposal.get("needs_decision") is True
+    proposal.pop("needs_decision", None)
+    if len(json.dumps(proposal, ensure_ascii=False)) > 4000:
+        proposal = {"summary": json.dumps(proposal, ensure_ascii=False)[:3900]}
+    needs_decision = bool(report.get("needs_decision")) or nested_decision
+    digest = input_digest(summary + json.dumps(proposal, ensure_ascii=False, sort_keys=True))
+    replay_key = f"worker_report:{dispatch_id or worker_id}:{digest}"
+    args = {
+        "worker_id": worker_id,
+        "kind": kind,
+        "severity": severity,
+        "summary": summary,
+        "proposal": proposal,
+        "needs_decision": needs_decision,
+    }
+    return record_decision(
+        conn,
+        action="worker_report",
+        scope="worker",
+        args=args,
+        state="pending_human" if needs_decision else "recorded",
+        replay_key=replay_key,
+        reason=summary,
+        ticket_id=ticket_id,
+        dispatch_id=dispatch_id,
+        source="worker",
+        actor=worker_id,
+        refs=[ticket_id, worker_id],
+        input_text=summary,
+    )
+
+
+def worker_report(conn: sqlite3.Connection, report_id: str) -> dict[str, Any] | None:
+    """Read one worker_report decision row with parsed args/resolution."""
+    row = conn.execute(
+        "SELECT * FROM routing_decisions WHERE id = ? AND action = 'worker_report'",
+        (report_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _worker_report_view(row)
+
+
+def _worker_report_view(row: sqlite3.Row) -> dict[str, Any]:
+    args = db.json_object(row["args"])
+    resolution = args.get("resolution") if isinstance(args.get("resolution"), dict) else {}
+    return {
+        "id": str(row["id"]),
+        "ticket_id": str(row["ticket_id"] or ""),
+        "dispatch_id": str(row["dispatch_id"] or ""),
+        "worker_id": str(row["actor"] or args.get("worker_id") or ""),
+        "kind": str(args.get("kind") or "concern"),
+        "severity": str(args.get("severity") or "warning"),
+        "summary": str(args.get("summary") or row["reason"] or ""),
+        "proposal": args.get("proposal") if isinstance(args.get("proposal"), dict) else {},
+        "needs_decision": bool(args.get("needs_decision")),
+        "state": str(row["state"] or ""),
+        "resolution": resolution,
+        "created_at": float(row["created_at"] or 0),
+    }
+
+
+def list_worker_reports(
+    conn: sqlite3.Connection,
+    *,
+    state: str = "",
+    ticket_id: str = "",
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """List worker reports newest first, optionally filtered by state/ticket."""
+    clauses = ["action = 'worker_report'"]
+    params: list[Any] = []
+    if state:
+        clauses.append("state = ?")
+        params.append(state)
+    if ticket_id:
+        clauses.append("ticket_id = ?")
+        params.append(ticket_id)
+    size = max(1, min(int(limit or 50), 200))
+    rows = conn.execute(
+        f"SELECT * FROM routing_decisions WHERE {' AND '.join(clauses)}"
+        " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (*params, size),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        view = _worker_report_view(row)
+        ticket = conn.execute(
+            "SELECT code, title FROM tickets WHERE id = ?", (view["ticket_id"],)
+        ).fetchone()
+        view["ticket_code"] = str(ticket["code"] or "") if ticket is not None else ""
+        view["ticket_title"] = str(ticket["title"] or "") if ticket is not None else ""
+        out.append(view)
+    return out
+
+
+def open_worker_reports(
+    conn: sqlite3.Connection, *, limit: int = 10
+) -> list[dict[str, Any]]:
+    """Unresolved worker reports, oldest first, joined with current ticket state."""
+    rows = conn.execute(
+        "SELECT * FROM routing_decisions WHERE action = 'worker_report'"
+        " AND state IN ('recorded', 'pending_human')"
+        " ORDER BY created_at ASC, rowid ASC LIMIT 100"
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        view = _worker_report_view(row)
+        if view["resolution"]:
+            continue
+        ticket = conn.execute(
+            "SELECT code, title, status FROM tickets WHERE id = ?",
+            (view["ticket_id"],),
+        ).fetchone()
+        if ticket is not None:
+            view["ticket_code"] = str(ticket["code"] or "")
+            view["ticket_title"] = str(ticket["title"] or "")
+            view["ticket_status"] = str(ticket["status"] or "")
+        else:
+            view["ticket_code"] = ""
+            view["ticket_title"] = ""
+            view["ticket_status"] = ""
+        out.append(view)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def resolve_worker_report(
+    conn: sqlite3.Connection,
+    report_id: str,
+    *,
+    decision: str,
+    actor: str,
+    note: str = "",
+    recommendation: str = "",
+    instruction: str = "",
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Attach a triage/human resolution to one worker report and update its state."""
+    row = conn.execute(
+        "SELECT * FROM routing_decisions WHERE id = ? AND action = 'worker_report'",
+        (report_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    args = db.json_object(row["args"])
+    resolution = {
+        "decision": decision,
+        "actor": actor,
+        "note": note[:1000],
+        "recommendation": recommendation[:1000],
+        "instruction": instruction[:2000],
+        "at": time.time(),
+    }
+    if extra:
+        resolution.update(extra)
+    args["resolution"] = resolution
+    now = time.time()
+    if decision == "escalate":
+        state = "pending_human"
+        finished_at = None
+        summary = str(args.get("summary") or row["reason"] or "")
+        reason = (
+            f"{summary} | manager: {recommendation[:400]}"
+            if recommendation
+            else str(row["reason"] or "")
+        )[:1000]
+    else:
+        state = "done"
+        finished_at = now
+        reason = str(row["reason"] or "")
+    conn.execute(
+        "UPDATE routing_decisions SET args = ?, state = ?, reason = ?, finished_at = ?,"
+        " result = ? WHERE id = ?",
+        (
+            json.dumps(args, ensure_ascii=False),
+            state,
+            reason,
+            finished_at,
+            json.dumps(resolution, ensure_ascii=False),
+            report_id,
+        ),
+    )
+    if decision in ("approve", "reject") and row["ticket_id"]:
+        ticket_id = str(row["ticket_id"])
+        ticket = conn.execute(
+            "SELECT code FROM tickets WHERE id = ?", (ticket_id,)
+        ).fetchone()
+        if ticket is not None:
+            kind = str(args.get("kind") or "concern")
+            summary = str(args.get("summary") or "").strip()
+            tail = instruction or note or recommendation
+            content = (
+                f"Report decision on {ticket['code']} ({kind}): {summary}. "
+                f"{decision.capitalize()} by {actor}."
+            )
+            if tail:
+                content += f" {tail}"
+            try:
+                from skein import memory as memory_store
+
+                memory_store.remember(
+                    conn,
+                    content[:4000],
+                    scope="ticket",
+                    scope_id=ticket_id,
+                    key=f"report-decision:{report_id}",
+                    tags=["report-decision", decision],
+                    refs={"ticket_id": ticket_id, "report_id": report_id},
+                    source="report",
+                    actor=actor,
+                )
+            except (TypeError, ValueError):
+                pass
+    return worker_report(conn, report_id)
+
+
 def record_conflict(
     conn: sqlite3.Connection,
     tickets: list[dict[str, Any]],

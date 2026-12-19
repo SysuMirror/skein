@@ -124,6 +124,11 @@ class FollowupVerdictIn(StrictModel):
     note: str = ""
 
 
+class ReportDecisionIn(StrictModel):
+    decision: str
+    note: str = ""
+
+
 class DispatchIn(StrictModel):
     """Optional JSON body for a manual dispatch; the query parameter still works."""
 
@@ -1067,6 +1072,99 @@ def create_app(
         if payload.pop("retryable"):
             raise HTTPException(status_code=503, detail="steer_pending")
         return payload
+
+    @app.get("/internal/reports", dependencies=[require(READ)])
+    def list_worker_reports(
+        state: str = "", ticket_id: str = "", limit: int = 50
+    ) -> dict:
+        return {
+            "reports": routing.list_worker_reports(
+                conn,
+                state=state.strip(),
+                ticket_id=ticket_id.strip(),
+                limit=limit,
+            )
+        }
+
+    @app.post("/internal/reports/{report_id}/decision")
+    async def decide_worker_report(
+        report_id: str,
+        body: ReportDecisionIn,
+        principal: Principal = review_permission,
+    ) -> dict:
+        report = routing.worker_report(conn, report_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="report_not_found")
+        if (report.get("resolution") or {}).get("decision") in ("approve", "reject"):
+            raise HTTPException(status_code=409, detail="report_already_resolved")
+        decision = body.decision.strip().lower()
+        if decision not in ("approve", "reject"):
+            raise HTTPException(status_code=400, detail="decision must be approve or reject")
+        note = body.note.strip()[:4000]
+        ticket_id = str(report["ticket_id"] or "")
+        applied: dict = {}
+        ticket = store.ticket_ref(conn, ticket_id) if ticket_id else None
+        if decision == "approve" and ticket is not None:
+            proposal = report.get("proposal") or {}
+            try:
+                if isinstance(proposal.get("scope"), dict):
+                    applied["scope"] = store.set_ticket_scope(
+                        conn, ticket_id, proposal["scope"]
+                    )
+                if isinstance(proposal.get("execution"), dict):
+                    applied["execution"] = store.set_ticket_execution(
+                        conn, ticket_id, proposal["execution"]
+                    )
+                if isinstance(proposal.get("acceptance"), list):
+                    applied["acceptance"] = store.set_ticket_acceptance(
+                        conn, ticket_id, proposal["acceptance"]
+                    )
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=f"invalid_proposal: {exc}") from exc
+            if applied:
+                db.record_audit(
+                    conn,
+                    principal.label,
+                    "report.apply",
+                    {"report_id": report_id, "ticket_id": ticket_id, "applied": applied},
+                )
+                ticket = store.ticket_ref(conn, ticket_id)
+        instruction = note or (
+            "Supervisor approved the worker proposal. Proceed with the approved change."
+            if decision == "approve"
+            else "Supervisor rejected the worker proposal. Continue with the original plan and constraints."
+        )
+        followup: dict = {}
+        if ticket is not None:
+            try:
+                payload = await _submit_followup(
+                    ticket, instruction, f"report-{report_id}", principal.label
+                )
+                followup = {
+                    key: payload[key]
+                    for key in ("trigger_id", "state", "reason", "direct")
+                }
+                if payload.get("retryable"):
+                    followup["retryable"] = True
+            except HTTPException as exc:
+                followup = {"state": "not_delivered", "reason": str(exc.detail)}
+            except (triggers.TriggerConflict, ValueError) as exc:
+                followup = {"state": "not_delivered", "reason": str(exc)}
+        updated = routing.resolve_worker_report(
+            conn,
+            report_id,
+            decision=decision,
+            actor=principal.label,
+            note=note,
+            instruction=instruction,
+            extra={"steer": followup, "applied": applied},
+        )
+        return {
+            "report": updated,
+            "ticket_id": ticket_id,
+            "applied": applied,
+            "followup": followup,
+        }
 
     @app.websocket("/api/agent/channel")
     async def agent_channel(ws: WebSocket) -> None:

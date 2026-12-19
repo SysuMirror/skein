@@ -189,3 +189,6 @@ version are in [schema-migrations.md](schema-migrations.md).
   single write point by design.
 - Backups: `deploy/scripts/backup-skein.sh` (SQLite online backup, keeps 7 days by default).
   Back up `SKEIN_BLOB_ROOT` with it.
+
+| GET | `/internal/reports` | `read` | List worker reports/escalations newest first; `?state=` and `?ticket_id=` filter and `?limit=` caps the list |
+| POST | `/internal/reports/{report_id}/decision` | `ticket.review, human` | Resolve an escalated worker report: body `{decision: approve\|reject, note?}`. Sends the instruction to the worker as a follow-up and marks the report resolved; 409 `report_already_resolved` when already decided |

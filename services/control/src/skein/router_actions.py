@@ -16,6 +16,35 @@ from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.router_prompts import MAX_SPLIT_PARTS, mentioned_tickets, tool_call
 
+_SUPERVISOR_PROPOSAL_KEYS = frozenset(
+    {
+        "scope",
+        "acceptance",
+        "execution",
+        "verify_command",
+        "verify_timeout_ms",
+        "task_timeout_ms",
+        "token_budget",
+        "strict_tools",
+        "required_capabilities",
+        "merge",
+        "reject",
+        "cancel",
+        "conflict",
+        "needs_supervisor",
+    }
+)
+
+
+def _proposal_needs_supervisor(proposal: object) -> bool:
+    if not isinstance(proposal, dict):
+        return False
+    if not proposal:
+        return False
+    if any(key in _SUPERVISOR_PROPOSAL_KEYS for key in proposal):
+        return True
+    return proposal.get("needs_supervisor") is True
+
 
 class RouterActions:
     def __init__(
@@ -201,6 +230,36 @@ class RouterActions:
         return item, finished if finished is not None else recorded["decision"]
 
 
+    async def _send_manager_steer(
+        self, ticket: sqlite3.Row, text: str, report_id: str
+    ) -> dict[str, Any]:
+        """Deliver a manager instruction on the ticket's thread as a follow-up."""
+        thread = store.thread_by_id(self._conn, str(ticket["thread_id"]))
+        if thread is None:
+            return {"state": "thread_missing"}
+        result = triggers.ingest(
+            self._conn,
+            triggers.TriggerIn(
+                source="router",
+                external_id=f"router-report-{report_id}-{db.new_id()[:8]}",
+                thread_key=str(thread["thread_key"]),
+                thread_source=str(thread["source"]),
+                title=f"Manager decision on {ticket['code']}",
+                actor="router",
+                text=text,
+                mentioned=True,
+                payload={"report_id": report_id},
+            ),
+        )
+        delivery = await self._hub.deliver(result.trigger_id)
+        return {
+            "trigger_id": result.trigger_id,
+            "state": str(getattr(delivery, "state", "") or ""),
+            "reason": str(getattr(delivery, "reason", "") or ""),
+            "direct": bool(getattr(delivery, "direct", False)),
+            "retryable": bool(getattr(delivery, "retryable", False)),
+        }
+
     async def execute(
         self,
         action: dict,
@@ -212,6 +271,82 @@ class RouterActions:
     ) -> dict:
         name, args = tool_call(action)
         try:
+            if name == "decide_report":
+                report_id = str(
+                    args.get("report")
+                    or args.get("report_id")
+                    or args.get("id")
+                    or ""
+                ).strip()
+                decision = str(args.get("decision") or "").strip().lower()
+                if not report_id:
+                    return {"tool": name, "error": "report is required"}
+                if decision not in ("approve", "reject", "escalate"):
+                    return {
+                        "tool": name,
+                        "error": "decision must be approve, reject or escalate",
+                    }
+                report = routing.worker_report(self._conn, report_id)
+                if report is None:
+                    return {"tool": name, "error": "report_not_found"}
+                if (report.get("resolution") or {}).get("decision") in ("approve", "reject"):
+                    return {"tool": name, "error": "report_already_resolved"}
+                proposal = report.get("proposal") or {}
+                message = str(args.get("message") or "").strip()[:2000]
+                reason = str(args.get("reason") or "").strip()[:1000]
+                if decision == "approve" and _proposal_needs_supervisor(proposal):
+                    return {
+                        "tool": name,
+                        "error": "must_escalate_supervisor_approval",
+                        "report_id": report_id,
+                    }
+                if decision == "escalate":
+                    recommendation = message or reason or "Review the worker proposal."
+                    resolved = routing.resolve_worker_report(
+                        self._conn,
+                        report_id,
+                        decision="escalate",
+                        actor="router",
+                        note=reason,
+                        recommendation=recommendation,
+                        instruction="",
+                    )
+                    return {
+                        "tool": name,
+                        "report_id": report_id,
+                        "ticket_id": report["ticket_id"],
+                        "decision": "escalate",
+                        "state": "pending_human",
+                        "recommendation": recommendation,
+                        "report": resolved,
+                    }
+                instruction = message or (
+                    "Manager approved your proposal. Proceed with the approved change and keep the rest of the ticket constraints."
+                    if decision == "approve"
+                    else "Manager rejected the proposal. Continue with the original plan and constraints."
+                )
+                steer = {}
+                ticket = store.ticket_ref(self._conn, report["ticket_id"])
+                if ticket is not None:
+                    steer = await self._send_manager_steer(ticket, instruction, report_id)
+                resolved = routing.resolve_worker_report(
+                    self._conn,
+                    report_id,
+                    decision=decision,
+                    actor="router",
+                    note=reason,
+                    instruction=instruction,
+                    extra={"steer": steer},
+                )
+                return {
+                    "tool": name,
+                    "report_id": report_id,
+                    "ticket_id": report["ticket_id"],
+                    "decision": decision,
+                    "instruction": instruction,
+                    "steer": steer,
+                    "report": resolved,
+                }
             if name == "flag_conflict":
                 raw_tickets = args.get("tickets")
                 if isinstance(raw_tickets, str):

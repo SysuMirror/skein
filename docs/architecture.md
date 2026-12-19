@@ -85,6 +85,43 @@ flowchart TB
   llm --- router
 ```
 
+## Agentic company and layered upward feedback
+
+Skein is organized like a small delivery company, and the model is in control wherever
+judgement is needed. The human user is the **client/owner**; the **Router** is the manager
+and the only agent a person talks to; chats/threads are departments; node workers are
+employees. Hard rules remain as fallbacks, safety ceilings and observability (permissions,
+scope/verification gates, concurrency/source caps, human approval, decision ledgers and
+audit), not as a substitute for the manager's decisions.
+
+Feedback travels upward one layer at a time:
+
+1. **Employee → manager**: while working, a worker may emit a `SKEIN_REPORT:` line
+   (`concern` / `proposal` / `blocker`, with a prepared `proposal` and optional structured
+   `scope` / `execution` / `acceptance`) or a verification/scope failure is recorded by the
+   control plane; both become `worker_report` entries in the routing ledger and a `report`
+   slice in the ticket Context Bundle. The worker continues the original plan until told
+   otherwise.
+2. **Manager triage**: proactive Router ticks read workspace tickets and open worker reports,
+   may run read-only planning (`inspect` / `search` / `recall`), and call `decide_report` to
+   approve or reject proposals inside manager authority (steering the worker) or escalate
+   protected changes to the client with a concrete recommendation. Conflicts between tickets
+   are held with `flag_conflict`; empty/stalled model replies surface as `tick_stalled`
+   instead of silent spinning.
+3. **Client decision**: a human reviewer resolves escalated reports through
+   `POST /internal/reports/{id}/decision`; approval validates and applies structured proposal
+   fields (`scope` / `execution` / `acceptance`, audited as `report.apply`) and steers the
+   worker; final decisions are written to ticket-scoped durable memory
+   (`report-decision:<id>`) so later sessions can recall them.
+4. **Observability**: `/internal/reports`, the operator inbox, the Watchdog brief
+   (`open_worker_reports`) and the Context Bundle (`report`, `routing`, `memory`) expose the
+   same feedback trail to people and to the Watchdog agent.
+
+Workers, Router ticks, the Watchdog and recovery loops keep hard fallbacks for unavailable
+models and safety limits; the agentic loop is expected to retry/repair its own JSON shape,
+inspect before acting, escalate with a proposal, and wait for approval before changing a
+protected plan.
+
 ## Three parts
 
 ### Control plane (`services/control`)
@@ -125,9 +162,9 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `pr_review.py` | External PR register, diff/CI read, human verdicts and the optional public comment |
 | `notify.py`, `replies.py` | Durable connector callbacks and in-place thread replies (outbox, retries, markers) |
 | `ui_api.py` | Console read API, snapshots and SSE (one shared snapshot poller across all subscribers) |
-| `inbox.py` | Operator inbox（「待我处理」）read model: review / changes / decision / blocked / disclosure |
+| `inbox.py` | Operator inbox（「待我处理」）read model: review / changes / decision / blocked / disclosure; `/internal/reports` lists/filters worker reports and escalations |
 | `summary.py` | Control-plane overview for the console and troubleshooting |
-| `watchdog.py`, `watchdog_agent.py`, `watchdog_api.py` | Deterministic signals, bounded agent brief, durable findings and the optional external control loop (HTTP only) |
+| `watchdog.py`, `watchdog_agent.py`, `watchdog_api.py` | Deterministic signals, bounded agent brief (including redacted open worker reports/escalations), durable findings and the optional external control loop (HTTP only) |
 | `services.py` | Service catalogue (name, owner, environment, deploy ref, repo target, health check, dependencies) |
 | `incidents.py`, `incidents_api.py` | Incident merge, state machine, event dedup, root-cause ticket link, routes |
 | `recovery.py`, `recovery_api.py` | Bounded recovery executor: action authorization, attempts, observation window, reconcile, escalation |
@@ -161,7 +198,8 @@ next heartbeat refreshes `last_seen`. Both transitions are audited as `node.drai
 
 A Node process that **dials out** to the control plane (WebSocket), so a node needs no
 inbound port and can sit behind NAT. The code is split into small modules:
-`node-agent.mjs` (channel and worker lifecycle), `worker-env.mjs` (environment allowlist,
+`node-agent.mjs` (channel and worker lifecycle), `worker-reports.mjs` (employee upward
+report marker parsing/normalization), `worker-env.mjs` (environment allowlist,
 strict tools, execution resolution), `budget.mjs` (token accounting and wrap-up),
 `baseline.mjs`, `verify.mjs`, `result-evidence.mjs`, `git-run.mjs`, `transcript-sync.mjs`,
 `outbox.mjs`, `steer-inbox.mjs`, `recovery.mjs`, `state-file.mjs` and `sandbox.mjs`. On the
@@ -357,29 +395,50 @@ off by default (it requires `SKEIN_ROUTER=model` plus a configured model gateway
 
 ## Router
 
-The Router is the one human-facing agent. Its decomposition is internal, not a split into
-multiple agents: `router.py` keeps the single super-agent loop (chat turns, semantic
-intake, proactive ticks, context/memory calls and the decision ledger), while
-`router_prompts.py` holds prompt rendering, `router_actions.py` owns the tool executor and
-`router_commands.py` owns the deterministic slash-command fast path. Proactive ticks see
-each staged ticket's summary, acceptance and scope; a tick that finds contradictory
-requirements records a `flag_conflict` pending decision and holds the affected tickets
-instead of dispatching them, and an empty/ignored model reply records a deduplicated
-`tick_stalled` pending decision. A person resolves a conflict by cancelling/rejecting one
-ticket (or dispatching one explicitly), which clears the hold; chat turns can also call
-`flag_conflict` after search/inspect. It has a `primary`
+The Router is the one human-facing agent and the manager of the delivery company: the
+person is the client/owner, chats/threads are departments, and node workers are employees.
+Its decomposition is internal, not a split into multiple agents: `router.py` keeps the single
+super-agent loop (chat turns, semantic intake, proactive ticks, context/memory calls and the
+decision ledger), while `router_prompts.py` holds prompt rendering, `router_actions.py` owns
+the tool executor and `router_commands.py` owns the deterministic slash-command fast path.
+Hard rules and gates are fallbacks and observability, not a substitute for judgement.
+Proactive ticks see each staged ticket's summary, acceptance and scope, and may use up to
+two read-only planning rounds (`inspect`, `search`, `recall`) before committing to actions;
+a tick that finds contradictory requirements records a `flag_conflict` pending decision and
+holds the affected tickets instead of dispatching them, and an empty/ignored model reply
+records a deduplicated `tick_stalled` pending decision. Employee `worker_report` entries
+are triaged in the same tick via `decide_report`: proposals inside the manager's authority
+(no scope/acceptance/verification/budget changes) are approved or rejected with a steer
+message to the worker; protected changes are escalated to the client as `pending_human`
+with a recommendation, while the worker continues the original plan until
+`POST /internal/reports/{id}/decision` resolves it; a human approval validates and applies
+any structured `scope`, `execution` or `acceptance` fields in the worker proposal to the
+ticket (audited as `report.apply`) before steering the worker. Final report decisions are
+also stored as ticket-scoped durable memories (`report-decision:<id>`) and shown with their
+resolution in the Context Bundle `report` slice, so later sessions can recall how a conflict
+was resolved. A person resolves a conflict by
+cancelling/rejecting one ticket (or dispatching one explicitly), which clears the hold; chat
+turns can also call `flag_conflict` after search/inspect. It has a `primary`
 session, saves its messages in
 `router_messages`, and records turns in `router_turns`.
+
+Semantic intake is also manager planning: the intake model receives the workspace state
+(existing non-rejected tickets with code/title/status/summary/acceptance/scope plus open
+worker reports and repo targets) alongside the queued triggers, so it can compare inbound
+events with existing work and each other for duplicates or conflicts before deciding
+`ticket` / `record` / `ignore`.
 
 - `SKEIN_ROUTER=off`: no proactive loop; a person dispatches.
 - `rules`: a staged ticket is auto-dispatched only when exactly one repository target is
   online; the Router records what it did, and chat answers only with deterministic commands
   (never a model call).
-- `model`: the model drives the proactive tick and the chat. The tick asks the model once
-  what to do with the staged tickets, throttled to one call per 30 seconds per Router,
-  and only `dispatch` and `cancel` are offered there. Both ticks enforce the per-source
-  daily cap and the global active cap. Chat can choose `create_ticket`, `split_ticket`,
-  `dispatch`, `cancel`, `inspect`, `search`, `remember`, `recall` or `forget`:
+- `model`: the model drives the proactive tick and the chat. The tick asks the model what to
+  do with the staged tickets, throttled to one call per 30 seconds per Router, and allows
+  `dispatch`, `cancel`, `flag_conflict` plus read-only `inspect`/`search`/`recall` planning
+  rounds (up to two follow-ups, results fed back before actions run). Both ticks enforce the
+  per-source daily cap and the global active cap as safety fallbacks. Chat can choose
+  `create_ticket`, `split_ticket`, `dispatch`, `cancel`, `inspect`, `search`, `remember`,
+  `recall`, `forget` or `flag_conflict`:
   read-only tool results (from `inspect`, `search` and `recall`) are fed back to the model
   in a bounded chain of at most two follow-up rounds, so it can look up a ticket directory
   entry, recall a remembered decision and then inspect the referenced ticket before
@@ -472,9 +531,10 @@ records, without copying transcripts or keeping a second conversation store:
   `repo_baselines`), `memory` (up to five active memories scoped global, to the ticket or
   to its Thread), `decision`
   (latest authorization decisions), `delivery` (current candidate, dispatch, PR and both
-  verification states), `service`, `incident`, `link` (thread links), `routing` (routing
-  decisions), `observation` (recent triggers on observed Threads) and `discussion`
-  (recent triggers on the Thread);
+  verification states), `service`, `incident`, `link` (thread links), `report` (recent
+  worker upward reports/proposals stored in `routing_decisions` as `worker_report`),
+  `routing` (routing decisions), `observation` (recent triggers on observed Threads) and
+  `discussion` (recent triggers on the Thread);
 - every slice carries `kind`, `id`, `source`, `version`, `audience: "internal"`, `text` and
   `refs`;
 - secret-shaped strings are redacted and a fixed item/character budget (`max_items`,
@@ -492,7 +552,14 @@ records, without copying transcripts or keeping a second conversation store:
 2. It persists a worker and a dispatch, then sends `worker.create`.
 3. The node creates a worktree and HOME; no init model call.
 4. The control plane sends `dispatch`; the node runs the agent, pushes, verifies and returns
-   one result.
+   one result. While working, an employee may emit a `SKEIN_REPORT:` line (concern,
+   proposal or blocker with a prepared resolution); the node parser forwards it as a
+   `worker.report` frame, the control plane stores it as a `worker_report` routing decision
+   (pending human when `needs_decision` is true), and the ticket Context Bundle exposes a
+   `report` slice. The worker continues the original plan until a supervisor approves a
+   change. Verification failures (node verification failed/error, control verification
+   failed/mismatch) and out-of-scope candidate changes also append a system `worker_report`
+   concern/blocker so Router ticks and the operator inbox get the failure as upward feedback.
 5. A successful result becomes a `candidates` row. The ticket points at the current candidate;
    a later result on the same ticket supersedes it instead of overwriting its head.
 6. A follow-up with no live worker becomes a `resume` dispatch: the new worker checks out the

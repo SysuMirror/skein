@@ -11,6 +11,7 @@ instead of scraping raw rows.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -294,6 +295,59 @@ def _links(conn: sqlite3.Connection, thread_id: str) -> list[dict[str, Any]]:
     ]
 
 
+def _agent_reports(conn: sqlite3.Connection, ticket_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, args, state, actor, dispatch_id, created_at FROM routing_decisions"
+        " WHERE action = 'worker_report' AND ticket_id = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 5",
+        (ticket_id,),
+    ).fetchall()
+    out = []
+    for row in rows:
+        args = db.json_object(row["args"])
+        kind = str(args.get("kind") or "concern")
+        severity = str(args.get("severity") or "warning")
+        summary = _line(args.get("summary") or "", 400)
+        proposal = args.get("proposal")
+        text = f"[worker_report {kind}/{severity}] {summary}"
+        if isinstance(proposal, dict) and proposal:
+            text += " — proposal: " + _line(
+                json.dumps(proposal, ensure_ascii=False, sort_keys=True), 500
+            )
+        resolution = args.get("resolution")
+        if isinstance(resolution, dict) and resolution:
+            decision = str(resolution.get("decision") or "")
+            tail = str(
+                resolution.get("instruction")
+                or resolution.get("recommendation")
+                or resolution.get("note")
+                or ""
+            )
+            text += f" → {decision or 'resolved'}"
+            if resolution.get("actor"):
+                text += f" by {_line(resolution['actor'], 60)}"
+            if tail:
+                text += ": " + _line(tail, 400)
+        text += f" (state={row['state']})"
+        out.append(
+            _slice(
+                "report",
+                row["id"],
+                "routing_decisions",
+                float(row["created_at"] or 0),
+                text,
+                {
+                    "decision_id": str(row["id"]),
+                    "worker_id": str(row["actor"] or args.get("worker_id") or ""),
+                    "dispatch_id": str(row["dispatch_id"] or ""),
+                    "kind": kind,
+                    "state": str(row["state"] or ""),
+                },
+            )
+        )
+    return out
+
+
 def _routing(
     conn: sqlite3.Connection, ticket_id: str, origin_trigger_id: str = ""
 ) -> list[dict[str, Any]]:
@@ -439,6 +493,7 @@ def build_ticket_context(
         ("service", service_slices),
         ("incident", incident_slices),
         ("link", _links(conn, str(ticket["thread_id"]))),
+        ("report", _agent_reports(conn, ticket_id)),
         ("routing", _routing(conn, ticket_id, str(ticket["origin_trigger_id"] or ""))),
         ("observation", _observations(conn, ticket)),
         ("discussion", _discussion(conn, ticket)),

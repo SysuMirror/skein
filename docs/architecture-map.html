@@ -100,15 +100,15 @@
 <body>
 <div class="top">
   <div class="title">
-    <h1>Skein 当前架构 · 自制 Super Agent 控制面</h1>
+    <h1>Skein 当前架构 · 公司式 Super Agent 控制面（甲方→Router→会话/员工）</h1>
     <p>一个控制面 · 多个消息面 · 出站执行节点 · 可审计的决策—候选—验证—人审证据链</p>
     <div class="chips">
       <span class="chip"><b>更新</b> 2026-12-19</span>
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Schema</b> v15</span>
       <span class="chip"><b>Context Bundle</b> v1</span>
-      <span class="chip"><b>control</b> 975 passed · 6 skipped</span>
-      <span class="chip"><b>node</b> 81 passed</span>
+      <span class="chip"><b>control</b> 991 passed · 6 skipped</span>
+      <span class="chip"><b>node</b> 84 passed</span>
     </div>
   </div>
   <div class="controls">
@@ -173,7 +173,7 @@
     publicapi: {label: 'Public API / 连接器', sub: 'connector key · 幂等 · 限流', x: 38, y: 335, w: 194, h: 56,
       mod: 'public_api.py · connectors.py · connectors_api.py · ratelimit.py', desc: '每连接器一把独立 key；/api/v1/triggers（text/requester 别名、未知字段 422）、/api/v1/tickets、/api/v1/me 与可选 /api/v1/llm/calls 留痕；滑动窗口限流；/internal/connectors 管理 key 签发、轮换与吊销。'},
     watchdog: {label: 'Watchdog Agent', sub: 'HTTP brief · findings · 可选模型研判', x: 38, y: 415, w: 194, h: 56,
-      mod: 'watchdog_agent.py · watchdog.py · watchdog_api.py', desc: '独立进程从不打开数据库：确定性信号（dispatch_timeout / dispatch_stalled / dispatch_failed / node_offline_with_work）可经 /internal/triggers 转为 trigger；SKEIN_WATCHDOG_AGENT=1 时拉取 /internal/watchdog/brief（脱敏的活跃派工进度、24h 失败、开放 findings）交给模型，仅允许 note 或 file_ticket，经 /internal/watchdog/findings 幂等落库（open-dedup）、resolve/ignore 并写审计。'},
+      mod: 'watchdog_agent.py · watchdog.py · watchdog_api.py', desc: '独立进程从不打开数据库：确定性信号（dispatch_timeout / dispatch_stalled / dispatch_failed / node_offline_with_work）可经 /internal/triggers 转为 trigger；SKEIN_WATCHDOG_AGENT=1 时拉取 /internal/watchdog/brief（脱敏的活跃派工进度、24h 失败、open worker reports/escalations、开放 findings）交给模型，仅允许 note 或 file_ticket，经 /internal/watchdog/findings 幂等落库（open-dedup）、resolve/ignore 并写审计。'},
     events: {label: '服务事件 / 监控', sub: 'service events API', x: 38, y: 495, w: 194, h: 56,
       mod: 'incidents_api.py · incidents.py', desc: '监控告警、发布事件等外部信号进入 /internal/services 服务目录与 /internal/incidents 合并逻辑（事件流 /internal/incidents/{id}/events）。'},
     human: {label: '维护者 · 审查人', sub: 'signed-in · owner/admin', x: 38, y: 735, w: 194, h: 60,
@@ -193,9 +193,9 @@
       mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py · schemas.py · node_tokens.py · node_tokens_api.py', desc: '每个请求只解析一次身份；权限矩阵是唯一角色判断源，每个路由用 require(...) 声明，人审/恢复/PR 审阅仅限已登录人；请求体共享 StrictModel，未知字段返回 422，触发器字段统一为 text/requester（兼容别名）；按节点可吊销令牌经 X-Skein-Node-Token 校验。'},
 
     router: {label: 'Router 执行路由', sub: 'off / rules / model · 全双工对话任务', x: 640, y: 95, w: 250, h: 56, kind: 'dashed',
-      mod: 'router.py · router_prompts.py · router_actions.py · router_commands.py · routing.py · chat_jobs.py', desc: '全局入口 Agent：主动 tick 读取 staged 工单的 summary/acceptance/scope，发现互斥需求时用 flag_conflict 记录 pending_human 冲突并暂扣相关工单，空/无效模型回复记录 tick_stalled 反馈，人工取消/拒绝或显式派工后自动释放；SKEIN_ROUTER_INTAKE=1 时按批对 state=queued 的新 Thread 事件做语义准入，模型一次决定 ticket/record/ignore 并写入 routing_decisions 与 intake turn（结构化 acceptance/scope/execution 经校验后建票或并入已有 Ticket）；确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；rules 模式 chat 仅返回确定性命令、不调用模型；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；chat 支持 search 目录检索、remember/recall/forget 持久记忆与最多两轮只读 follow-up 串行调用（recall / search → inspect），后续轮不执行副作用动作；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；/internal/router/chat/async 提供持久 router_chat_jobs 队列（同会话无 running 时串行消费，可查询/取消运行或排队任务，client_message_id 幂等）；不跑 shell、不改代码、不合入。'},
+      mod: 'router.py · router_prompts.py · router_actions.py · router_commands.py · routing.py · chat_jobs.py', desc: '全局入口 Agent / 公司管理者（甲方→Router→会话/员工）：语义 intake 同时接收 workspace 现有工单与 open worker reports 以识别重复/冲突；主动 tick 读取 staged 工单的 summary/acceptance/scope，可先做最多两轮只读 inspect/search/recall 规划再决策；发现互斥需求时用 flag_conflict 记录 pending_human 冲突并暂扣相关工单，空/无效模型回复记录 tick_stalled 反馈，人工取消/拒绝或显式派工后自动释放；读取 worker_report 员工上报并用 decide_report 在经理权限内批准/拒绝并通过 steer 回复，涉及 scope/验收/验证/预算等受保护变更升级为 pending_human 并给建议；人工 /internal/reports/{id}/decision 批准时可校验并应用 proposal 的 scope/execution/acceptance；最终决策写入 ticket-scoped durable memory 并在 report slice 展示 resolution；SKEIN_ROUTER_INTAKE=1 时按批对 state=queued 的新 Thread 事件做语义准入，模型一次决定 ticket/record/ignore 并写入 routing_decisions 与 intake turn（结构化 acceptance/scope/execution 经校验后建票或并入已有 Ticket）；确定性命令先于模型（含 /dispatch all 批量确认与 /cancel 关闭暂存工单，无可取消时回报 no_live_dispatch）；rules 模式 chat 仅返回确定性命令、不调用模型；model 模式支持 chat 与主动 tick、置信度门、暂停与预算，暂停时也清理已过期确认；对话里派工/取消只作用于用户点名的工单，失败不报成功；chat 支持 search 目录检索、remember/recall/forget 持久记忆与最多两轮只读 follow-up 串行调用（recall / search → inspect），后续轮不执行副作用动作；create_ticket 支持结构化 acceptance、scope 与 execution；split_ticket 把过大的 staged 工单拆成 2–8 张子工单；主动派工有退避与失败封顶，扣留卡片带失败次数与上次错误；/internal/router/chat/async 提供持久 router_chat_jobs 队列（同会话无 running 时串行消费，可查询/取消运行或排队任务，client_message_id 幂等）；不跑 shell、不改代码、不合入。'},
     context: {label: 'Context Bundle + Router 记忆', sub: '只读投影 · memory · observations · 脱敏', x: 640, y: 175, w: 250, h: 56, kind: 'accent',
-      mod: 'context.py · text.py · memory.py · memory_api.py · observations.py · observations_api.py · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/repo/memory/decision/delivery/service/incident/link/routing/observation/discussion），observation 切片内联关注 Thread 的最近 5 条观察，brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线，memory 切片内联 global/ticket/thread 记忆；共享 text.py 提供脱敏/LIKE 转义/工单标题提取，脱敏并受 item/char 预算限制；供 Router inspect 读取，search_directory 提供跨 Thread 关键词目录检索供 search 使用；memories 表存显式 scoped 记忆（key 幂等、tags/refs/TTL、软删除、审计），/internal/memories 与 Router remember/recall/forget 共用，thread_observations 存跨 Thread 观察，不做自动对话归档或向量库。'},
+      mod: 'context.py · text.py · memory.py · memory_api.py · observations.py · observations_api.py · report slice · GET /internal/tickets/{id}/context', desc: '按票即时组装有来源的上下文切片（brief/repo/memory/decision/delivery/service/incident/link/routing/observation/discussion），observation 切片内联关注 Thread 的最近 5 条观察，brief 含 scope/execution 覆盖与拆分关系，repo 切片带仓库基线，memory 切片内联 global/ticket/thread 记忆；共享 text.py 提供脱敏/LIKE 转义/工单标题提取，脱敏并受 item/char 预算限制；供 Router inspect 读取，search_directory 提供跨 Thread 关键词目录检索供 search 使用；memories 表存显式 scoped 记忆（key 幂等、tags/refs/TTL、软删除、审计），/internal/memories 与 Router remember/recall/forget 共用，thread_observations 存跨 Thread 观察，不做自动对话归档或向量库。'},
     ledger: {label: '路由决策账本', sub: 'routing_decisions', x: 640, y: 255, w: 250, h: 56,
       mod: 'routing.py', desc: '每次模型/规则选择落账：重放键、引用校验、置信度、pending_human 与结果摘要。'},
     llm: {label: '模型客户端', sub: 'OpenAI-compatible · 降级', x: 640, y: 335, w: 250, h: 56,
@@ -211,7 +211,7 @@
     dispatch: {label: 'Durable Dispatch', sub: '先落库再发送 · capabilities · drain', x: 988, y: 95, w: 249, h: 56,
       mod: 'channel.py · dispatch_lifecycle.py · scheduler.py', desc: '派工先持久化再发 worker.create；断线重连对账、按 repo_target/容量/required_capabilities 选址（能力不满足返回 no_capable_node）、跨节点 resume 携带候选 head 与决策上下文；/internal/nodes/{id}/drain|resume 控制节点退出/恢复新派工，心跳与重注册保持 draining。'},
     verification: {label: '验证与回执', sub: 'node + control_verifications', x: 988, y: 175, w: 249, h: 56,
-      mod: 'verifier.py · control_verification.py · store.py · channel.py', desc: '节点回执与控制面独立验证分开存储；本地 verifier 在一次性 worktree 用同一命令（或工单 execution.verify_command）复核同一 head_sha；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
+      mod: 'verifier.py · control_verification.py · result_flow.py · store.py · channel.py', desc: '节点回执与控制面独立验证分开存储；节点验证失败/控制面验证失败或 mismatch、以及候选越界都会写入 worker_report 向上反馈；本地 verifier 在一次性 worktree 用同一命令（或工单 execution.verify_command）复核同一 head_sha；同一 head 的 node pass + control fail 记录 mismatch 并拒绝审批。'},
     forge: {label: 'Draft PR · Forge', sub: '重试 · pr_error · base', x: 988, y: 255, w: 249, h: 56,
       mod: 'forge.py · pull_requests.py', desc: '可插拔代码托管客户端（ForgeClient 协议 + FORGES 注册）；仅 pushed=true 时开 draft PR；失败落库退避重试，重启后继续补建。'},
     externalpr: {label: '外部 PR 审阅', sub: 'pr_reviews · 新 head 失效', x: 988, y: 335, w: 249, h: 56,
@@ -220,7 +220,7 @@
       mod: 'repair.py · dispatch_lifecycle.py · result_flow.py · steer_flow.py · channel.py · api.py · background.py', desc: '收敛无主派工：已有候选保留 review，无候选退回 staged 并释放 worker；派工失败转移由 dispatch_lifecycle 共享，结果结算与 steer 分别由 result_flow/steer_flow 负责；控制面后台循环由 background.py TaskSupervisor 统一托管并随 lifespan 启停，仍推进 PR 重试、outbox 回调重试、控制面验证调度与恢复/PR 巡检。'},
 
     nodeagent: {label: 'Node Agent', sub: '出站 WSS · 按节点 token', x: 1333, y: 95, w: 249, h: 56,
-      mod: 'services/node-agent/node-agent.mjs · state-file.mjs · outbox.mjs · recovery.mjs · steer-inbox.mjs', desc: '节点主动拨入 /api/agent/channel：node.register/heartbeat，接收 worker.create/dispatch/worker.steer/worker.release/cancel/baseline.probe，上报 worker.created/ack/progress/result/steer_accepted/steer_applied/baseline/worker.create_failed/worker.released，并对 result/steer 回 ack；dispatch prompt 会带入 ticket.observations（关注 Thread 的只读更新）；BASELINE_COMMAND 时注册后探测仓库基线；本地保存执行租约、outbox 重放、steer 队列与恢复元数据。'},
+      mod: 'services/node-agent/node-agent.mjs · worker-reports.mjs · state-file.mjs · outbox.mjs · recovery.mjs · steer-inbox.mjs', desc: '节点主动拨入 /api/agent/channel：node.register/heartbeat，接收 worker.create/dispatch/worker.steer/worker.release/cancel/baseline.probe，上报 worker.created/ack/progress/result/worker.report/steer_accepted/steer_applied/baseline/worker.create_failed/worker.released，并对 result/steer 回 ack；dispatch prompt 会带入 ticket.observations（关注 Thread 的只读更新）；BASELINE_COMMAND 时注册后探测仓库基线；本地保存执行租约、outbox 重放、steer 队列与恢复元数据。'},
     worker: {label: 'Worker 工作区', sub: '严格工具可选 · 默认 git 身份', x: 1333, y: 175, w: 249, h: 56,
       mod: 'node-agent.mjs · worker-env.mjs · budget.mjs · git-run.mjs', desc: '每次派工独立 git worktree 与 HOME；环境白名单只转发 PATH/locale/proxy/git/模型网关，默认保留到验收结束；Windows 上同时下发 USERPROFILE 与默认 git 身份；提示词带验收标准、复现步骤、scope 路径规则与收尾提醒；回执从票基线累计 commits/diffstat 与 changed_files；WORKER_STRICT_TOOLS=1 时只允许读写、git 与验证命令，并要求新测试写进验证命令已运行的文件；按工单可覆盖验证命令、超时/严格工具与 token 预算（按消息 id 合并 CLI transcript 完整 usage 与流式 usage 计数），WORKER_WRAPUP=1 时接近预算终点先提醒收尾提交并续接同一会话。'},
     coding: {label: '编码 Agent · Claude Code', sub: '工具白名单 · 无控制面令牌', x: 1333, y: 255, w: 249, h: 56,
@@ -246,7 +246,7 @@
       mod: 'recovery.py · SKEIN_RECOVERY_ADAPTER', desc: '现有部署/运维动作执行者；恢复执行器持有配置动作的权限，为其传入目标与动作名。'},
 
     inbox: {label: 'Operator Inbox', sub: '五组卡片 · 稳定时间戳', x: 315, y: 925, w: 180, h: 54,
-      mod: 'inbox.py · /internal/inbox', desc: 'review / changes / decision / blocked / disclosure 五组待办，完整计数与上限；决策卡片带工单号、失败次数与上次错误；卡片时间戳稳定，SSE 不抖动。'},
+      mod: 'inbox.py · /internal/inbox · /internal/reports', desc: 'review / changes / decision / blocked / disclosure 五组待办；/internal/reports 支持按 state/ticket_id 过滤查看 worker 上报与升级，完整计数与上限；决策卡片带工单号、失败次数与上次错误；卡片时间戳稳定，SSE 不抖动。'},
     consoleapi: {label: 'Console Read API · SSE', sub: 'dossier · snapshot', x: 512, y: 925, w: 180, h: 54,
       mod: 'ui_api.py', desc: '只读查询与 /internal/stream 快照（全连接共享一个 2s 快照轮询器，避免 N 个客户端重复查库）；ticket dossier 汇总线程链接、绑定、决策时间线、回执与候选。'},
     observe: {label: '指标 · 审计 · 日志', sub: 'Prometheus · pilot · audit', x: 709, y: 925, w: 180, h: 54,
