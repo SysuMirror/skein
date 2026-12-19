@@ -144,6 +144,10 @@ def test_chat_creates_work_and_a_person_approves_the_plan_over_http(rigs, agent)
             ("user", "做一个复杂功能"),
             ("assistant", "已安排员工先出方案。"),
         ]
+        threads = client.get(f"{BASE}/threads", headers=MEMBER).json()["threads"]
+        assert [(item["id"], item["channel"], item["external_key"], item["message_count"]) for item in threads] == [
+            (thread_id, "console", "primary", 2)
+        ]
 
         def works():
             return client.get(f"{BASE}/works", headers=ADMIN).json()["works"]

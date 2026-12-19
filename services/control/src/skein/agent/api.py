@@ -166,6 +166,10 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             "thread_id": str(result["event"]["thread_id"]),
         }
 
+    @router.get("/threads")
+    async def threads(limit: int = 50, _: Any = read) -> dict:
+        return {"threads": core.store.list_threads(limit=limit)}
+
     @router.get("/threads/{thread_id}/messages")
     async def thread_messages(thread_id: str, limit: int = 100, _: Any = read) -> dict:
         if core.store.get_thread(thread_id) is None:

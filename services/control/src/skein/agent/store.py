@@ -374,6 +374,25 @@ class AgentStore:
         ).fetchone()
         return dict(row) if row is not None else None
 
+    def list_threads(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS message_count"
+            " FROM threads AS t ORDER BY t.updated_at DESC, t.rowid DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),),
+        ).fetchall()
+        return [
+            {
+                "id": str(row["id"]),
+                "channel": str(row["channel"]),
+                "external_key": str(row["external_key"]),
+                "title": str(row["title"]),
+                "message_count": int(row["message_count"]),
+                "created_at": float(row["created_at"]),
+                "updated_at": float(row["updated_at"]),
+            }
+            for row in rows
+        ]
+
     def enqueue_event(
         self,
         *,
