@@ -185,7 +185,6 @@ class Router:
         max_per_source_per_day: int = 50,
         max_active: int = 20,
         min_confidence: float = 0.0,
-        rules_chat: str = "legacy",
         decision_stale: float = 600.0,
         intake: bool = False,
         notifier: Any | None = None,
@@ -199,7 +198,6 @@ class Router:
         self._max_per_source_per_day = max(0, max_per_source_per_day)
         self._max_active = max(0, max_active)
         self._min_confidence = max(0.0, min(float(min_confidence or 0), 1.0))
-        self._rules_chat = (rules_chat or "legacy").strip().lower()
         self._decision_stale = max(1.0, float(decision_stale or 600.0))
         self._intake = bool(intake)
         self._notifier = notifier
@@ -273,12 +271,11 @@ class Router:
             )
 
         self._save(session_id, "user", message)
-        rules_model_chat = (
-            self._mode == "rules" and self._rules_chat == "legacy" and self._model_ready()
-        )
-        use_model = (self._mode == "model" and self._model_ready()) or rules_model_chat
+        # rules mode is the deterministic dispatcher: chat only resolves commands and
+        # never borrows the model. Model-backed chat belongs to model mode.
+        use_model = self._mode == "model" and self._model_ready()
         if not use_model:
-            if self._mode == "rules" and self._rules_chat == "deterministic":
+            if self._mode == "rules":
                 reply = COMMAND_HELP
             else:
                 reply = self._offline_reply(self._state_context())
@@ -1178,7 +1175,6 @@ class Router:
             "mode": self._mode,
             "effective_mode": effective,
             "degraded_reason": degraded,
-            "rules_chat": self._rules_chat if self._mode == "rules" else "",
             "last_model_error": str(last_error["error"])[:300] if last_error else "",
             "pending_decisions": routing.pending_count(self._conn),
             "recorded_triggers": int(recorded_triggers),
@@ -1453,7 +1449,7 @@ class Router:
                         model=self._model,
                         validation_error=validation_error,
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     log.exception("router intake failed for %s", trigger_id)
                     resolved = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
                 if not resolved.get("ok"):
@@ -1827,7 +1823,7 @@ class Router:
                 processed = await self.process_next_chat_job()
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("router chat queue failed")
                 processed = False
             if not processed:
@@ -2036,10 +2032,7 @@ class Router:
             key = str(row["replay_key"])
             ticket = store.ticket_ref(self._conn, str(row["ticket_id"]))
             status = str(ticket["status"]) if ticket is not None else ""
-            if key.startswith("dispatch_blocked:"):
-                stale = ticket is None or status != "staged"
-                note = "ticket left staged"
-            elif key.startswith(("dispatch_confirm:", "split_ticket_confirm:")):
+            if key.startswith(("dispatch_blocked:", "dispatch_confirm:", "split_ticket_confirm:")):
                 stale = ticket is None or status != "staged"
                 note = "ticket left staged"
             elif key.startswith("cancel_confirm:"):

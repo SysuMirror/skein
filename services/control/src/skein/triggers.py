@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from skein import admission, db, observations, routing, store
 from skein import execution as change_execution
 from skein import scope as change_scope
+from skein.text import trigger_title
 
 _SOURCE = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
 _EVENT_TYPE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -451,20 +452,6 @@ def _title(envelope: TriggerIn) -> str:
         return envelope.title
     text = " ".join(envelope.text.split())
     return (text[:120] or f"Trigger {envelope.external_id}")[:200]
-
-
-def trigger_title(row: sqlite3.Row) -> str:
-    """Best available title for a stored trigger (queued rows lack a title column)."""
-    try:
-        payload = db.json_object(row["payload"])
-    except (IndexError, KeyError):
-        payload = {}
-    meta = payload.get("_skein") if isinstance(payload.get("_skein"), dict) else {}
-    stored = meta.get("title") if isinstance(meta.get("title"), str) else ""
-    if stored.strip():
-        return stored.strip()[:200]
-    text = " ".join(str(row["text"] or "").split())
-    return (text[:120] or f"Trigger {row['external_id']}")[:200]
 
 
 def resolve_queued_trigger(

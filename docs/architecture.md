@@ -111,6 +111,7 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
 | `router.py`, `chat_jobs.py` | Router chat and the proactive dispatcher (rules or model), plus the durable full-duplex chat job queue |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
+| `text.py` | Shared text helpers: secret redaction, SQL LIKE escaping and stored trigger titles |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
 | `observations.py`, `observations_api.py` | Thread observation subscriptions (`thread_bindings` mode `observe`) and the durable `thread_observations` ledger; `/internal/tickets/{id}/subscriptions` and `/observations` routes |
 | `llm.py` | One OpenAI-compatible model client and JSON parsing |
@@ -354,7 +355,8 @@ The Router is the one human-facing agent. It has a `primary` session, saves its 
 
 - `SKEIN_ROUTER=off`: no proactive loop; a person dispatches.
 - `rules`: a staged ticket is auto-dispatched only when exactly one repository target is
-  online; the Router records what it did.
+  online; the Router records what it did, and chat answers only with deterministic commands
+  (never a model call).
 - `model`: the model drives the proactive tick and the chat. The tick asks the model once
   what to do with the staged tickets, throttled to one call per 30 seconds per Router,
   and only `dispatch` and `cancel` are offered there. Both ticks enforce the per-source
@@ -576,8 +578,6 @@ writes go through HTTP.
 
 ## Prototyped, not implemented
 
-- **Router batching and a semantic slow path** — the Router is rules-first and dispatches one
-  ticket at a time.
 - **Runbook authoring** — tables and executor exist, no HTTP/CLI surface.
 - **Automatic recovery eligibility** — recovery actions are authorized by a signed-in person;
   a probe-less observation window passes by default.

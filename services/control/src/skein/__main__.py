@@ -124,7 +124,6 @@ def build(cfg: Config | None = None) -> tuple:
         router_max_batch=cfg.router_max_batch,
         router_min_confidence=cfg.router_min_confidence,
         router_decision_stale=cfg.router_decision_stale,
-        router_rules_chat=cfg.router_rules_chat,
         console_dir=cfg.console_dir or None,
         retain_workers=cfg.retain_workers,
         resume_context_items=cfg.resume_context_items,

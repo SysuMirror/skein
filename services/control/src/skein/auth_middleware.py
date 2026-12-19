@@ -7,7 +7,6 @@ the static console bundle are exempt; the console's own API reads the same princ
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from skein.auth import (
@@ -17,6 +16,7 @@ from skein.auth import (
     Principal,
     token_matches,
 )
+from skein.middlewares import header_value, json_response
 
 PUBLIC_PREFIXES = (
     "/health",
@@ -34,34 +34,10 @@ PUBLIC_PREFIXES = (
 PUBLIC_EXACT = ("/",)
 
 
-def _header(scope: Any, name: str) -> str:
-    for key, value in scope.get("headers") or []:
-        key_text = key.decode("latin-1") if isinstance(key, bytes) else str(key)
-        if key_text.lower() == name:
-            return value.decode("latin-1") if isinstance(value, bytes) else str(value)
-    return ""
-
-
 def _public(path: str) -> bool:
     if path in PUBLIC_EXACT:
         return True
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in PUBLIC_PREFIXES)
-
-
-async def _reply(send: Any, status: int, detail: str) -> None:
-    raw = json.dumps({"detail": detail}, ensure_ascii=False).encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": [
-                (b"content-type", b"application/json; charset=utf-8"),
-                (b"content-length", str(len(raw)).encode()),
-                (b"cache-control", b"no-store"),
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": raw})
 
 
 class AuthMiddleware:
@@ -94,13 +70,13 @@ class AuthMiddleware:
         try:
             principal = await self._principal(scope)
         except AuthRejected as exc:
-            await _reply(send, exc.status, exc.code)
+            await json_response(send, exc.status, {"detail": exc.code})
             return
         except AuthUnavailable:
-            await _reply(send, 503, "auth_unavailable")
+            await json_response(send, 503, {"detail": "auth_unavailable"})
             return
         if principal is None:
-            await _reply(send, 401, "sign_in_required")
+            await json_response(send, 401, {"detail": "sign_in_required"})
             return
         scope.setdefault("state", {})["principal"] = principal
         await self.app(scope, receive, send)
@@ -111,21 +87,21 @@ class AuthMiddleware:
                 await self._principal(scope) if self.authenticator is not None else None
             )
         except AuthRejected as exc:
-            await _reply(send, exc.status, exc.code)
+            await json_response(send, exc.status, {"detail": exc.code})
             return
         except AuthUnavailable:
-            await _reply(send, 503, "auth_unavailable")
+            await json_response(send, 503, {"detail": "auth_unavailable"})
             return
         scope.setdefault("state", {})["principal"] = principal
         await self.app(scope, receive, send)
 
     async def _principal(self, scope: Any) -> Principal | None:
-        master = _header(scope, "x-skein-token")
+        master = header_value(scope, "x-skein-token")
         if master:
             if not token_matches(master, self.machine_token):
                 raise AuthRejected("invalid_token", 401)
             return Principal.machine()
-        authorization = _header(scope, "authorization")
+        authorization = header_value(scope, "authorization")
         if authorization.lower().startswith("bearer skein_ct_"):
             raise AuthRejected("connector_key_not_allowed", 403)
         if self.authenticator is None:

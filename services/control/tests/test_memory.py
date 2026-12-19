@@ -78,7 +78,7 @@ def test_remember_validates_scope_content_and_ttl(conn):
 
 
 def test_recall_matches_words_tags_scope_and_expiry(conn):
-    ticket_id, thread_id = _ticket(conn)
+    ticket_id, _thread_id = _ticket(conn)
     a = memory.remember(
         conn,
         "Werewolf seer checks must record tonight's result",

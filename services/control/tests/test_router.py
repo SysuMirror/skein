@@ -95,10 +95,10 @@ def make_ticket(conn, external_id="event-1"):
     )
 
 
-def test_offline_chat_reports_state(conn):
+def test_offline_rules_chat_lists_commands(conn):
     router = Router(conn, FakeHub(), model_client=None, mode="rules")
     result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "what is running?"))
-    assert "No model is configured" in result["reply"]
+    assert "/status" in result["reply"] and "/dispatch" in result["reply"]
 
 
 def test_off_mode_never_calls_a_configured_model(conn):
@@ -656,7 +656,7 @@ def test_deterministic_commands_resolve_before_any_model_call(conn):
     assert turn["state"] == "done" and turn["model"] == "deterministic"
 
 
-def test_deterministic_rules_chat_never_calls_the_model(conn):
+def test_rules_chat_never_calls_the_model(conn):
     model = ExplodingModel()
     router = Router(
         conn,
@@ -664,23 +664,14 @@ def test_deterministic_rules_chat_never_calls_the_model(conn):
         model_client=model,
         model="m",
         mode="rules",
-        rules_chat="deterministic",
     )
     result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "please fix everything"))
     assert "/status" in result["reply"] and "/dispatch" in result["reply"]
     assert model.calls == 0
 
 
-def test_legacy_rules_chat_still_calls_the_model(conn):
-    model = FakeModel({"reply": "from the model", "actions": []})
-    router = Router(conn, FakeHub(), model_client=model, model="m", mode="rules")
-    result = asyncio.run(router.chat(Principal(sub="u1"), "primary", "what should we do?"))
-    assert result["reply"] == "from the model"
-    assert model.calls == 1
-
-
 def test_ticket_command_reports_and_unknown_ref_is_visible(conn):
-    router = Router(conn, FakeHub(), mode="rules", rules_chat="deterministic")
+    router = Router(conn, FakeHub(), mode="rules")
     ticket_id = make_ticket(conn)
     code = ticket_code(conn, ticket_id)
     ok = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/ticket {code}"))
@@ -692,7 +683,7 @@ def test_ticket_command_reports_and_unknown_ref_is_visible(conn):
 def test_dispatch_and_cancel_commands_record_decisions(conn):
     ticket_id = make_ticket(conn)
     hub = FakeHub()
-    router = Router(conn, hub, mode="rules", rules_chat="deterministic")
+    router = Router(conn, hub, mode="rules")
     code = ticket_code(conn, ticket_id)
     result = asyncio.run(router.chat(Principal(sub="u1"), "primary", f"/dispatch {code}"))
     assert result["actions"] and result["actions"][0].get("ok") is True

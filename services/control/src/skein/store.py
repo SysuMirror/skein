@@ -1,8 +1,8 @@
 """Domain reads and writes for threads and tickets.
 
-All writes go through this module; routes and services do not assemble SQL. A ticket is the
-human-visible unit of work; a thread is the conversation key several triggers and tickets
-share.
+A ticket is the human-visible unit of work; a thread is the conversation key several
+triggers and tickets share. Ownership and review invariants live in this module; delivery
+and observation modules reuse its helpers rather than re-implementing those transitions.
 """
 
 from __future__ import annotations
@@ -11,9 +11,8 @@ import json
 import sqlite3
 import time
 
-from skein import db
+from skein import db, routing
 from skein import execution as change_execution
-from skein import routing
 from skein import scope as change_scope
 
 ACTIVE_TICKET_STATES = ("staged", "assigned", "running", "review", "revising")
@@ -46,6 +45,45 @@ def ensure_thread(conn: sqlite3.Connection, source: str, thread_key: str) -> str
         (source, thread_key),
     ).fetchone()
     return str(row["id"]) if row else ""
+
+
+def upsert_thread_link(
+    conn: sqlite3.Connection,
+    *,
+    thread_id: str,
+    source: str,
+    repo: str,
+    kind: str,
+    number: int,
+    url: str,
+    audience: str,
+    now: float | None = None,
+    update_audience: bool = True,
+) -> None:
+    """Insert or refresh the external identity link for one Thread."""
+    stamp = now if now is not None else time.time()
+    updates = "url = excluded.url, updated_at = excluded.updated_at"
+    if update_audience:
+        updates = "url = excluded.url, audience = excluded.audience, updated_at = excluded.updated_at"
+    conn.execute(
+        "INSERT INTO thread_links"
+        " (id, thread_id, source, repo, kind, number, url, audience,"
+        "  created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(source, repo, kind, number) DO UPDATE SET " + updates,
+        (
+            f"gl-{repo}-{kind}-{number}",
+            thread_id,
+            source,
+            repo,
+            kind,
+            number,
+            url,
+            audience,
+            stamp,
+            stamp,
+        ),
+    )
 
 
 def reply_target(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
@@ -374,16 +412,75 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
     }
 
 
-def active_subscription(conn: sqlite3.Connection, ticket_id: str) -> sqlite3.Row | None:
+def active_subscription(
+    conn: sqlite3.Connection, ticket_id: str, *, live_only: bool = False
+) -> sqlite3.Row | None:
     """The write subscription currently held for this exact ticket, if any."""
-    return conn.execute(
+    sql = (
         "SELECT s.worker_id, s.ticket_id, s.thread_id, s.mode, s.state,"
         " w.state AS worker_state"
         " FROM subscriptions AS s JOIN workers AS w ON w.id = s.worker_id"
         " WHERE s.ticket_id = ? AND s.state = 'active' AND s.mode = 'write'"
-        " ORDER BY s.created_at DESC, s.worker_id LIMIT 1",
-        (ticket_id,),
-    ).fetchone()
+    )
+    if live_only:
+        sql += " AND w.state IN ('idle', 'busy')"
+    sql += " ORDER BY s.created_at DESC, s.worker_id LIMIT 1"
+    return conn.execute(sql, (ticket_id,)).fetchone()
+
+
+def active_writer_ids(conn: sqlite3.Connection, ticket_id: str) -> list[str]:
+    """Worker ids currently holding an active write subscription for this ticket."""
+    return [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT worker_id FROM subscriptions"
+            " WHERE ticket_id = ? AND state = 'active' AND mode = 'write'",
+            (ticket_id,),
+        ).fetchall()
+        if str(row[0] or "")
+    ]
+
+
+def release_write_subscriptions(
+    conn: sqlite3.Connection,
+    *,
+    worker_id: str = "",
+    ticket_id: str = "",
+    thread_id: str = "",
+    exclude_worker_id: str = "",
+    any_of: bool = False,
+    now: float | None = None,
+) -> int:
+    """Release active write subscriptions in a caller-owned transaction.
+
+    At least one of ``worker_id``/``ticket_id``/``thread_id`` is required; multiple
+    scopes are ANDed by default, or ORed with ``any_of=True`` (the activation path that
+    clears another writer on either the Thread or the Ticket).
+    """
+    clauses = ["state = 'active'", "mode = 'write'"]
+    params: list[object] = []
+    scopes: list[str] = []
+    if worker_id:
+        scopes.append("worker_id = ?")
+        params.append(worker_id)
+    if ticket_id:
+        scopes.append("ticket_id = ?")
+        params.append(ticket_id)
+    if thread_id:
+        scopes.append("thread_id = ?")
+        params.append(thread_id)
+    if not scopes:
+        raise ValueError("release_write_subscriptions needs a worker, ticket or thread")
+    clauses.append("(" + (" OR " if any_of else " AND ").join(scopes) + ")")
+    if exclude_worker_id:
+        clauses.append("worker_id <> ?")
+        params.append(exclude_worker_id)
+    cursor = conn.execute(
+        "UPDATE subscriptions SET state = 'released', released_at = ? WHERE "
+        + " AND ".join(clauses),
+        (now if now is not None else time.time(), *params),
+    )
+    return max(cursor.rowcount, 0)
 
 
 def review_followup_pending(conn: sqlite3.Connection, ticket_id: str) -> bool:
@@ -422,15 +519,7 @@ def active_writer_for_ticket(
     conn: sqlite3.Connection, ticket_id: str
 ) -> sqlite3.Row | None:
     """The live worker holding this ticket's write subscription (ticket-level, not thread)."""
-    return conn.execute(
-        "SELECT s.worker_id, s.ticket_id, s.thread_id, s.mode, s.state,"
-        " w.state AS worker_state"
-        " FROM subscriptions AS s JOIN workers AS w ON w.id = s.worker_id"
-        " WHERE s.ticket_id = ? AND s.state = 'active' AND s.mode = 'write'"
-        "   AND w.state IN ('idle', 'busy')"
-        " ORDER BY s.created_at DESC, s.worker_id LIMIT 1",
-        (ticket_id,),
-    ).fetchone()
+    return active_subscription(conn, ticket_id, live_only=True)
 
 
 def _bind_thread_rows(

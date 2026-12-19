@@ -1,9 +1,7 @@
 import json
-import time
 
 import pytest
-
-from helpers import make_app, machine, signed_in
+from helpers import machine, make_app, signed_in
 
 from skein import admission, context, db, observations, store, triggers
 
@@ -117,7 +115,7 @@ def test_observation_api_subscriptions_and_observations(tmp_path):
     rig = make_app(tmp_path)
     conn = rig.conn
     observer_id, _ = _ticket(conn, "thread-b", "Observer", "eb1")
-    owner_id, owner_thread = _ticket(conn, "thread-a", "Owner", "ea1")
+    _owner_id, owner_thread = _ticket(conn, "thread-a", "Owner", "ea1")
     denied = rig.client.post(
         f"/internal/tickets/{observer_id}/subscriptions",
         json={"thread_id": owner_thread},

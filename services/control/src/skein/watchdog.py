@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 from skein import db
+from skein.text import redact
 
 
 def signals(
@@ -106,12 +107,6 @@ SEVERITIES = ("info", "warning", "critical")
 TARGET_KINDS = ("dispatch", "ticket", "node", "signal", "thread", "service")
 
 
-def _redact(text: object) -> str:
-    from skein.context import redact
-
-    return redact(text)
-
-
 def _finding_row(row: sqlite3.Row) -> dict:
     detail = db.json_object(row["detail"])
     return {
@@ -167,7 +162,7 @@ def brief(
                 "dispatch_id": str(row["id"]),
                 "ticket_id": str(row["ticket_id"] or ""),
                 "ticket_code": str(row["ticket_code"] or ""),
-                "ticket_title": _redact(row["ticket_title"] or "")[:160],
+                "ticket_title": redact(row["ticket_title"] or "")[:160],
                 "ticket_status": str(row["ticket_status"] or ""),
                 "node_id": str(row["node_id"] or ""),
                 "node_status": str(row["node_status"] or ""),
@@ -176,11 +171,11 @@ def brief(
                 "state": str(row["state"]),
                 "age_s": int(now - float(row["updated_at"] or now)),
                 "progress": {
-                    "step": _redact(progress.get("step") or "")[:80],
-                    "message": _redact(progress.get("message") or "")[:300],
+                    "step": redact(progress.get("step") or "")[:80],
+                    "message": redact(progress.get("message") or "")[:300],
                     "percent": progress.get("percent"),
                 },
-                "detail": _redact(row["detail"] or "")[:300],
+                "detail": redact(row["detail"] or "")[:300],
             }
         )
     since = now - 86400
@@ -198,11 +193,11 @@ def brief(
                 "dispatch_id": str(row["id"]),
                 "ticket_id": str(row["ticket_id"] or ""),
                 "ticket_code": str(row["ticket_code"] or ""),
-                "ticket_title": _redact(row["ticket_title"] or "")[:160],
+                "ticket_title": redact(row["ticket_title"] or "")[:160],
                 "node_id": str(row["node_id"] or ""),
                 "worker_id": str(row["worker_id"] or ""),
                 "repo_target": str(row["repo_target"] or ""),
-                "detail": _redact(row["detail"] or "")[:300],
+                "detail": redact(row["detail"] or "")[:300],
                 "failed_at": row["updated_at"],
             }
         )
@@ -259,7 +254,7 @@ def create_finding(
     actor: str = "watchdog",
 ) -> tuple[dict, bool]:
     """Store one finding, idempotent while an identical open finding exists."""
-    clean_summary = " ".join(_redact(summary).split())[:400]
+    clean_summary = " ".join(redact(summary).split())[:400]
     if not clean_summary:
         raise ValueError("summary is required")
     if severity not in SEVERITIES:
@@ -268,7 +263,7 @@ def create_finding(
         raise ValueError(f"target_kind must be one of {', '.join(TARGET_KINDS)}")
     key = dedup_key.strip()[:200]
     detail_obj = detail if isinstance(detail, dict) else {"text": str(detail or "")}
-    clean_detail = json.loads(_redact(json.dumps(detail_obj, ensure_ascii=False))) if detail_obj else {}
+    clean_detail = json.loads(redact(json.dumps(detail_obj, ensure_ascii=False))) if detail_obj else {}
     if not isinstance(clean_detail, dict):
         clean_detail = {}
     now = time.time()
@@ -356,7 +351,7 @@ def resolve_finding(
             return None
         detail = db.json_object(row["detail"])
         if note.strip():
-            detail["resolution_note"] = _redact(note.strip())[:500]
+            detail["resolution_note"] = redact(note.strip())[:500]
         conn.execute(
             "UPDATE watchdog_findings SET state = ?, detail = ?, updated_at = ?,"
             " resolved_at = ?, resolved_by = ? WHERE id = ?",

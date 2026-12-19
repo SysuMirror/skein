@@ -15,15 +15,10 @@ import time
 from typing import Any
 
 from skein import db, store
+from skein.text import redact, trigger_title
 
 MAX_OBSERVERS_PER_THREAD = 50
 MAX_EXCERPT_CHARS = 300
-
-
-def _redact(text: object) -> str:
-    from skein.context import redact
-
-    return redact(text)
 
 
 def _thread_view(row: sqlite3.Row) -> dict[str, Any]:
@@ -246,16 +241,6 @@ def record_for_trigger(
     return created
 
 
-def _trigger_title(row: sqlite3.Row) -> str:
-    payload = db.json_object(row["payload"])
-    meta = payload.get("_skein") if isinstance(payload.get("_skein"), dict) else {}
-    stored = meta.get("title") if isinstance(meta.get("title"), str) else ""
-    if stored.strip():
-        return stored.strip()[:200]
-    text = " ".join(str(row["text"] or "").split())
-    return (text[:120] or f"Trigger {row['trigger_id']}")[:200]
-
-
 def list_observations(
     conn: sqlite3.Connection, ticket_ref: str, *, limit: int = 20
 ) -> list[dict[str, Any]]:
@@ -275,9 +260,9 @@ def list_observations(
     ).fetchall()
     out: list[dict[str, Any]] = []
     for row in rows:
-        title = _redact(_trigger_title(row))
+        title = redact(trigger_title(row))
         excerpt = " ".join(str(row["text"] or "").split())
-        excerpt = _redact(excerpt)[:MAX_EXCERPT_CHARS]
+        excerpt = redact(excerpt)[:MAX_EXCERPT_CHARS]
         out.append(
             {
                 "id": str(row["id"]),
@@ -300,7 +285,3 @@ def list_observations(
             }
         )
     return out
-
-
-def for_context(opaque_conn: sqlite3.Connection, ticket_id: str, *, limit: int = 5) -> list[dict]:
-    return list_observations(opaque_conn, ticket_id, limit=limit)

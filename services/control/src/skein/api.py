@@ -233,7 +233,6 @@ def create_app(
     router_max_batch: int = 8,
     router_min_confidence: float = 0.0,
     router_decision_stale: float = 600.0,
-    router_rules_chat: str = "legacy",
     console_dir: str | None = None,
     retain_workers: bool = True,
     resume_context_items: int = 5,
@@ -308,7 +307,6 @@ def create_app(
         max_active=router_max_active,
         max_batch=router_max_batch,
         min_confidence=router_min_confidence,
-        rules_chat=router_rules_chat,
         decision_stale=router_decision_stale,
         intake=intake_enabled,
         notifier=notifier,
@@ -733,25 +731,16 @@ def create_app(
                 now = time.time()
                 with db.write_connection(conn) as writer, writer:
                     writer.execute("BEGIN IMMEDIATE")
-                    writer.execute(
-                        "INSERT INTO thread_links"
-                        " (id, thread_id, source, repo, kind, number, url, audience,"
-                        "  created_at, updated_at)"
-                        " VALUES (?, ?, 'github', ?, ?, ?, ?, ?, ?, ?)"
-                        " ON CONFLICT(source, repo, kind, number) DO UPDATE SET"
-                        " url = excluded.url, audience = excluded.audience,"
-                        " updated_at = excluded.updated_at",
-                        (
-                            f"gl-{normalized.repo}-{normalized.kind}-{normalized.number}",
-                            str(row["thread_id"]),
-                            normalized.repo,
-                            normalized.kind,
-                            normalized.number,
-                            normalized.url,
-                            normalized.audience,
-                            now,
-                            now,
-                        ),
+                    store.upsert_thread_link(
+                        writer,
+                        thread_id=str(row["thread_id"]),
+                        source="github",
+                        repo=normalized.repo,
+                        kind=normalized.kind,
+                        number=normalized.number,
+                        url=normalized.url,
+                        audience=normalized.audience,
+                        now=now,
                     )
             if result.created and result.ticket_id:
                 notifier.queue_ticket_reply(result.ticket_id, "ticket.received")

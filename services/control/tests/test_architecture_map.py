@@ -53,7 +53,7 @@ def test_map_and_guide_name_every_control_and_node_module() -> None:
 
 
 def test_map_edges_only_reference_defined_nodes() -> None:
-    nodes = set(re.findall(r"^\s{4}(\w+): \{label:", ARCH_MAP, re.M))
+    nodes = set(re.findall(r"^\s{4}(\w+): \{label:", ARCH_MAP, re.MULTILINE))
     edges = re.findall(r"\{from: '([^']+)', to: '([^']+)'", ARCH_MAP)
     assert nodes and edges
     missing = sorted({ref for edge in edges for ref in edge if ref not in nodes})

@@ -21,5 +21,3 @@ __pycache__/
 .claude/*
 !.claude/launch.json
 
-# Local backup of removed modules until the rebuild is reviewed.
-services/control/.legacy/

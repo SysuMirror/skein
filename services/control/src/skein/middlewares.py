@@ -14,14 +14,14 @@ from fastapi import HTTPException
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
-def _header(scope: Any, name: str) -> str:
+def header_value(scope: Any, name: str) -> str:
     for key, value in scope.get("headers") or []:
         if (key.decode("latin-1") if isinstance(key, bytes) else str(key)).lower() == name:
             return value.decode("latin-1") if isinstance(value, bytes) else str(value)
     return ""
 
 
-async def _reply(send: Any, status: int, body: dict) -> None:
+async def json_response(send: Any, status: int, body: dict) -> None:
     raw = json.dumps(body, ensure_ascii=False).encode()
     await send(
         {
@@ -61,9 +61,9 @@ class BodyLimit:
         if not self._limited(scope):
             await self.app(scope, receive, send)
             return
-        declared = _header(scope, "content-length")
+        declared = header_value(scope, "content-length")
         if declared.isdigit() and int(declared) > self.limit:
-            await _reply(
+            await json_response(
                 send,
                 self.status,
                 {"detail": self._detail()},
@@ -104,10 +104,10 @@ class SameSiteOnly:
             self.enabled
             and scope["type"] == "http"
             and scope.get("method") in UNSAFE_METHODS
-            and _header(scope, "sec-fetch-site") == "cross-site"
-            and self._carries_cookie(_header(scope, "cookie"))
+            and header_value(scope, "sec-fetch-site") == "cross-site"
+            and self._carries_cookie(header_value(scope, "cookie"))
         ):
-            await _reply(send, 403, {"detail": "cross_site_request"})
+            await json_response(send, 403, {"detail": "cross_site_request"})
             return
         await self.app(scope, receive, send)
 

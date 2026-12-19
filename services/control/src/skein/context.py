@@ -11,13 +11,13 @@ instead of scraping raw rows.
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from typing import Any
 
 from skein import db, memory, observations, store
 from skein import execution as change_execution
 from skein import scope as change_scope
+from skein.text import escape_like, redact
 
 BUNDLE_VERSION = 1
 DEFAULT_MAX_ITEMS = 24
@@ -25,27 +25,6 @@ DEFAULT_MAX_CHARS = 6000
 MAX_ITEMS_LIMIT = 100
 MAX_CHARS_LIMIT = 50_000
 AUDIENCE = "internal"
-
-_SECRET_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.DOTALL),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bskein_ct_[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bsnt_[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bwhsec_[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/-]{16,}"),
-)
-
-
-def redact(text: object) -> str:
-    """Replace secret-shaped substrings with ``[redacted]``."""
-    value = str(text or "")
-    for pattern in _SECRET_PATTERNS:
-        value = pattern.sub("[redacted]", value)
-    return value
-
 
 def _clip(text: str, limit: int) -> str:
     if limit <= 0:
@@ -603,8 +582,7 @@ def search_directory(
         # Every word must match somewhere, so "seer stale" finds a ticket whose title
         # has both words without requiring them to be adjacent.
         for token in text.split()[:6]:
-            escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            like = f"%{escaped}%"
+            like = f"%{escape_like(token)}%"
             clauses.append(
                 "("
                 "t.code LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\'"

@@ -14,18 +14,13 @@ import time
 from typing import Any
 
 from skein import db, store
+from skein.text import escape_like, redact
 
 SCOPES = ("global", "thread", "ticket")
 MAX_CONTENT_CHARS = 4000
 MAX_TAGS = 10
 MAX_KEY_CHARS = 120
 MAX_TTL_S = 10 * 365 * 86400
-
-
-def _redact(text: object) -> str:
-    from skein.context import redact
-
-    return redact(text)
 
 
 def _clean_tags(raw: object) -> list[str]:
@@ -37,7 +32,7 @@ def _clean_tags(raw: object) -> list[str]:
         items = []
     out: list[str] = []
     for item in items:
-        clean = " ".join(_redact(item).split())[:40]
+        clean = " ".join(redact(item).split())[:40]
         if clean and clean not in out:
             out.append(clean)
         if len(out) >= MAX_TAGS:
@@ -56,7 +51,7 @@ def _clean_refs(raw: object) -> dict[str, Any]:
         if isinstance(value, (int, float, bool)) or value is None:
             out[name] = value
         else:
-            out[name] = _redact(str(value))[:200]
+            out[name] = redact(str(value))[:200]
     return out
 
 
@@ -127,7 +122,7 @@ def remember(
     clean_scope = str(scope or "global").strip().lower()
     if clean_scope not in SCOPES:
         raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
-    clean_content = _redact(str(content or "").strip())
+    clean_content = redact(str(content or "").strip())
     if not clean_content:
         raise ValueError("content is required")
     if len(clean_content) > MAX_CONTENT_CHARS:
@@ -253,16 +248,16 @@ def recall(
             params.append(normalized)
     if tag:
         clauses.append("tags LIKE ? ESCAPE '\\'")
-        escaped_tag = _like_escape(_redact(tag).strip()[:40])
+        escaped_tag = escape_like(redact(tag).strip()[:40])
         params.append(f'%"{escaped_tag}"%')
     words = " ".join(str(query or "").split()).split()[:6]
-    clean_words = [_redact(word) for word in words if _redact(word).strip()]
+    clean_words = [redact(word) for word in words if redact(word).strip()]
     if clean_words:
         # Any query word may match (so mixed-language or imperfect queries still recall);
         # candidates are ranked by how many distinct words they match, then recency.
         any_clauses: list[str] = []
         for word in clean_words:
-            like = f"%{_like_escape(word)}%"
+            like = f"%{escape_like(word)}%"
             any_clauses.append(
                 "(key LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'"
                 " OR tags LIKE ? ESCAPE '\\')"
@@ -294,10 +289,6 @@ def recall(
     return [_row(row, snippet_chars=220) for _, _, row in scored[:size]]
 
 
-def _like_escape(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def list_memories(
     conn: sqlite3.Connection,
     *,
@@ -321,7 +312,7 @@ def list_memories(
             params.append(scope_id)
     if tag:
         clauses.append("tags LIKE ? ESCAPE '\\'")
-        params.append(f'%"{_like_escape(tag)}"%')
+        params.append(f'%"{escape_like(tag)}"%')
     size = max(1, min(int(limit), 200))
     rows = conn.execute(
         "SELECT * FROM memories WHERE "

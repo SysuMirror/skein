@@ -673,21 +673,10 @@ class ChannelHub:
             # A resume replaces the ticket's writer: release the previous active write
             # subscription in this transaction, before the replacement worker exists,
             # so activating it cannot violate the v6 single-writer index.
-            previous_workers = [
-                str(row[0])
-                for row in self._conn.execute(
-                    "SELECT DISTINCT worker_id FROM subscriptions"
-                    " WHERE ticket_id = ? AND state = 'active' AND mode = 'write'",
-                    (ticket["id"],),
-                ).fetchall()
-                if str(row[0] or "")
-            ]
-            for previous in previous_workers:
-                self._conn.execute(
-                    "UPDATE subscriptions SET state = 'released', released_at = ?"
-                    " WHERE worker_id = ? AND state = 'active'",
-                    (now, previous),
-                )
+            previous_workers = store.active_writer_ids(self._conn, str(ticket["id"]))
+            store.release_write_subscriptions(
+                self._conn, ticket_id=str(ticket["id"]), now=now
+            )
             self._conn.execute(
                 "INSERT INTO workers"
                 " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
@@ -803,11 +792,13 @@ class ChannelHub:
             # One active writer per Thread and per Ticket (v6 partial unique indexes):
             # release any other worker's active write subscription before this worker's
             # row becomes active, in the same transaction.
-            conn.execute(
-                "UPDATE subscriptions SET state = 'released', released_at = ?"
-                " WHERE state = 'active' AND mode = 'write' AND worker_id <> ?"
-                " AND (thread_id = ? OR ticket_id = ?)",
-                (now, worker["id"], ticket["thread_id"], ticket["id"]),
+            store.release_write_subscriptions(
+                conn,
+                thread_id=str(ticket["thread_id"]),
+                ticket_id=str(ticket["id"]),
+                exclude_worker_id=str(worker["id"]),
+                any_of=True,
+                now=now,
             )
             conn.execute(
                 "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
@@ -872,7 +863,7 @@ class ChannelHub:
                     "acceptance": [
                         item for item in db.json_list(ticket["acceptance"]) if str(item).strip()
                     ],
-                    "observations": observations.for_context(
+                    "observations": observations.list_observations(
                         self._conn, str(ticket["id"]), limit=5
                     ),
                     "resume": resume,
@@ -1275,22 +1266,16 @@ class ChannelHub:
                 pr_number = int(getattr(pr, "number", 0) or 0)
                 if saved.rowcount == 1 and pr_repo and "/" in pr_repo and pr_number > 0:
                     pr_thread = store.ensure_thread(writer, "github", f"{pr_repo}#{pr_number}")
-                    writer.execute(
-                        "INSERT INTO thread_links"
-                        " (id, thread_id, source, repo, kind, number, url, audience,"
-                        "  created_at, updated_at)"
-                        " VALUES (?, ?, 'github', ?, 'pull_request', ?, ?, 'private', ?, ?)"
-                        " ON CONFLICT(source, repo, kind, number) DO UPDATE SET"
-                        " url = excluded.url, updated_at = excluded.updated_at",
-                        (
-                            f"gl-{pr_repo}-pull_request-{pr_number}",
-                            pr_thread,
-                            pr_repo,
-                            pr_number,
-                            pr.url,
-                            time.time(),
-                            time.time(),
-                        ),
+                    store.upsert_thread_link(
+                        writer,
+                        thread_id=pr_thread,
+                        source="github",
+                        repo=pr_repo,
+                        kind="pull_request",
+                        number=pr_number,
+                        url=pr.url,
+                        audience="private",
+                        update_audience=False,
                     )
                     binding = store._bind_thread_rows(
                         writer,
@@ -2242,11 +2227,7 @@ class ChannelHub:
             "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
             (now, worker_id),
         )
-        conn.execute(
-            "UPDATE subscriptions SET state = 'released', released_at = ?"
-            " WHERE worker_id = ? AND state = 'active'",
-            (now, worker_id),
-        )
+        store.release_write_subscriptions(conn, worker_id=worker_id, now=now)
         db.record_audit(
             conn,
             "skein",
@@ -2335,10 +2316,8 @@ class ChannelHub:
                 )
             # The failed worker must not keep the ticket's write subscription: a
             # replacement worker's activation would violate the v6 single-writer index.
-            conn.execute(
-                "UPDATE subscriptions SET state = 'released', released_at = ?"
-                " WHERE worker_id = ? AND state = 'active'",
-                (time.time(), dispatch["worker_id"]),
+            store.release_write_subscriptions(
+                conn, worker_id=str(dispatch["worker_id"]), now=time.time()
             )
         return True
 
