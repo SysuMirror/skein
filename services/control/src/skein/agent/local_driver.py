@@ -24,6 +24,36 @@ from skein.agent.models import ReportSnapshot, SessionSnapshot, WorkSnapshot
 
 _PLAN_MARKER = "SKEIN_PLAN:"
 
+# Hygiene, not isolation: a worker's agent and verification command start from these
+# operating-system variables only, never from the control plane's own credentials. An
+# operator forwards what the agent needs by name (``pass_through``) or sets it in ``env``.
+_OS_ENV = (
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LANGUAGE",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "COMSPEC",
+    "ComSpec",
+    "PATHEXT",
+    "WINDIR",
+    "USERNAME",
+    "USER",
+    "SHELL",
+    "TERM",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+)
+
 
 @dataclass
 class AgentRun:
@@ -45,6 +75,7 @@ class LocalWorktreeWorkerDriver:
         agent_command: list[str],
         verify_command: str = "",
         env: dict[str, str] | None = None,
+        pass_through: tuple[str, ...] = (),
         agent_timeout_s: float = 900.0,
         verify_timeout_s: float = 300.0,
     ) -> None:
@@ -54,6 +85,7 @@ class LocalWorktreeWorkerDriver:
         self.agent_command = list(agent_command)
         self.verify_command = verify_command
         self.env = dict(env or {})
+        self.pass_through = tuple(pass_through)
         self.agent_timeout_s = agent_timeout_s
         self.verify_timeout_s = verify_timeout_s
         self._sessions: dict[str, dict[str, str]] = {}
@@ -63,7 +95,9 @@ class LocalWorktreeWorkerDriver:
 
     @property
     def _base_env(self) -> dict[str, str]:
-        env = {**os.environ, **self.env}
+        keys = {*_OS_ENV, *self.pass_through}
+        env = {key: os.environ[key] for key in keys if key in os.environ}
+        env.update(self.env)
         env.setdefault("GIT_AUTHOR_NAME", "Skein Worker")
         env.setdefault("GIT_AUTHOR_EMAIL", "skein-worker@localhost")
         env.setdefault("GIT_COMMITTER_NAME", env["GIT_AUTHOR_NAME"])

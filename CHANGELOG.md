@@ -53,6 +53,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Super Agent core: a local worker's coding agent and verification command no longer
+  inherit the control plane's environment. They start from operating-system variables
+  only; what the agent needs is forwarded by name (`pass_through`) or set explicitly.
 - Super Agent core: `review` with `request_changes` is refused instead of silently
   rejecting the submission and cancelling the work; plan revision goes through
   `decide_report`.

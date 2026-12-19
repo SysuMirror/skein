@@ -1145,3 +1145,39 @@ def test_aclose_cancels_in_flight_workers_and_reports_them(tmp_path):
         assert "cancelled" in reopened.get_event(failure["event_id"])["text"]
     finally:
         reopened.close()
+
+
+def test_local_worker_does_not_inherit_control_plane_credentials(tmp_path, monkeypatch):
+    import sys
+
+    probe = tmp_path / "probe_agent.py"
+    probe.write_text(
+        "import json, os\n"
+        "names = ('SKEIN_TOKEN', 'SKEIN_LLM_KEY', 'WORKER_MODEL_KEY', 'EXPLICIT')\n"
+        "seen = {key: os.environ.get(key) for key in names}\n"
+        "seen['PATH'] = bool(os.environ.get('PATH'))\n"
+        "print('SKEIN_ENV ' + json.dumps(seen))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SKEIN_TOKEN", "control-plane-secret")
+    monkeypatch.setenv("SKEIN_LLM_KEY", "control-plane-secret")
+    monkeypatch.setenv("WORKER_MODEL_KEY", "worker-key")
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=tmp_path,
+        worktree_root=tmp_path / "worktrees",
+        agent_command=[sys.executable, "-u", str(probe), "{prompt}"],
+        env={"EXPLICIT": "set-by-driver"},
+        pass_through=("WORKER_MODEL_KEY", "NOT_SET_ANYWHERE"),
+    )
+
+    run = asyncio.run(driver._run_agent(tmp_path, "probe"))
+    assert run.exit_code == 0, run.text
+    seen = json.loads(run.stdout.split("SKEIN_ENV ", 1)[1])
+    # The agent keeps a usable OS environment and only the variables named for it.
+    assert seen == {
+        "SKEIN_TOKEN": None,
+        "SKEIN_LLM_KEY": None,
+        "WORKER_MODEL_KEY": "worker-key",
+        "EXPLICIT": "set-by-driver",
+        "PATH": True,
+    }
