@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Python 3.10 compatibility for the Router chat job queue: distinguish a cancelled job
+  task from cancellation of the queue task without `asyncio.Task.cancelling()` (3.11+),
+  so the `control (py3.10)` CI job passes.
+
 ### Changed
 
 - Cleanup: removed more historical baggage: dropped the forum-specific `forum_status`

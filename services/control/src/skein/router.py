@@ -1784,14 +1784,16 @@ class Router:
         )
         self._job_tasks[job_id] = task
         try:
-            result = await task
+            # Shield keeps a cancellation of this queue task from being mistaken for
+            # the job's own task being cancelled; Task.cancelling() is 3.11+ only.
+            result = await asyncio.shield(task)
         except asyncio.CancelledError:
+            job_task_cancelled = task.cancelled()
             if not task.done():
                 task.cancel()
             self._abort_running_turn(session_id)
             chat_jobs.mark_cancelled(self._conn, job_id)
-            current = asyncio.current_task()
-            if current is not None and current.cancelling():
+            if not job_task_cancelled:
                 raise
             return True
         except Exception as exc:  # noqa: BLE001

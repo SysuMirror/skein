@@ -143,6 +143,32 @@ def test_stop_queued_and_running_chat_jobs(conn):
     asyncio.run(scenario())
 
 
+def test_cancelling_the_queue_task_cancels_the_job_and_propagates(conn):
+    model = SlowModel()
+    router = _router(conn, model)
+    principal = Principal(sub="u1", role="admin")
+
+    async def scenario():
+        running = router.submit_chat_job(principal, "s-q", "slow")
+        processor = asyncio.create_task(router.process_next_chat_job())
+        await asyncio.wait_for(model.started.wait(), timeout=2)
+        processor.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await processor
+        final = router.chat_job(running["job_id"])
+        assert final["state"] == "cancelled"
+        assert final["error"] == "cancelled"
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM router_turns"
+                " WHERE session_id = 's-q' AND state = 'running'"
+            ).fetchone()[0]
+            == 0
+        )
+
+    asyncio.run(scenario())
+
+
 def test_chat_jobs_store_is_durable_and_lists_recent(conn):
     principal = {"sub": "u1", "role": "admin", "kind": "session"}
     first, created = chat_jobs.enqueue(conn, "s1", principal, "one", "c1")
