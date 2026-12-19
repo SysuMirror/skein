@@ -1,0 +1,186 @@
+"""Minimal domain vocabulary for the Super Agent core.
+
+The core keeps only the objects the paper needs: events, threads, work, worker
+sessions, upward reports/plans, submissions, memories and decision/turn logs.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+WORK_OPEN = "open"
+WORK_ACTIVE = "active"
+WORK_WAITING = "waiting"
+WORK_REVIEW = "review"
+WORK_DONE = "done"
+WORK_CANCELLED = "cancelled"
+WORK_STATUSES = (
+    WORK_OPEN,
+    WORK_ACTIVE,
+    WORK_WAITING,
+    WORK_REVIEW,
+    WORK_DONE,
+    WORK_CANCELLED,
+)
+
+SESSION_ACTIVE = "active"
+SESSION_WAITING = "waiting"
+SESSION_SUBMITTED = "submitted"
+SESSION_RELEASED = "released"
+SESSION_FAILED = "failed"
+SESSION_STATUSES = (
+    SESSION_ACTIVE,
+    SESSION_WAITING,
+    SESSION_SUBMITTED,
+    SESSION_RELEASED,
+    SESSION_FAILED,
+)
+LIVE_SESSION_STATUSES = (SESSION_ACTIVE, SESSION_WAITING, SESSION_SUBMITTED)
+
+REPORT_PLAN = "plan"
+REPORT_CONCERN = "concern"
+REPORT_PROPOSAL = "proposal"
+REPORT_BLOCKER = "blocker"
+REPORT_KINDS = (REPORT_PLAN, REPORT_CONCERN, REPORT_PROPOSAL, REPORT_BLOCKER)
+REPORT_OPEN = "open"
+REPORT_APPROVED = "approved"
+REPORT_REJECTED = "rejected"
+REPORT_STATUSES = (REPORT_OPEN, REPORT_APPROVED, REPORT_REJECTED)
+
+SUBMISSION_PENDING = "pending"
+SUBMISSION_APPROVED = "approved"
+SUBMISSION_REJECTED = "rejected"
+SUBMISSION_STATUSES = (SUBMISSION_PENDING, SUBMISSION_APPROVED, SUBMISSION_REJECTED)
+
+EVENT_PENDING = "pending"
+EVENT_PROCESSING = "processing"
+EVENT_DONE = "done"
+EVENT_IGNORED = "ignored"
+EVENT_FAILED = "failed"
+EVENT_STATUSES = (
+    EVENT_PENDING,
+    EVENT_PROCESSING,
+    EVENT_DONE,
+    EVENT_IGNORED,
+    EVENT_FAILED,
+)
+
+MEMORY_SCOPES = ("global", "thread", "work")
+
+MAX_ACCEPTANCE_ITEMS = 20
+MAX_ACCEPTANCE_CHARS = 500
+MAX_SUMMARY_CHARS = 4000
+
+
+@dataclass(frozen=True)
+class WorkSnapshot:
+    id: str
+    code: str
+    thread_id: str
+    title: str
+    summary: str
+    status: str
+    acceptance: list[str] = field(default_factory=list)
+    scope: dict[str, Any] = field(default_factory=dict)
+    plan_first: bool = False
+    origin_event_id: str = ""
+
+
+@dataclass(frozen=True)
+class SessionSnapshot:
+    id: str
+    work_id: str
+    node_id: str
+    status: str
+    branch: str = ""
+    head_sha: str = ""
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class ReportSnapshot:
+    id: str
+    work_id: str
+    work_code: str
+    session_id: str
+    kind: str
+    summary: str
+    proposal: dict[str, Any] = field(default_factory=dict)
+    needs_decision: bool = False
+    status: str = REPORT_OPEN
+
+
+def clean_acceptance(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split())[:MAX_ACCEPTANCE_CHARS]
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= MAX_ACCEPTANCE_ITEMS:
+            break
+    return out
+
+
+def clean_scope(raw: object) -> dict[str, list[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for key in ("allow", "deny"):
+        value = raw.get(key)
+        if not isinstance(value, list):
+            continue
+        patterns: list[str] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                pattern = item.strip()[:200]
+                if pattern not in patterns:
+                    patterns.append(pattern)
+        if patterns:
+            out[key] = patterns[:50]
+    return out
+
+
+def work_snapshot(work: dict[str, Any]) -> WorkSnapshot:
+    return WorkSnapshot(
+        id=str(work["id"]),
+        code=str(work["code"]),
+        thread_id=str(work["thread_id"]),
+        title=str(work["title"]),
+        summary=str(work.get("summary") or ""),
+        status=str(work["status"]),
+        acceptance=list(work.get("acceptance") or []),
+        scope=dict(work.get("scope") or {}),
+        plan_first=bool(work.get("plan_first")),
+        origin_event_id=str(work.get("origin_event_id") or ""),
+    )
+
+
+def session_snapshot(session: dict[str, Any]) -> SessionSnapshot:
+    return SessionSnapshot(
+        id=str(session["id"]),
+        work_id=str(session["work_id"]),
+        node_id=str(session.get("node_id") or ""),
+        status=str(session["status"]),
+        branch=str(session.get("branch") or ""),
+        head_sha=str(session.get("head_sha") or ""),
+        summary=str(session.get("summary") or ""),
+    )
+
+
+def report_snapshot(report: dict[str, Any]) -> ReportSnapshot:
+    return ReportSnapshot(
+        id=str(report["id"]),
+        work_id=str(report["work_id"]),
+        work_code=str(report.get("work_code") or ""),
+        session_id=str(report["session_id"]),
+        kind=str(report["kind"]),
+        summary=str(report["summary"]),
+        proposal=dict(report.get("proposal") or {}),
+        needs_decision=bool(report.get("needs_decision")),
+        status=str(report["status"]),
+    )

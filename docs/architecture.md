@@ -122,6 +122,31 @@ models and safety limits; the agentic loop is expected to retry/repair its own J
 inspect before acting, escalate with a proposal, and wait for approval before changing a
 protected plan.
 
+## Super Agent core (new parallel vertical slice)
+
+A clean second core is being built under `services/control/src/skein/agent/` alongside
+the existing delivery control plane; v1 remains the running surface until the new core
+is wired and shadow-tested.
+
+| Module | Responsibility |
+| --- | --- |
+| `agent/models.py` | Minimal domain vocabulary and snapshots: `Work`, `Session`, `Report`, status sets, bounded acceptance/scope cleaners |
+| `agent/store.py` | Standalone SQLite schema and repository: idempotent `events` stream, `works`, `sessions`, `reports` (including plan reports), `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work |
+| `agent/context.py` | On-demand bounded Router context bundle (`events`, `works`, `open_reports`, `messages`, `memories`, `recent_decisions`) with deterministic clipping/budget |
+| `agent/prompts.py` | The single Router prompt: company roles, one JSON envelope (`replies` + `actions`) and the small action vocabulary |
+| `agent/router.py` | The one durable event loop: claim a batch, call the model, repair empty/prose replies once, record replies/actions in the ledger |
+| `agent/worker.py` | `WorkerDriver` protocol between the core and any execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
+| `agent/service.py` | `SuperAgent` facade: ingest/chat, work/session dispatch, worker reports/submissions, Router action execution, human `decide_report`/`review` gates and steer/memory APIs |
+
+Flow: **Event stream → one Router turn → Work/Session → Worker report/submission → human review**.
+All entry points (chat, external triggers, worker reports/plans) use the same `events`
+table; there is no separate chat/intake/tick loop. Complex work can set `plan_first=True`:
+the worker investigates and submits a `kind='plan'` report, the work/session wait, and only
+after Router or human approval does `WorkerDriver.resume` implement and submit. A rejected
+plan cancels the work without implementation. The slice is offline-tested with a fake
+model, fake worker driver and SQLite; it is not yet exposed over HTTP/Console and no v1
+route or table is modified.
+
 ## Three parts
 
 ### Control plane (`services/control`)

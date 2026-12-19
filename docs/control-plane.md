@@ -49,6 +49,7 @@ connectors and configuration.
 | `metrics.py`, `ratelimit.py`, `logbuf.py`, `middlewares.py` | Prometheus counts, pilot snapshot, rate limits, log ring, no-buffering middleware |
 | `config.py` | Every environment key, read in one place |
 | `__main__.py`, `cli.py` | `python -m skein [serve | node | connector | version]` |
+| `agent/` | New Super Agent core vertical slice (parallel to v1, not yet wired to HTTP/Console): single event stream, one Router loop, minimal work/session/report/submission state, plan-first plans and `WorkerDriver` boundary (`agent/store.py`, `agent/router.py`, `agent/service.py`, etc.) |
 
 ## Routes
 

@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Super Agent core vertical slice (`skein/agent/`): standalone SQLite store with one
+  idempotent event stream, minimal work/session/report/submission schema, bounded Router
+  context and single model loop, plan-first worker reports with Router/human approval,
+  `WorkerDriver` execution boundary and offline end-to-end tests; runs in parallel to v1
+  and is not wired into HTTP/Console yet.
+
 ### Fixed
 
 - Agent-native cleanup: centralized Router pending-hold state in `pending.py` (confirmations,
