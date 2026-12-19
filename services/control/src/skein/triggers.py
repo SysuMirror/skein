@@ -167,6 +167,15 @@ def _check_replay(row: sqlite3.Row, envelope: TriggerIn) -> None:
         )
 
 
+def _ticket_awaits_resume(
+    conn: sqlite3.Connection, ticket_id: str, status: str
+) -> bool:
+    if status not in ("review", "revising"):
+        return False
+    candidate = store.current_candidate(conn, ticket_id)
+    return candidate is not None and bool(str(candidate["head_sha"] or ""))
+
+
 def _resolve_ticket_for_thread(
     conn: sqlite3.Connection,
     *,
@@ -182,6 +191,7 @@ def _resolve_ticket_for_thread(
     acceptance: list[str] | None = None,
     scope: dict | None = None,
     execution: dict | None = None,
+    origin_trigger_id: str = "",
     queue_new: bool = False,
 ) -> tuple[str, str, str, str]:
     """Route one PROCESS trigger into its Thread.
@@ -192,21 +202,26 @@ def _resolve_ticket_for_thread(
     semantic intake) or ``created`` (a new staged ticket).
     """
     bound_ticket = ""
+    active = None
     binding = store.active_binding(conn, thread_id)
     if binding is not None and str(binding["work_kind"]) == "ticket":
         bound_ticket = str(binding["work_id"])
-    writer = (
-        store.active_writer_for_ticket(conn, bound_ticket) if bound_ticket else None
-    )
-    if writer is not None:
-        return bound_ticket, str(writer["worker_id"]), "delivering", "direct"
-    active = (
-        conn.execute(
+        bound = conn.execute(
             "SELECT id, status FROM tickets WHERE id = ?", (bound_ticket,)
         ).fetchone()
-        if bound_ticket
-        else store.active_ticket_for_thread(conn, thread_id)
+        if bound is not None and str(bound["status"]) not in store.CLOSED_TICKET_STATES:
+            active = bound
+        else:
+            # A closed ticket no longer owns the Thread for new work; the next ticket
+            # demotes this binding to observe when it takes the write slot.
+            bound_ticket = ""
+    if active is None and not bound_ticket:
+        active = store.active_ticket_for_thread(conn, thread_id)
+    writer = (
+        store.active_writer_for_ticket(conn, str(active["id"])) if active else None
     )
+    if writer is not None:
+        return str(active["id"]), str(writer["worker_id"]), "delivering", "direct"
     if active is not None:
         ticket_id = str(active["id"])
         addition = f"\n\n[followup] {text.strip()[:2000]}"
@@ -215,12 +230,7 @@ def _resolve_ticket_for_thread(
             " updated_at = ? WHERE id = ?",
             (addition, now, ticket_id),
         )
-        candidate = store.current_candidate(conn, ticket_id)
-        if (
-            str(active["status"]) in ("review", "revising")
-            and candidate is not None
-            and str(candidate["head_sha"] or "")
-        ):
+        if _ticket_awaits_resume(conn, ticket_id, str(active["status"])):
             return ticket_id, "", "resume", "resume"
         return ticket_id, "", "routed", "followup"
     if queue_new:
@@ -235,6 +245,11 @@ def _resolve_ticket_for_thread(
         requester=actor,
         connector_id=connector_id,
     )
+    if origin_trigger_id:
+        conn.execute(
+            "UPDATE tickets SET origin_trigger_id = ? WHERE id = ?",
+            (origin_trigger_id, ticket_id),
+        )
     if acceptance:
         store.set_ticket_acceptance(conn, ticket_id, acceptance)
     if scope:
@@ -313,6 +328,7 @@ def ingest(
                     summary=envelope.text.strip(),
                     text=envelope.text,
                     now=now,
+                    origin_trigger_id=trigger_id,
                     queue_new=router_intake,
                 )
                 if outcome == "resume":
@@ -413,10 +429,10 @@ def fallback_followup(conn: sqlite3.Connection, trigger_id: str, text: str) -> b
         if ticket_id
         else None
     )
-    resume = (
+    resume = bool(
         ticket is not None
-        and str(ticket["status"]) == "review"
-        and bool(ticket["current_candidate_id"])
+        and str(ticket["status"]) in ("review", "revising")
+        and ticket["current_candidate_id"]
     )
     state = "resume" if resume else "routed"
     reason = "resume_requested" if resume else "steer_unavailable"
@@ -520,6 +536,7 @@ def resolve_queued_trigger(
                 acceptance=acceptance_items,
                 scope=scope_rules,
                 execution=execution_rules,
+                origin_trigger_id=trigger_id,
             )
             if outcome == "direct":
                 reason_code = "router_direct"

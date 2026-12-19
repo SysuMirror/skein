@@ -871,11 +871,15 @@ async function runTask(message) {
     const observationsBlock = observationLines.length
       ? `Observed updates from Threads this ticket follows (read-only context; do not reply to them directly):\n${observationLines.join('\n')}\n`
       : '';
+    const companyContext = String(ticket.company_context || '').trim();
+    const companyBlock = companyContext
+      ? `Company memory, decisions and manager feedback (read-only context; the ticket scope and acceptance still win on conflict):\n${companyContext}\n`
+      : '';
     const { tools, promptInvocation } = workerAgentTools(workerId, exec);
     const prompt = `Ticket ${ticket.code} (${ticket.source || 'unknown source'} / ${ticket.repo_target})
 Title: ${ticket.title}
 Summary: ${ticket.summary || ''}
-${acceptanceBlock}${reproductionBlock}${scopeBlock}${observationsBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
+${acceptanceBlock}${reproductionBlock}${scopeBlock}${observationsBlock}${companyBlock}Work branch: ${branch} (create it from the current HEAD; commit all changes there)
 Time budget: about ${Math.max(1, Math.round(exec.task_timeout_ms / 60000))} minutes; commit and stop once the change is verified.
 Verification: from the worktree root run exactly this and make sure it passes:
 ${promptInvocation}

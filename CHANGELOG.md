@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Agent-native cleanup: centralized Router pending-hold state in `pending.py` (confirmations,
+  repeated-failure holds, conflicts, tick stalls, model outages, sweeps); introduced
+  `router_turn.py` so chat, semantic intake and proactive ticks share one completion/retry/
+  JSON-repair/read-only-planning turn engine; chat state now exposes staged tickets, open
+  worker reports and queued trigger count; natural affirmative follow-ups or ticket titles
+  confirm parked actions; worker dispatch payloads carry bounded `company_context` slices.
+  Lifecycle fixes: a new PROCESS event on a closed ticket's Thread opens a new ticket (or
+  queues for semantic intake) and demotes the old binding instead of appending to the closed
+  ticket; new tickets record `origin_trigger_id`; fallback resume accepts revising tickets;
+  manual bindings are restricted to `work_kind='ticket'`; duplicate stall/blocked holds
+  reopen correctly after resolution.
 - Cleanup + residual iteration: extracted RouterActions conflict/report handlers and
   shared worker-report ticket joins; added candidate changed-file overlap preflight
   (integration concern report against active/review candidates), structured proposal

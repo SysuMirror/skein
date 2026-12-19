@@ -2282,3 +2282,64 @@ def test_router_can_approve_an_info_concern_that_mentions_no_scope_change(conn):
     report = routing.worker_report(conn, report_id)
     assert report["state"] == "done"
     assert report["resolution"]["decision"] == "approve"
+
+
+def test_chat_accepts_a_natural_confirmation_of_a_parked_dispatch(conn):
+    ticket_id = make_ticket(conn, external_id="natural-1")
+    code = ticket_code(conn, ticket_id)
+    payload = {
+        "reply": "Dispatching.",
+        "actions": [{"tool": "dispatch", "args": {"ticket": code}}],
+    }
+    hub = FakeHub()
+    model = SequenceModel([payload, payload])
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+
+    first = asyncio.run(router.chat(Principal(sub="u1"), "primary", "派一下那张工单"))
+    assert first["actions"][0]["error"].startswith("not dispatched")
+    assert hub.dispatched == []
+
+    second = asyncio.run(router.chat(Principal(sub="u1"), "primary", "确认"))
+    assert "error" not in second["actions"][0]
+    assert hub.dispatched == [(ticket_id, "app")]
+
+
+def test_chat_accepts_a_ticket_named_by_its_title(conn):
+    ticket_id = make_ticket(conn, external_id="title-1")
+    code = ticket_code(conn, ticket_id)
+    hub = FakeHub()
+    model = SequenceModel(
+        [
+            {
+                "reply": "Dispatching.",
+                "actions": [{"tool": "dispatch", "args": {"ticket": code}}],
+            }
+        ]
+    )
+    router = Router(conn, hub, model_client=model, model="test", mode="model")
+
+    result = asyncio.run(
+        router.chat(Principal(sub="u1"), "primary", "请派发 Fix the button 这张票")
+    )
+
+    assert "error" not in result["actions"][0]
+    assert hub.dispatched == [(ticket_id, "app")]
+
+
+def test_chat_state_exposes_workspace_staged_work_and_worker_reports(conn):
+    ticket_id = make_ticket(conn, external_id="workspace-1")
+    code = ticket_code(conn, ticket_id)
+    report_id = _worker_report(
+        conn,
+        ticket_id,
+        proposal={"summary": "Need a different plan."},
+        needs_decision=True,
+    )
+    router = Router(conn, FakeHub(), model_client=None, mode="rules")
+
+    state = router._state_context()
+
+    assert [item["code"] for item in state["staged_tickets"]] == [code]
+    assert state["staged_tickets"][0]["title"] == "Fix the button"
+    assert [item["id"] for item in state["open_worker_reports"]] == [report_id]
+    assert state["open_worker_reports"][0]["needs_decision"] is True

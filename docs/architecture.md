@@ -146,7 +146,8 @@ mode). The Watchdog is a separate process and only calls the HTTP API.
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
-| `router.py`, `router_prompts.py`, `router_actions.py`, `router_commands.py`, `chat_jobs.py` | Router chat and proactive dispatcher (rules or model), prompt/action/command collaborators, conflict holds (`flag_conflict`), stalled-tick feedback, and the durable full-duplex chat job queue with startup recovery |
+| `router.py`, `router_prompts.py`, `router_actions.py`, `router_commands.py`, `router_turn.py`, `chat_jobs.py` | Router chat and proactive dispatcher (rules or model), prompt/action/command collaborators, the shared model-turn engine (`router_turn.py`: completion retry, JSON repair and read-only planning rounds used by chat/intake/tick), conflict holds (`flag_conflict`), stalled-tick feedback, and the durable full-duplex chat job queue with startup recovery |
+| `pending.py` | The single owner of operator-hold namespaces stored as `pending_human` routing decisions: model outages, low confidence, ticket confirmations, repeated-dispatch failures, conflicts, tick stalls, their resolution and the stale-hold sweep |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket (`GET /internal/tickets/{id}/context`; Router `inspect`) and compact ticket-directory search (`search_directory`; Router `search`) |
 | `text.py` | Shared text helpers: secret redaction, SQL LIKE escaping and stored trigger titles |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (global/thread/ticket), redacted with optional keys, tags, TTL, keyword recall, soft delete and the `/internal/memories` routes |
@@ -284,6 +285,13 @@ restricted ticket `scope` is checked on the control plane from the reported chan
 out-of-scope changes are marked on the receipt and block approval (`scope_violation`,
 or `scope_unverified` when the node reported no file list).
 
+A Thread's write binding owns the Thread only while its ticket is active
+(`staged`/`assigned`/`running`/`review`/`revising`). When a new PROCESS event arrives on a
+Thread whose bound ticket is closed (`done`/`rejected`/`split`), the Router intake queues it
+or a new staged ticket is created, takes the write slot, and demotes the old binding to
+`observe`. New tickets record the creating trigger in `origin_trigger_id` so context
+discussion and routing slices anchor on it.
+
 ## Node channel protocol
 
 One WebSocket between control plane and node (`/api/agent/channel`); messages are JSON
@@ -400,8 +408,14 @@ person is the client/owner, chats/threads are departments, and node workers are 
 Its decomposition is internal, not a split into multiple agents: `router.py` keeps the single
 super-agent loop (chat turns, semantic intake, proactive ticks, context/memory calls and the
 decision ledger), while `router_prompts.py` holds prompt rendering, `router_actions.py` owns
-the tool executor and `router_commands.py` owns the deterministic slash-command fast path.
-Hard rules and gates are fallbacks and observability, not a substitute for judgement.
+the tool executor, `router_commands.py` owns the deterministic slash-command fast path, and
+`router_turn.py` is the one shared model-turn engine (empty-reply retry, prose-to-JSON
+repair, bounded read-only planning rounds and token accounting) behind chat, intake and
+ticks. `pending.py` is the one owner of pending-operator namespaces (confirmations, failure
+holds, conflicts, stalls, model outages). Chat workspace state includes staged tickets,
+open worker reports and the queued-trigger count; an affirmative follow-up or a ticket title
+in the message confirms a parked chat action, and router decisions still cannot act on a
+ticket the person never referenced.
 Proactive ticks see each staged ticket's summary, acceptance and scope, and may use up to
 two read-only planning rounds (`inspect`, `search`, `recall`) before committing to actions;
 a tick that finds contradictory requirements records a `flag_conflict` pending decision and
@@ -556,8 +570,10 @@ records, without copying transcripts or keeping a second conversation store:
    proposal or blocker with a prepared resolution); the node parser forwards it as a
    `worker.report` frame, the control plane stores it as a `worker_report` routing decision
    (pending human when `needs_decision` is true), and the ticket Context Bundle exposes a
-   `report` slice. The worker continues the original plan until a supervisor approves a
-   change. Verification failures (node verification failed/error, control verification
+   `report` slice. The dispatch payload also carries a bounded `company_context`
+   (memory, worker-report, decision and routing slices) so the employee starts with the
+   manager's durable context without a second conversation store. The worker continues the
+   original plan until a supervisor approves a change. Verification failures (node verification failed/error, control verification
    failed/mismatch), out-of-scope candidate changes and changed-file overlaps with other
    active/review candidates also append a system `worker_report` concern/blocker so Router
    ticks and the operator inbox get the failure or integration risk as upward feedback.

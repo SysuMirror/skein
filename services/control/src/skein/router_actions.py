@@ -8,13 +8,37 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from typing import Any
 
-from skein import context, db, memory, routing, store, triggers
+from skein import context, db, memory, pending, routing, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.router_prompts import MAX_SPLIT_PARTS, mentioned_tickets, tool_call
+
+_AFFIRMATIVE = re.compile(
+    r"(?:^|\b)(?:yes|yep|yeah|ok|okay|sure|confirm(?:ed)?|go ahead|do it|proceed)(?:\b|$)"
+    r"|确认|确定|好的|可以|是的|执行|派发|继续",
+    re.IGNORECASE,
+)
+_NEGATIVE = re.compile(r"(?:^|\b)(?:no|not|don't|dont|cancel)(?:\b|$)|不要|别|取消|不对|不行", re.IGNORECASE)
+
+
+def _natural_confirmation(text: str) -> bool:
+    clean = " ".join((text or "").split())
+    return bool(clean) and len(clean) <= 80 and bool(_AFFIRMATIVE.search(clean)) and not _NEGATIVE.search(clean)
+
+
+def _ticket_frame_named(text: str, ticket: sqlite3.Row) -> bool:
+    """A ticket is confirmed when the message mentions its code or enough of its title."""
+    value = " ".join((text or "").split()).casefold()
+    if not value:
+        return False
+    if str(ticket["code"] or "").casefold() in value:
+        return True
+    title = " ".join(str(ticket["title"] or "").split()).casefold()
+    return len(title) >= 3 and title in value
 
 _SUPERVISOR_PROPOSAL_KEYS = frozenset(
     {
@@ -133,13 +157,19 @@ class RouterActions:
                 recorded["decision"],
             )
         if self._min_confidence and confidence < self._min_confidence:
-            recorded = routing.record_decision(
+            recorded = pending.record_low_confidence(
                 self._conn,
                 action=name or "unknown",
-                state="pending_human",
-                replay_key=f"low_confidence:{session_id}:{ref or name}",
-                reason="below_min_confidence",
-                **common,
+                session_id=session_id,
+                target=ref or name,
+                scope=scope,
+                args=args,
+                refs=[ref] if ref else [],
+                turn_id=turn_id,
+                ticket_id=str(ticket["id"]) if ticket is not None else "",
+                mode=self._mode,
+                confidence=confidence,
+                input_text=json.dumps(action, ensure_ascii=False)[:2000],
             )
             return (
                 {"tool": name, "error": "parked for a person: low confidence", "args": args},
@@ -147,10 +177,23 @@ class RouterActions:
             )
         # In a conversation the model may name any staged ticket it has seen. Acting on
         # one the person did not name (and this turn did not create) would start work
-        # nobody asked for, so that choice waits for an explicit confirmation. An
-        # explicit command such as /dispatch all confirms every staged ticket itself.
+        # nobody asked for, so that choice waits for an explicit confirmation. A
+        # follow-up that confirms a parked request, names the ticket's title, or an
+        # explicit /dispatch all command counts as confirmation.
+        confirmed_here = confirmed or bool(
+            ticket is not None
+            and (
+                _ticket_frame_named(input_text, ticket)
+                or (
+                    _natural_confirmation(input_text)
+                    and pending.confirmation_pending(
+                        self._conn, name, str(ticket["id"]), session_id
+                    )
+                )
+            )
+        )
         if (
-            not confirmed
+            not confirmed_here
             and scope == "chat"
             and name in ("dispatch", "cancel", "split_ticket")
             and ticket is not None
@@ -159,13 +202,17 @@ class RouterActions:
                 or str(ticket["id"]) in (created or {}).values()
             )
         ):
-            recorded = routing.record_decision(
+            recorded = pending.record_confirmation(
                 self._conn,
                 action=name,
-                state="pending_human",
-                replay_key=f"{name}_confirm:{ticket['id']}",
-                reason="ticket_not_named",
-                **common,
+                ticket=ticket,
+                session_id=session_id,
+                args=args,
+                refs=[ref] if ref else [],
+                turn_id=turn_id,
+                mode=self._mode,
+                confidence=confidence,
+                input_text=json.dumps(action, ensure_ascii=False)[:2000],
             )
             error = (
                 "not split: this ticket was not named in the message; name the ticket code to confirm"
@@ -218,16 +265,7 @@ class RouterActions:
             "cancel",
             "split_ticket",
         ):
-            # The action a parked confirmation or a failure hold asked for has happened.
-            keys = [f"{name}_confirm:{ticket['id']}"]
-            if name in ("dispatch", "cancel"):
-                keys.append(f"dispatch_blocked:{ticket['id']}")
-            for key in keys:
-                routing.resolve_pending(self._conn, replay_key=key, note="ticket acted on")
-            if name in ("dispatch", "cancel", "split_ticket"):
-                routing.resolve_conflicts_for_ticket(
-                    self._conn, str(ticket["id"]), note="ticket acted on"
-                )
+            pending.resolve_action_holds(self._conn, str(ticket["id"]), name)
         return item, finished if finished is not None else recorded["decision"]
 
 
@@ -387,7 +425,7 @@ class RouterActions:
             str(args.get("reason") or "").strip()
             or "conflicting requirements"
         )[:500]
-        pending = routing.record_conflict(
+        pending_record = pending.record_conflict(
             self._conn,
             resolved,
             reason,
@@ -407,7 +445,7 @@ class RouterActions:
             "ticket_ids": [str(item["id"]) for item in resolved],
             "staged_ids": staged_ids,
             "reason": reason,
-            "pending_state": pending["decision"].get("state", ""),
+            "pending_state": pending_record["decision"].get("state", ""),
         }
 
     async def execute(

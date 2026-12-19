@@ -15,7 +15,7 @@ connectors and configuration.
 | `triggers.py` | The single ingest path: idempotent triggers, deterministic admission, Thread resolution, ticket creation, direct-through/resume |
 | `admission.py` | Deterministic admission policies (data in `kv`, no model call) |
 | `routing.py` | Router decision ledger, deterministic commands, idempotent chat turns |
-| `router.py`, `chat_jobs.py` | The human-facing Router (chat + rules/model dispatcher) and the durable full-duplex chat job queue |
+| `router.py`, `router_turn.py`, `pending.py`, `chat_jobs.py` | The human-facing Router (chat + rules/model dispatcher), its shared model-turn engine, the operator-hold registry and the durable full-duplex chat job queue |
 | `context.py` | Bounded, sourced, redacted Context Bundle for a ticket and ticket-directory search |
 | `memory.py`, `memory_api.py` | Durable scoped Router memory (`global`/`thread`/`ticket`) and its routes |
 | `observations.py`, `observations_api.py` | Thread observation subscriptions and the `thread_observations` ledger |

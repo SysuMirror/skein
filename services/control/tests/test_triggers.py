@@ -229,3 +229,74 @@ def test_default_ingress_fields_replay_is_unchanged(conn):
     assert row["source_url"] == ""
     assert row["channel_message_id"] == ""
     assert row["verified_by"] == ""
+
+
+def test_new_ticket_records_its_origin_trigger(conn):
+    first = ingest(conn)
+    row = conn.execute(
+        "SELECT origin_trigger_id FROM tickets WHERE id = ?", (first.ticket_id,)
+    ).fetchone()
+    assert row["origin_trigger_id"] == first.trigger_id
+
+
+def test_closed_ticket_thread_opens_a_new_ticket(conn):
+    first = ingest(conn)
+    store.transition_ticket(conn, first.ticket_id, ("staged",), "done")
+    before = conn.execute(
+        "SELECT summary FROM tickets WHERE id = ?", (first.ticket_id,)
+    ).fetchone()["summary"]
+
+    second = ingest(conn, external_id="event-2", text="A new problem on the same thread.")
+
+    assert second.created
+    assert second.ticket_id and second.ticket_id != first.ticket_id
+    after = conn.execute(
+        "SELECT summary, origin_trigger_id FROM tickets WHERE id = ?", (first.ticket_id,)
+    ).fetchone()
+    assert after["summary"] == before
+    new_ticket = conn.execute(
+        "SELECT status, origin_trigger_id FROM tickets WHERE id = ?", (second.ticket_id,)
+    ).fetchone()
+    assert new_ticket["status"] == "staged"
+    assert new_ticket["origin_trigger_id"] == second.trigger_id
+    thread_id = conn.execute(
+        "SELECT thread_id FROM tickets WHERE id = ?", (second.ticket_id,)
+    ).fetchone()["thread_id"]
+    bindings = {
+        (row["work_id"], row["mode"], row["state"])
+        for row in conn.execute(
+            "SELECT work_id, mode, state FROM thread_bindings WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchall()
+    }
+    assert (first.ticket_id, "observe", "active") in bindings
+    assert (second.ticket_id, "write", "active") in bindings
+
+
+def test_closed_ticket_thread_queues_for_semantic_intake(conn):
+    first = ingest(conn)
+    store.transition_ticket(conn, first.ticket_id, ("staged",), "done")
+
+    queued = triggers.ingest(
+        conn,
+        triggers.TriggerIn(
+            source="community",
+            external_id="event-3",
+            thread_key="thread-1",
+            title="Fix the button",
+            text="Another report on a finished thread.",
+            mentioned=True,
+        ),
+        router_intake=True,
+    )
+    assert queued.state == "queued"
+    assert queued.ticket_id == ""
+
+    resolved = triggers.resolve_queued_trigger(
+        conn, queued.trigger_id, action="ticket", title="New problem"
+    )
+    assert resolved["ok"] and resolved["ticket_id"] != first.ticket_id
+    row = conn.execute(
+        "SELECT origin_trigger_id FROM tickets WHERE id = ?", (resolved["ticket_id"],)
+    ).fetchone()
+    assert row["origin_trigger_id"] == queued.trigger_id

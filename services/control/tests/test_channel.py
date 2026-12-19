@@ -2246,6 +2246,37 @@ def test_dispatch_payload_includes_observed_thread_events(rig):
     assert observed[0]["thread_key"] == "thread-src-1"
 
 
+def test_dispatch_payload_carries_company_memory_and_feedback(rig):
+    from skein import memory
+
+    conn, hub = rig
+    ws = FakeWS()
+    register(hub, ws, capabilities=("steer", "verify"))
+    ticket_id = make_ticket(conn, external_id="company-1")
+    memory.remember(conn, "Keep company changes small and verified.", tags=["preference"])
+    result = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
+    assert result["ok"], result
+    asyncio.run(
+        hub._on_worker_created(
+            {
+                "t": "worker.created",
+                "worker_id": result["worker_id"],
+                "dispatch_id": result["dispatch_id"],
+                "session_id": "session-company",
+            },
+            "n1",
+            conn.execute(
+                "SELECT * FROM workers WHERE id = ?", (result["worker_id"],)
+            ).fetchone(),
+            ws,
+        )
+    )
+    dispatch_frame = [frame for frame in ws.sent if frame.get("t") == "dispatch"][-1]
+    company_context = dispatch_frame["ticket"]["company_context"]
+    assert "[memory]" in company_context
+    assert "Keep company changes small and verified." in company_context
+
+
 def test_dispatch_requires_ticket_capabilities(rig):
     conn, hub = rig
     ws = FakeWS()

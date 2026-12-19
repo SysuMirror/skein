@@ -309,6 +309,7 @@ def test_binding_routes_reject_bad_input(tmp_path):
         {"thread_id": "", "work_kind": "ticket", "work_id": "x"},
         {"thread_id": "t", "work_kind": "ticket", "work_id": ""},
         {"thread_id": "t", "work_kind": "evil" * 20, "work_id": "x"},
+        {"thread_id": "t", "work_kind": "service", "work_id": "x"},
     ):
         response = rig.client.post("/internal/bindings", json=body, headers=machine())
         assert response.status_code == 422
@@ -325,3 +326,9 @@ def test_ticket_detail_lists_its_bindings(tmp_path):
     assert [row["work_id"] for row in bindings] == [ticket_id]
     assert bindings[0]["thread_id"] == thread_id
     assert bindings[0]["mode"] == "write"
+
+
+def test_store_rejects_non_ticket_bindings(conn):
+    thread_id, ticket_id = thread_with_ticket(conn, 1)
+    with pytest.raises(ValueError, match="ticket"):
+        store.bind_thread(conn, thread_id, "service", ticket_id)

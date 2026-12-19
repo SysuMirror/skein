@@ -18,7 +18,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
@@ -163,7 +163,7 @@ class BindingIn(StrictModel):
     """Bind a Thread to a work record by hand (binding.manage)."""
 
     thread_id: str = Field(min_length=1, max_length=64)
-    work_kind: str = Field(default="ticket", max_length=32)
+    work_kind: Literal["ticket"] = "ticket"
     work_id: str = Field(min_length=1, max_length=64)
     demote: bool = False
 

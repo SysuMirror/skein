@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from skein import db, routing
+from skein import db, pending, routing
 from skein import execution as change_execution
 from skein import scope as change_scope
 
@@ -654,13 +654,15 @@ def bind_thread(
     actor: str = "skein",
     demote_conflicts: bool = False,
 ) -> dict:
-    """Bind a Thread to a work record. One active write binding per Thread is the law.
+    """Bind a Thread to a ticket. One active write binding per Thread is the law.
 
     With ``demote_conflicts`` the previous active write binding is demoted to ``observe``
     (a newer ticket takes over the Thread, the migration's rule); otherwise an existing
     different binding is a conflict that is never preempted — the caller reports it and a
     person decides. Either way the outcome is audited.
     """
+    if work_kind != "ticket":
+        raise ValueError("only ticket bindings are supported")
     with db.write_transaction(conn) as tx:
         return _bind_thread_rows(
             tx, thread_id, work_kind, work_id,
@@ -994,7 +996,7 @@ def apply_review(
             routing.resolve_ticket_holds(
                 review_conn, ticket_id, note=f"ticket {to_state}"
             )
-            routing.resolve_conflicts_for_ticket(
+            pending.resolve_conflicts_for_ticket(
                 review_conn, ticket_id, note=f"ticket {to_state}"
             )
         return ""

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from skein import db, dispatch_lifecycle, observations, routing, scheduler, store, triggers
+from skein import context, db, dispatch_lifecycle, observations, routing, scheduler, store, triggers
 from skein import execution as change_execution
 from skein import scope as change_scope
 from skein.control_verification import ControlVerificationService
@@ -829,6 +829,15 @@ class ChannelHub:
             (str(ticket["id"]),),
         ).fetchone()
         baseline = str(baseline_row["base_sha"] or "") if baseline_row is not None else ""
+        bundle = context.build_ticket_context(
+            self._conn, str(ticket["id"]), max_items=24, max_chars=6000
+        )
+        company_lines = [
+            f"[{item['kind']}] {item['text']}"
+            for item in (bundle or {}).get("slices", [])
+            if item.get("kind") in ("memory", "report", "decision", "routing")
+        ]
+        company_context = "\n".join(company_lines)[:2400]
         await ws.send_json(
             {
                 "t": "dispatch",
@@ -852,6 +861,7 @@ class ChannelHub:
                     "observations": observations.list_observations(
                         self._conn, str(ticket["id"]), limit=5
                     ),
+                    "company_context": company_context,
                     "resume": resume,
                 },
             }
