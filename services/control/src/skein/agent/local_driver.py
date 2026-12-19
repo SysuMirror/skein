@@ -27,10 +27,10 @@ _PLAN_MARKER = "SKEIN_PLAN:"
 # Hygiene, not isolation: a worker's agent and verification command start from these
 # operating-system variables only, never from the control plane's own credentials. An
 # operator forwards what the agent needs by name (``pass_through``) or sets it in ``env``.
+# The home directory is not listed: every session gets its own, so the host user's
+# agent-CLI settings (which may point at a different gateway) are never picked up.
 _OS_ENV = (
     "PATH",
-    "HOME",
-    "USERPROFILE",
     "APPDATA",
     "LOCALAPPDATA",
     "TMPDIR",
@@ -45,6 +45,7 @@ _OS_ENV = (
     "ComSpec",
     "PATHEXT",
     "WINDIR",
+    "SYSTEMDRIVE",
     "USERNAME",
     "USER",
     "SHELL",
@@ -104,6 +105,15 @@ class LocalWorktreeWorkerDriver:
         env.setdefault("GIT_COMMITTER_EMAIL", env["GIT_AUTHOR_EMAIL"])
         return env
 
+    def _worker_env(self, home: Path) -> dict[str, str]:
+        """The agent's and verification's environment: the session's own home directory."""
+        env = self._base_env
+        if "HOME" not in self.env:
+            env["HOME"] = str(home)
+        if sys.platform == "win32" and "USERPROFILE" not in self.env:
+            env["USERPROFILE"] = str(home)
+        return env
+
     async def _git(self, cwd: Path, *args: str) -> str:
         proc = await asyncio.create_subprocess_exec(
             "git",
@@ -140,7 +150,7 @@ class LocalWorktreeWorkerDriver:
                     proc.kill()
         await proc.wait()
 
-    async def _run_agent(self, worktree: Path, prompt: str) -> AgentRun:
+    async def _run_agent(self, worktree: Path, prompt: str, home: Path) -> AgentRun:
         command = [part.replace("{prompt}", prompt) for part in self.agent_command]
         if not any("{prompt}" in part for part in self.agent_command):
             command.append(prompt)
@@ -150,7 +160,7 @@ class LocalWorktreeWorkerDriver:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,
-            env=self._base_env,
+            env=self._worker_env(home),
             start_new_session=True,
         )
         try:
@@ -169,7 +179,7 @@ class LocalWorktreeWorkerDriver:
             stderr=err.decode(errors="replace"),
         )
 
-    async def _run_verify(self, worktree: Path) -> dict[str, Any]:
+    async def _run_verify(self, worktree: Path, home: Path) -> dict[str, Any]:
         if not self.verify_command:
             return {"state": "skipped", "command": "", "exit_code": None, "log_tail": ""}
         proc = await asyncio.create_subprocess_shell(
@@ -178,7 +188,7 @@ class LocalWorktreeWorkerDriver:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             stdin=asyncio.subprocess.DEVNULL,
-            env=self._base_env,
+            env=self._worker_env(home),
             start_new_session=True,
         )
         try:
@@ -207,18 +217,27 @@ class LocalWorktreeWorkerDriver:
     async def _prepare(self, session: SessionSnapshot, work: WorkSnapshot) -> Path:
         self.worktree_root.mkdir(parents=True, exist_ok=True)
         worktree = self.worktree_root / session.id
-        if worktree.exists():
-            shutil.rmtree(worktree, ignore_errors=True)
+        home = self.worktree_root / f"{session.id}.home"
+        for stale in (worktree, home):
+            if stale.exists():
+                shutil.rmtree(stale, ignore_errors=True)
         branch = f"agent/{work.code}-{session.id[-8:]}"
         await self._git(self.repo_path, "worktree", "add", "-b", branch, str(worktree), "HEAD")
+        home.mkdir(parents=True, exist_ok=True)
         info = {
             "worktree": str(worktree),
+            "home": str(home),
             "branch": branch,
             "base": await self._git(worktree, "rev-parse", "HEAD"),
         }
         self._sessions[session.id] = info
         self._state_path(session.id).write_text(json.dumps(info), encoding="utf-8")
         return worktree
+
+    def _home(self, session_id: str, info: dict[str, str]) -> Path:
+        home = Path(info.get("home") or self.worktree_root / f"{session_id}.home")
+        home.mkdir(parents=True, exist_ok=True)
+        return home
 
     def _state_path(self, session_id: str) -> Path:
         return self.worktree_root / f"{session_id}.json"
@@ -250,7 +269,9 @@ class LocalWorktreeWorkerDriver:
         return summary, {"summary": text.strip()[-2000:]}
 
     async def _plan(self, session: SessionSnapshot, work: WorkSnapshot, *, note: str = "") -> None:
-        worktree = Path(self._info(session.id)["worktree"])
+        info = self._info(session.id)
+        worktree = Path(info["worktree"])
+        home = self._home(session.id, info)
         feedback = f"\nManager/client feedback on the previous plan:\n{note}\n" if note else ""
         prompt = f"""PLAN_ONLY
 Ticket {work.code}: {work.title}
@@ -263,7 +284,7 @@ Produce a concrete implementation plan (analysis, steps, files, risks, verificat
 End your final message with exactly one line:
 SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"files":["..."],"risks":["..."],"verification":"..."}}
 """
-        run = await self._run_agent(worktree, prompt)
+        run = await self._run_agent(worktree, prompt, home)
         if run.exit_code != 0:
             raise RuntimeError(f"planning agent failed: {run.text[-500:]}")
         # Planning must not leave implementation changes behind.
@@ -280,7 +301,8 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
     async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
         info = self._info(session.id)
         worktree = Path(info["worktree"])
-        run = await self._run_agent(worktree, prompt)
+        home = self._home(session.id, info)
+        run = await self._run_agent(worktree, prompt, home)
         if run.exit_code != 0:
             raise RuntimeError(f"implementation agent failed: {run.text[-500:]}")
         status = await self._git(worktree, "status", "--porcelain")
@@ -300,7 +322,7 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             )
         head = await self._git(worktree, "rev-parse", "HEAD")
         changed = await self._git(worktree, "diff", "--name-only", f"{info['base']}..{head}")
-        verification = await self._run_verify(worktree)
+        verification = await self._run_verify(worktree, home)
         await self.core.worker_submit(
             session.id,
             branch=info["branch"],
@@ -383,6 +405,7 @@ Do not push.
             await self._git(self.repo_path, "worktree", "remove", "--force", str(worktree))
         except RuntimeError:
             shutil.rmtree(worktree, ignore_errors=True)
+        shutil.rmtree(self.worktree_root / f"{session.id}.home", ignore_errors=True)
         try:
             await self._git(self.repo_path, "worktree", "prune")
         except RuntimeError:

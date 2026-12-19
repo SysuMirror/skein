@@ -790,6 +790,7 @@ def test_local_worktree_driver_runs_plan_then_implementation(tmp_path):
         )
         assert reviewed["work_status"] == "done"
         assert not (tmp_path / "worktrees" / submission["session_id"]).exists()
+        assert not (tmp_path / "worktrees" / f"{submission['session_id']}.home").exists()
         assert not (tmp_path / "worktrees" / f"{submission['session_id']}.json").exists()
     finally:
         core.close()
@@ -1147,18 +1148,26 @@ def test_aclose_cancels_in_flight_workers_and_reports_them(tmp_path):
         reopened.close()
 
 
-def test_local_worker_does_not_inherit_control_plane_credentials(tmp_path, monkeypatch):
+def test_local_worker_gets_its_own_home_and_no_control_plane_credentials(tmp_path, monkeypatch):
     import sys
 
     probe = tmp_path / "probe_agent.py"
     probe.write_text(
-        "import json, os\n"
-        "names = ('SKEIN_TOKEN', 'SKEIN_LLM_KEY', 'WORKER_MODEL_KEY', 'EXPLICIT')\n"
+        "import json, os, pathlib\n"
+        "names = ('SKEIN_TOKEN', 'SKEIN_LLM_KEY', 'WORKER_MODEL_KEY', 'EXPLICIT', 'HOME', 'USERPROFILE')\n"
         "seen = {key: os.environ.get(key) for key in names}\n"
         "seen['PATH'] = bool(os.environ.get('PATH'))\n"
+        "seen['HOST_SETTINGS_VISIBLE'] = (pathlib.Path.home() / '.claude' / 'settings.json').exists()\n"
         "print('SKEIN_ENV ' + json.dumps(seen))\n",
         encoding="utf-8",
     )
+    host_home = tmp_path / "host-home"
+    (host_home / ".claude").mkdir(parents=True)
+    (host_home / ".claude" / "settings.json").write_text(
+        '{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9/other-gateway"}}', encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(host_home))
+    monkeypatch.setenv("USERPROFILE", str(host_home))
     monkeypatch.setenv("SKEIN_TOKEN", "control-plane-secret")
     monkeypatch.setenv("SKEIN_LLM_KEY", "control-plane-secret")
     monkeypatch.setenv("WORKER_MODEL_KEY", "worker-key")
@@ -1169,17 +1178,23 @@ def test_local_worker_does_not_inherit_control_plane_credentials(tmp_path, monke
         env={"EXPLICIT": "set-by-driver"},
         pass_through=("WORKER_MODEL_KEY", "NOT_SET_ANYWHERE"),
     )
+    home = tmp_path / "worker-home"
+    home.mkdir()
 
-    run = asyncio.run(driver._run_agent(tmp_path, "probe"))
+    run = asyncio.run(driver._run_agent(tmp_path, "probe", home))
     assert run.exit_code == 0, run.text
     seen = json.loads(run.stdout.split("SKEIN_ENV ", 1)[1])
-    # The agent keeps a usable OS environment and only the variables named for it.
+    # The agent keeps a usable OS environment, only the variables named for it, and its own
+    # home: the host user's agent-CLI settings (pointing at another gateway) are never read.
     assert seen == {
         "SKEIN_TOKEN": None,
         "SKEIN_LLM_KEY": None,
         "WORKER_MODEL_KEY": "worker-key",
         "EXPLICIT": "set-by-driver",
         "PATH": True,
+        "HOME": str(home),
+        "USERPROFILE": str(home) if sys.platform == "win32" else None,
+        "HOST_SETTINGS_VISIBLE": False,
     }
 
 

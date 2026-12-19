@@ -74,6 +74,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Super Agent core: a local worker's agent and verification no longer read the host
+  user's home directory (and with it the user's own agent-CLI settings): every session
+  gets its own home directory, so a host `~/.claude/settings.json` pointing at another
+  gateway can no longer override the configured model gateway.
 - Super Agent core: a local worker's coding agent and verification command no longer
   inherit the control plane's environment. They start from operating-system variables
   only; what the agent needs is forwarded by name (`pass_through`) or set explicitly.
