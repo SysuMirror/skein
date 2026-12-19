@@ -8,7 +8,7 @@ connectors and configuration.
 
 | Module | Responsibility |
 | --- | --- |
-| `db.py` | SQLite (WAL), schema v14, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
+| `db.py` | SQLite (WAL), schema v15, versioned in-place upgrades, transactions, JSON helpers, audit rows. See [schema-migrations.md](schema-migrations.md). |
 | `store.py` | Threads, tickets, candidates, guarded transitions, bindings, authorization decisions |
 | `scope.py` | Ticket scope rules: allow/deny path patterns, evaluation against reported changed files |
 | `execution.py` | Per-ticket execution overrides: verify command, task/verify timeouts, token budget, strict tools, required capabilities |
@@ -127,17 +127,17 @@ candidate), and approval of a restricted ticket is refused with `scope_violation
 
 ## Data
 
-`triggers`, `threads`, `tickets`, `workers`, `dispatches`, `subscriptions`, `verifications`,
+`triggers`, `threads`, `tickets`, `workers`, `dispatches`, `verifications`,
 `control_verifications`, `candidates`, `router_sessions`, `router_messages`, `router_turns`,
 `outbox`, `audit`, `kv`, `nodes`, `node_tokens`, `llm_calls`, `transcript_turns`,
-`connectors`, the v6 ledgers `thread_links`, `thread_bindings`,
+`connectors`, the v6 ledgers `thread_links`, `thread_bindings` (with `worker_id` for the live writer since v15),
 `authorization_decisions` and `routing_decisions`, the v8 tables `services`,
 `service_events`, `incidents`, `incident_events`, `runbooks`, `runbook_versions`,
 `recovery_actions`, `recovery_attempts`, `external_prs` and `pr_reviews`, plus the newer
 tables `repo_baselines`, `watchdog_findings`, `memories`, `thread_observations` and
 `router_chat_jobs`.
 
-The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v14). A database from v3–v13 is
+The schema is versioned (`SCHEMA_VERSION` in `db.py`; current v15). A database from v3–v14 is
 upgraded in place inside one transaction on startup: v3 added `candidates`, v4 added
 `control_verifications`, v5 added `schema_migrations` and the dispatch draft-PR retry
 columns, v6 added the ledgers, additive columns, the single-writer/one-ready-candidate
@@ -146,7 +146,8 @@ indexes and the cleanup/backfill that makes legacy rows satisfy them, v7 added
 `reproduction` and `acceptance`, v9 added `tickets.scope` plus `triggers.outcome` and
 `outcome_note`, v10 added `tickets.execution`, `tickets.parent_ticket_id` and the
 `repo_baselines` table, v11 added `watchdog_findings`, v12 added `memories`, v13 added
-`thread_observations`, and v14 added `router_chat_jobs`. With `SKEIN_MIGRATION_BACKUP=1` a consistent
+`thread_observations`, v14 added `router_chat_jobs`, and v15 unified the legacy `subscriptions`
+table into `thread_bindings.worker_id` and dropped it. With `SKEIN_MIGRATION_BACKUP=1` a consistent
 `<db>.pre-v<N>-<ts>.bak` is written first. Unknown older versions (v1–v2) and databases from
 a newer release are rejected at startup with a message saying so. The rules for adding a
 version are in [schema-migrations.md](schema-migrations.md).

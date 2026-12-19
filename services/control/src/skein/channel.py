@@ -670,13 +670,11 @@ class ChannelHub:
             ):
                 self._conn.execute("ROLLBACK")
                 return {"ok": False, "reason": "not_reviewable"}
-            # A resume replaces the ticket's writer: release the previous active write
-            # subscription in this transaction, before the replacement worker exists,
-            # so activating it cannot violate the v6 single-writer index.
+            # A resume replaces the ticket's writer: detach the previous worker from the
+            # ticket's active write binding before the replacement exists, so activating
+            # the replacement cannot violate the single-writer invariant.
             previous_workers = store.active_writer_ids(self._conn, str(ticket["id"]))
-            store.release_write_subscriptions(
-                self._conn, ticket_id=str(ticket["id"]), now=now
-            )
+            store.release_writer(self._conn, ticket_id=str(ticket["id"]))
             self._conn.execute(
                 "INSERT INTO workers"
                 " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen,"
@@ -789,27 +787,8 @@ class ChannelHub:
             ).fetchone()
             if ticket is None:
                 return
-            # One active writer per Thread and per Ticket (v6 partial unique indexes):
-            # release any other worker's active write subscription before this worker's
-            # row becomes active, in the same transaction.
-            store.release_write_subscriptions(
-                conn,
-                thread_id=str(ticket["thread_id"]),
-                ticket_id=str(ticket["id"]),
-                exclude_worker_id=str(worker["id"]),
-                any_of=True,
-                now=now,
-            )
-            conn.execute(
-                "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-                " VALUES (?, ?, ?, 'write', 'active', ?)"
-                " ON CONFLICT(thread_id, worker_id) DO UPDATE SET"
-                " ticket_id = excluded.ticket_id, state = 'active', released_at = NULL",
-                (ticket["thread_id"], worker["id"], ticket["id"], now),
-            )
-            # A ticket that never passed ingest (console-filed, dispatched by hand) gets
-            # its Thread binding here: the worker starting work is the strongest claim,
-            # in the same transaction as the subscription it activates.
+            # One active writer per Thread and per Ticket: the ticket owns its Thread's
+            # write binding and the live worker is attached to that same row.
             store._bind_thread_rows(
                 conn,
                 str(ticket["thread_id"]),
@@ -817,6 +796,12 @@ class ChannelHub:
                 str(ticket["id"]),
                 actor="skein",
                 demote_conflicts=True,
+            )
+            store.claim_writer(
+                conn,
+                thread_id=str(ticket["thread_id"]),
+                ticket_id=str(ticket["id"]),
+                worker_id=str(worker["id"]),
             )
         await self._send_dispatch(str(worker["id"]), str(dispatch["id"]), ws)
 
@@ -1897,9 +1882,9 @@ class ChannelHub:
             " JOIN tickets AS t ON t.id = d.ticket_id"
             " JOIN workers AS w ON w.id = d.worker_id"
             " JOIN triggers AS tr ON tr.id = ?"
-            " JOIN subscriptions AS s"
-            "  ON s.worker_id = w.id AND s.ticket_id = d.ticket_id"
-            "  AND s.mode = 'write' AND s.state = 'active'"
+            " JOIN thread_bindings AS b"
+            "  ON b.work_kind = 'ticket' AND b.work_id = d.ticket_id"
+            "  AND b.mode = 'write' AND b.state = 'active' AND b.worker_id = w.id"
             " WHERE d.worker_id = ?"
             "  AND tr.state = 'delivering' AND tr.worker_id = w.id"
             "  AND tr.ticket_id = d.ticket_id"
@@ -2132,7 +2117,7 @@ class ChannelHub:
         return sent
 
     async def _resume_steers(self, node_id: str, ws: WebSocket) -> None:
-        """Resend unaccepted deliveries for this node's live write subscriptions, once.
+        """Resend unaccepted deliveries for this node's live write bindings, once.
 
         This is the crash recovery path: a trigger may be committed but never sent, and a
         reconnect must not depend on another HTTP submission. Accepted and terminal rows
@@ -2227,7 +2212,7 @@ class ChannelHub:
             "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
             (now, worker_id),
         )
-        store.release_write_subscriptions(conn, worker_id=worker_id, now=now)
+        store.release_writer(conn, worker_id=worker_id)
         db.record_audit(
             conn,
             "skein",
@@ -2316,9 +2301,7 @@ class ChannelHub:
                 )
             # The failed worker must not keep the ticket's write subscription: a
             # replacement worker's activation would violate the v6 single-writer index.
-            store.release_write_subscriptions(
-                conn, worker_id=str(dispatch["worker_id"]), now=time.time()
-            )
+            store.release_writer(conn, worker_id=str(dispatch["worker_id"]))
         return True
 
     def _dispatch(self, dispatch_id: str) -> sqlite3.Row | None:

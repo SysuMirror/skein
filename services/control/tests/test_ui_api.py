@@ -148,11 +148,9 @@ def test_ticket_detail_uses_one_snapshot_during_a_followup(tmp_path, monkeypatch
 def test_ticket_detail_reports_the_active_subscription_for_the_ticket(rig):
     ticket_id = _ticket_id(rig)
     thread_id = rig.conn.execute("SELECT thread_id FROM tickets").fetchone()["thread_id"]
-    now = time.time()
-    rig.conn.execute(
-        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-        " VALUES (?, 'w-1', ?, 'write', 'active', ?)",
-        (thread_id, ticket_id, now),
+    store.bind_thread(rig.conn, thread_id, "ticket", ticket_id)
+    store.claim_writer(
+        rig.conn, thread_id=thread_id, ticket_id=ticket_id, worker_id="w-1"
     )
 
     assert _detail(rig)["review"]["subscription"] == {
@@ -169,10 +167,9 @@ def test_ticket_detail_reports_a_pending_followup_for_this_ticket(rig):
     ticket_id = _ticket_id(rig)
     thread_id = rig.conn.execute("SELECT thread_id FROM tickets").fetchone()["thread_id"]
     now = time.time()
-    rig.conn.execute(
-        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-        " VALUES (?, 'w-1', ?, 'write', 'active', ?)",
-        (thread_id, ticket_id, now),
+    store.bind_thread(rig.conn, thread_id, "ticket", ticket_id)
+    store.claim_writer(
+        rig.conn, thread_id=thread_id, ticket_id=ticket_id, worker_id="w-1"
     )
     rig.conn.execute(
         "INSERT INTO triggers"

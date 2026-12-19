@@ -415,33 +415,52 @@ def review_evidence(conn: sqlite3.Connection, ticket_id: str) -> dict:
 def active_subscription(
     conn: sqlite3.Connection, ticket_id: str, *, live_only: bool = False
 ) -> sqlite3.Row | None:
-    """The write subscription currently held for this exact ticket, if any."""
+    """The active write binding and its attached worker for this ticket, if any."""
     sql = (
-        "SELECT s.worker_id, s.ticket_id, s.thread_id, s.mode, s.state,"
+        "SELECT b.worker_id, b.work_id AS ticket_id, b.thread_id, b.mode, b.state,"
         " w.state AS worker_state"
-        " FROM subscriptions AS s JOIN workers AS w ON w.id = s.worker_id"
-        " WHERE s.ticket_id = ? AND s.state = 'active' AND s.mode = 'write'"
+        " FROM thread_bindings AS b JOIN workers AS w ON w.id = b.worker_id"
+        " WHERE b.work_kind = 'ticket' AND b.work_id = ?"
+        "   AND b.state = 'active' AND b.mode = 'write' AND b.worker_id <> ''"
     )
     if live_only:
         sql += " AND w.state IN ('idle', 'busy')"
-    sql += " ORDER BY s.created_at DESC, s.worker_id LIMIT 1"
+    sql += " ORDER BY b.created_at DESC, b.thread_id LIMIT 1"
     return conn.execute(sql, (ticket_id,)).fetchone()
 
 
 def active_writer_ids(conn: sqlite3.Connection, ticket_id: str) -> list[str]:
-    """Worker ids currently holding an active write subscription for this ticket."""
+    """Worker ids currently attached to this ticket's active write binding."""
     return [
         str(row[0])
         for row in conn.execute(
-            "SELECT DISTINCT worker_id FROM subscriptions"
-            " WHERE ticket_id = ? AND state = 'active' AND mode = 'write'",
+            "SELECT DISTINCT worker_id FROM thread_bindings"
+            " WHERE work_kind = 'ticket' AND work_id = ?"
+            "   AND state = 'active' AND mode = 'write' AND worker_id <> ''",
             (ticket_id,),
         ).fetchall()
         if str(row[0] or "")
     ]
 
 
-def release_write_subscriptions(
+def claim_writer(
+    conn: sqlite3.Connection,
+    *,
+    thread_id: str,
+    ticket_id: str,
+    worker_id: str,
+) -> bool:
+    """Attach a live worker to the ticket's active write binding (caller-owned transaction)."""
+    cursor = conn.execute(
+        "UPDATE thread_bindings SET worker_id = ?"
+        " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?"
+        "   AND state = 'active' AND mode = 'write'",
+        (worker_id, thread_id, ticket_id),
+    )
+    return cursor.rowcount == 1
+
+
+def release_writer(
     conn: sqlite3.Connection,
     *,
     worker_id: str = "",
@@ -449,36 +468,37 @@ def release_write_subscriptions(
     thread_id: str = "",
     exclude_worker_id: str = "",
     any_of: bool = False,
-    now: float | None = None,
 ) -> int:
-    """Release active write subscriptions in a caller-owned transaction.
+    """Detach a live writer from active write bindings; the binding itself stays.
 
-    At least one of ``worker_id``/``ticket_id``/``thread_id`` is required; multiple
-    scopes are ANDed by default, or ORed with ``any_of=True`` (the activation path that
-    clears another writer on either the Thread or the Ticket).
+    At least one of ``worker_id``/``ticket_id``/``thread_id`` is required; multiple scopes
+    are ANDed by default, or ORed with ``any_of=True``.
     """
-    clauses = ["state = 'active'", "mode = 'write'"]
+    clauses = [
+        "state = 'active'",
+        "mode = 'write'",
+        "worker_id <> ''",
+    ]
     params: list[object] = []
     scopes: list[str] = []
     if worker_id:
         scopes.append("worker_id = ?")
         params.append(worker_id)
     if ticket_id:
-        scopes.append("ticket_id = ?")
+        scopes.append("work_kind = 'ticket' AND work_id = ?")
         params.append(ticket_id)
     if thread_id:
         scopes.append("thread_id = ?")
         params.append(thread_id)
     if not scopes:
-        raise ValueError("release_write_subscriptions needs a worker, ticket or thread")
+        raise ValueError("release_writer needs a worker, ticket or thread")
     clauses.append("(" + (" OR " if any_of else " AND ").join(scopes) + ")")
     if exclude_worker_id:
         clauses.append("worker_id <> ?")
         params.append(exclude_worker_id)
     cursor = conn.execute(
-        "UPDATE subscriptions SET state = 'released', released_at = ? WHERE "
-        + " AND ".join(clauses),
-        (now if now is not None else time.time(), *params),
+        "UPDATE thread_bindings SET worker_id = '' WHERE " + " AND ".join(clauses),
+        tuple(params),
     )
     return max(cursor.rowcount, 0)
 
@@ -487,17 +507,16 @@ def review_followup_pending(conn: sqlite3.Connection, ticket_id: str) -> bool:
     """True while this exact ticket has a follow-up in flight to its own worker.
 
     Approving now would release the worker underneath that delivery and could accept a
-    head the follow-up is about to replace. Rejecting is unaffected. The trigger must name
-    the ticket and the worker, and that worker must still hold the ticket's active write
-    subscription: a follow-up on the same thread for another ticket or worker cannot block
-    this review.
+    head the follow-up is about to replace. The trigger must name the ticket and the live
+    worker attached to its active write binding; a follow-up for another ticket or worker
+    cannot block this review.
     """
     row = conn.execute(
         "SELECT 1 FROM triggers AS t"
-        " JOIN subscriptions AS s"
-        "   ON s.worker_id = t.worker_id"
-        "   AND s.ticket_id = t.ticket_id"
-        "   AND s.state = 'active' AND s.mode = 'write'"
+        " JOIN thread_bindings AS b"
+        "   ON b.work_kind = 'ticket' AND b.work_id = t.ticket_id"
+        "   AND b.state = 'active' AND b.mode = 'write'"
+        "   AND b.worker_id <> '' AND b.worker_id = t.worker_id"
         " WHERE t.ticket_id = ? AND t.state = 'delivering'"
         " LIMIT 1",
         (ticket_id,),
@@ -508,7 +527,8 @@ def review_followup_pending(conn: sqlite3.Connection, ticket_id: str) -> bool:
 def active_binding(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
     """The work record that currently owns this Thread's write slot."""
     return conn.execute(
-        "SELECT thread_id, work_kind, work_id, mode, state, created_at, released_at"
+        "SELECT thread_id, work_kind, work_id, mode, state, created_at, released_at,"
+        " worker_id"
         " FROM thread_bindings"
         " WHERE thread_id = ? AND state = 'active' AND mode = 'write'",
         (thread_id,),
@@ -518,7 +538,7 @@ def active_binding(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | No
 def active_writer_for_ticket(
     conn: sqlite3.Connection, ticket_id: str
 ) -> sqlite3.Row | None:
-    """The live worker holding this ticket's write subscription (ticket-level, not thread)."""
+    """The live worker attached to this ticket's active write binding."""
     return active_subscription(conn, ticket_id, live_only=True)
 
 
@@ -555,8 +575,8 @@ def _bind_thread_rows(
             }
         conflict = str(current["work_id"])
         conn.execute(
-            "UPDATE thread_bindings SET mode = 'observe', released_at = NULL"
-            " WHERE thread_id = ? AND work_kind = ? AND work_id = ?",
+            "UPDATE thread_bindings SET mode = 'observe', released_at = NULL,"
+            " worker_id = '' WHERE thread_id = ? AND work_kind = ? AND work_id = ?",
             (thread_id, str(current["work_kind"]), conflict),
         )
     conn.execute(
@@ -633,7 +653,8 @@ def release_thread(
     conn.execute("BEGIN IMMEDIATE")
     try:
         cursor = conn.execute(
-            "UPDATE thread_bindings SET state = 'released', released_at = ?"
+            "UPDATE thread_bindings SET state = 'released', released_at = ?,"
+            " worker_id = ''"
             " WHERE thread_id = ? AND work_kind = ? AND work_id = ? AND state = 'active'",
             (now, thread_id, work_kind, work_id),
         )

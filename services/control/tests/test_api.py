@@ -906,9 +906,10 @@ def test_review_blocks_approve_while_a_followup_is_in_flight(rig):
         (ticket_id, thread_id, now, now, now),
     )
     rig.conn.execute(
-        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-        " VALUES (?, 'w-follow', ?, 'write', 'active', ?)",
-        (thread_id, ticket_id, now),
+        "UPDATE thread_bindings SET worker_id = 'w-follow'"
+        " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?"
+        " AND state = 'active' AND mode = 'write'",
+        (thread_id, ticket_id),
     )
     rig.conn.execute(
         "INSERT INTO triggers"
@@ -938,9 +939,10 @@ def test_review_does_not_invent_an_accepted_followup_state(rig):
         (ticket_id, thread_id, now, now, now),
     )
     rig.conn.execute(
-        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-        " VALUES (?, 'w-follow', ?, 'write', 'active', ?)",
-        (thread_id, ticket_id, now),
+        "UPDATE thread_bindings SET worker_id = 'w-follow'"
+        " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?"
+        " AND state = 'active' AND mode = 'write'",
+        (thread_id, ticket_id),
     )
     rig.conn.execute(
         "INSERT INTO triggers"
@@ -973,11 +975,6 @@ def test_foreign_followup_on_the_same_thread_does_not_block(rig):
         " (id, node_id, repo_target, ticket_id, thread_id, state, last_seen, created_at, updated_at)"
         " VALUES ('w-foreign', 'n1', 'app', 't-foreign', ?, 'busy', ?, ?, ?)",
         (thread_id, now, now, now),
-    )
-    rig.conn.execute(
-        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state, created_at)"
-        " VALUES (?, 'w-foreign', 't-foreign', 'write', 'active', ?)",
-        (thread_id, now),
     )
     rig.conn.execute(
         "INSERT INTO triggers"
@@ -1132,7 +1129,9 @@ def _review_ticket_id(rig):
     """The ticket the subscribed worker is holding, now in review."""
     return str(
         rig.conn.execute(
-            "SELECT ticket_id FROM subscriptions WHERE state = 'active'"
+            "SELECT work_id FROM thread_bindings"
+            " WHERE state = 'active' AND mode = 'write' AND worker_id <> ''"
+            " ORDER BY created_at DESC LIMIT 1"
         ).fetchone()[0]
     )
 

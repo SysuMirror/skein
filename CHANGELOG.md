@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Unified Thread write ownership (schema v15): `thread_bindings.worker_id` now carries the
+  live worker on the active write binding; legacy `subscriptions` rows are migrated (newest
+  active write per binding) and the old table is dropped. Direct-through, steering,
+  follow-up and resume paths read and write the single binding model; a ticket still may
+  own separate write bindings for its source Thread and its PR Thread.
+- Cleanup: removed the legacy `SKEIN_ROUTER_RULES_CHAT=legacy` compatibility branch.
+  `rules` mode is now strictly the deterministic dispatcher and its chat answers only with
+  deterministic commands, never a model call. Centralized secret redaction, SQL LIKE
+  escaping, trigger-title parsing and ASGI header/JSON helpers; consolidated duplicate
+  subscription release SQL and subscription queries.
+
 ### Added
 
 - Capability-aware node placement and drain: `execution.required_capabilities` (up to

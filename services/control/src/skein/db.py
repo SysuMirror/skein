@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # v6 tables are part of the fresh baseline and are also created by the v6 step with the
 # same IF NOT EXISTS DDL, so a fresh database and an upgraded one converge.
@@ -398,18 +398,6 @@ CREATE TABLE IF NOT EXISTS candidates (
 );
 CREATE INDEX IF NOT EXISTS idx_candidates_ticket ON candidates (ticket_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_candidates_dispatch ON candidates (dispatch_id);
-
-CREATE TABLE IF NOT EXISTS subscriptions (
-    thread_id   TEXT NOT NULL REFERENCES threads(id),
-    worker_id   TEXT NOT NULL REFERENCES workers(id),
-    ticket_id   TEXT NOT NULL REFERENCES tickets(id),
-    mode        TEXT NOT NULL DEFAULT 'write',
-    state       TEXT NOT NULL DEFAULT 'active',
-    created_at  REAL NOT NULL,
-    released_at REAL,
-    PRIMARY KEY (thread_id, worker_id)
-);
-CREATE INDEX IF NOT EXISTS idx_subscriptions_thread ON subscriptions (thread_id, state);
 
 CREATE TABLE IF NOT EXISTS verifications (
     id          TEXT PRIMARY KEY,
@@ -857,10 +845,6 @@ _V6_COLUMNS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 V6_INDEXES = """
 CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_one_ready
     ON candidates (ticket_id) WHERE state = 'ready';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_one_writer_ticket
-    ON subscriptions (ticket_id) WHERE state = 'active' AND mode = 'write';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_one_writer_thread
-    ON subscriptions (thread_id) WHERE state = 'active' AND mode = 'write';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_thread_bindings_one_active_write
     ON thread_bindings (thread_id) WHERE state = 'active' AND mode = 'write';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_routing_decisions_replay
@@ -1177,6 +1161,70 @@ def _apply_v14_router_chat_jobs(conn: sqlite3.Connection) -> None:
     _record_step(conn, "v14.router_chat_jobs", "router_chat_jobs table")
 
 
+V15_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_thread_bindings_worker
+    ON thread_bindings (worker_id, state) WHERE worker_id <> '';
+"""
+
+
+def _apply_v15_unified_bindings(conn: sqlite3.Connection) -> None:
+    """v15: fold worker write subscriptions into thread_bindings and drop subscriptions.
+
+    thread_bindings becomes the single Thread ownership model: a write binding names the
+    owning ticket (and its live worker in ``worker_id``), while observe bindings let other
+    tickets follow a Thread without a worker. Legacy active write subscriptions are copied
+    into the matching binding before the old table is dropped.
+    """
+    if _step_applied(conn, "v15.unified_bindings"):
+        return
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(thread_bindings)")}
+    if "worker_id" not in columns:
+        conn.execute(
+            "ALTER TABLE thread_bindings ADD COLUMN worker_id TEXT NOT NULL DEFAULT ''"
+        )
+    migrated = 0
+    has_subscriptions = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'"
+        ).fetchone()
+        is not None
+    )
+    if has_subscriptions:
+        conn.execute(
+            "INSERT OR IGNORE INTO thread_bindings"
+            " (thread_id, work_kind, work_id, mode, state, created_at, released_at,"
+            "  worker_id)"
+            " SELECT thread_id, 'ticket', ticket_id, 'write', 'active', created_at,"
+            "        NULL, ''"
+            " FROM subscriptions WHERE state = 'active' AND mode = 'write'"
+            " ORDER BY created_at, rowid"
+        )
+        cursor = conn.execute(
+            "UPDATE thread_bindings SET worker_id = COALESCE(("
+            "  SELECT s.worker_id FROM subscriptions AS s"
+            "   WHERE s.thread_id = thread_bindings.thread_id"
+            "     AND s.ticket_id = thread_bindings.work_id"
+            "     AND s.state = 'active' AND s.mode = 'write'"
+            "   ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1"
+            "), '')"
+            " WHERE state = 'active' AND mode = 'write' AND work_kind = 'ticket'"
+        )
+        migrated = max(cursor.rowcount, 0)
+    conn.execute(
+        "UPDATE thread_bindings SET worker_id = ''"
+        " WHERE state <> 'active' OR mode <> 'write'"
+    )
+    if has_subscriptions:
+        conn.execute("DROP TABLE subscriptions")
+    for statement in _statements(V15_INDEXES):
+        conn.execute(statement)
+    _record_step(
+        conn,
+        "v15.unified_bindings",
+        f"thread_bindings.worker_id; subscriptions dropped (bindings updated={migrated})",
+    )
+
+
 def _v6_cleanup_and_backfill(conn: sqlite3.Connection) -> str:
     """Make legacy rows satisfy the v6 invariants, then fill the new columns.
 
@@ -1247,6 +1295,13 @@ def _v6_release_duplicate_subscriptions(conn: sqlite3.Connection, now: float) ->
     a worker releases every row (none can be the live writer). Releasing is recorded so an
     operator can see what the migration took away.
     """
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'"
+        ).fetchone()
+        is None
+    ):
+        return 0
     released = 0
     for key in ("thread_id", "ticket_id"):
         groups = conn.execute(
@@ -1461,6 +1516,7 @@ def migrate(conn: sqlite3.Connection, *, backup: bool = False) -> int:
         _apply_v12_memories(conn)
         _apply_v13_thread_observations(conn)
         _apply_v14_router_chat_jobs(conn)
+        _apply_v15_unified_bindings(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return SCHEMA_VERSION
 

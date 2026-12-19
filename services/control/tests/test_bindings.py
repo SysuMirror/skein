@@ -51,11 +51,11 @@ def audit_actions(conn) -> list[str]:
 
 
 def subscription(conn, worker_id: str, ticket_id: str, thread_id: str, *, state="active"):
-    conn.execute(
-        "INSERT INTO subscriptions (thread_id, worker_id, ticket_id, mode, state,"
-        " created_at) VALUES (?, ?, ?, 'write', ?, ?)",
-        (thread_id, worker_id, ticket_id, state, 1.0),
-    )
+    store.bind_thread(conn, thread_id, "ticket", ticket_id)
+    if state == "active":
+        assert store.claim_writer(
+            conn, thread_id=thread_id, ticket_id=ticket_id, worker_id=worker_id
+        )
 
 
 # --- store -------------------------------------------------------------------
@@ -178,9 +178,10 @@ def test_active_writer_for_ticket_follows_the_worker_not_the_thread(conn):
     assert str(writer["ticket_id"]) == live_ticket
     assert store.active_writer_for_ticket(conn, dead_ticket) is None
 
-    # A released subscription does not hold the write slot either.
-    conn.execute("UPDATE subscriptions SET state = 'released' WHERE worker_id = 'w-live'")
+    # Detaching the worker clears the write slot while the binding stays active.
+    store.release_writer(conn, worker_id="w-live")
     assert store.active_writer_for_ticket(conn, live_ticket) is None
+    assert store.active_binding(conn, live_thread)["worker_id"] == ""
 
 
 # --- HTTP routes --------------------------------------------------------------

@@ -117,15 +117,15 @@ def subscribe(
                 raise ValueError("too_many_observers")
             conn.execute(
                 "INSERT INTO thread_bindings"
-                " (thread_id, work_kind, work_id, mode, state, created_at)"
-                " VALUES (?, 'ticket', ?, 'observe', 'active', ?)",
+                " (thread_id, work_kind, work_id, mode, state, created_at, worker_id)"
+                " VALUES (?, 'ticket', ?, 'observe', 'active', ?, '')",
                 (thread_row_id, ticket_id, now),
             )
         else:
             conn.execute(
                 "UPDATE thread_bindings SET mode = 'observe', state = 'active',"
-                " released_at = NULL WHERE thread_id = ? AND work_kind = 'ticket'"
-                " AND work_id = ?",
+                " released_at = NULL, worker_id = ''"
+                " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?",
                 (thread_row_id, ticket_id),
             )
         db.record_audit(
@@ -164,9 +164,9 @@ def unsubscribe(
     conn.execute("BEGIN IMMEDIATE")
     try:
         changed = conn.execute(
-            "UPDATE thread_bindings SET state = 'released', released_at = ?"
-            " WHERE thread_id = ? AND work_kind = 'ticket' AND work_id = ?"
-            " AND mode = 'observe' AND state = 'active'",
+            "UPDATE thread_bindings SET state = 'released', released_at = ?,"
+            " worker_id = '' WHERE thread_id = ? AND work_kind = 'ticket'"
+            " AND work_id = ? AND mode = 'observe' AND state = 'active'",
             (now, thread_id.strip(), str(ticket["id"])),
         ).rowcount
         if changed:

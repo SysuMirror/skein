@@ -25,7 +25,7 @@ def test_schema_has_only_the_new_core(tmp_path):
         "workers",
         "dispatches",
         "candidates",
-        "subscriptions",
+        "thread_bindings",
         "router_sessions",
         "router_messages",
         "router_turns",

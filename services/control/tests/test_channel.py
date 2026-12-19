@@ -596,9 +596,11 @@ def test_worker_created_creates_a_subscription_and_sends_dispatch(rig):
     register(hub, ws)
     ticket_id, result = dispatched(conn, hub, ws)
     assert ws.sent[-1]["t"] == "dispatch"
-    sub = conn.execute("SELECT * FROM subscriptions WHERE worker_id = ?", (result["worker_id"],)).fetchone()
-    assert sub["state"] == "active"
-    assert sub["ticket_id"] == ticket_id
+    sub = conn.execute(
+        "SELECT * FROM thread_bindings WHERE worker_id = ?", (result["worker_id"],)
+    ).fetchone()
+    assert sub["state"] == "active" and sub["mode"] == "write"
+    assert sub["work_id"] == ticket_id
     dispatch = conn.execute("SELECT state FROM dispatches WHERE id = ?", (result["dispatch_id"],)).fetchone()
     assert dispatch["state"] == "dispatched"
 
@@ -1993,7 +1995,8 @@ def test_resume_releases_the_previous_writer_before_activating_the_next(rig):
     hub._pr = FakePR()
     ticket_id, first = completed(conn, hub, ws)
     holder = conn.execute(
-        "SELECT worker_id FROM subscriptions WHERE ticket_id = ? AND state = 'active'",
+        "SELECT worker_id FROM thread_bindings WHERE work_id = ?"
+        " AND state = 'active' AND mode = 'write' AND worker_id <> ''",
         (ticket_id,),
     ).fetchone()
     assert holder["worker_id"] == first["worker_id"]
@@ -2001,10 +2004,11 @@ def test_resume_releases_the_previous_writer_before_activating_the_next(rig):
     resumed = asyncio.run(hub.resume_ticket(ticket_id))
     assert resumed["ok"], resumed
     previous = conn.execute(
-        "SELECT state FROM subscriptions WHERE ticket_id = ? AND worker_id = ?",
-        (ticket_id, first["worker_id"]),
+        "SELECT worker_id FROM thread_bindings WHERE work_id = ?"
+        " AND state = 'active' AND mode = 'write'",
+        (ticket_id,),
     ).fetchone()
-    assert previous["state"] == "released"
+    assert previous["worker_id"] == ""
     assert worker_row(conn, first["worker_id"])["state"] == "released"
     # The old node must be told to drop the retained worktree before the replacement
     # starts: same branch name, so a leftover checkout would block it.
@@ -2038,7 +2042,8 @@ def test_resume_releases_the_previous_writer_before_activating_the_next(rig):
         )
     )
     active = conn.execute(
-        "SELECT worker_id FROM subscriptions WHERE ticket_id = ? AND state = 'active'",
+        "SELECT worker_id FROM thread_bindings WHERE work_id = ?"
+        " AND state = 'active' AND mode = 'write' AND worker_id <> ''",
         (ticket_id,),
     ).fetchall()
     assert [row["worker_id"] for row in active] == [resumed["worker_id"]]
@@ -2051,13 +2056,17 @@ def test_a_nacked_worker_releases_its_subscription_for_the_replacement(rig):
     hub._pr = FakePR()
     ticket_id, first = dispatched(conn, hub, ws)
     assert conn.execute(
-        "SELECT state FROM subscriptions WHERE worker_id = ?", (first["worker_id"],)
-    ).fetchone()["state"] == "active"
+        "SELECT worker_id FROM thread_bindings WHERE worker_id = ?"
+        " AND state = 'active' AND mode = 'write'",
+        (first["worker_id"],),
+    ).fetchone() is not None
 
     hub._on_nack({"t": "nack", "reason": "capacity"}, worker_row(conn, first["worker_id"]))
     assert conn.execute(
-        "SELECT state FROM subscriptions WHERE worker_id = ?", (first["worker_id"],)
-    ).fetchone()["state"] == "released"
+        "SELECT worker_id FROM thread_bindings WHERE worker_id = ?"
+        " AND state = 'active' AND mode = 'write'",
+        (first["worker_id"],),
+    ).fetchone() is None
     assert worker_row(conn, first["worker_id"])["state"] == "idle"
 
     replacement = asyncio.run(hub.dispatch_ticket(ticket_id, "app"))
@@ -2076,7 +2085,8 @@ def test_a_nacked_worker_releases_its_subscription_for_the_replacement(rig):
         )
     )
     active = conn.execute(
-        "SELECT worker_id FROM subscriptions WHERE ticket_id = ? AND state = 'active'",
+        "SELECT worker_id FROM thread_bindings WHERE work_id = ?"
+        " AND state = 'active' AND mode = 'write' AND worker_id <> ''",
         (ticket_id,),
     ).fetchall()
     assert [row["worker_id"] for row in active] == [replacement["worker_id"]]

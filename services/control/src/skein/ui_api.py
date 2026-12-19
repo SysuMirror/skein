@@ -61,7 +61,7 @@ _LINK_FIELDS = (
 )
 
 _BINDING_FIELDS = (
-    "thread_id, work_kind, work_id, mode, state, created_at, released_at"
+    "thread_id, work_kind, work_id, mode, state, worker_id, created_at, released_at"
 )
 _BASELINE_FIELDS = (
     "repo_target, node_id, base_commit, verify_state, verify_command, verify_exit_code,"

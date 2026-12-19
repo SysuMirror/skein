@@ -65,7 +65,7 @@ def converge(conn: sqlite3.Connection, *, now: float | None = None) -> list[dict
             "UPDATE workers SET state = 'released', updated_at = ? WHERE id = ?",
             (current, row["worker_id"]),
         )
-        store.release_write_subscriptions(conn, worker_id=str(row["worker_id"]), now=current)
+        store.release_writer(conn, worker_id=str(row["worker_id"]))
         db.record_audit(
             conn,
             "skein",

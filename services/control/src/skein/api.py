@@ -1076,8 +1076,8 @@ def create_app(
     @app.get("/internal/bindings", dependencies=[require(READ)])
     def list_bindings(thread_id: str = "", limit: int = 200) -> dict:
         sql = (
-            "SELECT thread_id, work_kind, work_id, mode, state, created_at, released_at"
-            " FROM thread_bindings"
+            "SELECT thread_id, work_kind, work_id, mode, state, worker_id, created_at,"
+            " released_at FROM thread_bindings"
         )
         params: list[object] = []
         if thread_id:

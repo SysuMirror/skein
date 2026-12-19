@@ -297,16 +297,16 @@ Conventions:
 
 | Source | Content | Where |
 | --- | --- | --- |
-| Domain | triggers, threads, tickets, candidates, workers, dispatches, subscriptions, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews, repo_baselines | SQLite (one file) |
+| Domain | triggers, threads, tickets, candidates, workers, dispatches, verifications, control_verifications, router, outbox, audit, thread_links, thread_bindings, authorization_decisions, routing_decisions, services, incidents, runbooks, recovery, external_prs, pr_reviews, repo_baselines, watchdog_findings, memories, thread_observations, router_chat_jobs | SQLite (one file) |
 | Session | transcripts, turns, `head_sha`, branch | index rows in the domain store + content-addressed files (named by `sha256`) |
 | Code | fix branches | the code-hosting platform; Skein reads state and opens PRs, never merges |
 
 Transcripts (big bytes) never go into SQLite; tickets are not copied anywhere else; **Skein
 never merges code on anyone's behalf**.
 
-The schema is versioned and currently **v10**. v6 added the four ledgers `thread_links`
+The schema is versioned and currently **v15**. v6 added the four ledgers `thread_links`
 (canonical issue/PR references for a Thread), `thread_bindings` (which work record owns a
-Thread, and whether it may write), `authorization_decisions` (versioned human approval
+Thread, whether it may write), `authorization_decisions` (versioned human approval
 history, appended live by every review and follow-up verdict) and `routing_decisions`
 (replayable Router decisions); it also added single-writer and single-ready-candidate
 partial unique indexes. v7 added `outbox.updated_at` so the disclosure inbox orders by last
@@ -314,15 +314,19 @@ change. v8 added the service catalogue, incidents, runbooks, recovery actions/at
 external PR reviews and the ticket fields `service_id`, `reproduction` and `acceptance`.
 v9 added the ticket field `scope` (allow/deny path rules) and the trigger columns `outcome`
 and `outcome_note`. v10 added `tickets.execution` (per-ticket verify command, timeouts, token budget and
-strict tool policy), `tickets.parent_ticket_id` (split parent) and `repo_baselines`. Three
-invariants are
-database constraints rather than conventions — **one active write binding per Thread**,
-**one active write subscription per Thread and per Ticket**, and **one ready candidate per
-Ticket** — enforced by partial unique indexes. See [schema-migrations.md](schema-migrations.md).
+strict tool policy), `tickets.parent_ticket_id` (split parent) and `repo_baselines`. v11–v14
+added `watchdog_findings`, `memories`, `thread_observations` and `router_chat_jobs`. v15
+unified the old worker `subscriptions` table into `thread_bindings.worker_id` (the table is
+dropped; an active write binding owns a Thread and carries the live worker when one is
+attached). Two invariants are database constraints rather than conventions — **one active
+write binding per Thread** and **one ready candidate per Ticket** — enforced by partial
+unique indexes. See [schema-migrations.md](schema-migrations.md).
 
 Thread bindings are written by ingest, worker activation and PR creation, and can be
-inspected or corrected by hand through `/internal/bindings`; authorization decisions travel
-with a resume (ids plus display-only context lines).
+inspected or corrected by hand through `/internal/bindings`; a ticket may own both its
+source Thread and its PR Thread, while only its own Thread binding carries the live
+`worker_id`. Authorization decisions travel with a resume (ids plus display-only context
+lines).
 
 ## Admission before models
 
@@ -343,7 +347,7 @@ Router batches up to `SKEIN_ROUTER_MAX_BATCH` queued triggers into one model cal
 resolves each as `ticket` (creating a staged ticket with validated acceptance/scope/
 execution, or attaching to an existing Thread ticket), `record` or `ignore`; the result is
 recorded per trigger in `routing_decisions` (`scope='intake'`) and in an `intake` Router
-turn. Existing subscriptions and active tickets keep the deterministic direct-through,
+turn. Existing write bindings and active tickets keep the deterministic direct-through,
 follow-up and resume paths. A model failure leaves the triggers queued, parks one
 `model_unavailable:intake` decision and backs off before retrying. This is opt-in and
 off by default (it requires `SKEIN_ROUTER=model` plus a configured model gateway).
@@ -432,7 +436,7 @@ the operator inbox.
 A ticket can observe additional Threads without taking their write slot: `POST
 /internal/tickets/{id}/subscriptions` with a `thread_id` or `thread_key` (optionally
 `source`) inserts a `thread_bindings` row with `mode='observe'`; the single active write
-binding and routing of the observed Thread are unchanged, and one Thread may have many
+binding, its attached worker and the routing of the observed Thread are unchanged, and one Thread may have many
 observers (currently capped at 50). `GET /internal/tickets/{id}/subscriptions` lists the
 active observe subscriptions, and `DELETE /internal/tickets/{id}/subscriptions/{thread_id}`
 releases one. Subscribing a ticket to its own Thread is a no-op returning `mode='write'`.

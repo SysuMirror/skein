@@ -106,9 +106,12 @@ def acks(ws):
 
 
 def subscription(conn, worker_id):
-    return conn.execute(
-        "SELECT * FROM subscriptions WHERE worker_id = ?", (worker_id,)
+    row = conn.execute(
+        "SELECT 1 FROM thread_bindings"
+        " WHERE worker_id = ? AND mode = 'write' AND state = 'active' LIMIT 1",
+        (worker_id,),
     ).fetchone()
+    return {"state": "active" if row is not None else "released"}
 
 
 @pytest.mark.parametrize("retain", [True, False], ids=["retain", "release"])

@@ -194,6 +194,7 @@ def test_fresh_database_reaches_current_version_with_recorded_steps(tmp_path):
         "v12.memories",
         "v13.thread_observations",
         "v14.router_chat_jobs",
+        "v15.unified_bindings",
     }
     # The pending-PR partial index exists on the fresh baseline too.
     indexes = {
@@ -232,15 +233,16 @@ def test_fresh_database_is_built_at_latest_not_upgraded_into_it(tmp_path):
     }
     assert {
         "idx_candidates_one_ready",
-        "idx_subscriptions_one_writer_ticket",
-        "idx_subscriptions_one_writer_thread",
         "idx_thread_bindings_one_active_write",
+        "idx_thread_bindings_worker",
         "idx_routing_decisions_replay",
         "idx_router_turns_client_message",
         "idx_incidents_active_fingerprint",
         "idx_runbook_versions_one_enabled",
         "idx_recovery_one_unsettled_per_target",
     } <= indexes
+    assert "subscriptions" not in tables
+    assert "worker_id" in _columns(conn, "thread_bindings")
     assert {
         "services",
         "service_events",
@@ -310,7 +312,7 @@ def test_upgrade_is_idempotent(tmp_path):
     steps = conn.execute("SELECT name FROM schema_migrations").fetchall()
     assert db.migrate(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT name FROM schema_migrations").fetchall() == steps
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 10
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 11
     conn.close()
 
 
@@ -672,9 +674,14 @@ def test_v5_upgrade_cleans_duplicates_before_creating_unique_indexes(tmp_path):
     ready = dict(conn.execute("SELECT id, state FROM candidates").fetchall())
     assert ready == {"c1": "superseded", "c2": "ready"}
     assert conn.execute("SELECT current_candidate_id FROM tickets").fetchone()[0] == "c2"
-    subs = dict(conn.execute("SELECT worker_id, state FROM subscriptions").fetchall())
-    # The busy worker survives as the single writer; the released one is set aside.
-    assert subs == {"w1": "active", "w2": "released"}
+    assert "subscriptions" not in _tables(conn)
+    holder = conn.execute(
+        "SELECT worker_id FROM thread_bindings"
+        " WHERE thread_id = 'th1' AND work_kind = 'ticket' AND work_id = 'tk1'"
+        "   AND mode = 'write' AND state = 'active'"
+    ).fetchone()
+    # The busy worker survives as the single live writer on the unified binding.
+    assert holder["worker_id"] == "w1"
     actions = {
         str(row[0]) for row in conn.execute("SELECT action FROM audit").fetchall()
     }
@@ -690,9 +697,8 @@ def test_v5_upgrade_cleans_duplicates_before_creating_unique_indexes(tmp_path):
     }
     assert {
         "idx_candidates_one_ready",
-        "idx_subscriptions_one_writer_ticket",
-        "idx_subscriptions_one_writer_thread",
         "idx_thread_bindings_one_active_write",
+        "idx_thread_bindings_worker",
     } <= indexes
     conn.close()
 
