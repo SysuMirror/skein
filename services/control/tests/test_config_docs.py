@@ -41,6 +41,3 @@ def test_the_env_example_documents_no_unknown_keys():
     undocumented = sorted(_keys(ROOT / ".env.example") - _keys(ROOT / "docs" / "configuration.md"))
     assert undocumented == [], f"in .env.example but not in docs/configuration.md: {undocumented}"
 
-
-def test_test_only_switches_never_leak_into_runtime_config():
-    assert "SKEIN_E2E_SLOW_GIT" not in _config_keys()

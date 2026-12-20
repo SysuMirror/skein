@@ -11,7 +11,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from skein.agent import context, prompts
+from skein.agent import context, models, prompts
 from skein.agent.store import AgentStore
 from skein.llm import ChatModel, ModelError, parse_json_object
 
@@ -63,7 +63,7 @@ class RouterLoop:
                     tool_results.append(result)
                     self._store.record_decision(
                         actor="router",
-                        action=self._action_type(action),
+                        action=models.action_kind(action),
                         args=action,
                         result=result,
                         turn_id=turn_id,
@@ -98,7 +98,7 @@ class RouterLoop:
             for action in raw_actions[:20]:
                 if not isinstance(action, dict):
                     continue
-                action_type = self._action_type(action)
+                action_type = models.action_kind(action)
                 if action_type in READ_TOOLS:
                     self._store.record_decision(
                         actor="router",
@@ -138,10 +138,6 @@ class RouterLoop:
     def _model_client(self) -> ChatModel | None:
         return getattr(self._core, "model_client", None)
 
-    @staticmethod
-    def _action_type(action: dict[str, Any]) -> str:
-        return str(action.get("type") or action.get("tool") or "").strip().lower()
-
     def _read_actions(self, parsed: dict[str, Any]) -> list[dict[str, Any]]:
         raw = parsed.get("actions")
         if not isinstance(raw, list):
@@ -149,7 +145,7 @@ class RouterLoop:
         return [
             action
             for action in raw
-            if isinstance(action, dict) and self._action_type(action) in READ_TOOLS
+            if isinstance(action, dict) and models.action_kind(action) in READ_TOOLS
         ]
 
     async def _complete_json(

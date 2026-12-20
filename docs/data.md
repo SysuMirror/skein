@@ -13,7 +13,7 @@ transaction, and no transaction is held while a model call or a worker runs.
 | `threads` | One row per channel + external key (e.g. `console` + `primary`) |
 | `events` | The single idempotent event stream (`UNIQUE (source, external_id)`): `message`, `report`, `submission`, `worker_failed`, `work_filed`, `notice`; status `pending` / `processing` / `done` / `ignored` / `failed` |
 | `works` | The work item: code `W-XXXXXX`, title, summary, status, acceptance, scope, `plan_first`, origin event |
-| `sessions` | One worker session per work (node id, status, branch, head, summary) |
+| `sessions` | One worker session per work (status, branch, head, summary) |
 | `reports` | Upward worker reports: `plan`, `concern`, `proposal`, `blocker`; status `open` / `approved` / `rejected` / `revising` |
 | `submissions` | Reviewable submissions: branch, head, changed files, verification (state, command, exit code, log tail), summary; status `pending` / `revising` / `approved` / `rejected` |
 | `messages` | Thread conversation (user and assistant messages, linked to their event) |
@@ -47,7 +47,7 @@ State transitions are guarded: `update_work_status` / `update_session_status` ta
 
 ## Fresh-only schema
 
-The schema is created on startup from one baseline (`SCHEMA_VERSION = 2`). There is **no
+The schema is created on startup from one baseline (`SCHEMA_VERSION = 3`). There is **no
 migration chain**: if the database file carries another schema version in `agent_meta`,
 startup refuses it:
 

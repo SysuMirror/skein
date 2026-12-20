@@ -6,8 +6,8 @@
     <div class="chips">
       <span class="chip"><b>更新</b> 2026-12-20</span>
       <span class="chip"><b>分支</b> develop</span>
-      <span class="chip"><b>Agent schema</b> v2（fresh-only）</span>
-      <span class="chip"><b>control</b> 91 passed</span>
+      <span class="chip"><b>Agent schema</b> v3（fresh-only）</span>
+      <span class="chip"><b>control</b> 90 passed</span>
     </div>
   </div>
   <div class="controls">
@@ -73,8 +73,8 @@
       mod: 'agent/router.py · agent/prompts.py · agent/context.py · agent/service.py · agent/models.py · agent/worker.py', desc: '全局唯一经理：从 events 队列认领一批（message/report/submission/worker_failed/work_filed/notice），组装有界 Context Bundle，调模型得到一个 JSON（replies + actions），可先做最多两轮只读 search/inspect/recall；动作：create_work、dispatch_work、decide_report、steer_worker、cancel_work、remember；plan-first 方案审批（request_changes 修订）；提交人审 approve/reject/request_changes（退回修改使同一 session 按评审意见重交）；自动修订/派工等每个客户请求 ≤ 6 次自主启动预算，用完后以 autonomy_budget_exhausted 拒绝并发出一次性 notice 要求向客户确认；回合由锁串行，chat 等回复；recover() 恢复被中断的回合与丢失会话。'},
     tasks: {label: '后台 worker 任务', sub: '_spawn_worker · worker_failed 回流', x: 622, y: 206, w: 266, h: 56, kind: 'dashed',
       mod: 'agent/service.py · agent/worker.py', desc: 'dispatch、批准的方案、退回的提交与 steer 只启动受追踪的 asyncio.Task，不阻塞 Router；WorkerDriver 协议（start/resume/steer/release）；运行异常时关闭该会话 open 上报、标记 session failed、工作项回 open，并以 worker_failed 事件带连续失败次数通知 Router；cancel_work 先置状态再取消运行（不计失败）。'},
-    store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · SCHEMA_VERSION 2', x: 622, y: 300, w: 266, h: 104, kind: 'db',
-      mod: 'agent/store.py · agent/models.py', desc: '独立 SQLite：threads/events/works/sessions/reports/submissions/messages/decisions/turns/memories；事件 (source, external_id) 幂等；部分唯一索引保证单 live session / 单 open plan / 单 pending submission；fresh-only schema v2，异版本库直接拒绝；多行写入用短 BEGIN IMMEDIATE 事务，等待模型/员工时不持事务。'},
+    store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · SCHEMA_VERSION 3', x: 622, y: 300, w: 266, h: 104, kind: 'db',
+      mod: 'agent/store.py · agent/models.py', desc: '独立 SQLite：threads/events/works/sessions/reports/submissions/messages/decisions/turns/memories；事件 (source, external_id) 幂等；部分唯一索引保证单 live session / 单 open plan / 单 pending submission；fresh-only schema v3，异版本库直接拒绝；多行写入用短 BEGIN IMMEDIATE 事务，等待模型/员工时不持事务。'},
 
     localdriver: {label: 'LocalWorktreeWorkerDriver', sub: '隔离 worktree · 每会话 home · 跨重启续跑', x: 962, y: 84, w: 220, h: 92,
       mod: 'agent/local_driver.py', desc: '每个 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home 目录（HOME/USERPROFILE 指向它，不读宿主 CLI 配置）；agent 与验证命令只拿操作系统环境 + 按名透传的 SKEIN_AGENT_ENV 变量；plan_first 先跑 PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现并提交；提交前跑 SKEIN_AGENT_VERIFY 记录日志；超时或取消杀整棵进程树；worktree 状态写 sidecar JSON，等待中的方案跨重启仍可续跑。'},
@@ -102,7 +102,7 @@
       mod: 'events UNIQUE(source, external_id)', desc: '同来源同外部 id 的事件只入队一次，重放返回已有事件并标记 duplicate。'},
     inv6: {label: 'worker_failed 回流', x: 40, y: 656, w: 420, h: 40, kind: 'pill',
       mod: 'agent/service.py _worker_failed', desc: '失败关闭该会话的上报与待决定项 → session failed → 工作项回 open → worker_failed 事件带连续失败次数，由 Router 决定重派、升级或停止。'},
-    inv8: {label: 'fresh-only schema v2 · 异库拒绝', x: 476, y: 656, w: 420, h: 40, kind: 'pill',
+    inv8: {label: 'fresh-only schema v3 · 异库拒绝', x: 476, y: 656, w: 420, h: 40, kind: 'pill',
       mod: 'agent/store.py SCHEMA_VERSION', desc: '启动只创建当前 schema；agent_meta.schema_version 与代码不一致的数据库直接拒绝，不做原地迁移。'},
     inv9: {label: '人审硬闸 · 不自动合入', x: 912, y: 656, w: 548, h: 40, kind: 'pill',
       mod: 'access.py HUMAN_ONLY', desc: 'work.review 与 agent.chat 仅限已登录人；通过验收只记结论并释放 worktree，分支留给人合并；Skein 从不自动合入。'}

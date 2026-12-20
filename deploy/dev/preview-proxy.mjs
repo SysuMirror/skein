@@ -23,7 +23,7 @@ const TYPES = {
   ".woff2": "font/woff2",
 };
 
-const PROXY_PREFIXES = ["/internal", "/api", "/ops", "/health"];
+const PROXY_PREFIXES = ["/internal", "/api", "/health"];
 
 function proxy(req, res) {
   const upstream = httpRequest(

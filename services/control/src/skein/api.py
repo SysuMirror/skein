@@ -7,7 +7,6 @@ its router under ``/internal/agent`` and runs its loop in the app lifespan.
 
 from __future__ import annotations
 
-import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -16,16 +15,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from skein import __version__, logbuf, metrics
-from skein.access import READ
+from skein import __version__, access, logbuf, metrics
 from skein.agent import SuperAgent
 from skein.agent.api import create_agent_router
 from skein.auth import CURRENT_PRINCIPAL, Authenticator, AuthUnavailable, Principal
 from skein.auth_middleware import AuthMiddleware
 from skein.background import TaskSupervisor
 from skein.middlewares import BodyLimit, SameSiteOnly
-
-log = logging.getLogger("skein.api")
 
 
 def create_app(
@@ -49,24 +45,32 @@ def create_app(
     supervisor = TaskSupervisor("skein-control")
     app.state.background_tasks = supervisor.tasks
 
-    def require(*permissions: str, human: bool = False) -> Any:
+    def require(*permissions: str) -> Any:
         async def dependency(request: Request) -> Principal:
             principal = getattr(request.state, "principal", None)
             if principal is None:
                 raise HTTPException(status_code=401, detail="sign_in_required")
             if not all(principal.allows(permission) for permission in permissions):
-                detail = "sign_in_required" if human and principal.is_machine else "forbidden"
+                human_only = principal.is_machine and any(
+                    permission in access.HUMAN_ONLY for permission in permissions
+                )
+                detail = "sign_in_required" if human_only else "forbidden"
                 raise HTTPException(status_code=403, detail=detail)
             CURRENT_PRINCIPAL.set(principal)
             return principal
 
         return Depends(dependency)
 
-    def session_payload(principal: Principal) -> dict:
+    def provider_fields() -> dict:
         return {
             "provider": getattr(authenticator, "name", ""),
             "login_url": getattr(authenticator, "login_url", ""),
             "logout_url": getattr(authenticator, "logout_url", ""),
+        }
+
+    def session_payload(principal: Principal) -> dict:
+        return {
+            **provider_fields(),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
         }
@@ -88,14 +92,9 @@ def create_app(
 
     @app.get("/api/session")
     async def session_probe(request: Request) -> dict:
-        signed_out = {
-            "provider": getattr(authenticator, "name", ""),
-            "login_url": getattr(authenticator, "login_url", ""),
-            "logout_url": getattr(authenticator, "logout_url", ""),
-        }
         principal = getattr(request.state, "principal", None)
         if principal is None:
-            return signed_out
+            return provider_fields()
         CURRENT_PRINCIPAL.set(principal)
         return session_payload(principal)
 
@@ -132,13 +131,7 @@ def create_app(
     app.add_middleware(BodyLimit, limit=body_limit, under="/internal/")
 
     async def startup() -> None:
-        recovered = await agent.recover()
-        if recovered["events"] or recovered["sessions"]:
-            log.info(
-                "agent core recovered %s interrupted event(s), %s lost worker session(s)",
-                recovered["events"],
-                recovered["sessions"],
-            )
+        await agent.recover()
         supervisor.spawn(agent.run_forever(), name="agent-loop")
 
     async def shutdown() -> None:
@@ -160,7 +153,7 @@ def create_app(
 
     app.include_router(create_agent_router(agent, require))
 
-    @app.get("/internal/logs", dependencies=[require(READ)])
+    @app.get("/internal/logs", dependencies=[require(access.READ)])
     def internal_logs(limit: int = 200, level: str = "", component: str = "") -> dict:
         return {
             "records": logbuf.recent(

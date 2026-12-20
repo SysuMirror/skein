@@ -1,8 +1,9 @@
 """One authentication middleware for the whole control plane.
 
 It resolves the caller once per request, then the permission dependencies in ``skein.api``
-only look at ``request.state.principal``. Health checks, metrics and the static console
-bundle are exempt; the console's own API reads the same principal.
+only look at ``request.state.principal``. Only ``/internal/*`` requires an identity; the
+console bundle, health checks, metrics and logout are public, and ``/api/session`` resolves
+the optional session itself.
 """
 
 from __future__ import annotations
@@ -17,24 +18,6 @@ from skein.auth import (
     token_matches,
 )
 from skein.middlewares import header_value, json_response
-
-PUBLIC_PREFIXES = (
-    "/health",
-    "/metrics",
-    "/api/session",
-    "/console",
-    "/docs",
-    "/redoc",
-    "/openapi.json",
-    "/favicon.ico",
-)
-PUBLIC_EXACT = ("/",)
-
-
-def _public(path: str) -> bool:
-    if path in PUBLIC_EXACT:
-        return True
-    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in PUBLIC_PREFIXES)
 
 
 class AuthMiddleware:
@@ -53,15 +36,13 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
         path = str(scope.get("path") or "")
-        if _public(path):
+        if path == "/api/session" or path.startswith("/api/session/"):
             if path.startswith("/api/session/logout"):
                 await self.app(scope, receive, send)
-            elif path.startswith("/api/session"):
-                await self._session_path(scope, receive, send)
             else:
-                await self.app(scope, receive, send)
+                await self._session_path(scope, receive, send)
             return
-        if not path.startswith("/internal"):
+        if path != "/internal" and not path.startswith("/internal/"):
             await self.app(scope, receive, send)
             return
         try:
@@ -133,4 +114,4 @@ class _Headers:
         return found
 
 
-__all__ = ["PUBLIC_EXACT", "PUBLIC_PREFIXES", "AuthMiddleware"]
+__all__ = ["AuthMiddleware"]

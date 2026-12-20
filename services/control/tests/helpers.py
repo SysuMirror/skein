@@ -9,18 +9,12 @@ from fastapi.testclient import TestClient
 
 from skein.agent import AgentStore, SuperAgent
 from skein.api import create_app
-from skein.auth import Authenticator, Principal
+from skein.auth import Authenticator
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.config import Config
 
 TOKEN = "unit-token"
 DEFAULT = object()
-
-ADMIN = Principal(sub="u1", name="张三", email="a@example.com", role="admin")
-MEMBER = Principal(sub="u2", name="李四", email="b@example.com", role="member")
-OUTSIDER = Principal(sub="u3", name="王五", email="x@example.com", role="member")
-OWNER = Principal(sub="u9", name="老板", email="root@example.com", role="owner")
-
 
 def header_config(**overrides) -> Config:
     env = {

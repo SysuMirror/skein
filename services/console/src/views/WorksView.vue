@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
-import { ApiError } from "../api";
+import { errorText, isNotFound } from "../api";
 import {
   cancelAgentWork,
   decideAgentReport,
@@ -25,6 +25,7 @@ import StatusTag from "../components/StatusTag.vue";
 import {
   WORK_STATUS_LABEL,
   actionLabel,
+  decisionResultLabel,
   sessionStatusLabel,
   submissionStatusLabel,
   verificationLabel,
@@ -86,15 +87,6 @@ let worksSeq = 0;
 let detailSeq = 0;
 let pollTimer: number | undefined;
 
-function errorText(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
-  return "请求失败";
-}
-
-function isGone(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404;
-}
-
 async function loadWorks(kind: "load" | "refresh") {
   const seq = ++worksSeq;
   if (kind === "load") loading.value = true;
@@ -148,7 +140,7 @@ async function loadDetail() {
     detail.value = result;
   } catch (err) {
     if (!alive || seq !== detailSeq) return;
-    if (isGone(err)) detailError.value = `没有找到工作项 ${ref}`;
+    if (isNotFound(err)) detailError.value = `没有找到工作项 ${ref}`;
     else detailError.value = errorText(err);
     detail.value = null;
   } finally {
@@ -204,18 +196,6 @@ const verificationState = computed(() => submission.value?.verification?.state ?
 const verificationCommand = computed(() => submission.value?.verification?.command ?? "");
 const verificationExit = computed(() => submission.value?.verification?.exit_code ?? null);
 const verificationLog = computed(() => submission.value?.verification?.log_tail ?? "");
-
-function decisionSummary(decision: { result: Record<string, unknown> }): string {
-  const result = decision.result ?? {};
-  if (result.ok === false) return String(result.error ?? "失败");
-  const parts: string[] = [];
-  for (const key of ["work_code", "work_status", "session_status"]) {
-    if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
-  }
-  if (result.resumed === true) parts.push("重新启动员工");
-  if (result.memory_id) parts.push("记忆");
-  return parts.join(" · ") || "成功";
-}
 
 function splitList(text: string): string[] {
   return text
@@ -374,7 +354,7 @@ onMounted(() => {
   void loadReports();
   void loadDetail();
   pollTimer = window.setInterval(() => {
-    if (busy.value || reportBusy.value || creating.value) return;
+    if (busy.value || reportBusy.value || creating.value || document.hidden) return;
     void loadWorks("refresh");
     void loadReports();
     void loadDetail();
@@ -703,7 +683,7 @@ onBeforeUnmount(() => {
                 <span class="mono muted">{{ formatShort(item.created_at) }}</span>
                 <span class="ledger__actor">{{ item.actor || "系统" }}</span>
                 <span class="ledger__action">{{ actionLabel(item.action) }}</span>
-                <span class="ledger__result mono">{{ decisionSummary(item) }}</span>
+                <span class="ledger__result mono">{{ decisionResultLabel(item) }}</span>
               </li>
             </ul>
           </details>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { ApiError } from "../api";
+import { ApiError, isNotFound } from "../api";
 import {
   fetchAgentReports,
   fetchAgentState,
@@ -49,6 +49,7 @@ const scroller = ref<HTMLElement | null>(null);
 
 let alive = true;
 let threadSeq = 0;
+let primaryThreadId = "";
 let pollTimer: number | undefined;
 let railTimer: number | undefined;
 
@@ -62,10 +63,6 @@ function stopReplyPoll() {
 async function scrollBottom() {
   await nextTick();
   if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight;
-}
-
-function isGone(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404;
 }
 
 async function loadRail() {
@@ -82,16 +79,18 @@ async function loadRail() {
     unavailable.value = false;
   } catch (err) {
     if (!alive) return;
-    if (isGone(err)) unavailable.value = true;
+    if (isNotFound(err)) unavailable.value = true;
   }
 }
 
 async function findPrimaryThread(): Promise<string> {
+  if (primaryThreadId) return primaryThreadId;
   const body = await fetchAgentThreads(50);
   const primary = body.threads.find(
     (item) => item.channel === "console" && item.external_key === "primary",
   );
-  return primary?.id ?? "";
+  primaryThreadId = primary?.id ?? "";
+  return primaryThreadId;
 }
 
 function toMessages(items: { role: string; content: string; created_at: number }[]): ChatMessage[] {
@@ -117,7 +116,7 @@ async function loadThread() {
     await scrollBottom();
   } catch (err) {
     if (!alive) return;
-    if (isGone(err)) unavailable.value = true;
+    if (isNotFound(err)) unavailable.value = true;
   } finally {
     if (alive && seq === threadSeq) loading.value = false;
   }
@@ -132,16 +131,19 @@ async function pollForReply() {
       notice.value = "还没等到回复，稍后可以点“刷新”再看。";
       return;
     }
+    if (document.hidden) {
+      pollTimer = window.setTimeout(() => void tick(), 5000);
+      return;
+    }
     try {
       const threadId = await findPrimaryThread();
       if (threadId) {
-        const history = await fetchAgentThreadMessages(threadId, 200);
-        const last = history.messages[history.messages.length - 1];
+        const latest = await fetchAgentThreadMessages(threadId, 1);
+        const last = latest.messages[latest.messages.length - 1];
         if (last && last.role === "assistant") {
-          messages.value = toMessages(history.messages);
+          await loadThread();
           notice.value = null;
           pollTimer = undefined;
-          await scrollBottom();
           return;
         }
       }
@@ -166,6 +168,7 @@ async function send(text?: string) {
   try {
     const result = await sendAgentChat(message, "primary");
     if (!alive) return;
+    primaryThreadId = result.thread_id || primaryThreadId;
     await loadThread();
     if (!result.reply && alive) {
       notice.value = "Router 处理了这条消息，但没有留下文字回复；可以到「工作项」或「流水」看它做了什么。";
@@ -176,7 +179,7 @@ async function send(text?: string) {
     if (err instanceof ApiError && err.status === 503) {
       notice.value = "Router 还在处理这条消息，回复稍后会自动出现在对话里。";
       void pollForReply();
-    } else if (isGone(err)) {
+    } else if (isNotFound(err)) {
       unavailable.value = true;
     } else {
       error.value = err instanceof Error && err.message ? err.message : "发送失败";
@@ -201,7 +204,9 @@ onMounted(() => {
   void loadRail();
   if (canChat.value) void loadThread();
   else loading.value = false;
-  railTimer = window.setInterval(() => void loadRail(), 8000);
+  railTimer = window.setInterval(() => {
+    if (!document.hidden) void loadRail();
+  }, 8000);
 });
 
 onBeforeUnmount(() => {

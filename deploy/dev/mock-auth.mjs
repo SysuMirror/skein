@@ -1,4 +1,4 @@
-// Local mock of a deployment auth service (UniSSO-style).
+// Local mock of a deployment auth service (session verify/revoke API).
 // It owns the browser session cookie and answers session verify/revoke for Skein.
 // No dependencies; run with: node deploy/dev/mock-auth.mjs
 import { createServer } from "node:http";

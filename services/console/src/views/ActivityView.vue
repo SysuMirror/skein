@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { errorText } from "../api";
 import {
   fetchAgentDecisions,
   fetchAgentEvents,
@@ -11,7 +12,12 @@ import {
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import StateBar from "../components/StateBar.vue";
-import { actionLabel, eventStatusLabel, eventTypeLabel } from "../labels";
+import {
+  actionLabel,
+  decisionResultLabel,
+  eventStatusLabel,
+  eventTypeLabel,
+} from "../labels";
 import { formatShort } from "../time";
 
 const state = ref<AgentState | null>(null);
@@ -25,11 +31,6 @@ const auto = ref(true);
 let alive = true;
 let seq = 0;
 let timer: number | undefined;
-
-function errorText(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
-  return "请求失败";
-}
 
 async function load(kind: "load" | "refresh") {
   const token = ++seq;
@@ -78,23 +79,10 @@ function argsSummary(decision: AgentDecision): string {
   return parts.join(" · ");
 }
 
-function resultSummary(decision: AgentDecision): string {
-  const result = decision.result ?? {};
-  if (result.ok === false) return String(result.error ?? "失败");
-  const parts: string[] = [];
-  for (const key of ["work_code", "work_status", "session_status"]) {
-    if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
-  }
-  if (result.resumed === true) parts.push("重新启动员工");
-  if (Array.isArray(result.results)) parts.push(`${result.results.length} 条结果`);
-  if (Array.isArray(result.memories)) parts.push(`${result.memories.length} 条记忆`);
-  return parts.join(" · ") || "成功";
-}
-
 onMounted(() => {
   void load("load");
   timer = window.setInterval(() => {
-    if (auto.value) void load("refresh");
+    if (auto.value && !document.hidden) void load("refresh");
   }, 5000);
 });
 
@@ -170,7 +158,7 @@ onBeforeUnmount(() => {
               <span class="decision__time mono">{{ formatShort(item.created_at) }}</span>
             </div>
             <p v-if="argsSummary(item)" class="decision__args">{{ argsSummary(item) }}</p>
-            <p class="decision__result mono">{{ resultSummary(item) }}</p>
+            <p class="decision__result mono">{{ decisionResultLabel(item) }}</p>
           </li>
         </ul>
       </section>

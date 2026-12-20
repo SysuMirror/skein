@@ -1,7 +1,7 @@
 """Normalize external identity claims into a Principal and map groups to Skein roles.
 
 Every authenticator returns the same shape; the role is decided here so deployments can use
-one policy for OIDC-style claims, UniSSO-style flags, or trusted proxy headers.
+one policy for OIDC-style claims, admin flags, or trusted proxy headers.
 """
 
 from __future__ import annotations

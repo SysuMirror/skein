@@ -1,7 +1,7 @@
 """Local worktree WorkerDriver for the Super Agent core.
 
 Runs a coding-agent command in an isolated git worktree, turns its output into either a
-plan report (plan-first) or a reviewable submission, and runs the ticket's verification
+plan report (plan-first) or a reviewable submission, and runs the work item's verification
 command. The core remains the only owner of state; this driver only executes and reports.
 Each session's worktree is described by a small state file next to it, so a session that
 is waiting for a decision survives a control-plane restart.
@@ -268,16 +268,22 @@ class LocalWorktreeWorkerDriver:
         summary = " ".join(text.split())[:500] or "Plan ready"
         return summary, {"summary": text.strip()[-2000:]}
 
+    @staticmethod
+    def _work_brief(work: WorkSnapshot) -> str:
+        return (
+            f"Work item {work.code}: {work.title}\n"
+            f"Summary: {work.summary}\n"
+            f"Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}\n"
+            f"Scope: {json.dumps(work.scope, ensure_ascii=False)}"
+        )
+
     async def _plan(self, session: SessionSnapshot, work: WorkSnapshot, *, note: str = "") -> None:
         info = self._info(session.id)
         worktree = Path(info["worktree"])
         home = self._home(session.id, info)
         feedback = f"\nManager/client feedback on the previous plan:\n{note}\n" if note else ""
         prompt = f"""PLAN_ONLY
-Ticket {work.code}: {work.title}
-Summary: {work.summary}
-Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}
-Scope: {json.dumps(work.scope, ensure_ascii=False)}
+{self._work_brief(work)}
 {feedback}
 Investigate the repository with read-only tools. Do not edit files, do not commit.
 Produce a concrete implementation plan (analysis, steps, files, risks, verification).
@@ -341,12 +347,9 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             session,
             work,
             f"""IMPLEMENT
-Ticket {work.code}: {work.title}
-Summary: {work.summary}
-Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}
-Scope: {json.dumps(work.scope, ensure_ascii=False)}
-Implement the ticket in this worktree, run the verification command, commit all changes,
-and stop. Do not push.
+{self._work_brief(work)}
+Implement the work item in this worktree, run the verification command, commit all
+changes, and stop. Do not push.
 """,
         )
 
@@ -367,11 +370,9 @@ and stop. Do not push.
             session,
             work,
             f"""IMPLEMENT
-Ticket {work.code}: {work.title}
+{self._work_brief(work)}
 Approved plan:
 {json.dumps(report.proposal, ensure_ascii=False)}
-Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}
-Scope: {json.dumps(work.scope, ensure_ascii=False)}
 Manager/client note: {note or '-'}
 Implement the approved plan in this worktree, run the verification command, commit all
 changes, and stop. Do not push.
@@ -385,7 +386,7 @@ changes, and stop. Do not push.
             session,
             work,
             f"""IMPLEMENT
-Ticket {work.code}: {work.title}
+{self._work_brief(work)}
 New instruction from the manager/client:
 {text}
 Implement it in this worktree, run the verification command, commit all changes, and stop.

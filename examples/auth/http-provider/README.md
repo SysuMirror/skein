@@ -1,18 +1,18 @@
 # Example: calling an HTTP session-verify auth API
 
-> **Status: example. Not the core contract.** The core ships no login protocol and no UniSSO
-> code. The built-in `http` authenticator calls your own session-verify API; this page shows
-> the shape for a UniSSO deployment. Every host and credential below is a placeholder.
+> **Status: example. Not the core contract.** The core ships no login protocol and no
+> vendor-specific code. The built-in `http` authenticator calls your own session-verify API;
+> this page shows one deployment recipe. Every host and credential below is a placeholder.
 
 ## How it works
 
-The browser holds the central SSO's session cookie (for example `unisso_sid`). Skein sends
+The browser holds the central SSO's session cookie (for example `sso_sid`). Skein sends
 that value to the deployment's verify endpoint on every request that is not cached and
 turns the response into a `Principal`. No user, password or session is stored in Skein.
 
 ```ini
 SKEIN_AUTH_PROVIDER=http
-SKEIN_AUTH_SESSION_COOKIE=unisso_sid
+SKEIN_AUTH_SESSION_COOKIE=sso_sid
 SKEIN_AUTH_VERIFY_URL=https://sso.example.com/api/oauth/session/verify
 SKEIN_AUTH_REVOKE_URL=https://sso.example.com/api/oauth/session/revoke
 SKEIN_AUTH_VERIFY_FORMAT=form

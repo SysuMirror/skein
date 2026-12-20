@@ -62,8 +62,8 @@ requirement is off. Roles come from the external identity system through the map
 `{"session": "...", "client_id": "...", "client_secret": "..."}` (JSON, or form when
 `SKEIN_AUTH_VERIFY_FORMAT=form`) to `SKEIN_AUTH_VERIFY_URL`. A `200` returns the user object
 directly or under `{"user": …}`; `401/403/404` mean not signed in; `429/5xx/network` mean
-the auth service is unavailable. The default is exactly the UniSSO
-`/api/oauth/session/verify` shape, so that integration needs no new protocol.
+the auth service is unavailable. The contract is a plain session-verify API: the session
+value plus optional client credentials in, a user object back.
 
 **Plugin contract.** A `module:<module>:<factory>` provider's factory receives the `Config`
 and returns an object with `name` and `async authenticate(request) -> Principal | None`.

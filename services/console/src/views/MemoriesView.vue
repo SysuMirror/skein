@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useDialog, useMessage } from "naive-ui";
+import { errorText } from "../api";
 import {
   fetchAgentMemories,
   forgetAgentMemory,
@@ -44,11 +45,6 @@ const newTags = ref("");
 const saving = ref(false);
 
 let alive = true;
-
-function errorText(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
-  return "请求失败";
-}
 
 async function load() {
   loading.value = true;

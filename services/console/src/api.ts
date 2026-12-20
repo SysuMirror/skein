@@ -84,3 +84,11 @@ export async function logoutRequest(): Promise<{ ok: boolean; logout_url?: strin
     method: "POST",
   });
 }
+
+export function isNotFound(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404;
+}
+
+export function errorText(err: unknown, fallback = "请求失败"): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}

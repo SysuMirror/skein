@@ -51,9 +51,14 @@ All notable changes to this project are documented here. The format follows
   `SKEIN_API_DOCS`). Removed: `SKEIN_AGENT`, `SKEIN_AGENT_DB`, `SKEIN_BLOB_ROOT`,
   `SKEIN_NODE_TOKENS`, `SKEIN_PUBLIC_URL`, `SKEIN_ROUTER*`, `SKEIN_WATCHDOG*`, connector
   and forge keys. Old keys are ignored.
-- The agent store schema is `SCHEMA_VERSION = 2`, fresh-only; a database from another
+- The agent store schema is `SCHEMA_VERSION = 3`, fresh-only; a database from another
   release is refused with a message saying so.
 - Architecture map (`docs/architecture-map.html`) redrawn around the Super Agent core.
+- Cleanup after the v1 removal: the unused `sessions.node_id` column and its dispatch
+  field (`DispatchIn`), dead helpers and constants, the unused `websockets` dependency and
+  old e2e test metadata are gone; wording left over from the node/connector era (Ticket,
+  node token, UniSSO) was neutralized; the store has indexes for per-thread messages and
+  events, and a Router cancel writes one ledger row instead of two.
 
 ### Removed
 

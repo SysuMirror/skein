@@ -21,9 +21,6 @@ from skein.agent import models
 from skein.agent.store import ConflictError
 from skein.schemas import StrictModel
 
-# The core files worker outcomes under this source; a caller must not forge them.
-RESERVED_SOURCES = ("worker",)
-
 
 class EventIn(StrictModel):
     """A message for the Router's inbox, from a person or an integration."""
@@ -45,15 +42,11 @@ class WorkIn(StrictModel):
     """Work a person files directly; plan-first unless they opt out."""
 
     title: str = Field(min_length=1, max_length=200)
-    summary: str = Field(default="", max_length=4000)
-    acceptance: list[str] = Field(default_factory=list, max_length=20)
+    summary: str = Field(default="", max_length=models.MAX_SUMMARY_CHARS)
+    acceptance: list[str] = Field(default_factory=list, max_length=models.MAX_ACCEPTANCE_ITEMS)
     scope: dict = Field(default_factory=dict)
     plan_first: bool = True
     thread_key: str = Field(default="work", min_length=1, max_length=200)
-
-
-class DispatchIn(StrictModel):
-    node_id: str = Field(default="", max_length=120)
 
 
 class SteerIn(StrictModel):
@@ -64,12 +57,9 @@ class NoteIn(StrictModel):
     note: str = Field(default="", max_length=2000)
 
 
-class ReviewIn(StrictModel):
-    decision: Literal["approve", "reject", "request_changes"]
-    note: str = Field(default="", max_length=2000)
+class DecisionIn(StrictModel):
+    """A reviewer's verdict on a submission or an open report."""
 
-
-class ReportDecisionIn(StrictModel):
     decision: Literal["approve", "reject", "request_changes"]
     note: str = Field(default="", max_length=2000)
 
@@ -114,8 +104,8 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
     read = require(access.READ)
     file_event = require(access.WORK_FILE)
     operate = require(access.WORK_OPERATE)
-    review = require(access.WORK_REVIEW, human=True)
-    talk = require(access.AGENT_CHAT, human=True)
+    review = require(access.WORK_REVIEW)
+    talk = require(access.AGENT_CHAT)
     memory = require(access.MEMORY_MANAGE)
 
     @router.get("/state")
@@ -127,12 +117,10 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
         return {"events": core.store.recent_events(limit=limit)}
 
     @router.post("/events", status_code=202)
+    @guarded
     async def ingest_event(body: EventIn, principal: Any = file_event) -> dict:
-        source = body.source.strip()
-        if source.lower() in RESERVED_SOURCES:
-            raise HTTPException(status_code=422, detail="reserved_event_source")
         event = core.ingest(
-            source=source,
+            source=body.source.strip(),
             text=body.text,
             external_id=body.external_id.strip() or None,
             actor=principal.label,
@@ -214,12 +202,8 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
 
     @router.post("/works/{ref}/dispatch")
     @guarded
-    async def dispatch(
-        ref: str, principal: Any = operate, body: DispatchIn | None = None
-    ) -> dict:
-        return await core.dispatch_work(
-            ref, actor=principal.label, node_id=body.node_id if body is not None else ""
-        )
+    async def dispatch(ref: str, principal: Any = operate) -> dict:
+        return await core.dispatch_work(ref, actor=principal.label)
 
     @router.post("/works/{ref}/steer")
     @guarded
@@ -237,7 +221,7 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
 
     @router.post("/works/{ref}/review")
     @guarded
-    async def review_work(ref: str, body: ReviewIn, principal: Any = review) -> dict:
+    async def review_work(ref: str, body: DecisionIn, principal: Any = review) -> dict:
         return await core.review(ref, body.decision, actor=principal.label, note=body.note)
 
     @router.get("/reports")
@@ -247,7 +231,7 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
     @router.post("/reports/{report_id}/decision")
     @guarded
     async def decide_report(
-        report_id: str, body: ReportDecisionIn, principal: Any = review
+        report_id: str, body: DecisionIn, principal: Any = review
     ) -> dict:
         return await core.decide_report(
             report_id, body.decision, actor=principal.label, note=body.note

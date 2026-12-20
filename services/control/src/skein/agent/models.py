@@ -47,24 +47,15 @@ REPORT_OPEN = "open"
 REPORT_APPROVED = "approved"
 REPORT_REJECTED = "rejected"
 REPORT_REVISING = "revising"
-REPORT_STATUSES = (REPORT_OPEN, REPORT_APPROVED, REPORT_REJECTED, REPORT_REVISING)
 
-SUBMISSION_PENDING = "pending"
 SUBMISSION_REVISING = "revising"
 SUBMISSION_APPROVED = "approved"
 SUBMISSION_REJECTED = "rejected"
-SUBMISSION_STATUSES = (
-    SUBMISSION_PENDING,
-    SUBMISSION_REVISING,
-    SUBMISSION_APPROVED,
-    SUBMISSION_REJECTED,
-)
 
 EVENT_MESSAGE = "message"
-# The core's own event types: a worker's upward report, a submission awaiting human
-# review, a worker run that died, work a person filed without the Router, and a system
-# notice (for example a refused action or an exhausted autonomy budget).
-EVENT_REPORT = "report"
+# The core's own event types: a submission awaiting human review, a worker run that died,
+# work a person filed without the Router, and a system notice (for example a refused
+# action or an exhausted autonomy budget).
 EVENT_SUBMISSION = "submission"
 EVENT_WORKER_FAILED = "worker_failed"
 EVENT_WORK_FILED = "work_filed"
@@ -82,6 +73,8 @@ EVENT_STATUSES = (
     EVENT_IGNORED,
     EVENT_FAILED,
 )
+# The core files worker outcomes under this source; an external caller must not forge them.
+RESERVED_SOURCES = ("worker",)
 
 MEMORY_SCOPES = ("global", "thread", "work")
 
@@ -113,7 +106,6 @@ class WorkSnapshot:
 class SessionSnapshot:
     id: str
     work_id: str
-    node_id: str
     status: str
     branch: str = ""
     head_sha: str = ""
@@ -131,6 +123,19 @@ class ReportSnapshot:
     proposal: dict[str, Any] = field(default_factory=dict)
     needs_decision: bool = False
     status: str = REPORT_OPEN
+
+
+def action_kind(action: dict[str, Any]) -> str:
+    """The action's type, accepting the older ``tool`` key."""
+    return str(action.get("type") or action.get("tool") or "").strip().lower()
+
+
+def bounded_limit(raw: object, default: int, maximum: int) -> int:
+    try:
+        value = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(value, maximum))
 
 
 def clean_acceptance(raw: object) -> list[str]:
@@ -186,7 +191,6 @@ def session_snapshot(session: dict[str, Any]) -> SessionSnapshot:
     return SessionSnapshot(
         id=str(session["id"]),
         work_id=str(session["work_id"]),
-        node_id=str(session.get("node_id") or ""),
         status=str(session["status"]),
         branch=str(session.get("branch") or ""),
         head_sha=str(session.get("head_sha") or ""),

@@ -17,11 +17,9 @@ class ScriptedModel:
     def __init__(self, outputs):
         self.outputs = list(outputs)
         self.calls = 0
-        self.requests = []
 
     async def complete(self, model, messages):
         self.calls += 1
-        self.requests.append(messages)
         item = self.outputs.pop(0) if self.outputs else {"replies": [], "actions": []}
         if isinstance(item, Exception):
             raise item
@@ -35,10 +33,8 @@ class FunctionModel:
 
     def __init__(self, handler):
         self.handler = handler
-        self.requests = []
 
     async def complete(self, model, messages):
-        self.requests.append(messages)
         payload = self.handler(messages)
         if isinstance(payload, Exception):
             raise payload
@@ -61,7 +57,6 @@ class PlanFirstWorker(WorkerDriver):
         self.resumed = []
         self.steered = []
         self.released = []
-        self.submitted = []
 
     async def start(self, session, work):
         self.started.append((session.id, work.code, work.plan_first))
@@ -78,7 +73,7 @@ class PlanFirstWorker(WorkerDriver):
                 },
             )
         else:
-            submission = await self.core.worker_submit(  # type: ignore[union-attr]
+            await self.core.worker_submit(  # type: ignore[union-attr]
                 session.id,
                 branch=f"fix/{work.code}",
                 head_sha="sha-initial",
@@ -86,7 +81,6 @@ class PlanFirstWorker(WorkerDriver):
                 verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
                 summary="Implemented without a plan gate",
             )
-            self.submitted.append(submission["id"])
 
     async def resume(self, session, work, report, decision, note):
         self.resumed.append((session.id, report.id, decision, note, work.code))
@@ -102,7 +96,7 @@ class PlanFirstWorker(WorkerDriver):
                 },
             )
             return
-        submission = await self.core.worker_submit(  # type: ignore[union-attr]
+        await self.core.worker_submit(  # type: ignore[union-attr]
             session.id,
             branch=f"fix/{work.code}",
             head_sha="sha-approved",
@@ -110,13 +104,12 @@ class PlanFirstWorker(WorkerDriver):
             verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
             summary="Implemented the approved plan",
         )
-        self.submitted.append(submission["id"])
 
     async def steer(self, session, work, text):
         self.steered.append((session.id, text))
         if not self.revise_on_steer:
             return
-        submission = await self.core.worker_submit(  # type: ignore[union-attr]
+        await self.core.worker_submit(  # type: ignore[union-attr]
             session.id,
             branch=f"fix/{work.code}",
             head_sha="sha-revised",
@@ -124,7 +117,6 @@ class PlanFirstWorker(WorkerDriver):
             verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
             summary="Revised after review",
         )
-        self.submitted.append(submission["id"])
 
     async def release(self, session, work, reason):
         self.released.append((session.id, reason))

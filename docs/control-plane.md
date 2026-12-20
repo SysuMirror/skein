@@ -56,8 +56,7 @@ token.
 | GET | `/console/` | — | The static console (built into `services/console/dist`) |
 
 Every JSON request body rejects unknown fields with 422. Domain errors map to 404
-(`*_not_found`), 409 (conflicts such as `worker_busy`, `work_not_open`,
-`revision_limit_reached`), 422 (validation) and 503 (worker driver not configured). The
+(`*_not_found`), 409 (conflicts such as `worker_busy`, `work_not_open`), 422 (validation) and 503 (worker driver not configured). The
 HTTP surface is described in [architecture.md](architecture.md) and
 [console.md](console.md).
 
@@ -66,7 +65,7 @@ HTTP surface is described in [architecture.md](architecture.md) and
 One SQLite database (`SKEIN_DB`), WAL mode, written only by this process: `threads`,
 `events`, `works`, `sessions`, `reports`, `submissions`, `messages`, `decisions`, `turns`,
 `memories` and `agent_meta`. See [data.md](data.md): the schema is one fresh baseline
-(`SCHEMA_VERSION = 2`), and a database file written by another release is refused; there
+(`SCHEMA_VERSION = 3`), and a database file written by another release is refused; there
 are no in-place upgrades — discard the old data directory.
 
 ## Known limitations

@@ -129,15 +129,6 @@ a:hover {
   color: var(--muted);
 }
 
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
 /* ---------- 共享按钮 ---------- */
 
 .btn {
@@ -310,12 +301,6 @@ a:hover {
 .page-head__side {
   display: flex;
   flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-}
-
-.toolbar-right {
-  display: flex;
   align-items: center;
   gap: 8px;
 }

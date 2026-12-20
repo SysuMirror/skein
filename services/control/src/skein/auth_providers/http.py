@@ -1,6 +1,6 @@
 """External session verifier: call a deployment's own auth API on every new session.
 
-This is the UniSSO-style integration. The contract is deliberately small:
+The contract is deliberately small:
 
 - the browser holds a session cookie whose name the deployment configures;
 - Skein POSTs that session value to ``SKEIN_AUTH_VERIFY_URL`` (JSON or form), optionally
@@ -9,8 +9,8 @@ This is the UniSSO-style integration. The contract is deliberately small:
   same object under ``{"user": ...}``;
 - 401/403/404 means "not signed in"; 429/5xx/network means "auth service unavailable".
 
-No vendor endpoint or cookie name is hard-coded; a UniSSO deployment points these settings
-at ``/api/oauth/session/verify`` and ``unisso_sid``.
+No vendor endpoint or cookie name is hard-coded: the verify/revoke URLs, cookie name and
+request format are all deployment settings.
 """
 
 from __future__ import annotations

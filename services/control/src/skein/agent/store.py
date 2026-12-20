@@ -19,7 +19,7 @@ from typing import Any
 
 from skein.agent import models
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_meta (
@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS events (
     UNIQUE (source, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_events_pending ON events (status, available_at);
+CREATE INDEX IF NOT EXISTS idx_agent_events_thread ON events (thread_id, created_at);
 CREATE TABLE IF NOT EXISTS works (
     id             TEXT PRIMARY KEY,
     code           TEXT NOT NULL UNIQUE,
@@ -74,7 +75,6 @@ CREATE INDEX IF NOT EXISTS idx_agent_works_status ON works (status, updated_at);
 CREATE TABLE IF NOT EXISTS sessions (
     id         TEXT PRIMARY KEY,
     work_id    TEXT NOT NULL REFERENCES works(id),
-    node_id    TEXT NOT NULL DEFAULT '',
     status     TEXT NOT NULL DEFAULT 'active'
                CHECK (status IN ('active', 'waiting', 'submitted', 'released', 'failed')),
     branch     TEXT NOT NULL DEFAULT '',
@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS messages (
     event_id   TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_agent_messages_thread ON messages (thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_event ON messages (event_id);
 CREATE TABLE IF NOT EXISTS decisions (
     id         TEXT PRIMARY KEY,
     turn_id    TEXT NOT NULL DEFAULT '',
@@ -301,7 +303,6 @@ class AgentStore:
         return {
             "id": str(row["id"]),
             "work_id": str(row["work_id"]),
-            "node_id": str(row["node_id"]),
             "status": str(row["status"]),
             "branch": str(row["branch"]),
             "head_sha": str(row["head_sha"]),
@@ -392,7 +393,7 @@ class AgentStore:
         rows = self._conn.execute(
             "SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS message_count"
             " FROM threads AS t ORDER BY t.updated_at DESC, t.rowid DESC LIMIT ?",
-            (max(1, min(int(limit), 200)),),
+            (models.bounded_limit(limit, 50, 200),),
         ).fetchall()
         return [
             {
@@ -549,7 +550,7 @@ class AgentStore:
         """The newest events first, for operators watching the stream."""
         rows = self._conn.execute(
             "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (max(1, min(int(limit), 200)),),
+            (models.bounded_limit(limit, 50, 200),),
         ).fetchall()
         return [self._event(row) for row in rows]
 
@@ -624,7 +625,7 @@ class AgentStore:
             "SELECT * FROM (SELECT rowid AS _rid, * FROM messages WHERE thread_id = ?"
             " ORDER BY created_at DESC, rowid DESC LIMIT ?)"
             " ORDER BY created_at ASC, _rid ASC",
-            (thread_id, max(1, min(int(limit), 500))),
+            (thread_id, models.bounded_limit(limit, 100, 500)),
         ).fetchall()
         return [self._message(row) for row in rows]
 
@@ -701,7 +702,7 @@ class AgentStore:
             marks = ",".join("?" for _ in statuses)
             where = f" WHERE status IN ({marks})"
             params.extend(statuses)
-        params.append(max(1, min(int(limit), 100)))
+        params.append(models.bounded_limit(limit, 12, 100))
         rows = self._conn.execute(
             "SELECT * FROM works" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             params,
@@ -727,12 +728,18 @@ class AgentStore:
             )
             params.append(f"%{escaped}%")
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        params.append(max(1, min(int(limit or 5), 20)))
+        params.append(models.bounded_limit(limit, 5, 20))
         rows = self._conn.execute(
             "SELECT * FROM works" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             params,
         ).fetchall()
         return [self._work(row) for row in rows]
+
+    def open_report_count(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM reports WHERE status = 'open'"
+        ).fetchone()
+        return int(row["total"])
 
     def work_counts(self) -> dict[str, int]:
         rows = self._conn.execute(
@@ -756,15 +763,34 @@ class AgentStore:
             "submissions": by("submissions", "status"),
             "events": by("events", "type"),
             "events_pending": self.pending_event_count(),
-            "reports_open": int(
-                self._conn.execute(
-                    "SELECT COUNT(*) AS total FROM reports WHERE status = 'open'"
-                ).fetchone()["total"]
-            ),
+            "reports_open": self.open_report_count(),
             "turns": int(
                 self._conn.execute("SELECT COUNT(*) AS total FROM turns").fetchone()["total"]
             ),
         }
+
+    def _set_status(
+        self,
+        table: str,
+        row_id: str,
+        to_state: str,
+        from_states: tuple[str, ...] | None,
+    ) -> bool:
+        now = time.time()
+        with self.tx() as tx:
+            if from_states:
+                marks = ",".join("?" for _ in from_states)
+                cursor = tx.execute(
+                    f"UPDATE {table} SET status = ?, updated_at = ?"
+                    f" WHERE id = ? AND status IN ({marks})",
+                    (to_state, now, row_id, *from_states),
+                )
+            else:
+                cursor = tx.execute(
+                    f"UPDATE {table} SET status = ?, updated_at = ? WHERE id = ?",
+                    (to_state, now, row_id),
+                )
+        return cursor.rowcount == 1
 
     def update_work_status(
         self,
@@ -775,23 +801,9 @@ class AgentStore:
     ) -> bool:
         if to_state not in models.WORK_STATUSES:
             raise ValueError(f"invalid work status: {to_state}")
-        now = time.time()
-        with self.tx() as tx:
-            if from_states:
-                marks = ",".join("?" for _ in from_states)
-                cursor = tx.execute(
-                    f"UPDATE works SET status = ?, updated_at = ?"
-                    f" WHERE id = ? AND status IN ({marks})",
-                    (to_state, now, work_id, *from_states),
-                )
-            else:
-                cursor = tx.execute(
-                    "UPDATE works SET status = ?, updated_at = ? WHERE id = ?",
-                    (to_state, now, work_id),
-                )
-        return cursor.rowcount == 1
+        return self._set_status("works", work_id, to_state, from_states)
 
-    def start_session(self, work_id: str, node_id: str = "") -> dict[str, Any]:
+    def start_session(self, work_id: str) -> dict[str, Any]:
         now = time.time()
         with self.tx() as tx:
             work = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
@@ -808,9 +820,9 @@ class AgentStore:
             session_id = _new_id("ws")
             tx.execute(
                 "INSERT INTO sessions"
-                " (id, work_id, node_id, status, created_at, updated_at)"
-                " VALUES (?, ?, ?, 'active', ?, ?)",
-                (session_id, work_id, node_id[:120], now, now),
+                " (id, work_id, status, created_at, updated_at)"
+                " VALUES (?, ?, 'active', ?, ?)",
+                (session_id, work_id, now, now),
             )
             cursor = tx.execute(
                 "UPDATE works SET status = 'active', updated_at = ?"
@@ -854,7 +866,7 @@ class AgentStore:
         if statuses:
             clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             params.extend(statuses)
-        params.append(max(1, min(int(limit), 500)))
+        params.append(models.bounded_limit(limit, 50, 500))
         rows = self._conn.execute(
             "SELECT * FROM sessions"
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -872,21 +884,7 @@ class AgentStore:
     ) -> bool:
         if to_state not in models.SESSION_STATUSES:
             raise ValueError(f"invalid session status: {to_state}")
-        now = time.time()
-        with self.tx() as tx:
-            if from_states:
-                marks = ",".join("?" for _ in from_states)
-                cursor = tx.execute(
-                    f"UPDATE sessions SET status = ?, updated_at = ?"
-                    f" WHERE id = ? AND status IN ({marks})",
-                    (to_state, now, session_id, *from_states),
-                )
-            else:
-                cursor = tx.execute(
-                    "UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?",
-                    (to_state, now, session_id),
-                )
-        return cursor.rowcount == 1
+        return self._set_status("sessions", session_id, to_state, from_states)
 
     # ---------------- reports and submissions ----------------
 
@@ -1015,7 +1013,7 @@ class AgentStore:
             "SELECT r.*, w.code AS work_code FROM reports AS r"
             " JOIN works AS w ON w.id = r.work_id"
             " WHERE r.work_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
-            (work_id, max(1, min(int(limit or 10), 50))),
+            (work_id, models.bounded_limit(limit, 10, 50)),
         ).fetchall()
         return [self._report(row) for row in rows]
 
@@ -1230,7 +1228,7 @@ class AgentStore:
         if work_id:
             where = " WHERE work_id = ?"
             params.append(work_id)
-        params.append(max(1, min(int(limit), 500)))
+        params.append(models.bounded_limit(limit, 50, 500))
         rows = self._conn.execute(
             "SELECT * FROM decisions" + where + " ORDER BY created_at ASC, rowid ASC LIMIT ?",
             params,
@@ -1392,7 +1390,20 @@ class AgentStore:
         if scope and scope not in models.MEMORY_SCOPES:
             raise ValueError(f"invalid memory scope: {scope}")
         terms = [part.strip().lower() for part in str(query or "").split() if part.strip()][:8]
-        limit = max(1, min(int(limit or 5), 20))
+        limit = models.bounded_limit(limit, 5, 20)
+        if not terms:
+            if scope:
+                rows = self._conn.execute(
+                    "SELECT * FROM memories WHERE scope = ?"
+                    " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                    (scope, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM memories ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._memory(row) for row in rows]
         if scope:
             rows = self._conn.execute(
                 "SELECT * FROM memories WHERE scope = ?"
@@ -1404,8 +1415,6 @@ class AgentStore:
                 "SELECT * FROM memories ORDER BY updated_at DESC, rowid DESC LIMIT 200"
             ).fetchall()
         memories = [self._memory(row) for row in rows]
-        if not terms:
-            return memories[:limit]
         scored: list[tuple[int, float, dict[str, Any]]] = []
         for memory in memories:
             haystack = (memory["content"] + " " + " ".join(memory["tags"])).lower()

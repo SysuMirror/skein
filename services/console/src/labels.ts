@@ -168,3 +168,17 @@ export function statusLabel(status: string, fallback = "未知状态"): string {
   }
   return fallback;
 }
+
+export function decisionResultLabel(decision: { result: Record<string, unknown> }): string {
+  const result = decision.result ?? {};
+  if (result.ok === false) return String(result.error ?? "失败");
+  const parts: string[] = [];
+  for (const key of ["work_code", "work_status", "session_status"]) {
+    if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
+  }
+  if (result.resumed === true) parts.push("重新启动员工");
+  if (result.memory_id) parts.push("记忆");
+  if (Array.isArray(result.results)) parts.push(`${result.results.length} 条结果`);
+  if (Array.isArray(result.memories)) parts.push(`${result.memories.length} 条记忆`);
+  return parts.join(" · ") || "成功";
+}

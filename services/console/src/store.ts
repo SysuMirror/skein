@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import {
   ApiError,
+  errorText,
   logoutRequest,
   probeSession,
   type SessionInfo,
@@ -14,7 +15,6 @@ export const useConsoleStore = defineStore("console", {
     connected: false,
     unauthorized: true,
     booted: false,
-    lastRefreshAt: null as number | null,
     error: null as string | null,
     refreshing: false,
     authProvider: "",
@@ -75,7 +75,6 @@ export const useConsoleStore = defineStore("console", {
       this.connected = this.user != null;
       this.unauthorized = this.user == null;
       this.authDown = false;
-      this.lastRefreshAt = Date.now();
     },
     async probe() {
       this.error = null;
@@ -101,7 +100,7 @@ export const useConsoleStore = defineStore("console", {
           this.error = null;
           return;
         }
-        this.error = err instanceof Error && err.message ? err.message : "网络错误";
+        this.error = errorText(err, "网络错误");
       }
     },
     async logout() {

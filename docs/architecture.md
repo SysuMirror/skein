@@ -40,7 +40,7 @@ turn claims a batch, replies and acts, and records everything in one decision le
 | `logbuf.py` | In-process log ring (`GET /internal/logs`) and optional JSON line format |
 | `metrics.py` | Prometheus text counts rendered from the store snapshot |
 | `agent/models.py` | Minimal vocabulary: work/session/report/submission/event statuses, snapshots, acceptance/scope cleaners, `MAX_AUTONOMOUS_LAUNCHES` |
-| `agent/store.py` | Standalone SQLite schema (`SCHEMA_VERSION = 2`, fresh-only) and repository for `threads`, `events`, `works`, `sessions`, `reports`, `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work |
+| `agent/store.py` | Standalone SQLite schema (`SCHEMA_VERSION = 3`, fresh-only) and repository for `threads`, `events`, `works`, `sessions`, `reports`, `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work |
 | `agent/context.py` | On-demand bounded Router context bundle (`events`, `works`, `open_reports`, `messages`, `memories`, `recent_decisions`) with deterministic clipping and a character budget |
 | `agent/prompts.py` | The single Router prompt: company roles, event types, one JSON envelope (`replies` + `actions`), action vocabulary, operating rules |
 | `agent/router.py` | The one durable loop step: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`), record replies/actions/tool results; failures requeue with backoff |
@@ -122,7 +122,7 @@ transactions; no transaction is held while awaiting a model or a worker. Tables:
 - `memories` — scoped durable notes (`global` / `thread` / `work`);
 - `agent_meta` — schema version.
 
-The schema is fresh-only (`agent/store.py`, `SCHEMA_VERSION = 2`): a fresh data directory
+The schema is fresh-only (`agent/store.py`, `SCHEMA_VERSION = 3`): a fresh data directory
 is created on startup, and an existing database from another release is refused with a
 message saying so. There are no in-place migrations: discard the old data directory.
 
@@ -163,7 +163,7 @@ only place roles are interpreted.
   event ingest, file work, dispatch/steer/cancel/review, report decisions, memory
   add/forget; `/internal/logs` (read) exposes the log ring.
 - Request bodies use `StrictModel`: unknown fields are 422. Domain errors map to 404
-  (`*_not_found`), 409 (conflicts such as `worker_busy`, `revision_limit_reached`),
+  (`*_not_found`), 409 (conflicts such as `worker_busy`, `work_not_open`),
   422 (validation) and 503 (worker driver not configured).
 
 ## The console

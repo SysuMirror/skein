@@ -5,14 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "skein-control"
 version = "0.1.0"
-description = "Skein control plane: tickets, scheduling, the node channel and the console API"
+description = "Skein control plane: the Super Agent core, its HTTP API and the console"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-# uvicorn 的 WS 支持需要单独的实现库：节点通道是一条 WebSocket
-dependencies = ["fastapi>=0.110", "uvicorn>=0.27", "websockets>=12", "httpx>=0.27"]
+dependencies = ["fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.17,<0.18", "httpx>=0.27"]
+dev = ["pytest>=8.0", "ruff>=0.17,<0.18"]
 
 [project.scripts]
 skein = "skein.__main__:main"
@@ -26,9 +25,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = [
-  "e2e: real node + git repository + committing agent; set SKEIN_E2E=1 and npm install",
-]
 
 [tool.ruff]
 line-length = 100

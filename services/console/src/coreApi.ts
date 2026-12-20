@@ -30,7 +30,6 @@ export interface AgentWork {
   acceptance: string[];
   scope: AgentScope;
   plan_first: boolean;
-  origin_event_id: string;
   created_at: number;
   updated_at: number;
 }
@@ -38,7 +37,6 @@ export interface AgentWork {
 export interface AgentSession {
   id: string;
   work_id: string;
-  node_id: string;
   status: string;
   branch: string;
   head_sha: string;
@@ -91,7 +89,6 @@ export interface AgentSubmission {
 
 export interface AgentDecision {
   id: string;
-  turn_id: string;
   event_id: string;
   work_id: string;
   session_id: string;
@@ -106,19 +103,14 @@ export interface AgentDecision {
 export interface AgentEvent {
   id: string;
   source: string;
-  external_id: string;
   type: string;
   thread_id: string;
   actor: string;
   text: string;
   payload: Record<string, unknown>;
   status: string;
-  attempts: number;
-  available_at: number;
-  batch_id: string;
   created_at: number;
   updated_at: number;
-  processed_at: number | null;
 }
 
 export interface AgentThread {
@@ -126,7 +118,6 @@ export interface AgentThread {
   channel: string;
   external_key: string;
   title: string;
-  message_count: number;
   created_at: number;
   updated_at: number;
 }
@@ -280,7 +271,7 @@ export function decideAgentReport(
 }
 
 export function fetchAgentEvents(limit = 50): Promise<{ events: AgentEvent[] }> {
-  return request<{ events: AgentEvent[] }>(`/internal/agent/events?limit=${limit}`);
+  return request<{ events: AgentEvent[] }>(withQuery("/internal/agent/events", { limit }));
 }
 
 export function fetchAgentDecisions(params?: {
@@ -296,7 +287,7 @@ export function fetchAgentDecisions(params?: {
 }
 
 export function fetchAgentThreads(limit = 50): Promise<{ threads: AgentThread[] }> {
-  return request<{ threads: AgentThread[] }>(`/internal/agent/threads?limit=${limit}`);
+  return request<{ threads: AgentThread[] }>(withQuery("/internal/agent/threads", { limit }));
 }
 
 export function fetchAgentThreadMessages(
@@ -304,7 +295,7 @@ export function fetchAgentThreadMessages(
   limit = 200,
 ): Promise<{ messages: AgentMessage[] }> {
   return request<{ messages: AgentMessage[] }>(
-    `/internal/agent/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}`,
+    withQuery(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, { limit }),
   );
 }
 

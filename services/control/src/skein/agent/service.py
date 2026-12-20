@@ -28,7 +28,7 @@ from skein.agent.models import (
 )
 from skein.agent.router import RouterLoop
 from skein.agent.store import AgentStore, ConflictError
-from skein.agent.worker import WorkerDriver
+from skein.agent.worker import WorkerDriver, WorkerUnavailable
 from skein.llm import ChatModel
 
 log = logging.getLogger("skein.agent.service")
@@ -59,22 +59,6 @@ class SuperAgent:
         self._turn_lock = asyncio.Lock()
         self._worker_tasks: dict[str, asyncio.Task[None]] = {}
 
-    @classmethod
-    def open(
-        cls,
-        path: str,
-        *,
-        model_client: ChatModel | None = None,
-        model: str = "router",
-        driver: WorkerDriver | None = None,
-    ) -> SuperAgent:
-        return cls(
-            AgentStore.open(path),
-            model_client=model_client,
-            model=model,
-            driver=driver,
-        )
-
     def close(self) -> None:
         self.store.close()
 
@@ -96,6 +80,8 @@ class SuperAgent:
         channel = str(source or "").strip()
         if not channel:
             raise ValueError("event source is required")
+        if channel.lower() in models.RESERVED_SOURCES:
+            raise ValueError("reserved_event_source")
         body = str(text or "")
         key = str(thread_key or "default").strip()[:200] or "default"
         external = str(external_id or f"{channel}:{uuid.uuid4().hex}").strip()
@@ -152,6 +138,7 @@ class SuperAgent:
         current = event
         wait = self.chat_timeout if timeout is None else timeout
         deadline = time.monotonic() + max(0.0, float(wait))
+        delay = 0.01
         while True:
             current = self.store.get_event(event_id) or current
             if current["status"] not in (models.EVENT_PENDING, models.EVENT_PROCESSING):
@@ -161,7 +148,9 @@ class SuperAgent:
             if current["status"] == models.EVENT_PENDING and not self._running:
                 # Without the background loop this caller drives the turn itself.
                 await self.run_once()
-            await asyncio.sleep(0.05)
+                delay = 0.01
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 0.2)
         return {"event": current, "reply": self.store.reply_for_event(event_id)}
 
     async def chat(
@@ -238,7 +227,7 @@ class SuperAgent:
             "model": self.model,
             "pending_events": self.store.pending_event_count(),
             "workers": sum(1 for task in self._worker_tasks.values() if not task.done()),
-            "open_reports": len(self.store.list_open_reports(limit=100)),
+            "open_reports": self.store.open_report_count(),
             "works": self.store.work_counts(),
         }
 
@@ -349,8 +338,7 @@ class SuperAgent:
         turn_id: str,
     ) -> dict[str, Any]:
         by_id = {str(event["id"]): event for event in events}
-        kind = str(action.get("type") or action.get("tool") or "").strip()
-        base = {"event_id": "", "work_id": "", "session_id": "", "report_id": ""}
+        kind = models.action_kind(action)
         if kind:
             action = {**action, "type": kind}
         try:
@@ -380,7 +368,7 @@ class SuperAgent:
             args=action,
             result=result,
             turn_id=turn_id,
-            event_id=ids.get("event_id", "") or base["event_id"],
+            event_id=ids.get("event_id", ""),
             work_id=ids.get("work_id", ""),
             session_id=ids.get("session_id", ""),
             report_id=ids.get("report_id", ""),
@@ -544,30 +532,7 @@ class SuperAgent:
         )
         return {"memory": memory}, {"event_id": "", "work_id": "", "session_id": "", "report_id": ""}
 
-    def remember(
-        self,
-        content: str,
-        *,
-        scope: str = "global",
-        scope_id: str = "",
-        tags: list[str] | None = None,
-    ) -> dict[str, Any]:
-        return self.store.remember(
-            scope=scope,
-            content=content,
-            scope_id=scope_id,
-            tags=tags,
-        )
-
     # ---------------- read-only Router tools ----------------
-
-    @staticmethod
-    def _bounded_limit(raw: Any, default: int, maximum: int) -> int:
-        try:
-            value = int(raw)
-        except (TypeError, ValueError):
-            value = default
-        return max(1, min(value, maximum))
 
     @staticmethod
     def _work_brief(work: dict[str, Any], *, full: bool = False) -> dict[str, Any]:
@@ -587,12 +552,12 @@ class SuperAgent:
 
     def read_tool(self, action: dict[str, Any]) -> dict[str, Any]:
         """Execute one read-only Router tool (search / inspect / recall)."""
-        kind = str(action.get("type") or action.get("tool") or "").strip().lower()
+        kind = models.action_kind(action)
         try:
             if kind == "search":
                 query = str(action.get("query") or "")
                 status = str(action.get("status") or "").strip()
-                limit = self._bounded_limit(action.get("limit"), 5, 10)
+                limit = models.bounded_limit(action.get("limit"), 5, 10)
                 works = self.store.search_works(query, status=status, limit=limit)
                 return {
                     "ok": True,
@@ -648,7 +613,7 @@ class SuperAgent:
             if kind == "recall":
                 query = str(action.get("query") or "")
                 scope = str(action.get("scope") or "").strip().lower()
-                limit = self._bounded_limit(action.get("limit"), 5, 10)
+                limit = models.bounded_limit(action.get("limit"), 5, 10)
                 memories = self.store.recall_memories(query, scope=scope, limit=limit)
                 return {
                     "ok": True,
@@ -813,17 +778,17 @@ class SuperAgent:
     # ---------------- work / worker orchestration ----------------
 
     async def _dispatch_work(
-        self, work_ref: str, *, node_id: str = "", autonomous: bool = False
+        self, work_ref: str, *, autonomous: bool = False
     ) -> dict[str, Any]:
         driver = self.driver
         if driver is None:
-            raise RuntimeError("worker_driver_not_configured")
+            raise WorkerUnavailable("worker_driver_not_configured")
         work = self.store.get_work(work_ref)
         if work is None:
             raise ValueError("work_not_found")
         if autonomous:
             self._require_autonomy(str(work["thread_id"]), str(work["code"]), "dispatch")
-        session = self.store.start_session(str(work["id"]), node_id)
+        session = self.store.start_session(str(work["id"]))
         started = session_snapshot(session)
         work = self.store.get_work(str(work["id"])) or work
         brief = work_snapshot(work)
@@ -837,13 +802,13 @@ class SuperAgent:
         }
 
     async def dispatch_work(
-        self, work_ref: str, *, actor: str = "router", node_id: str = ""
+        self, work_ref: str, *, actor: str = "router"
     ) -> dict[str, Any]:
-        result = await self._dispatch_work(work_ref, node_id=node_id)
+        result = await self._dispatch_work(work_ref)
         self.store.record_decision(
             actor=actor,
             action="dispatch_work",
-            args={"work": work_ref, "node_id": node_id},
+            args={"work": work_ref},
             result={"ok": True, **result},
             work_id=result["work_id"],
             session_id=result["session_id"],
@@ -1017,7 +982,7 @@ class SuperAgent:
             raise ConflictError("plan_subject_not_waiting")
         driver = self.driver
         if value != "reject" and driver is None:
-            raise RuntimeError("worker_driver_not_configured")
+            raise WorkerUnavailable("worker_driver_not_configured")
         if autonomous and value != "reject":
             self._require_autonomy(str(work["thread_id"]), str(work["code"]), "decide_report")
         resolved = self.store.resolve_report(
@@ -1122,7 +1087,7 @@ class SuperAgent:
             raise ConflictError("no_active_worker")
         driver = self.driver
         if driver is None:
-            raise RuntimeError("worker_driver_not_configured")
+            raise WorkerUnavailable("worker_driver_not_configured")
         if autonomous:
             self._require_autonomy(str(work["thread_id"]), str(work["code"]), "steer_worker")
         active = session_snapshot(session)
@@ -1182,7 +1147,7 @@ class SuperAgent:
             raise ConflictError("no_pending_submission")
         driver = self.driver
         if value == "request_changes" and driver is None:
-            raise RuntimeError("worker_driver_not_configured")
+            raise WorkerUnavailable("worker_driver_not_configured")
         session = self.store.get_session(str(submission["session_id"]))
         status = {
             "approve": models.SUBMISSION_APPROVED,
@@ -1338,20 +1303,21 @@ class SuperAgent:
             "session_id": str(session["id"]) if session is not None else "",
             "session_status": models.SESSION_RELEASED if session is not None else "",
         }
-        self.store.record_decision(
-            actor=clean_actor,
-            action="cancel_work",
-            args={"work": work_ref, "note": note},
-            result={key: value for key, value in result.items() if key != "ok"},
-            work_id=work_id,
-            session_id=result["session_id"],
-        )
         return result
 
     async def cancel_work(
         self, work_ref: str, *, actor: str, note: str = ""
     ) -> dict[str, Any]:
-        return await self._cancel_work(work_ref, actor=actor, note=note)
+        result = await self._cancel_work(work_ref, actor=actor, note=note)
+        self.store.record_decision(
+            actor=actor,
+            action="cancel_work",
+            args={"work": work_ref, "note": note},
+            result={key: value for key, value in result.items() if key != "ok"},
+            work_id=result["work_id"],
+            session_id=result["session_id"],
+        )
+        return result
 
 
 __all__ = ["SuperAgent"]
