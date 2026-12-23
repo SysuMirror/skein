@@ -1770,6 +1770,32 @@ class SuperAgent:
 
     # ---------------- work / worker orchestration ----------------
 
+    def work_overlaps(self, work_ref: str) -> list[dict[str, Any]]:
+        """Other non-cancelled works in the same project session whose scope overlaps."""
+        work = self.store.get_work(str(work_ref or "").strip())
+        if work is None:
+            raise ValueError("work_not_found")
+        own_scope = work.get("scope") if isinstance(work.get("scope"), dict) else {}
+        overlaps: list[dict[str, Any]] = []
+        for other in self.store.works_in_session(str(work["session_id"]), limit=100):
+            if other["id"] == work["id"] or other["status"] == models.WORK_CANCELLED:
+                continue
+            other_scope = other.get("scope") if isinstance(other.get("scope"), dict) else {}
+            if not own_scope or not other_scope:
+                continue
+            if not models.scopes_overlap(own_scope, other_scope):
+                continue
+            overlaps.append(
+                {
+                    "id": str(other["id"]),
+                    "code": str(other["code"]),
+                    "title": str(other["title"]),
+                    "status": str(other["status"]),
+                    "updated_at": float(other["updated_at"]),
+                }
+            )
+        return overlaps
+
     def _overlap_work_codes(self, work: dict[str, Any]) -> list[str]:
         overlap: list[str] = []
         for other in self.store.works_in_session(str(work["session_id"]), limit=100):

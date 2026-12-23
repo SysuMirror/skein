@@ -414,8 +414,11 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             "thread": thread,
             "sessions": core.store.list_sessions(work_id=work_id),
             "reports": core.store.list_reports_for_work(work_id, limit=50),
+            "submissions": core.store.list_submissions_for_work(work_id, limit=50),
             "latest_submission": core.store.latest_submission_for_work(work_id),
+            "events": core.store.events_for_work(work_id, limit=200),
             "decisions": core.store.list_decisions(work_id=work_id, limit=100),
+            "overlaps": core.work_overlaps(work_id),
         }
 
     @router.post("/works/{ref}/dispatch")

@@ -92,7 +92,9 @@ an event becomes `failed` (system `notice` events keep retrying), one `notice` t
 Router to explain the failure to the client, and `event_failed` lands in the ledger.
 `POST /internal/agent/events/{id}/retry` returns a failed event to the queue with a fresh
 attempt budget and supersedes its still-pending failure notice. Turns are serialized by one
-lock.
+lock. When a side-effect action fails (outside the budget refusal, which already emits its
+own notice), the core queues one system notice and conversation message so the next turn can
+correct or explain the failure instead of leaving a false success reply.
 
 **Proactive feedback.** Workers can report `plan`, `progress`, `concern`, `proposal` or
 `blocker` while running. The Router scans open reports, pending submissions, failures and
@@ -200,11 +202,11 @@ only place roles are interpreted.
 - Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`,
   `/api/session/logout`.
 - Internal (`/internal/agent`, authenticated): reads (`state`, `todos`, `events`,
-  `decisions`, `works`, `works/{ref}`, `reports`, `threads`, `threads/{id}`,
-  `threads/{id}/messages`, `sessions`, `sessions/{ref}`, `memories`, `watchdog/brief`,
-  `watchdog/findings`), chat, async message post `202`, event ingest and retry,
-  session create/patch/attach/detach/merge/split, file work, dispatch/steer (202)/cancel/
-  verify/review, report decisions, memory create/patch/delete, finding resolve; `/internal/logs`
+  `decisions`, `works`, `works/{ref}` with submissions, chronological events and scope
+  overlaps, `reports`, `threads`, `threads/{id}`, `threads/{id}/messages`, `sessions`,
+  `sessions/{ref}`, `memories`, `watchdog/brief`, `watchdog/findings`), chat, async message
+  post `202`, event ingest and retry, session create/patch/attach/detach/merge/split, file
+  work, dispatch/steer (202)/cancel/verify/review, report decisions, memory create/patch/delete, finding resolve; `/internal/logs`
   (read) exposes the log ring.
 - Request bodies use `StrictModel`: unknown fields are 422. Domain errors map to 404
   (`*_not_found`), 409 (conflicts such as `work_not_open`, `gate_blocked`,

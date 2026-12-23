@@ -96,6 +96,7 @@ class RouterLoop:
         by_id = {str(event["id"]): event for event in events}
         reply_results = self._record_replies(parsed, by_id, events, turn_id=turn_id)
         action_results: list[dict[str, Any]] = []
+        action_failures: list[dict[str, Any]] = []
         raw_actions = parsed.get("actions")
         if isinstance(raw_actions, list):
             for action in raw_actions[:20]:
@@ -114,9 +115,30 @@ class RouterLoop:
                         {"ok": False, "error": "read_round_limit", "tool": action_type}
                     )
                     continue
-                action_results.append(
-                    await self._core.apply_router_action(action, events, turn_id=turn_id)
-                )
+                result = await self._core.apply_router_action(action, events, turn_id=turn_id)
+                action_results.append(result)
+                if result.get("ok") is False:
+                    error = str(result.get("error") or "")
+                    if "autonomy_budget_exhausted" not in error:
+                        action_failures.append(
+                            {
+                                "action": action_type or "unknown",
+                                "error": error[:300],
+                                "args": {
+                                    key: str(action[key])[:120]
+                                    for key in ("event", "session", "work", "report", "title")
+                                    if key in action
+                                },
+                            }
+                        )
+        if action_failures:
+            thread_id = next(
+                (str(event.get("thread_id") or "") for event in events if event.get("thread_id")),
+                "",
+            )
+            self._store.enqueue_action_failure_notice(
+                turn_id=turn_id, thread_id=thread_id, failures=action_failures
+            )
         self._store.finish_turn(
             turn_id,
             event_ids,

@@ -272,6 +272,136 @@ def test_merge_and_split_project_sessions_move_works_threads_and_memories(tmp_pa
         assert any(d["action"] == "session_split" for d in store.list_decisions())
 
 
+def test_failed_router_action_queues_a_notice_and_can_be_corrected(tmp_path):
+    calls = {"n": 0}
+
+    def handler(messages):
+        ctx = context_of(messages)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            event_id = ctx["events"][0]["id"]
+            return {
+                "replies": [{"event": event_id, "text": "已创建，马上开始"}],
+                "actions": [
+                    {
+                        "type": "create_work",
+                        "event": event_id,
+                        "session": "S-NOPE00",
+                        "title": "Broken reference",
+                        "plan_first": False,
+                    }
+                ],
+            }
+        notice = next(e for e in ctx["events"] if e["type"] == "notice")
+        return {
+            "replies": [
+                {
+                    "event": notice["id"],
+                    "text": "抱歉，刚才创建失败；我改为在当前项目会话下重新创建。",
+                }
+            ],
+            "actions": [
+                {
+                    "type": "create_work",
+                    "event": notice["id"],
+                    "title": "Corrected work",
+                    "plan_first": False,
+                }
+            ],
+        }
+
+    from agent_helpers import FunctionModel
+
+    with make_core(tmp_path, model=FunctionModel(handler)) as (core, store, _driver):
+        thread, session = make_thread_session(core, title="Overlap")
+        core.post_message(thread["id"], "do the thing", actor="u1")
+        first = asyncio.run(core.run_once())
+        assert first["ok"] is True
+        notice = next(e for e in store.recent_events(limit=10) if e["type"] == "notice")
+        assert notice["status"] == models.EVENT_PENDING
+        assert notice["payload"]["failures"][0]["action"] == "create_work"
+        messages = store.thread_messages(thread["id"], limit=20)
+        assert any(m["role"] == "system" and "did not succeed" in m["content"] for m in messages)
+        second = asyncio.run(core.run_once())
+        assert second["ok"] is True
+        works = store.list_works(limit=10)
+        assert len(works) == 1 and works[0]["title"] == "Corrected work"
+        assert works[0]["session_id"] == session["id"]
+        replies = [m for m in store.thread_messages(thread["id"], limit=20) if m["role"] == "assistant"]
+        assert any("创建失败" in m["content"] for m in replies)
+
+
+def test_work_overlaps_lists_scope_overlapping_sibling_works(tmp_path):
+    with make_core(tmp_path) as (core, store, _driver):
+        thread, session = make_thread_session(core, title="Project")
+        w1 = store.create_work(
+            session_id=session["id"],
+            thread_id=thread["id"],
+            title="Backend A",
+            scope={"allow": ["backend/**"]},
+        )
+        w2 = store.create_work(
+            session_id=session["id"],
+            thread_id=thread["id"],
+            title="Backend B",
+            scope={"allow": ["backend/app/**"]},
+        )
+        w3 = store.create_work(
+            session_id=session["id"],
+            thread_id=thread["id"],
+            title="Frontend",
+            scope={"allow": ["frontend/**"]},
+        )
+        w4 = store.create_work(
+            session_id=session["id"],
+            thread_id=thread["id"],
+            title="Cancelled backend",
+            scope={"allow": ["backend/**"]},
+        )
+        store.update_work_status(w4["id"], models.WORK_CANCELLED)
+        w5 = store.create_work(
+            session_id=session["id"],
+            thread_id=thread["id"],
+            title="Unscoped work",
+        )
+        overlaps = core.work_overlaps(w1["code"])
+        codes = {item["code"] for item in overlaps}
+        assert codes == {w2["code"]}
+        assert w3["code"] not in codes and w4["code"] not in codes and w5["code"] not in codes
+        assert set(overlaps[0]) == {"id", "code", "title", "status", "updated_at"}
+
+
+def test_work_detail_lists_all_submissions_and_chronological_events(tmp_path):
+    driver = PlanFirstWorker(revise_on_steer=True)
+    with make_core(tmp_path, driver=driver) as (core, store, _driver):
+        thread, session = make_thread_session(core)
+        work = store.create_work(
+            session_id=session["id"],
+            thread_id=thread["id"],
+            title="Trace work",
+            plan_first=True,
+            scope={"allow": ["backend/**"]},
+        )
+        run(core, core._dispatch_work(work["code"]))
+        report = store.list_open_reports(limit=5)[0]
+        asyncio.run(core.decide_report(report["id"], "approve", actor="u1", note="go"))
+        asyncio.run(core.wait_workers())
+        first = store.latest_submission_for_work(work["id"])
+        asyncio.run(core.review(work["code"], "request_changes", actor="u1", note="more docs"))
+        asyncio.run(core.wait_workers())
+        submissions = store.list_submissions_for_work(work["id"])
+        assert len(submissions) == 2
+        assert submissions[0]["id"] == first["id"]
+        assert submissions[0]["created_at"] <= submissions[1]["created_at"]
+        events = store.events_for_work(work["id"])
+        assert len(events) >= 3
+        types = [event["type"] for event in events]
+        assert "report" in types and "submission" in types
+        assert [event["created_at"] for event in events] == sorted(
+            event["created_at"] for event in events
+        )
+
+
 def test_context_uses_thread_summary_and_recent_messages(tmp_path):
     seen = {}
 

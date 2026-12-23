@@ -1186,6 +1186,60 @@ class AgentStore:
             row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
         return self._event(row), None, True
 
+    def enqueue_action_failure_notice(
+        self, *, turn_id: str, thread_id: str, failures: list[dict[str, Any]]
+    ) -> str | None:
+        """Queue one system notice when Router actions failed, so the client is never misled."""
+        if not failures or not thread_id:
+            return None
+        now = time.time()
+        external = f"action-failed:{turn_id}"
+        summary = "; ".join(
+            f"{item.get('action') or 'action'}: {str(item.get('error') or 'failed')[:200]}"
+            for item in failures[:5]
+        )[:600]
+        text = (
+            f"One or more manager actions failed and were not applied ({summary}). Tell the"
+            " client plainly that they did not succeed, correct them if safe, and never claim"
+            " they succeeded."
+        )
+        payload = {"turn_id": turn_id, "failures": failures[:5]}
+        with self.tx() as tx:
+            existing = tx.execute(
+                "SELECT id FROM events WHERE source = 'system' AND external_id = ?",
+                (external,),
+            ).fetchone()
+            if existing is not None:
+                return None
+            notice_id = _new_id("ev")
+            tx.execute(
+                "INSERT INTO events"
+                " (id, source, external_id, type, thread_id, actor, text, payload,"
+                "  status, attempts, available_at, batch_id, created_at, updated_at)"
+                " VALUES (?, 'system', ?, 'notice', ?, 'system', ?, ?, 'pending', 0, ?, '', ?, ?)",
+                (
+                    notice_id,
+                    external,
+                    thread_id,
+                    text,
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            self._insert_message_tx(
+                tx,
+                thread_id=thread_id,
+                role="system",
+                content=text,
+                author="system",
+                channel="system",
+                event_id=notice_id,
+                now=now,
+            )
+        return notice_id
+
     def enqueue_event(
         self,
         *,
@@ -2135,6 +2189,33 @@ class AgentStore:
             (work_id,),
         ).fetchone()
         return self._submission(row) if row is not None else None
+
+    def list_submissions_for_work(
+        self, work_id: str, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM submissions WHERE work_id = ?"
+            " ORDER BY created_at ASC, rowid ASC LIMIT ?",
+            (work_id, models.bounded_limit(limit, 50, 100)),
+        ).fetchall()
+        return [self._submission(row) for row in rows]
+
+    def events_for_work(self, work_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        """Chronological events whose payload references this work (oldest first)."""
+        rows = self._conn.execute(
+            "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (models.bounded_limit(limit, 200, 1000),),
+        ).fetchall()
+        matched: list[dict[str, Any]] = []
+        for row in rows:
+            event = self._event(row)
+            payload = event.get("payload") or {}
+            if isinstance(payload, dict) and str(payload.get("work_id") or "") == work_id:
+                matched.append(event)
+                if len(matched) >= limit:
+                    break
+        matched.reverse()
+        return matched
 
     def resolve_submission(
         self,

@@ -58,7 +58,7 @@ token.
 | POST | `/internal/agent/sessions/{ref}/split` | `work.operate` | Create a new session and move the listed works/thread links into it (`session_split`) |
 | GET | `/internal/agent/works` | `read` | Work items, newest first (`?status=`, `?session=`, `?limit=`) |
 | POST | `/internal/agent/works` | `work.file` | File a work item directly, plan-first unless `plan_first=false`; optional `session` (`S-…`), else auto-routed/created |
-| GET | `/internal/agent/works/{ref}` | `read` | Work item with its project session, origin conversation, worker sessions, reports, latest submission and decision ledger |
+| GET | `/internal/agent/works/{ref}` | `read` | Work item with its project session, origin conversation, worker sessions, reports, all submissions, chronological events, latest submission, decision ledger and scope-overlapping sibling works (`overlaps`) |
 | POST | `/internal/agent/works/{ref}/dispatch` | `work.operate` | Start a worker or queue it (`work_status: "queued"`) when at `SKEIN_AGENT_MAX_CONCURRENT`; includes `overlap_with`; 409 unless `open` |
 | POST | `/internal/agent/works/{ref}/steer` | `work.operate` | Queue an instruction in the live worker's inbox (`202`, `queued` flag); 409 `no_active_worker` |
 | POST | `/internal/agent/works/{ref}/cancel` | `work.operate` | Cancel open/queued/active/waiting/review work, stop its run, drop its inbox, close reports/submission |
