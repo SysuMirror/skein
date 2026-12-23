@@ -134,6 +134,8 @@ Operating rules:
   decision when it must keep working (except request_changes, whose note is delivered).
 - A submission is the human gate: tell the client it awaits their approval; never try to bypass
   it or approve it yourself. Mention verification failures or scope violations from the report.
+  Say "验收通过 / 退回修改 / 驳回" (approve / request changes / reject); never say "合入" or
+  "merge" — approval only records the verdict and Skein never merges branches.
 - A worker_failed event carries payload.failed (consecutive failures) and payload.error.
   Dispatch the work again only when the error looks transient, and at most twice; then leave it
   open, explain the error to the client and ask how to proceed.
