@@ -44,7 +44,7 @@ token.
 | POST | `/internal/agent/chat` | `agent.chat` (signed-in) | Send a message and wait up to `SKEIN_CHAT_WAIT` seconds for the Router's reply; timeout returns the pending event; a permanently failed event answers 503 `router_turn_failed` |
 | GET | `/internal/agent/threads` | `read` | Conversations with message counts, pending events, last activity and attached project sessions (`?include_archived=`) |
 | POST | `/internal/agent/threads` | `agent.chat` (signed-in) | New conversation (`{title?}`) |
-| GET | `/internal/agent/threads/{id}` | `read` | Conversation detail including messages, pending event count and attached project sessions |
+| GET | `/internal/agent/threads/{id}` | `read` | Conversation detail including messages, pending event count, projects, active subscriptions and a compact `works` index with worker sessions (`runs`) |
 | PATCH | `/internal/agent/threads/{id}` | `agent.chat` (signed-in) | Rename (`title`), archive or restore (`archived`) |
 | GET | `/internal/agent/threads/{id}/messages` | `read` | Message pagination (`limit`, `after`, `before`) |
 | POST | `/internal/agent/threads/{id}/messages` | `agent.chat` (signed-in) | Append a user message and enqueue its event; `202 {event_id, message_id, event}`; `to_router` bypasses subscriptions |

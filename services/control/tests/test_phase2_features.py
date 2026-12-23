@@ -395,6 +395,8 @@ def test_work_detail_lists_all_submissions_and_chronological_events(tmp_path):
         assert submissions[0]["created_at"] <= submissions[1]["created_at"]
         events = store.events_for_work(work["id"])
         assert len(events) >= 3
+        core.post_message(thread["id"], "Unrelated message", actor="u1", to_router=True)
+        assert store.events_for_work(work["id"], limit=1) == events[-1:]
         types = [event["type"] for event in events]
         assert "report" in types and "submission" in types
         assert [event["created_at"] for event in events] == sorted(

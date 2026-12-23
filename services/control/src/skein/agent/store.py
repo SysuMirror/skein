@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS works (
 );
 CREATE INDEX IF NOT EXISTS idx_works_status ON works (status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_works_session ON works (session_id, status);
+CREATE INDEX IF NOT EXISTS idx_works_thread ON works (thread_id, updated_at);
 CREATE TABLE IF NOT EXISTS worker_sessions (
     id         TEXT PRIMARY KEY,
     work_id    TEXT NOT NULL REFERENCES works(id),
@@ -123,6 +124,7 @@ CREATE TABLE IF NOT EXISTS worker_sessions (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_worker_history ON worker_sessions (work_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_sessions_live
     ON worker_sessions (work_id) WHERE status IN ('active', 'waiting', 'submitted');
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -1615,6 +1617,42 @@ class AgentStore:
             ).fetchone()
         return self._work(row) if row is not None else None
 
+    def thread_works(self, thread_id: str) -> list[dict[str, Any]]:
+        """Compact trace index. Sharing a project alone does not link a task to a chat."""
+        rows = self._conn.execute(
+            """
+            SELECT w.id, w.code, w.title, w.status, w.session_id, w.origin_event_id,
+                   p.title AS project_title, p.code AS project_code,
+                   ws.id AS run_id, ws.status AS run_status, ws.updated_at
+            FROM works w
+            JOIN project_sessions p ON p.id = w.session_id
+            LEFT JOIN worker_sessions ws ON ws.work_id = w.id
+            WHERE w.thread_id = ? OR w.id IN (
+                SELECT r.work_id FROM subscriptions s
+                JOIN worker_sessions r ON r.id = s.session_id
+                WHERE s.thread_id = ? AND s.status = 'active'
+                AND r.status IN ('active', 'waiting', 'submitted')
+            )
+            ORDER BY w.updated_at DESC, w.rowid DESC, ws.created_at, ws.rowid
+            """,
+            (thread_id, thread_id),
+        )
+        works: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row["id"] not in works:
+                works[row["id"]] = {
+                    **{key: row[key] for key in (
+                        "id", "code", "title", "status", "session_id", "origin_event_id",
+                        "project_title", "project_code",
+                    )},
+                    "runs": [],
+                }
+            if row["run_id"]:
+                works[row["id"]]["runs"].append({
+                    "id": row["run_id"], "status": row["run_status"], "updated_at": row["updated_at"]
+                })
+        return list(works.values())
+
     def list_works(
         self,
         *,
@@ -1809,7 +1847,7 @@ class AgentStore:
         *,
         work_id: str = "",
         statuses: tuple[str, ...] = (),
-        limit: int = 50,
+        limit: int | None = 50,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -1819,7 +1857,8 @@ class AgentStore:
         if statuses:
             clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             params.extend(statuses)
-        params.append(models.bounded_limit(limit, 50, 500))
+        # Detail views need stable numbering across retries, including released sessions.
+        params.append(-1 if work_id and limit is None else models.bounded_limit(limit, 50, 500))
         rows = self._conn.execute(
             "SELECT * FROM worker_sessions"
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -2202,10 +2241,13 @@ class AgentStore:
 
     def events_for_work(self, work_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
         """Chronological events whose payload references this work (oldest first)."""
+        limit = models.bounded_limit(limit, 200, 1000)
+        # Narrow to candidates before applying the per-work limit. Other threads may
+        # have emitted hundreds of events since this work last changed.
         rows = self._conn.execute(
-            "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (models.bounded_limit(limit, 200, 1000),),
-        ).fetchall()
+            "SELECT * FROM events WHERE instr(payload, ?) > 0 ORDER BY created_at DESC, rowid DESC",
+            (work_id,),
+        )
         matched: list[dict[str, Any]] = []
         for row in rows:
             event = self._event(row)

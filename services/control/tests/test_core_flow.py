@@ -451,6 +451,15 @@ def test_direct_through_requires_subscription_and_to_router_bypasses(tmp_path):
         worker_session = store.live_session_for_work(work["id"])
         # Subscribed thread (dispatch subscribes the origin thread).
         detail = core.get_thread_detail(thread["id"])
+        assert [item["id"] for item in detail["works"]] == [work["id"]]
+        assert detail["works"][0]["runs"][0]["id"] == worker_session["id"]
+        other = core.create_thread(title="Other", actor="u1")
+        store.attach_thread(session["id"], other["id"])
+        assert not core.get_thread_detail(other["id"])["works"]
+        store.subscribe(other["id"], worker_session["id"])
+        assert core.get_thread_detail(other["id"])["works"] == detail["works"]
+        store.release_subscription(worker_session["id"], other["id"])
+        assert not core.get_thread_detail(other["id"])["works"]
         assert detail["subscriptions"] == [
             {
                 "id": detail["subscriptions"][0]["id"],

@@ -377,6 +377,7 @@ class SuperAgent:
             raise ValueError("thread_not_found")
         data = self.thread_summary(thread)
         data["messages"] = self.store.thread_messages(thread_id, limit=200)
+        data["works"] = self.store.thread_works(thread_id)
         data["subscriptions"] = [
             {
                 "id": str(row["subscription_id"]),

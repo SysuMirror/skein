@@ -412,7 +412,7 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             "work": work,
             "project_session": session,
             "thread": thread,
-            "sessions": core.store.list_sessions(work_id=work_id),
+            "sessions": core.store.list_sessions(work_id=work_id, limit=None),
             "reports": core.store.list_reports_for_work(work_id, limit=50),
             "submissions": core.store.list_submissions_for_work(work_id, limit=50),
             "latest_submission": core.store.latest_submission_for_work(work_id),
