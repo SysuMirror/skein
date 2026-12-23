@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from skein.agent import AgentStore, SuperAgent
 from skein.api import create_app
-from skein.auth import Authenticator
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.config import Config
 
@@ -33,8 +32,6 @@ def default_authenticator() -> HeaderAuthenticator:
 class Rig:
     client: TestClient
     agent: SuperAgent
-    authenticator: Authenticator | None
-    config: Config
 
 
 def make_app(
@@ -45,7 +42,6 @@ def make_app(
     agent: SuperAgent | None = None,
     driver=None,
     model_client=None,
-    config: Config | None = None,
     **kwargs,
 ) -> Rig:
     if agent is None:
@@ -64,7 +60,7 @@ def make_app(
         authenticator=authenticator,
         **kwargs,
     )
-    return Rig(TestClient(app), agent, authenticator, config or header_config())
+    return Rig(TestClient(app), agent)
 
 
 def machine(token: str = TOKEN) -> dict[str, str]:

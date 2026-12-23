@@ -1,4 +1,4 @@
-"""Offline end-to-end tests for the new Super Agent core vertical slice."""
+"""Offline end-to-end tests for the Super Agent core."""
 
 from __future__ import annotations
 
@@ -211,7 +211,7 @@ def test_human_plan_approval_can_leave_and_reviewer_can_reject(core_rig):
     def handler(messages):
         ctx = context_of(messages)
         replies = [
-            {"event": event["id"], "text": "已建工单等待方案。"}
+            {"event": event["id"], "text": "已建工作项等待方案。"}
             for event in ctx["events"]
             if event["type"] == "message"
         ]
@@ -513,7 +513,7 @@ def test_router_read_tools_chain_search_inspect_and_recall(tmp_path):
         store.remember(scope="global", content="Client prefers v2 API and small changes")
         event = core.ingest(
             source="console",
-            text="找一下 API 工单和之前约定",
+            text="找一下 API 工作项和之前约定",
             external_id="tools-1",
             thread_key="main",
         )
@@ -537,7 +537,7 @@ def test_router_read_tools_chain_search_inspect_and_recall(tmp_path):
                 "replies": [
                     {
                         "event": seen["event_id"],
-                        "text": "找到 API 升级工单，并记起 v2 偏好。",
+                        "text": "找到 API 升级工作项，并记起 v2 偏好。",
                     }
                 ],
                 "actions": [
@@ -558,7 +558,7 @@ def test_router_read_tools_chain_search_inspect_and_recall(tmp_path):
         assert "Read-only tool results:" in seen["tool_text"]
         assert work["code"] in seen["tool_text"]
         assert "v2 API and small changes" in seen["tool_text"]
-        assert core.store.reply_for_event(event["id"]) == "找到 API 升级工单，并记起 v2 偏好。"
+        assert core.store.reply_for_event(event["id"]) == "找到 API 升级工作项，并记起 v2 偏好。"
         actions = [item["action"] for item in core.store.list_decisions(limit=20)]
         for expected in ("search", "inspect", "recall", "remember", "reply"):
             assert expected in actions
