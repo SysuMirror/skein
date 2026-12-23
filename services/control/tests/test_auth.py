@@ -210,7 +210,7 @@ def test_module_plugin_is_loaded(tmp_path, monkeypatch):
         "class Auth:\n"
         "    name = 'custom'\n"
         "    async def authenticate(self, request):\n"
-        "        return Principal(sub='p1', role='member', provider='custom')\n"
+        "        return Principal(sub='p1', role='member')\n"
         "def build(config):\n"
         "    return Auth()\n",
         encoding="utf-8",

@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from skein import __version__, access, logbuf, metrics
 from skein.agent import SuperAgent
 from skein.agent.api import create_agent_router
-from skein.auth import CURRENT_PRINCIPAL, Authenticator, AuthUnavailable, Principal
+from skein.auth import Authenticator, AuthUnavailable, Principal
 from skein.auth_middleware import AuthMiddleware
 from skein.background import TaskSupervisor
 from skein.middlewares import BodyLimit, SameSiteOnly
@@ -56,7 +56,6 @@ def create_app(
                 )
                 detail = "sign_in_required" if human_only else "forbidden"
                 raise HTTPException(status_code=403, detail=detail)
-            CURRENT_PRINCIPAL.set(principal)
             return principal
 
         return Depends(dependency)
@@ -95,7 +94,6 @@ def create_app(
         principal = getattr(request.state, "principal", None)
         if principal is None:
             return provider_fields()
-        CURRENT_PRINCIPAL.set(principal)
         return session_payload(principal)
 
     @app.post("/api/session/logout")
@@ -120,7 +118,6 @@ def create_app(
         app.add_middleware(
             SameSiteOnly,
             cookie_name=str(authenticator.session_cookie),
-            enabled=True,
         )
     app.add_middleware(
         AuthMiddleware,

@@ -51,7 +51,7 @@ class SuperAgent:
         self.model = model
         self.driver = driver
         self.chat_timeout = chat_timeout
-        self.router = RouterLoop(self, store, model_client, model)
+        self.router = RouterLoop(self, store, model)
         if driver is not None and hasattr(driver, "bind"):
             driver.bind(self)
         self._wake = asyncio.Event()

@@ -8,14 +8,11 @@ request to an :class:`Principal`. Authorization stays in ``skein.access`` and on
 from __future__ import annotations
 
 import hmac
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from skein import access
 from skein.access import MACHINE, SESSION
-
-CURRENT_PRINCIPAL: ContextVar[Principal | None] = ContextVar("skein_principal", default=None)
 
 MACHINE_SUB = "skein:machine"
 
@@ -56,7 +53,6 @@ class Principal:
     groups: tuple[str, ...] = ()
     kind: str = SESSION
     role: str | None = None
-    provider: str = ""
 
     @property
     def label(self) -> str:
@@ -118,7 +114,6 @@ class Authenticator(Protocol):
 
 
 __all__ = [
-    "CURRENT_PRINCIPAL",
     "MACHINE",
     "MACHINE_SUB",
     "SESSION",

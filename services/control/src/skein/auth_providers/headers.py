@@ -48,7 +48,6 @@ class HeaderAuthenticator:
         }
         return principal_from_claims(
             claims,
-            provider=self.name,
             config=self._config,
             default_internal=True,
         )
