@@ -1,3 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skein 架构 · Super Agent 控制面</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1d2027;
+    --panel-2: #14161b;
+    --line: #2c313c;
+    --ink: #f1f5ff;
+    --muted: #93a0b5;
+    --node: #0d3a63;
+    --node-stroke: #1b5a94;
+    --node-sub: #a9c6e8;
+    --dashed: #0a1a2b;
+    --dashed-stroke: #356a9e;
+    --accent: #18244b;
+    --accent-stroke: #8ea2ff;
+    --state: #0c3558;
+    --edge: #c5ccd6;
+    --human: #f0b85a;
+    --context: #b49cff;
+    --teal: #63d7c7;
+    --rose: #f08a9b;
+    --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "Cascadia Code", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); }
+  a { color: #8fb8ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .top {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 16px 22px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .title h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; font-weight: 700; }
+  .title p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+  .title .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .chip { font-family: var(--mono); font-size: 10px; color: #c8d3e6; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; background: #191c23; }
+  .chip b { color: #fff; font-weight: 600; }
+  .controls { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .controls button {
+    background: #20242d; color: #e6edf8; border: 1px solid #343b49; border-radius: 8px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: var(--mono);
+  }
+  .controls button:hover { background: #2a3040; }
+  .zoom { min-width: 46px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  .stage-wrap { position: relative; }
+  .stage { overflow: auto; padding: 18px 18px 26px; background:
+    radial-gradient(1200px 500px at 30% 0%, rgba(42, 90, 150, 0.12), transparent 60%),
+    var(--bg);
+  }
+  #map { display: block; margin: 0 auto; background: transparent; user-select: none; }
+  #map text { font-family: var(--sans); }
+  #map .group-label { font-size: 15px; font-weight: 700; fill: #d7e1f0; letter-spacing: 0.02em; }
+  #map .n-title { font-size: 15px; font-weight: 600; fill: #f4f8ff; }
+  #map .n-sub { font-size: 10.5px; fill: var(--node-sub); }
+  #map .pill-text { font-size: 12px; font-weight: 600; fill: #d9e9ff; }
+  #map .edge-label { font-size: 10.5px; fill: #c9d3e3; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+  #map .node { cursor: pointer; }
+  #map .node:hover .shape { filter: brightness(1.18); }
+  #map .node.selected .shape { stroke: #ffffff; stroke-width: 2.2; }
+  #map .edge { fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; opacity: 0.88; }
+  #map .edge.dim { opacity: 0.16; }
+  #map .edge.hl { opacity: 1; stroke-width: 2.3; }
+
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 12px 18px; padding: 8px 22px 10px;
+    font-size: 11px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--line);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 18px; height: 2px; display: inline-block; border-radius: 2px; }
+
+  .inspector {
+    position: fixed; right: 18px; bottom: 18px; width: min(360px, calc(100vw - 36px));
+    background: rgba(24, 27, 34, 0.97); border: 1px solid #3a4252; border-radius: 12px;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45); padding: 14px 16px; z-index: 10;
+    display: none;
+  }
+  .inspector.open { display: block; }
+  .inspector h3 { margin: 0 0 4px; font-size: 15px; }
+  .inspector .mod { font-family: var(--mono); font-size: 10.5px; color: #8fb8ff; word-break: break-all; }
+  .inspector p { margin: 8px 0 0; font-size: 12px; color: #c6d0df; line-height: 1.55; }
+  .inspector button { position: absolute; top: 8px; right: 10px; background: none; border: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+  .hint { position: fixed; left: 18px; bottom: 18px; font-size: 11px; color: var(--muted); background: rgba(24,27,34,.82); border: 1px solid var(--line); padding: 5px 9px; border-radius: 8px; }
+  footer { padding: 10px 22px 18px; font-size: 11px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--line); }
+  @media print {
+    .top, .legend, .inspector, .hint, footer { display: none; }
+    .stage-wrap, .stage { overflow: visible; padding: 0; background: #fff; }
+  }
+</style>
+</head>
 <body>
 <div class="top">
   <div class="title">
