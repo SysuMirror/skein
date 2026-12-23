@@ -31,11 +31,12 @@ body:
     id: login
     attributes:
       label: Login method
-      description: What `GET /api/session` reports as `mode`
+      description: What `GET /api/session` reports as `provider`
       options:
-        - token
-        - local
-        - sso
+        - http (external session verify)
+        - headers (trusted reverse proxy)
+        - module (custom plugin)
+        - none / not configured
         - not applicable
     validations:
       required: true

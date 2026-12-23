@@ -1,13 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skein 架构 · Super Agent 控制面</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1d2027;
+    --panel-2: #14161b;
+    --line: #2c313c;
+    --ink: #f1f5ff;
+    --muted: #93a0b5;
+    --node: #0d3a63;
+    --node-stroke: #1b5a94;
+    --node-sub: #a9c6e8;
+    --dashed: #0a1a2b;
+    --dashed-stroke: #356a9e;
+    --accent: #18244b;
+    --accent-stroke: #8ea2ff;
+    --state: #0c3558;
+    --edge: #c5ccd6;
+    --human: #f0b85a;
+    --context: #b49cff;
+    --teal: #63d7c7;
+    --rose: #f08a9b;
+    --sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "Cascadia Code", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); }
+  a { color: #8fb8ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .top {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 16px 22px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .title h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; font-weight: 700; }
+  .title p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+  .title .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .chip { font-family: var(--mono); font-size: 10px; color: #c8d3e6; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; background: #191c23; }
+  .chip b { color: #fff; font-weight: 600; }
+  .controls { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .controls button {
+    background: #20242d; color: #e6edf8; border: 1px solid #343b49; border-radius: 8px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: var(--mono);
+  }
+  .controls button:hover { background: #2a3040; }
+  .zoom { min-width: 46px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+  .stage-wrap { position: relative; }
+  .stage { overflow: auto; padding: 18px 18px 26px; background:
+    radial-gradient(1200px 500px at 30% 0%, rgba(42, 90, 150, 0.12), transparent 60%),
+    var(--bg);
+  }
+  #map { display: block; margin: 0 auto; background: transparent; user-select: none; }
+  #map text { font-family: var(--sans); }
+  #map .group-label { font-size: 15px; font-weight: 700; fill: #d7e1f0; letter-spacing: 0.02em; }
+  #map .n-title { font-size: 15px; font-weight: 600; fill: #f4f8ff; }
+  #map .n-sub { font-size: 10.5px; fill: var(--node-sub); }
+  #map .pill-text { font-size: 12px; font-weight: 600; fill: #d9e9ff; }
+  #map .edge-label { font-size: 10.5px; fill: #c9d3e3; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+  #map .node { cursor: pointer; }
+  #map .node:hover .shape { filter: brightness(1.18); }
+  #map .node.selected .shape { stroke: #ffffff; stroke-width: 2.2; }
+  #map .edge { fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; opacity: 0.88; }
+  #map .edge.dim { opacity: 0.16; }
+  #map .edge.hl { opacity: 1; stroke-width: 2.3; }
+
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 12px 18px; padding: 8px 22px 10px;
+    font-size: 11px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--line);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 18px; height: 2px; display: inline-block; border-radius: 2px; }
+
+  .inspector {
+    position: fixed; right: 18px; bottom: 18px; width: min(360px, calc(100vw - 36px));
+    background: rgba(24, 27, 34, 0.97); border: 1px solid #3a4252; border-radius: 12px;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45); padding: 14px 16px; z-index: 10;
+    display: none;
+  }
+  .inspector.open { display: block; }
+  .inspector h3 { margin: 0 0 4px; font-size: 15px; }
+  .inspector .mod { font-family: var(--mono); font-size: 10.5px; color: #8fb8ff; word-break: break-all; }
+  .inspector p { margin: 8px 0 0; font-size: 12px; color: #c6d0df; line-height: 1.55; }
+  .inspector button { position: absolute; top: 8px; right: 10px; background: none; border: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+  .hint { position: fixed; left: 18px; bottom: 18px; font-size: 11px; color: var(--muted); background: rgba(24,27,34,.82); border: 1px solid var(--line); padding: 5px 9px; border-radius: 8px; }
+  footer { padding: 10px 22px 18px; font-size: 11px; color: var(--muted); background: var(--panel-2); border-top: 1px solid var(--line); }
+  @media print {
+    .top, .legend, .inspector, .hint, footer { display: none; }
+    .stage-wrap, .stage { overflow: visible; padding: 0; background: #fff; }
+  }
+</style>
+</head>
 <body>
 <div class="top">
   <div class="title">
     <h1>Skein 架构 · Super Agent 控制面（一个 Router 循环 · 本地 worktree 员工 · 人审硬闸）</h1>
     <p>一个控制面 · 一个事件流 · 一个经理（Router）· 隔离 worktree 里的员工 · 方案与提交都停在人的验收前</p>
     <div class="chips">
-      <span class="chip"><b>更新</b> 2026-12-20</span>
+      <span class="chip"><b>更新</b> 2026-12-23</span>
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Agent schema</b> v3（fresh-only）</span>
-      <span class="chip"><b>control</b> 101 passed</span>
+      <span class="chip"><b>control</b> 102 passed</span>
     </div>
   </div>
   <div class="controls">
@@ -67,14 +166,14 @@
     agentapi: {label: '/internal/agent 路由', sub: 'state · events · decisions · chat · works · reports · memories', x: 300, y: 296, w: 240, h: 72,
       mod: 'agent/api.py · schemas.py', desc: 'Super Agent 核心的 HTTP 面：GET state/events/decisions/works/works/{ref}/reports/threads/threads/{id}/messages/memories，POST events、events/{id}/retry、chat、works、works/{ref}/dispatch|steer|cancel|verify|review、reports/{id}/decision、memories，DELETE memories/{id}；StrictModel 拒绝未知字段；领域错误映射 404/409/422/503（worker 未配置/不支持复验、chat 事件永久失败 503）。'},
     ops: {label: '可观测性与运行支撑', sub: 'Prometheus · 日志环 · 后台任务', x: 300, y: 402, w: 240, h: 64,
-      mod: 'metrics.py · logbuf.py · middlewares.py · background.py', desc: '/metrics 只输出计数（works/sessions/reports/submissions/events/turns + uptime）；logbuf 环形日志与 JSON 行日志（GET /internal/logs）；纯 ASGI 中间件（BodyLimit 限请求体 413、SameSiteOnly 防跨站写）；TaskSupervisor 统一托管并随 lifespan 启停后台循环。'},
+      mod: 'metrics.py · logbuf.py · middlewares.py · background.py', desc: '/metrics 只输出计数（works/sessions/reports/submissions/events/turns、失败事件 skein_events_failed + uptime）；logbuf 环形日志与 JSON 行日志（GET /internal/logs）；纯 ASGI 中间件（BodyLimit 限请求体 413、SameSiteOnly 防跨站写）；TaskSupervisor 统一托管并随 lifespan 启停后台循环。'},
 
     core: {label: 'Router 单循环 · SuperAgent', sub: '一个事件流 · 串行回合 · 自主预算', x: 622, y: 84, w: 266, h: 96,
       mod: 'agent/router.py · agent/prompts.py · agent/context.py · agent/service.py · agent/models.py · agent/worker.py', desc: '全局唯一经理：从 events 队列认领一批（message/report/submission/worker_failed/work_filed/notice），组装有界 Context Bundle，调模型得到一个 JSON（replies + actions），可先做最多两轮只读 search/inspect/recall；动作：create_work、dispatch_work、decide_report、steer_worker、cancel_work、remember；plan-first 方案审批（request_changes 修订）；提交人审 approve/reject/request_changes（退回修改使同一 session 按评审意见重交）；自动修订/派工等每个客户请求 ≤ 6 次自主启动预算，用完后以 autonomy_budget_exhausted 拒绝并发出一次性 notice 要求向客户确认；回合由锁串行，chat 等回复；context 裁剪超长文本与 payload、预算不足时先丢最旧工作项；模型回合失败按退避重试，5 次后事件置 failed 并发一条 notice 请 Router 向客户解释（notice 本身不放弃），事件可经 /events/{id}/retry 重新排队；recover() 恢复被中断的回合与丢失会话。'},
     tasks: {label: '后台 worker 任务', sub: '_spawn_worker · worker_failed 回流', x: 622, y: 206, w: 266, h: 56, kind: 'dashed',
       mod: 'agent/service.py · agent/worker.py', desc: 'dispatch、批准的方案、退回的提交与 steer 只启动受追踪的 asyncio.Task，不阻塞 Router；WorkerDriver 协议（start/resume/steer/release）；运行异常时关闭该会话 open 上报、标记 session failed、工作项回 open，并以 worker_failed 事件带连续失败次数通知 Router；cancel_work 先置状态再取消运行（不计失败）。'},
     store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · SCHEMA_VERSION 3', x: 622, y: 300, w: 266, h: 104, kind: 'db',
-      mod: 'agent/store.py · agent/models.py', desc: '独立 SQLite：threads/events/works/sessions/reports/submissions/messages/decisions/turns/memories；事件 (source, external_id) 幂等；部分唯一索引保证单 live session / 单 open plan / 单 pending submission；fresh-only schema v3，异版本库直接拒绝；多行写入用短 BEGIN IMMEDIATE 事务，等待模型/员工时不持事务。'},
+      mod: 'agent/store.py · agent/models.py', desc: '独立 SQLite：threads/events/works/sessions/reports/submissions/messages/decisions/turns/memories；事件 (source, external_id) 幂等；部分唯一索引保证单 live session / 单 open plan / 单 pending submission；启动即 PRAGMA journal_mode=WAL；fresh-only schema v3，异版本库直接拒绝；消息与事件按线程建索引；多行写入用短 BEGIN IMMEDIATE 事务，等待模型/员工时不持事务。'},
 
     localdriver: {label: 'LocalWorktreeWorkerDriver', sub: '隔离 worktree · 每会话 home · 跨重启续跑', x: 962, y: 84, w: 220, h: 92,
       mod: 'agent/local_driver.py', desc: '每个 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home 目录（HOME/USERPROFILE 指向它，不读宿主 CLI 配置）；agent 与验证命令只拿操作系统环境 + 按名透传的 SKEIN_AGENT_ENV 变量；plan_first 先跑 PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现并提交；提交前跑 SKEIN_AGENT_VERIFY 记录日志；待验收时可在同一 worktree 复验（verify，结果作为 verification.rerun 附在原报告旁）；超时或取消杀整棵进程树；worktree 状态写 sidecar JSON，等待中的方案跨重启仍可续跑。'},

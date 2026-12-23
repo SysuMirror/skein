@@ -3,22 +3,22 @@
 export type StatusTone = "ok" | "warn" | "bad" | "info" | "neutral";
 
 export function statusTone(status: string): StatusTone {
-  const value = status.trim().toLowerCase();
-  if (["ok", "online", "done", "succeeded", "success", "active", "approved", "passed"].includes(value)) {
-    return "ok";
+  switch (status.trim().toLowerCase()) {
+    case "done":
+    case "active":
+    case "approved":
+    case "passed":
+      return "ok";
+    case "review":
+    case "revising":
+    case "pending":
+      return "warn";
+    case "rejected":
+    case "failed":
+      return "bad";
+    default:
+      return "neutral";
   }
-  if (
-    ["warn", "warning", "review", "revising", "pending", "running", "timeout", "queued"].includes(
-      value,
-    )
-  ) {
-    return "warn";
-  }
-  if (["bad", "offline", "rejected", "failed", "error", "unauthorized"].includes(value)) {
-    return "bad";
-  }
-  if (value === "info") return "info";
-  return "neutral";
 }
 
 export const WORK_STATUS_LABEL: Record<string, string> = {

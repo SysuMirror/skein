@@ -122,7 +122,7 @@ ships today.
 
 - A **model**, an **IDE**, a **CI system**, or a **general workflow builder**.
 - A **multi-agent org chart**: there is one Router and plain worker sessions.
-- A **platform-specific field** such as a forum's parent-post id or a pull request's review
-  comment — those belong to an adapter, not the core.
+- A **platform-specific field** such as an external tracker's internal id or a pull
+  request's review comment — those belong to an adapter, not the core.
 - **Ticket**, **Trigger**, **Connector**, **Node**, **Receipt**, **Forge**: the previous
   generation's vocabulary, removed in this release.

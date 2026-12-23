@@ -189,9 +189,9 @@ polling a few seconds apart; see [console.md](console.md).
 - Verified in the worktree: the submission carries the verification command's state,
   exit code and log tail; the reviewer sees it next to the branch, files and worker note.
   A reviewer (or the machine token) can re-run the same command on the pending
-  submission's worktree: the fresh result is stored beside the node report as
-  `verification.rerun` (state, command, exit code, log tail, actor, time) and recorded in
-  the decision ledger as `verify`; the original report is never overwritten.
+  submission's worktree: the fresh result is stored beside the worker's original
+  verification as `verification.rerun` (state, command, exit code, log tail, actor, time)
+  and recorded in the decision ledger as `verify`; the original report is never overwritten.
 - Human gates: plan approval/return, submission approve/reject/request_changes and cancel
   are signed-in only; approval never merges.
 - The autonomy budget keeps an autonomous loop from burning runs without the client.

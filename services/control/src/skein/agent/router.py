@@ -28,7 +28,6 @@ class RouterLoop:
         self,
         core: SuperAgent,
         store: AgentStore,
-        model_client: ChatModel | None,
         model: str = "router",
     ) -> None:
         self._core = core

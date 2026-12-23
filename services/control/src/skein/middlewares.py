@@ -44,18 +44,16 @@ class BodyLimit:
     超限的那一刻在读请求体的地方抛 ``HTTPException(413)``。
     """
 
-    def __init__(self, app: Any, limit: int, under: str, exempt: str = "", status: int = 413) -> None:
+    def __init__(self, app: Any, limit: int, under: str) -> None:
         self.app = app
         self.limit = limit
         self.under = under
-        self.exempt = exempt
-        self.status = status
 
     def _limited(self, scope: Any) -> bool:
         if scope["type"] != "http":
             return False
         path = str(scope.get("path") or "")
-        return path.startswith(self.under) and not (self.exempt and path.startswith(self.exempt))
+        return path.startswith(self.under)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if not self._limited(scope):
@@ -65,7 +63,7 @@ class BodyLimit:
         if declared.isdigit() and int(declared) > self.limit:
             await json_response(
                 send,
-                self.status,
+                413,
                 {"detail": self._detail()},
             )
             return
@@ -78,7 +76,7 @@ class BodyLimit:
                 seen += len(message.get("body") or b"")
                 if seen > self.limit:
                     # FastAPI 读请求体时对 HTTPException 原样上抛，由它的异常处理器回 413
-                    raise HTTPException(status_code=self.status, detail=self._detail())
+                    raise HTTPException(status_code=413, detail=self._detail())
             return message
 
         await self.app(scope, counted, send)
@@ -94,15 +92,13 @@ class SameSiteOnly:
     兜底。只在请求确实带着这个 Cookie 时才管，别的请求原样放行。
     """
 
-    def __init__(self, app: Any, cookie_name: str, enabled: bool = True) -> None:
+    def __init__(self, app: Any, cookie_name: str) -> None:
         self.app = app
         self.cookie_name = cookie_name
-        self.enabled = enabled
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if (
-            self.enabled
-            and scope["type"] == "http"
+            scope["type"] == "http"
             and scope.get("method") in UNSAFE_METHODS
             and header_value(scope, "sec-fetch-site") == "cross-site"
             and self._carries_cookie(header_value(scope, "cookie"))

@@ -73,7 +73,7 @@ class HTTPAuthenticator:
             self._remember(session, _Cached(None, now + self.cache_ttl))
             return None
         try:
-            principal = principal_from_claims(claims, provider=self.name, config=self._config)
+            principal = principal_from_claims(claims, config=self._config)
         except AuthRejected as exc:
             self._remember(
                 session,

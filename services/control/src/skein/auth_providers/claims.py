@@ -64,7 +64,6 @@ def _role(claims: Mapping[str, Any], groups: tuple[str, ...], config: Any) -> st
 def principal_from_claims(
     claims: Any,
     *,
-    provider: str,
     config: Any,
     default_internal: bool = False,
 ) -> Principal:
@@ -95,7 +94,6 @@ def principal_from_claims(
         picture=str(_first(claims, "picture", "avatar_url") or ""),
         groups=groups,
         role=role,
-        provider=provider,
     )
 
 

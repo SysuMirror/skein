@@ -28,8 +28,8 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Agent store | Implemented | Standalone SQLite, fresh-only schema v3 (`SCHEMA_VERSION = 3`, another release's file is refused), partial unique indexes for one live session / one open plan / one pending submission per work, idempotent events (`agent/store.py`; `tests/test_agent_core.py`) |
 | HTTP API and permissions | Implemented | `/internal/agent/*` behind `require(...)` from `access.py` (member: read + work.file; admin/owner: work.operate, work.review, agent.chat, memory.manage; review and chat are signed-in only) (`api.py`, `agent/api.py`, `access.py`; `tests/test_agent_core_api.py`, `tests/test_access.py`, `tests/test_auth.py`) |
 | Durable memory | Implemented | Scoped `global` / `thread` / `work` notes; Router `remember` / `recall`, HTTP list/recall/add/forget (`agent/store.py`, `agent/api.py`; `tests/test_agent_core.py`, `tests/test_agent_core_api.py`) |
-| Console workbench | Implemented | 对话 / 工作项 / 记忆 / 流水 under `/console/` (`services/console/src/`; exercised in the browser against a live core) |
+| Console workbench | Implemented | 对话 / 工作项 / 记忆 / 流水 / 这是什么 under `/console/` (`services/console/src/`; exercised in the browser against a live core) |
 | Health, metrics, logs | Implemented | `/health/live`, `/health/ready`, `/metrics` counts from the store snapshot, `/internal/logs` ring (`api.py`, `metrics.py`, `logbuf.py`; `tests/test_agent_core_api.py`) |
 | External authentication | Implemented | `http` session-verify API, trusted `headers`, `module:` plugin; roles owner / admin / member (`auth.py`, `auth_middleware.py`, `auth_providers/`; `tests/test_auth.py`) |
-| Remote worker adapter | Roadmap | The only `WorkerDriver` is `local`; a container or remote-node adapter is future work |
+| Remote worker adapter | Roadmap | The only `WorkerDriver` is `local`; a container or remote-worker adapter is future work |
 | Automatic merge or deploy | Not planned | A person reviews and merges; Skein never merges |

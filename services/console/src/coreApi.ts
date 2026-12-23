@@ -13,7 +13,6 @@ export interface AgentState {
   failed_events: number;
   workers: number;
   open_reports: number;
-  works: Record<string, number>;
 }
 
 export interface AgentScope {
@@ -24,7 +23,6 @@ export interface AgentScope {
 export interface AgentWork {
   id: string;
   code: string;
-  thread_id: string;
   title: string;
   summary: string;
   status: string;
@@ -37,30 +35,22 @@ export interface AgentWork {
 
 export interface AgentSession {
   id: string;
-  work_id: string;
   status: string;
   branch: string;
-  head_sha: string;
-  summary: string;
-  created_at: number;
   updated_at: number;
 }
 
 export interface AgentReport {
   id: string;
-  work_id: string;
-  session_id: string;
   kind: string;
   summary: string;
   proposal: Record<string, unknown>;
   needs_decision: boolean;
   status: string;
-  decision: string;
   decision_note: string;
   decided_by: string;
   decided_at: number | null;
   created_at: number;
-  updated_at: number;
   work_code?: string;
 }
 
@@ -81,8 +71,6 @@ export interface AgentVerification {
 
 export interface AgentSubmission {
   id: string;
-  work_id: string;
-  session_id: string;
   branch: string;
   head_sha: string;
   changed_files: string[];
@@ -92,16 +80,10 @@ export interface AgentSubmission {
   reviewed_by: string;
   review_note: string;
   reviewed_at: number | null;
-  created_at: number;
-  updated_at: number;
 }
 
 export interface AgentDecision {
   id: string;
-  event_id: string;
-  work_id: string;
-  session_id: string;
-  report_id: string;
   actor: string;
   action: string;
   args: Record<string, unknown>;
@@ -113,31 +95,22 @@ export interface AgentEvent {
   id: string;
   source: string;
   type: string;
-  thread_id: string;
   actor: string;
   text: string;
   payload: Record<string, unknown>;
   status: string;
   created_at: number;
-  updated_at: number;
 }
 
 export interface AgentThread {
   id: string;
   channel: string;
   external_key: string;
-  title: string;
-  created_at: number;
-  updated_at: number;
 }
 
 export interface AgentMessage {
-  id: string;
-  thread_id: string;
   role: string;
   content: string;
-  channel: string;
-  event_id: string;
   created_at: number;
 }
 
@@ -147,7 +120,6 @@ export interface AgentMemory {
   scope_id: string;
   content: string;
   tags: string[];
-  created_at: number;
   updated_at: number;
 }
 
@@ -161,7 +133,6 @@ export interface AgentWorkDetail {
 
 export interface AgentChatResult {
   reply: string;
-  event: AgentEvent;
   thread_id: string;
 }
 

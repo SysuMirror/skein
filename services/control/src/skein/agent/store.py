@@ -206,6 +206,7 @@ class AgentStore:
         self._conn = conn
         self._conn.row_factory = sqlite3.Row
         self._conn.isolation_level = None
+        self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
 
     @classmethod

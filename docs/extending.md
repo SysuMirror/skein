@@ -63,7 +63,7 @@ transition; a driver never writes the database. A driver may also implement
   `POST /internal/agent/works/{ref}/verify` call is refused with
   `worker_verify_not_supported` (HTTP 503).
 
-A container or remote-node backend would implement the same methods and give each session
+A container or remote-worker backend would implement the same methods and give each session
 a worktree and a scoped workspace. `LocalWorktreeWorkerDriver` (`agent/local_driver.py`)
 is the reference implementation; it re-runs its configured `SKEIN_AGENT_VERIFY` command in
 the same worktree and returns its state, exit code and log tail.
