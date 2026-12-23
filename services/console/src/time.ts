@@ -1,12 +1,7 @@
-/** Clock fields after the date. "seconds" keeps HH:mm:ss; "minutes" stops at HH:mm. */
-type Precision = "minutes" | "seconds";
-
 /** "auto" uses `ts < 1e12 ? ts * 1000 : ts`. "seconds" always ×1000. */
 type Unit = "auto" | "seconds";
 
 interface ShortOptions {
-  /** Default "minutes" (MM-DD HH:mm). "seconds" keeps the seconds field. */
-  precision?: Precision;
   /** True uses the placeholder for 0, matching `if (!value)`. Default false formats 0. */
   blankZero?: boolean;
   /** Default "auto". "seconds" always multiplies by 1000. */
@@ -32,10 +27,6 @@ export function formatShort(
   if (options?.blankZero && !ts) return placeholder;
   const date = new Date(toMillis(ts, options?.unit ?? "auto"));
   if (Number.isNaN(date.getTime())) return placeholder;
-  const precision = options?.precision ?? "minutes";
-  const time =
-    precision === "seconds"
-      ? `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-      : `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
 }

@@ -58,19 +58,14 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 export interface SessionUser {
-  sub: string;
   name: string;
   email: string;
-  picture: string;
-  groups?: string[];
-  admin?: boolean;
   role?: string | null;
 }
 
 export interface SessionInfo {
   provider: string;
   login_url: string;
-  logout_url: string;
   user?: SessionUser;
   permissions?: string[];
 }

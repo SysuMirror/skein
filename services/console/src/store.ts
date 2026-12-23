@@ -13,13 +13,11 @@ let rerun = false;
 export const useConsoleStore = defineStore("console", {
   state: () => ({
     connected: false,
-    unauthorized: true,
     booted: false,
     error: null as string | null,
     refreshing: false,
     authProvider: "",
     authLoginUrl: "",
-    authLogoutUrl: "",
     user: null as SessionUser | null,
     permissions: [] as string[],
     authDown: false,
@@ -45,7 +43,6 @@ export const useConsoleStore = defineStore("console", {
   actions: {
     clearConnection() {
       this.connected = false;
-      this.unauthorized = true;
       this.user = null;
       this.permissions = [];
       this.error = null;
@@ -69,11 +66,9 @@ export const useConsoleStore = defineStore("console", {
     apply(session: SessionInfo) {
       this.authProvider = session.provider ?? "";
       this.authLoginUrl = session.login_url ?? "";
-      this.authLogoutUrl = session.logout_url ?? "";
       this.user = session.user ?? null;
       this.permissions = session.permissions ?? [];
       this.connected = this.user != null;
-      this.unauthorized = this.user == null;
       this.authDown = false;
     },
     async probe() {
@@ -88,13 +83,11 @@ export const useConsoleStore = defineStore("console", {
           this.error = null;
           if (this.user == null) {
             this.connected = false;
-            this.unauthorized = true;
           }
           return;
         }
         this.connected = false;
         if (err instanceof ApiError && err.status === 401) {
-          this.unauthorized = true;
           this.user = null;
           this.permissions = [];
           this.error = null;
