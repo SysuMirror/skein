@@ -81,6 +81,8 @@ All notable changes to this project are documented here. The format follows
   longer override the configured model gateway.
 - `review` with `request_changes` is refused instead of silently approving when no note is
   given.
+- The agent store opens its SQLite database in WAL mode as documented, so backups stay
+  consistent and the restore script's in-use probe detects a running control plane.
 
 ## [0.1.0] - 2026-11-23
 

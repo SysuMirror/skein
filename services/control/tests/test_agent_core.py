@@ -1399,6 +1399,15 @@ def test_review_request_changes_needs_a_worker_driver(tmp_path):
         core.close()
 
 
+def test_agent_store_opens_in_wal_mode(tmp_path):
+    store = AgentStore.open(tmp_path / "wal.db")
+    try:
+        mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        assert str(mode).lower() == "wal"
+    finally:
+        store.close()
+
+
 def test_agent_store_refuses_a_database_from_another_release(tmp_path):
     import sqlite3
 
