@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from "./Icon.vue";
 defineProps<{
   title: string;
   description?: string;
@@ -9,9 +10,7 @@ defineProps<{
   <div class="empty">
     <div class="empty__mark" aria-hidden="true">
       <slot name="icon">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M5 7.5h14M5 12h9M5 16.5h6" />
-        </svg>
+        <Icon name="inbox" :size="22" />
       </slot>
     </div>
     <p class="empty__title">{{ title }}</p>

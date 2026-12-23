@@ -61,7 +61,7 @@ same decision ledger.
 | `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
 | `agent/service.py` | `SuperAgent` facade: ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
 | `agent/api.py` | HTTP router under `/internal/agent`: state, todos, events/retry, decisions, chat, threads/messages, sessions/merge/split/attach/detach, works (file, list, detail, dispatch, steer, cancel, verify, review), reports and decisions, memories CRUD, watchdog brief/findings; every route declares `require(...)` |
-| `services/console/src/` | Vue 3 + naive-ui console: 对话 (`/chat/:threadId?`), 工作项 (`/works/:ref?`), 记忆 (`/memories`), 流水 (`/activity`), 这是什么 (`/about`) |
+| `services/console/src/` | Vue 3 + naive-ui console: 对话 (`/chat/:threadId?`), 任务 (`/works/:ref?`), 记忆 (`/memories`), 动态 (`/activity`), 使用说明 (`/about`) |
 
 ## The loop
 
@@ -72,7 +72,7 @@ Event types: `message` (a person's chat message), `trigger` (an external channel
 and `notice` project into `messages` in the same transaction) and `tick` (Pulse's
 deterministic overdue reminder, at most one pending per thread).
 
-**Routing precedence.** Explicit `to_router` (console flag or `/router` prefix) always goes
+**Routing precedence.** Explicit `to_router` (console default or `/router` prefix) always goes
 to the Router. Otherwise, if the thread has active subscriptions to live workers, the
 follow-up is delivered straight into each worker's `session_inbox` (running, waiting or
 submitted) and the event is marked `done` with a `direct_through` decision. Everything
@@ -216,7 +216,7 @@ only place roles are interpreted.
 ## The console
 
 `services/console` is one Vue 3 + naive-ui single-page app: 对话 (`/chat/:threadId?`),
-工作项 (`/works/:ref?`), 记忆 (`/memories`), 流水 (`/activity`) and 这是什么 (`/about`).
+任务 (`/works/:ref?`), 记忆 (`/memories`), 动态 (`/activity`) and 使用说明 (`/about`).
 It signs in through `/api/session` and drives `/internal/agent/*`, polling a few seconds
 apart and pausing on hidden tabs; see [console.md](console.md).
 

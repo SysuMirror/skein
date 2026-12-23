@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePhone } from "../phone";
+import MobileSheet from "../components/MobileSheet.vue";
+import Icon from "../components/Icon.vue";
 import { computed, onMounted, ref } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import { errorText } from "../api";
@@ -22,12 +25,13 @@ import { formatShort } from "../time";
 const SCOPES = [
   { value: "", label: "全部" },
   { value: "global", label: "全局" },
-  { value: "session", label: "项目会话" },
-  { value: "work", label: "工作项" },
+  { value: "session", label: "项目" },
+  { value: "work", label: "任务" },
 ];
 
 const dialog = useDialog();
 const message = useMessage();
+const phone = usePhone();
 const store = useConsoleStore();
 const canManage = computed(() => store.can("memory.manage"));
 
@@ -41,6 +45,9 @@ const loading = ref(true);
 const error = ref<string | null>(null);
 const busy = ref("");
 
+const adding = ref(false);
+const addError = ref("");
+const optionsFor = ref<AgentMemory | null>(null);
 const content = ref("");
 const newScope = ref<"global" | "session" | "work">("global");
 const newScopeId = ref("");
@@ -111,10 +118,12 @@ function pickScope(value: string) {
 }
 
 async function remember() {
+  addError.value = "";
   const text = content.value.trim();
   if (!text || saving.value) return;
   if (newScope.value !== "global" && !newScopeId.value.trim()) {
-    message.warning("请选择项目会话或工作项");
+    if (phone.value) addError.value = "请选择项目或任务";
+    else message.warning("请选择项目或任务");
     return;
   }
   saving.value = true;
@@ -130,6 +139,7 @@ async function remember() {
       pinned: newPinned.value,
     });
     const duplicate = Boolean((result.memory as AgentMemory & { deduplicated?: boolean }).deduplicated);
+    adding.value = false;
     content.value = "";
     newTags.value = "";
     newPinned.value = false;
@@ -137,7 +147,8 @@ async function remember() {
     message.success(duplicate ? "已存在同样的记忆，已合并标签/置顶" : "已记住");
     await load();
   } catch (err) {
-    message.error(errorText(err));
+    if (phone.value && adding.value) addError.value = errorText(err);
+    else message.error(errorText(err));
   } finally {
     saving.value = false;
   }
@@ -224,90 +235,84 @@ onMounted(() => {
   <section class="page memories-page">
     <header class="page-head">
       <div>
-        <p class="eyebrow">Memory</p>
         <h1>记忆</h1>
-        <p class="page-sub">
-          超级代理的长期记忆，按可见域分为全局、项目会话与工作项。置顶的记忆会优先进入 Router 上下文；
-          它也会在对话里自行记住与回忆，你可以在这里查看、补充或纠正。
-        </p>
+        <p class="page-sub">管理调度助手在全局、项目和任务中使用的记忆。</p>
       </div>
       <div class="page-head__side">
         <span class="mem-stat"><b>{{ memories.length }}</b> 条记忆</span>
         <span class="mem-stat"><b>{{ pinnedCount }}</b> 条置顶</span>
         <button type="button" class="btn" :disabled="loading" @click="load">刷新</button>
+        <button v-if="phone && canManage" class="btn btn--primary" @click="addError = ''; adding = true"><Icon name="add" />新增</button>
       </div>
     </header>
 
-    <form v-if="canManage" class="card add" @submit.prevent="remember">
-      <div class="add__head">
-        <span class="add__mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 2.2 9.4 5.9l3.8 1.4-3.8 1.4L8 12.4 6.6 8.7 2.8 7.3l3.8-1.4L8 2.2z" />
-          </svg>
-        </span>
-        <div>
-          <h3>记一条新记忆</h3>
-          <p>写长期有效的偏好、约束或已确认的事实；不要写临时进度或凭据。</p>
-        </div>
-      </div>
-      <textarea
-        v-model="content"
-        class="textarea add__content"
-        rows="2"
-        placeholder="例如：客户要求接口默认使用 v2；合并前必须跑后端全量测试"
-      ></textarea>
-      <div class="add__row">
-        <label class="field add__scope">
-          可见域
-          <select v-model="newScope" class="select">
-            <option value="global">全局（所有对话可见）</option>
-            <option value="session">项目会话</option>
-            <option value="work">工作项</option>
-          </select>
-        </label>
-        <label v-if="newScope === 'session'" class="field add__id">
-          项目会话
-          <select v-model="newScopeId" class="select">
-            <option value="">选择一个项目会话…</option>
-            <option v-for="item in activeSessions" :key="item.code" :value="item.code">
-              {{ item.code }} · {{ item.title }}
-            </option>
-          </select>
-        </label>
-        <label v-else-if="newScope === 'work'" class="field add__id">
-          工作项
-          <select v-model="newScopeId" class="select">
-            <option value="">选择工作项…</option>
-            <option v-for="item in works" :key="item.code" :value="item.code">
-              {{ item.code }} · {{ item.title }}
-            </option>
-          </select>
-        </label>
-        <label class="field add__tags">
-          标签（逗号分隔，可空）
-          <input v-model="newTags" class="input" type="text" placeholder="preference, testing" />
-        </label>
-        <label class="pin-toggle">
-          <input v-model="newPinned" type="checkbox" />
-          <span class="pin-toggle__box" aria-hidden="true">
-            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 8.4 6.3 11.5 13 4.5" />
-            </svg>
+    <component :is="phone ? MobileSheet : 'div'" v-if="canManage && (!phone || adding)"
+      :title="phone ? '新增记忆' : undefined" @close="adding = false">
+      <form class="card add" @submit.prevent="remember">
+        <div class="add__head">
+          <span class="add__mark" aria-hidden="true">
+            <Icon name="memory" />
           </span>
-          <span>置顶</span>
-        </label>
-        <button type="submit" class="btn btn--primary add__submit" :disabled="saving || !content.trim()">
-          {{ saving ? "保存中" : "记住" }}
-        </button>
-      </div>
-    </form>
+          <div>
+            <h3>记一条新记忆</h3>
+            <p>写长期有效的偏好、约束或已确认的事实；不要写临时进度或凭据。</p>
+          </div>
+        </div>
+        <textarea
+          v-model="content"
+          class="textarea add__content"
+          rows="2"
+          placeholder="例如：客户要求接口默认使用 v2；合并前必须跑后端全量测试"
+        ></textarea>
+        <p v-if="addError" class="callout" role="alert">{{ addError }}</p>
+        <div class="add__row">
+          <label class="field add__scope">
+            可见域
+            <select v-model="newScope" class="select">
+              <option value="global">全局（所有对话可见）</option>
+              <option value="session">项目</option>
+              <option value="work">任务</option>
+            </select>
+          </label>
+          <label v-if="newScope === 'session'" class="field add__id">
+            项目
+            <select v-model="newScopeId" class="select">
+              <option value="">选择一个项目…</option>
+              <option v-for="item in activeSessions" :key="item.code" :value="item.code">
+                {{ item.code }} · {{ item.title }}
+              </option>
+            </select>
+          </label>
+          <label v-else-if="newScope === 'work'" class="field add__id">
+            任务
+            <select v-model="newScopeId" class="select">
+              <option value="">选择任务…</option>
+              <option v-for="item in works" :key="item.code" :value="item.code">
+                {{ item.code }} · {{ item.title }}
+              </option>
+            </select>
+          </label>
+          <label class="field add__tags">
+            标签（逗号分隔，可空）
+            <input v-model="newTags" class="input" type="text" placeholder="偏好，测试" />
+          </label>
+          <label class="pin-toggle">
+            <input v-model="newPinned" type="checkbox" />
+            <span class="pin-toggle__box" aria-hidden="true">
+              <Icon name="check" :size="14" />
+            </span>
+            <span>置顶</span>
+          </label>
+          <button type="submit" class="btn btn--primary add__submit" :disabled="saving || !content.trim()">
+            {{ saving ? "保存中" : "记住" }}
+          </button>
+        </div>
+      </form>
+    </component>
 
     <div class="toolbar">
       <form class="search" @submit.prevent="load">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-          <circle cx="7" cy="7" r="4.2" />
-          <path d="m10.4 10.4 3 3" />
-        </svg>
+        <Icon name="search" :size="17" />
         <input v-model="query" class="input" type="text" placeholder="按关键词回忆…" />
         <button type="submit" class="btn" :disabled="loading">搜索</button>
       </form>
@@ -339,7 +344,7 @@ onMounted(() => {
         :description="
           query.trim() || scope || pinnedOnly
             ? '换一个关键词、可见域或取消只看置顶。'
-            : '超级代理在对话里记住的事，以及你在上面补充的内容，都会出现在这里。'
+            : '在对话里记下的偏好和约定会出现在这里。'
         "
       />
     </div>
@@ -352,16 +357,15 @@ onMounted(() => {
       >
         <div class="memory__head">
           <span v-if="memory.pinned" class="memory__pin" title="已置顶">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M9.5 1.8 14.2 6.5l-1.8 1.8-1.1-.4-2.5 2.5.4 2.3-1.4 1.4-2.3-3.2-3-2.7 1.4-1.4 2.3.4L8.7 4.7l-.4-1.1z" />
-            </svg>
+            <Icon name="pin" :size="14" />
             置顶
           </span>
           <span class="memory__scope">{{ scopeLabel(memory.scope) }}</span>
           <span v-if="memory.scope !== 'global'" class="mono memory__target">{{ scopeTarget(memory) }}</span>
-          <span v-if="memory.source" class="chip">{{ memory.source }}</span>
+          <span v-if="!phone && memory.source" class="chip">{{ memory.source }}</span>
           <span class="memory__time mono">{{ formatShort(memory.updated_at) }}</span>
-          <template v-if="canManage">
+          <button v-if="canManage && phone" class="icon-btn" title="记忆操作" @click="optionsFor = memory"><Icon name="more" weight="bold" :size="21" /></button>
+          <template v-else-if="canManage">
             <button
               type="button"
               class="btn--link"
@@ -404,6 +408,13 @@ onMounted(() => {
         </template>
       </li>
     </ul>
+    <MobileSheet v-if="phone && optionsFor" title="记忆操作" @close="optionsFor = null">
+      <div class="sheet-actions">
+        <button @click="togglePin(optionsFor); optionsFor = null"><Icon name="pin" />{{ optionsFor.pinned ? '取消置顶' : '置顶' }}</button>
+        <button @click="startEdit(optionsFor); optionsFor = null"><Icon name="edit" />编辑</button>
+        <button @click="forget(optionsFor); optionsFor = null"><Icon name="archive" />忘记</button>
+      </div>
+    </MobileSheet>
   </section>
 </template>
 
@@ -601,7 +612,7 @@ onMounted(() => {
 
 .memory--pinned {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 4%, var(--bg-elevated)), var(--bg-elevated));
+  background: var(--bg-elevated);
 }
 
 .memory__head {
@@ -675,5 +686,21 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+@media (max-width: 800px) {
+  .mem-stat, .add__head h3, .add__mark, .search > svg, .memory::before { display: none; }
+  .add { padding: 0; border: none; }
+  .add__row > label { min-width: 0; }
+  .add__scope, .add__id { flex: 1 0 100%; }
+  .add__tags { flex: 1 1 120px; }
+  .search { flex: 1 0 100%; max-width: none; }
+  .search .input { min-width: 0; }
+  .seg__item { padding: 5px 8px; }
+  .memory-list { gap: 0; border-radius: 12px; overflow: hidden; }
+  .memory { padding: 12px; border-radius: 0; border: none; border-bottom: 1px solid var(--line); }
+  .memory__target { font-family: inherit; overflow-wrap: anywhere; }
+  .memory__head { gap: 7px; }
+  .memory__head .icon-btn { width: 40px; height: 36px; }
+  .memory__content { order: -1; }
 }
 </style>

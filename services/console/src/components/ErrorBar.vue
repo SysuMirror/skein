@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from "./Icon.vue";
 defineProps<{ message: string }>();
 const emit = defineEmits<{
   (event: "retry"): void;
@@ -7,10 +8,7 @@ const emit = defineEmits<{
 
 <template>
   <div class="error-bar" role="alert">
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-      <circle cx="8" cy="8" r="6" />
-      <path d="M8 4.8v3.6M8 11v.1" />
-    </svg>
+    <Icon name="warning" :size="17" />
     <span class="error-bar__text">{{ message }}</span>
     <button type="button" class="error-bar__retry" @click="emit('retry')">重试</button>
   </div>

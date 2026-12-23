@@ -36,6 +36,7 @@ export interface AgentWork {
 }
 
 export interface AgentSession {
+  created_at: number;
   id: string;
   work_id?: string;
   status: string;
@@ -167,7 +168,15 @@ export interface AgentThreadSubscription {
   session_status: string;
 }
 
+export interface ThreadWork extends Pick<AgentWork, "id" | "code" | "title" | "status" | "session_id"> {
+  project_title: string;
+  project_code: string;
+  origin_event_id: string;
+  runs: Pick<AgentSession, "id" | "status" | "updated_at">[];
+}
+
 export interface AgentThreadDetail extends AgentThread {
+  works?: ThreadWork[];
   messages: AgentMessage[];
   subscriptions?: AgentThreadSubscription[];
 }

@@ -5,7 +5,7 @@ defineProps<{ state: AgentState | null }>();
 </script>
 
 <template>
-  <div v-if="state" class="state-bar" aria-label="超级代理核心状态">
+  <div v-if="state" class="state-bar" aria-label="运行状态">
     <span class="state-bar__chip state-bar__chip--loop">
       <span class="state-bar__dot" :class="{ off: !state.running }" aria-hidden="true"></span>
       {{ state.running ? "在线" : "未运行" }}
@@ -17,7 +17,7 @@ defineProps<{ state: AgentState | null }>();
       执行器 <b class="mono">{{ state.driver || "未配置" }}</b>
     </span>
     <span class="state-bar__chip" :class="{ 'is-warn': state.workers > 0 }">
-      员工在跑 <b class="mono">{{ state.workers }}</b>
+      正在执行 <b class="mono">{{ state.workers }}</b>
     </span>
     <span class="state-bar__chip" :class="{ 'is-info': state.queued_works > 0 }">
       排队 <b class="mono">{{ state.queued_works }}</b>

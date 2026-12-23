@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { usePhone } from "../phone";
+import MobileSheet from "../components/MobileSheet.vue";
+import Icon from "../components/Icon.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useMessage } from "naive-ui";
 import { errorText } from "../api";
@@ -27,9 +30,12 @@ import { useConsoleStore } from "../store";
 import { formatShort } from "../time";
 
 const message = useMessage();
+const phone = usePhone();
 const store = useConsoleStore();
 const canOperate = computed(() => store.can("work.operate"));
 
+const section = ref("events");
+const showState = ref(false);
 const state = ref<AgentState | null>(null);
 const events = ref<AgentEvent[]>([]);
 const decisions = ref<AgentDecision[]>([]);
@@ -112,40 +118,9 @@ function toggleAuto() {
   if (auto.value) void load("refresh");
 }
 
-function payloadKeys(event: AgentEvent): string[] {
-  return Object.keys(event.payload ?? {});
-}
-
 function argsSummary(decision: AgentDecision): string {
   const args = decision.args ?? {};
-  const parts: string[] = [];
-  for (const key of [
-    "work",
-    "work_code",
-    "report",
-    "report_id",
-    "text",
-    "note",
-    "decision",
-    "title",
-    "content",
-    "query",
-    "scope",
-    "scope_id",
-    "scope_code",
-    "reasons",
-    "thread",
-    "thread_id",
-    "session",
-    "session_code",
-    "finding",
-  ]) {
-    const value = args[key];
-    if (value == null || value === "") continue;
-    const text = typeof value === "string" ? value : JSON.stringify(value);
-    parts.push(`${key}: ${text.length > 60 ? `${text.slice(0, 60)}…` : text}`);
-  }
-  return parts.join(" · ");
+  return String(args.title || args.text || args.note || args.content || args.query || "").slice(0, 180);
 }
 
 function eventTone(type: string): string {
@@ -183,16 +158,14 @@ onBeforeUnmount(() => {
   <section class="page activity-page">
     <header class="page-head">
       <div>
-        <p class="eyebrow">Activity</p>
-        <h1>流水</h1>
-        <p class="page-sub">
-          超级代理看到的事件（消息、上报、提交、失败、系统提示）和它/你做过的每一个决定，都记在同一个账本里。
-        </p>
+        <h1>动态</h1>
+        <p class="page-sub">查看系统事件与调度决定，处理执行异常。</p>
       </div>
       <div class="page-head__side">
+        <button v-if="phone" class="btn" @click="showState = true">运行状态</button>
         <button type="button" class="btn" @click="toggleAuto">
           <span class="live-dot" :class="{ off: !auto }" aria-hidden="true"></span>
-          {{ auto ? "暂停自动刷新" : "继续自动刷新" }}
+          {{ phone ? auto ? "自动" : "已暂停" : auto ? "暂停自动刷新" : "继续自动刷新" }}
         </button>
         <button type="button" class="btn" :disabled="refreshing" @click="load('refresh')">
           {{ refreshing ? "刷新中" : "刷新" }}
@@ -200,21 +173,31 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="card state-card">
+    <div v-if="phone" class="seg">
+      <button v-for="(label, key) in { events: '事件', decisions: '调度', findings: '异常' }" :key="key"
+        class="seg__item" :class="{ on: section === key }" :aria-pressed="section === key" @click="section = key">
+        {{ label }}{{ key === 'findings' && openFindings ? ' ' + openFindings : '' }}
+      </button>
+    </div>
+    <MobileSheet v-if="phone && showState" title="运行状态" @close="showState = false">
+      <StateBar :state="state" />
+    </MobileSheet>
+    <div v-if="!phone" class="card state-card">
       <StateBar :state="state" />
     </div>
 
     <ErrorBar v-if="error" :message="error" @retry="load('refresh')" />
 
-    <div v-if="loading" class="callout" aria-busy="true">正在读取流水…</div>
-    <div v-else-if="!events.length && !decisions.length" class="card">
-      <EmptyState title="还没有流水" description="在对话里说一句话，或建一个工作项，这里就会出现事件与决定。" />
+    <div v-if="loading" class="callout" aria-busy="true">正在读取动态…</div>
+    <div v-else-if="!events.length && !decisions.length && !findings.length" class="card">
+      <EmptyState title="还没有动态" description="在对话里说一句话，或建一个任务，这里就会出现事件与决定。" />
     </div>
 
     <template v-else>
-      <section v-if="findings.length" class="panel" aria-label="Watchdog 发现">
+      <EmptyState v-if="phone && section === 'findings' && !findings.length" title="暂无异常" />
+      <section v-if="findings.length && (!phone || section === 'findings')" class="panel" aria-label="巡检异常">
         <h2 class="section-title">
-          Watchdog 发现
+          巡检异常
           <span class="chip" :class="openFindings ? 'chip--bad' : 'chip--ok'">
             {{ openFindings }} 未解决 / {{ findings.length }}
           </span>
@@ -227,8 +210,8 @@ onBeforeUnmount(() => {
             :class="{ 'finding--resolved': finding.status === 'resolved' }"
           >
             <div class="event__head">
-              <span class="type" :class="findingTone(finding.severity)">{{ finding.severity }}</span>
-              <span class="chip mono">{{ finding.key }}</span>
+              <span class="type" :class="findingTone(finding.severity)">{{ findingTone(finding.severity) === "is-bad" ? "严重" : "提醒" }}</span>
+
               <span class="event__status" :class="finding.status === 'open' ? 'is-failed' : 'is-done'">
                 {{ finding.status === "open" ? "未解决" : "已解决" }}
               </span>
@@ -244,21 +227,19 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p class="event__text">{{ finding.summary }}</p>
-            <details v-if="Object.keys(finding.detail ?? {}).length" class="payload">
+            <details class="payload">
               <summary>详情</summary>
-              <pre>{{ JSON.stringify(finding.detail, null, 2) }}</pre>
+              <pre>{{ JSON.stringify(finding, null, 2) }}</pre>
             </details>
           </li>
         </ul>
       </section>
 
-      <div class="columns">
-        <section class="panel" aria-label="最近事件">
+      <div v-if="!phone || section !== 'findings'" class="columns">
+        <section v-if="!phone || section === 'events'" class="panel" aria-label="最近事件">
           <h2 class="section-title">
             <span class="panel__icon panel__icon--flow" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M2 8h2.4l1.5-4 2.8 8 1.6-4H14" />
-              </svg>
+              <Icon name="activity" :size="17" />
             </span>
             最近事件
             <span class="chip">{{ events.length }}</span>
@@ -268,8 +249,6 @@ onBeforeUnmount(() => {
             <li v-for="event in events" :key="event.id" class="card event">
               <div class="event__head">
                 <span class="type" :class="eventTone(event.type)">{{ eventTypeLabel(event.type) }}</span>
-                <span class="src mono">{{ event.source }}</span>
-                <span class="muted">{{ event.actor || "—" }}</span>
                 <span class="event__status" :class="`is-${event.status}`">{{ eventStatusLabel(event.status) }}</span>
                 <span class="event__time mono">{{ formatShort(event.created_at) }}</span>
                 <button
@@ -283,22 +262,20 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <p class="event__text">{{ event.text || "（无正文）" }}</p>
-              <details v-if="payloadKeys(event).length" class="payload">
-                <summary>负载（{{ payloadKeys(event).join(", ") }}）</summary>
-                <pre>{{ JSON.stringify(event.payload, null, 2) }}</pre>
+              <details class="payload">
+                <summary>事件详情</summary>
+                <pre>{{ JSON.stringify(event, null, 2) }}</pre>
               </details>
             </li>
           </ul>
         </section>
 
-        <section class="panel" aria-label="决策流水">
+        <section v-if="!phone || section === 'decisions'" class="panel" aria-label="调度记录">
           <h2 class="section-title">
             <span class="panel__icon panel__icon--ledger" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h7.5" />
-              </svg>
+              <Icon name="list" :size="17" />
             </span>
-            决策流水
+            调度记录
             <span class="chip">{{ decisions.length }}</span>
           </h2>
           <EmptyState v-if="!decisions.length" title="还没有决定" />
@@ -310,12 +287,16 @@ onBeforeUnmount(() => {
               :class="{ failed: item.result.ok === false }"
             >
               <div class="decision__head">
-                <span class="decision__actor">{{ item.actor || "系统" }}</span>
+
                 <span class="decision__action">{{ actionLabel(item.action) }}</span>
                 <span class="decision__time mono">{{ formatShort(item.created_at) }}</span>
               </div>
               <p v-if="argsSummary(item)" class="decision__args">{{ argsSummary(item) }}</p>
-              <p class="decision__result mono">{{ decisionResultLabel(item) }}</p>
+              <p class="decision__result">{{ decisionResultLabel(item) }}</p>
+              <details class="payload">
+                <summary>调度详情</summary>
+                <pre>{{ JSON.stringify(item, null, 2) }}</pre>
+              </details>
             </li>
           </ul>
         </section>
@@ -562,9 +543,16 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 720px) {
-  .page-head {
-    flex-direction: column;
-  }
+@media (max-width: 800px) {
+  .page-head__side { gap: 4px; }
+  .page-head__side button { padding: 5px 8px; }
+  .seg { width: 100%; }
+  .seg__item { flex: 1; }
+  .section-title { display: none; }
+  .payload summary { color: var(--muted); font-weight: 400; font-size: 12px; padding: 4px 0; }
+  .event__time, .decision__time { font-size: 12px; }
+  .events, .decisions, .findings { gap: 0; border-radius: 12px; overflow: hidden; }
+  .event, .decision, .finding { border: 0; border-radius: 0; padding: 12px; border-bottom: 1px solid var(--line); gap: 5px; }
+  .event__text, .decision__args { font-size: 14px; line-height: 1.55; }
 }
 </style>

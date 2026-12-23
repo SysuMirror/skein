@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { AgentReport } from "../coreApi";
-import { reportKindLabel, reportStatusLabel, statusTone, type StatusTone } from "../labels";
+import { actorLabel, reportKindLabel, reportStatusLabel, statusTone, type StatusTone } from "../labels";
 import { formatShort } from "../time";
 import StatusTag from "./StatusTag.vue";
 
@@ -115,8 +115,8 @@ function decide(decision: "approve" | "reject" | "request_changes") {
           report.kind === 'plan'
             ? '决定说明（退回修改时写清楚要改什么；批准时可留空）'
             : report.kind === 'blocker'
-              ? '决定说明（如何解决阻塞；会作为指示交给员工）'
-              : '决定说明（交给员工时作为指示；可留空）'
+              ? '决定说明（如何解决阻塞）'
+              : '决定说明（将用于后续执行，可留空）'
         "
         :disabled="busy"
       ></textarea>
@@ -138,13 +138,13 @@ function decide(decision: "approve" | "reject" | "request_changes") {
         </button>
       </div>
     </div>
-    <p v-else-if="informational && open" class="report__hint muted">员工进展汇报，仅记录，无需决定。</p>
+    <p v-else-if="informational && open" class="report__hint muted">进展报告，仅记录，无需决定。</p>
     <p v-else-if="open" class="report__hint muted">
       只有管理员或负责人可以决定；你可以先查看{{ report.kind === "plan" ? "方案" : "内容" }}。
     </p>
     <p v-else class="report__resolved muted">
       {{ reportStatusLabel(report.status) }}
-      <template v-if="report.decided_by"> · {{ report.decided_by }}</template>
+      <template v-if="report.decided_by"> · {{ actorLabel(report.decided_by) }}</template>
       <template v-if="report.decided_at"> · {{ formatShort(report.decided_at) }}</template>
       <template v-if="report.decision_note"> · {{ report.decision_note }}</template>
     </p>

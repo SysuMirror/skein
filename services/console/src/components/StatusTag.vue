@@ -58,8 +58,8 @@ const text = computed(() => props.label ?? statusLabel(props.status));
 }
 
 .status-tag--info {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--progress) 10%, transparent);
+  color: var(--progress);
 }
 
 .status-tag--neutral {

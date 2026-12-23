@@ -27,10 +27,10 @@ export function statusTone(status: string): StatusTone {
 }
 
 export const WORK_STATUS_LABEL: Record<string, string> = {
-  open: "待派",
+  open: "待分配",
   queued: "排队中",
   active: "进行中",
-  waiting: "等决定",
+  waiting: "待确认",
   review: "待验收",
   done: "已完成",
   cancelled: "已取消",
@@ -38,7 +38,7 @@ export const WORK_STATUS_LABEL: Record<string, string> = {
 
 export const SESSION_STATUS_LABEL: Record<string, string> = {
   active: "进行中",
-  waiting: "等决定",
+  waiting: "待确认",
   submitted: "已提交",
   released: "已结束",
   failed: "失败",
@@ -47,7 +47,7 @@ export const SESSION_STATUS_LABEL: Record<string, string> = {
 export const REPORT_KIND_LABEL: Record<string, string> = {
   plan: "方案",
   progress: "进展",
-  concern: "顾虑",
+  concern: "风险",
   proposal: "提议",
   blocker: "阻塞",
 };
@@ -71,8 +71,8 @@ export const EVENT_TYPE_LABEL: Record<string, string> = {
   trigger: "外部事件",
   report: "上报",
   submission: "提交",
-  worker_failed: "员工失败",
-  work_filed: "人工建项",
+  worker_failed: "执行失败",
+  work_filed: "人工创建任务",
   notice: "系统提示",
   tick: "定时提醒",
 };
@@ -87,51 +87,52 @@ export const EVENT_STATUS_LABEL: Record<string, string> = {
 
 export const SCOPE_LABEL: Record<string, string> = {
   global: "全局",
-  session: "项目会话",
-  work: "工作项",
+  session: "项目",
+  work: "任务",
 };
 
 export const ACTION_LABEL: Record<string, string> = {
-  create_session: "新建项目会话",
-  use_session: "路由到项目会话",
-  attach_thread: "挂接对话",
-  detach_thread: "解除挂接",
-  create_work: "建项",
-  file_work: "人工建项",
-  dispatch_work: "派工",
+  action_failed: "操作失败",
+  create_session: "新建项目",
+  use_session: "选择项目",
+  attach_thread: "关联对话",
+  detach_thread: "解除关联",
+  create_work: "创建任务",
+  file_work: "人工创建任务",
+  dispatch_work: "分配任务",
   work_queued: "排队",
-  work_promoted: "出队开工",
-  decide_report: "决策上报",
-  steer_worker: "指示员工",
-  cancel_work: "取消工作",
+  work_promoted: "开始执行排队任务",
+  decide_report: "处理报告",
+  steer_worker: "补充说明",
+  cancel_work: "取消任务",
   review: "验收",
   verify: "重新验证",
   gate_overrides: "越过门禁",
   remember: "记住",
   forget: "忘记",
   memory_updated: "更新记忆",
-  worker_report: "员工上报",
-  worker_submit: "员工提交",
-  worker_failed: "员工失败",
-  direct_through: "订阅直通",
-  subscribe: "订阅直通",
-  unsubscribe: "取消直通订阅",
+  worker_report: "汇报进展",
+  worker_submit: "提交改动",
+  worker_failed: "执行失败",
+  direct_through: "直接发送",
+  subscribe: "订阅执行会话",
+  unsubscribe: "取消订阅",
   inbox_dropped: "清空排队",
   ignore: "忽略事件",
   intake_rate_limited: "入口限流",
   reminder: "到期提醒",
   summarize_thread: "对话摘要",
-  summarize_session: "项目会话摘要",
-  session_merged: "合并项目会话",
-  session_split: "拆分项目会话",
+  summarize_session: "项目摘要",
+  session_merged: "合并项目",
+  session_split: "拆分项目",
   event_failed: "事件失败",
   event_retried: "重试事件",
-  finding_resolved: "解决发现",
-  finding_reopened: "重开发现",
-  watchdog_model: "Watchdog 研判",
+  finding_resolved: "解决异常",
+  finding_reopened: "重新打开异常",
+  watchdog_model: "异常分析",
   thread_created: "新建对话",
   thread_updated: "更新对话",
-  update_session: "更新项目会话",
+  update_session: "更新项目",
   reply: "回复",
   search: "检索",
   inspect: "查看",
@@ -167,7 +168,7 @@ export function eventStatusLabel(status: string): string {
 }
 
 export function actionLabel(action: string): string {
-  return ACTION_LABEL[action] ?? action;
+  return ACTION_LABEL[action] ?? "其他操作";
 }
 
 export function scopeLabel(scope: string): string {
@@ -223,10 +224,10 @@ export function decisionResultLabel(decision: { result: Record<string, unknown> 
   const result = decision.result ?? {};
   if (result.ok === false) return String(result.error ?? "失败");
   const parts: string[] = [];
-  for (const key of ["work_code", "session_code", "work_status", "session_status", "session_title"]) {
-    if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
-  }
-  if (result.resumed === true) parts.push("重新启动员工");
+  if (typeof result.session_title === "string") parts.push(result.session_title);
+  if (typeof result.work_status === "string" && result.work_status) parts.push(workStatusLabel(result.work_status));
+  else if (typeof result.session_status === "string" && result.session_status) parts.push(sessionStatusLabel(result.session_status));
+  if (result.resumed === true) parts.push("恢复执行");
   if (result.queued === true) parts.push("已排队");
   if (typeof result.state === "string" && result.state) parts.push(verificationLabel(result.state));
   if (result.memory_id) parts.push("记忆");
@@ -234,4 +235,24 @@ export function decisionResultLabel(decision: { result: Record<string, unknown> 
   if (Array.isArray(result.memories)) parts.push(`${result.memories.length} 条记忆`);
   if (typeof result.count === "number") parts.push(`${result.count} 项`);
   return parts.join(" · ") || "成功";
+}
+
+export function actorLabel(actor: string): string {
+  if (actor === "router") return "调度助手";
+  if (!actor || actor === "system") return "系统";
+  if (actor === "worker" || actor.startsWith("ws_")) return "执行端";
+  return actor;
+}
+
+export function runIcon(status: string) {
+  switch (status) {
+    case "failed":
+    case "waiting":
+    case "submitted":
+    case "released":
+    case "active":
+      return status;
+    default:
+      return "run";
+  }
 }
