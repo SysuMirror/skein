@@ -11,34 +11,34 @@ Router plans and assigns, isolated worker sessions do the work in their own git 
 and every plan and every submission stops at a person. One event stream, one decision
 ledger, one manager.
 
-## Built in the 0.1 development line
+## Built in 2.0
 
-- **Super Agent core** — the v1 intake/ticket/node generation was removed; the core is now
-  one durable event stream (`message`, `report`, `submission`, `worker_failed`,
-  `work_filed`, `notice`) and one Router loop whose turns return one JSON envelope
-  (`replies` + `actions`) with bounded read-only planning tools (`search`, `inspect`,
-  `recall`).
-- **Plan-first work and review** — plan approval, `request_changes` with a note on plans
-  and on submissions (the same worker revises the same branch), rejection, steer and
-  cancel; the human gate is hard and approval never merges.
-- **Background worker runs** — outcomes flow back as events; a failed run returns the work
-  to `open` with a failure count instead of a hard-coded retry loop; the autonomy budget
-  bounds Router-initiated launches per client request.
-- **Local worker driver** — a per-session git worktree, branch and home directory, an
-  OS-only environment plus by-name pass-through, plan parsing, commit + verification,
-  process-tree termination and cross-restart state.
-- **Console** — rebuilt around the core as 对话 / 工作项 / 记忆 / 流水 with a light/dark
-  theme, permission-aware actions and a new visual system.
+- **Three session layers** — conversations (person ↔ Router), project sessions
+  (`S-XXXXXX`, Router ↔ Workers) and worker sessions (one live per work), with
+  many-to-many conversation attachments, merge and split.
+- **Full-duplex conversations** — async `202` messages, `/router` bypass, subscriptions
+  with direct-through into `session_inbox`, queued steering merged at run boundaries.
+- **Proactive feedback** — worker `plan` / `progress` / `concern` / `proposal` /
+  `blocker` reports, cross-conversation `todos`, deterministic Pulse ticks with cooldown
+  deduplication.
+- **Concurrency and gates** — `SKEIN_AGENT_MAX_CONCURRENT` queueing with FIFO promotion,
+  overlap hints, `base_sha`, verification rerun, `scope_check`, approval overrides.
+- **Scoped durable memory** — `global` / `session` / `work`, pinned-first, deduplication,
+  session-only worker briefs, rolling thread and project-session summaries.
+- **Execution drivers** — local worktree, ephemeral container (`container`), and stateless
+  edge daemon (`daemon`, per-node token, `python -m skein.agent.daemon`).
+- **Intake and Watchdog** — `SKEIN_INTAKE_RULES`, per-source rate limits, secret redaction,
+  deterministic + optional model Watchdog findings.
+- **Console rebuilt around conversations** — `/chat/:threadId?`, todos, session chips,
+  gates, memory scopes/pinning, activity findings.
 - **Operations** — external authentication (`http`, `headers`, `module:` plugin), a
   permission matrix in one module, health/metrics/logs, systemd installer, backup/restore.
 
-## Now — hardening the working spine
+## Now — polish and distribution
 
-- A second `WorkerDriver`: a container backend so workers get a real isolation boundary
-  (filesystem, processes, network) instead of hygiene only.
-- English-first console copy with Chinese as a locale, then more locales.
 - A wheel that ships the built console, tagged releases with checksums, a real security
   contact.
+- English-first console copy with Chinese as a locale, then more locales.
 - An evaluation harness for Router decisions; keep improving memory and context from
   dogfooding runs.
 - Keep public docs deployment-agnostic.

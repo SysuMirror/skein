@@ -14,7 +14,9 @@ import uvicorn
 
 from skein import __version__, logbuf
 from skein.agent import AgentStore, SuperAgent
+from skein.agent.container_driver import ContainerWorkerDriver
 from skein.agent.local_driver import LocalWorktreeWorkerDriver
+from skein.agent.remote_daemon_driver import RemoteDaemonWorkerDriver
 from skein.api import create_app
 from skein.auth_providers import build as build_authenticator
 from skein.config import Config
@@ -32,10 +34,10 @@ def build_agent(cfg: Config) -> SuperAgent:
     db_path = Path(cfg.db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     driver = None
+    worktree_root = (
+        Path(cfg.agent_worktrees) if cfg.agent_worktrees else db_path.parent / "worktrees"
+    )
     if cfg.agent_worker == "local":
-        worktree_root = (
-            Path(cfg.agent_worktrees) if cfg.agent_worktrees else db_path.parent / "worktrees"
-        )
         driver = LocalWorktreeWorkerDriver(
             repo_path=cfg.agent_repo,
             worktree_root=worktree_root,
@@ -44,6 +46,27 @@ def build_agent(cfg: Config) -> SuperAgent:
             pass_through=cfg.agent_env,
             agent_timeout_s=cfg.agent_timeout_s,
             verify_timeout_s=cfg.agent_verify_timeout_s,
+        )
+    elif cfg.agent_worker == "container":
+        driver = ContainerWorkerDriver(
+            image=cfg.agent_container_image,
+            repo_path=cfg.agent_repo,
+            worktree_root=worktree_root,
+            agent_command=cfg.agent_command,
+            verify_command=cfg.agent_verify,
+            pass_through=cfg.agent_env,
+            agent_timeout_s=cfg.agent_timeout_s,
+            verify_timeout_s=cfg.agent_verify_timeout_s,
+            runtime=cfg.agent_container_runtime,
+            network=cfg.agent_container_network,
+            workdir=cfg.agent_container_workdir,
+            container_options=cfg.agent_container_options,
+        )
+    elif cfg.agent_worker == "daemon":
+        driver = RemoteDaemonWorkerDriver(
+            base_url=cfg.agent_daemon_url,
+            token=cfg.agent_daemon_token,
+            timeout_s=cfg.agent_daemon_timeout_s,
         )
     logging.getLogger("skein").info(
         "super agent core: db=%s worker=%s model=%s",
@@ -61,6 +84,19 @@ def build_agent(cfg: Config) -> SuperAgent:
         ),
         model=cfg.agent_model or "router",
         driver=driver,
+        chat_wait_s=cfg.chat_wait_s,
+        thread_messages=cfg.thread_messages,
+        thread_summary_after=cfg.thread_summary_after,
+        memory_inline=cfg.memory_inline,
+        pulse_interval_s=cfg.pulse_interval_s,
+        feedback_cooldown_s=cfg.feedback_cooldown_s,
+        waiting_remind_after_s=cfg.waiting_remind_after_s,
+        max_concurrent=cfg.agent_max_concurrent,
+        intake_rules=cfg.intake_rules,
+        intake_rate_limit=cfg.intake_rate_limit,
+        watchdog=cfg.watchdog,
+        watchdog_interval_s=cfg.watchdog_interval_s,
+        watchdog_model=cfg.watchdog_model,
     )
 
 
@@ -73,8 +109,7 @@ def build(cfg: Config | None = None) -> tuple:
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc
 
-    log = logging.getLogger("skein")
-    log.info("human auth: %s", getattr(authenticator, "name", "none"))
+    logging.getLogger("skein").info("human auth: %s", getattr(authenticator, "name", "none"))
     app = create_app(
         agent,
         token=cfg.token,
@@ -106,7 +141,7 @@ def serve() -> None:
             "model gateway is not configured: set SKEIN_LLM_BASE, SKEIN_LLM_KEY and"
             " SKEIN_AGENT_MODEL, otherwise Router turns report errors"
         )
-    if cfg.agent_worker != "local":
+    if cfg.agent_worker == "off":
         log.warning(
             "no worker driver configured (SKEIN_AGENT_WORKER=off): work can be filed and"
             " planned but not executed"

@@ -258,7 +258,14 @@ try {
     await checkAssets(html);
     await checkSession();
     await checkAnonymous();
-    await checkObject("核心状态", "/internal/agent/state", ["running", "model", "driver", "workers"]);
+    await checkObject("核心状态", "/internal/agent/state", [
+      "running",
+      "model",
+      "driver",
+      "workers",
+      "queued_works",
+      "open_reports",
+    ]);
     const works = await checkCollection("工作项列表", "/internal/agent/works?limit=5", "works", [
       "code",
       "status",
@@ -266,8 +273,11 @@ try {
     ]);
     await checkCollection("事件列表", "/internal/agent/events?limit=5", "events", ["id", "type", "status"]);
     await checkCollection("待决定上报", "/internal/agent/reports", "reports", ["id", "kind", "status"]);
-    await checkCollection("记忆列表", "/internal/agent/memories", "memories", ["id", "content"]);
+    await checkCollection("记忆列表", "/internal/agent/memories", "memories", ["id", "content", "scope", "pinned"]);
     await checkCollection("决策账本", "/internal/agent/decisions?limit=5", "decisions", ["id", "action"]);
+    await checkCollection("对话列表", "/internal/agent/threads?limit=5", "threads", ["id", "title"]);
+    await checkCollection("项目会话列表", "/internal/agent/sessions?limit=5", "sessions", ["code", "title", "status"]);
+    await checkCollection("跨会话待办", "/internal/agent/todos", "todos", []);
     if (works?.length) await checkWorkDetail(works[0].code);
   }
   finish();

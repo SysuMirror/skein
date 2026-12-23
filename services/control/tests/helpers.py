@@ -9,11 +9,16 @@ from fastapi.testclient import TestClient
 
 from skein.agent import AgentStore, SuperAgent
 from skein.api import create_app
+from skein.auth import Authenticator, Principal
 from skein.auth_providers.headers import HeaderAuthenticator
 from skein.config import Config
 
 TOKEN = "unit-token"
 DEFAULT = object()
+
+ADMIN = Principal(sub="u1", name="张三", email="a@example.com", role="admin")
+MEMBER = Principal(sub="u2", name="李四", email="b@example.com", role="member")
+
 
 def header_config(**overrides) -> Config:
     env = {
@@ -32,6 +37,8 @@ def default_authenticator() -> HeaderAuthenticator:
 class Rig:
     client: TestClient
     agent: SuperAgent
+    authenticator: Authenticator | None
+    config: Config
 
 
 def make_app(
@@ -42,16 +49,19 @@ def make_app(
     agent: SuperAgent | None = None,
     driver=None,
     model_client=None,
+    config: Config | None = None,
+    core_kwargs: dict | None = None,
     **kwargs,
 ) -> Rig:
     if agent is None:
         driver = driver or PlanFirstWorker()
+        options = {"pulse_interval_s": 0, **(core_kwargs or {})}
         agent = SuperAgent(
             AgentStore.open(tmp_path / name),
             model_client=model_client or ScriptedModel([]),
             driver=driver,
+            **options,
         )
-        driver.core = agent
     if authenticator is DEFAULT:
         authenticator = default_authenticator()
     app = create_app(
@@ -60,7 +70,7 @@ def make_app(
         authenticator=authenticator,
         **kwargs,
     )
-    return Rig(TestClient(app), agent)
+    return Rig(TestClient(app), agent, authenticator, config or header_config())
 
 
 def machine(token: str = TOKEN) -> dict[str, str]:

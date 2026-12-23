@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skein-control"
-version = "0.1.0"
-description = "Skein control plane: the Super Agent core, its HTTP API and the console"
+version = "2.0.0"
+description = "Skein Super Agent control plane: Router, conversations, project sessions, workers"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = ["fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27"]
@@ -22,6 +22,9 @@ where = ["src"]
 [tool.setuptools.package-dir]
 "" = "src"
 
+[tool.setuptools.package-data]
+skein = ["console_dist/**/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
@@ -30,5 +33,4 @@ pythonpath = ["src"]
 line-length = 100
 
 [tool.ruff.lint.flake8-bugbear]
-# FastAPI 的写法就是把 Depends(...) 放在参数默认值里
 extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends"]

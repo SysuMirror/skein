@@ -52,7 +52,7 @@ def render(snapshot: dict[str, Any]) -> str:
     _total(
         lines,
         "skein_events_failed",
-        "Events that used up their attempts and failed permanently.",
+        "Events that failed permanently.",
         int(snapshot.get("events_failed", 0)),
     )
     _total(
@@ -60,6 +60,12 @@ def render(snapshot: dict[str, Any]) -> str:
         "skein_reports_open",
         "Open worker reports awaiting a decision.",
         int(snapshot.get("reports_open", 0)),
+    )
+    _total(
+        lines,
+        "skein_works_queued",
+        "Work items waiting for a worker slot.",
+        int(snapshot.get("queued_works", 0)),
     )
     _total(lines, "skein_turns_total", "Router turns recorded.", int(snapshot.get("turns", 0)))
     lines.append("# HELP skein_uptime_seconds Seconds since the control plane started.")

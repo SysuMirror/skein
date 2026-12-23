@@ -22,9 +22,9 @@ def _config_keys() -> set[str]:
 
 def test_the_scan_finds_the_configuration_surface():
     # A silent regex/scanner break would make every other test in this file vacuous.
-    assert len(_config_keys()) >= 40
-    assert len(_keys(ROOT / ".env.example")) >= 40
-    assert len(_keys(ROOT / "docs" / "configuration.md")) >= 40
+    assert len(_config_keys()) >= 60
+    assert len(_keys(ROOT / ".env.example")) >= 60
+    assert len(_keys(ROOT / "docs" / "configuration.md")) >= 60
 
 
 def test_every_config_key_is_documented():
@@ -40,4 +40,3 @@ def test_every_config_key_is_in_the_env_example():
 def test_the_env_example_documents_no_unknown_keys():
     undocumented = sorted(_keys(ROOT / ".env.example") - _keys(ROOT / "docs" / "configuration.md"))
     assert undocumented == [], f"in .env.example but not in docs/configuration.md: {undocumented}"
-

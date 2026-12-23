@@ -1,0 +1,171 @@
+"""The local worktree driver against a real temporary git repository and a fake agent CLI."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+
+from agent_helpers import FunctionModel, ScriptedModel, context_of, run, settle
+
+from skein.agent import AgentStore, SuperAgent
+from skein.agent.local_driver import LocalWorktreeWorkerDriver
+
+
+def _fake_agent_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.txt").write_text("before\n", encoding="utf-8")
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    subprocess.run([*git, "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+
+    agent = tmp_path / "fake_agent.py"
+    agent.write_text(
+        """import pathlib, sys
+prompt = sys.argv[1]
+if 'PLAN_ONLY' in prompt:
+    print('investigating')
+    print('Project memory: ' in prompt)
+    print('SKEIN_PLAN: {"summary":"Add greeting","steps":["edit app.txt"],"files":["src/app.txt"],"verification":"check"}')
+else:
+    pathlib.Path('src/app.txt').write_text('hello from agent\\n', encoding='utf-8')
+    print('implemented')
+""",
+        encoding="utf-8",
+    )
+    verify = tmp_path / "verify.py"
+    verify.write_text(
+        "from pathlib import Path\nassert Path('src/app.txt').read_text().strip() == 'hello from agent'\n",
+        encoding="utf-8",
+    )
+    return repo, [sys.executable, "-u", str(agent), "{prompt}"], f'"{sys.executable}" "{verify}"', git
+
+
+def _plan_first_handler(title):
+    def handler(messages):
+        ctx = context_of(messages)
+        replies = []
+        actions = []
+        for event in ctx["events"]:
+            if event["type"] == "message":
+                replies.append({"event": event["id"], "text": "先出方案。"})
+                actions.append(
+                    {
+                        "type": "create_work",
+                        "event": event["id"],
+                        "title": title,
+                        "plan_first": True,
+                        "dispatch": True,
+                    }
+                )
+        return {"replies": replies, "actions": actions}
+
+    return handler
+
+
+def test_local_worktree_driver_runs_plan_then_implementation(tmp_path):
+    repo, agent_command, verify_command, git = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo,
+        worktree_root=tmp_path / "worktrees",
+        agent_command=agent_command,
+        verify_command=verify_command,
+    )
+    store = AgentStore.open(tmp_path / "driver.db")
+    core = SuperAgent(
+        store,
+        model_client=FunctionModel(_plan_first_handler("Add greeting")),
+        driver=driver,
+        pulse_interval_s=0,
+    )
+    # A session memory for the project is injected into the worker brief.
+    thread = store.ensure_thread("console", "primary")
+    session = store.create_project_session(title="Greeting")
+    store.attach_thread(str(session["id"]), str(thread["id"]))
+    store.remember(scope="session", scope_id=str(session["id"]), content="always add tests")
+    try:
+        run(core, core.chat("add a greeting"))
+        settle(core)
+        report = store.list_open_reports(limit=5)[0]
+        work = store.list_works(limit=5)[0]
+        assert report["kind"] == "plan"
+        assert work["session_id"] == session["id"]
+
+        approved = run(core, core.decide_report(report["id"], "approve", actor="client", note="go"))
+        assert approved["resumed"] is True
+        submission = store.pending_submission_for_work(work["id"])
+        assert submission is not None
+        assert submission["verification"]["state"] == "passed"
+        assert submission["changed_files"] == ["src/app.txt"]
+        assert submission["base_sha"]
+        assert submission["scope_check"]["state"] == "skipped"
+        content = subprocess.run(
+            [*git, "show", f"{submission['branch']}:src/app.txt"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert content.strip() == "hello from agent"
+
+        reviewed = asyncio.run(core.review(work["code"], "approve", actor="reviewer", note="ok"))
+        assert reviewed["work_status"] == "done"
+        assert not (tmp_path / "worktrees" / submission["session_id"]).exists()
+        assert not (tmp_path / "worktrees" / f"{submission['session_id']}.home").exists()
+        assert not (tmp_path / "worktrees" / f"{submission['session_id']}.json").exists()
+    finally:
+        core.close()
+
+
+def test_local_worktree_driver_resumes_a_plan_approved_after_a_restart(tmp_path):
+    repo, agent_command, verify_command, _ = _fake_agent_repo(tmp_path)
+    db_path = tmp_path / "restart.db"
+    worktrees = tmp_path / "worktrees"
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo,
+        worktree_root=worktrees,
+        agent_command=agent_command,
+        verify_command=verify_command,
+    )
+    first = SuperAgent(
+        AgentStore.open(db_path),
+        model_client=FunctionModel(_plan_first_handler("Add greeting")),
+        driver=driver,
+        pulse_interval_s=0,
+    )
+    run(first, first.chat("add a greeting"))
+    settle(first)
+    report_id = first.store.list_open_reports(limit=5)[0]["id"]
+    work = first.store.list_works(limit=5)[0]
+    first.close()
+
+    second = SuperAgent(
+        AgentStore.open(db_path),
+        model_client=ScriptedModel([]),
+        driver=LocalWorktreeWorkerDriver(
+            repo_path=repo,
+            worktree_root=worktrees,
+            agent_command=agent_command,
+            verify_command=verify_command,
+        ),
+        pulse_interval_s=0,
+    )
+    try:
+        recovered = asyncio.run(second.recover())
+        assert recovered["events"] == 0 and recovered["sessions"] == 0
+        approved = run(second, second.decide_report(report_id, "approve", actor="client", note="go"))
+        assert approved["resumed"] is True
+        submission = second.store.pending_submission_for_work(work["id"])
+        assert submission is not None
+        assert submission["verification"]["state"] == "passed"
+        assert submission["changed_files"] == ["src/app.txt"]
+        # Rerun verification in the still-live worktree.
+        rerun = run(second, second.verify_submission(work["code"], actor="reviewer"))
+        assert rerun["verification"]["rerun"]["state"] == "passed"
+        assert rerun["verification"]["state"] == "passed"
+    finally:
+        second.close()

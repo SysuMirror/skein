@@ -34,12 +34,16 @@ Export `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY` and `SKEIN_AGENT_MODEL` before `dev.sh`
 the Router a model. Open <http://localhost:7800/console/>, click “使用外部账号登录”, pick
 管理员, and you land in 对话. From there:
 
-- **对话** — talk to the Router; the right rail shows open reports waiting for a decision and
-  the newest work items.
-- **工作项** — file a work item (acceptance lines, scope, plan-first), dispatch it, decide
-  plans, review submissions, cancel.
-- **记忆** — see, add and forget what the Router remembers.
-- **流水** — the event stream and decision ledger.
+- **对话** — conversation list on the left (new/rename/archive, todo badges); talk to the
+  Router in the main pane with async replies and attached project-session chips; the right
+  rail shows core state, todos waiting for you and the newest work items.
+- **工作项** — file a work item (acceptance lines, scope, plan-first, optional project
+  session), filter by status or project session, dispatch (queue when at the concurrency
+  limit), steer, decide plans, review submissions (verification rerun, scope/override
+  gates), cancel.
+- **记忆** — see, add, pin, edit and forget what the Router remembers across global,
+  project-session and work scopes.
+- **流水** — the event stream, decision ledger and Watchdog findings.
 
 For the console with hot reload, run `services/control/dev.sh` and in another terminal
 `cd services/console && npm run dev` (vite serves <http://localhost:5173/console/> and
@@ -66,7 +70,12 @@ SKEIN_AGENT_VERIFY="python -m pytest -q"
 `SKEIN_AGENT_COMMAND` is any CLI: `{prompt}` is replaced by the task. A plan-first work item
 makes the agent stop at `SKEIN_PLAN: {...}` without editing; after approval (or a return for
 revision) the same session and worktree implements and submits a change with the
-verification result attached. Nothing is pushed and nothing is merged.
+verification result and scope check attached. Nothing is pushed and nothing is merged.
+For stronger isolation set `SKEIN_AGENT_WORKER=container` plus
+`SKEIN_AGENT_CONTAINER_IMAGE=…` (the worktree and session home are bind-mounted into an
+ephemeral container, network `none` by default), or `SKEIN_AGENT_WORKER=daemon` with
+`SKEIN_AGENT_DAEMON_URL` / `SKEIN_AGENT_DAEMON_TOKEN` pointing at an edge daemon started
+with `python -m skein.agent.daemon --token … --repo … --worktrees … --agent-command …`.
 
 Now restart the control plane, then in **工作项**:
 

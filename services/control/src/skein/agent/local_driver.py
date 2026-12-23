@@ -270,12 +270,17 @@ class LocalWorktreeWorkerDriver:
 
     @staticmethod
     def _work_brief(work: WorkSnapshot) -> str:
-        return (
+        brief = (
             f"Work item {work.code}: {work.title}\n"
             f"Summary: {work.summary}\n"
             f"Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}\n"
             f"Scope: {json.dumps(work.scope, ensure_ascii=False)}"
         )
+        if work.session_memory:
+            brief += "\nProject memory:\n" + "\n".join(
+                f"- {item}" for item in work.session_memory
+            )
+        return brief
 
     async def _plan(self, session: SessionSnapshot, work: WorkSnapshot, *, note: str = "") -> None:
         info = self._info(session.id)
@@ -333,6 +338,7 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             session.id,
             branch=info["branch"],
             head_sha=head,
+            base_sha=info.get("base", ""),
             changed_files=[line for line in changed.splitlines() if line.strip()],
             verification=verification,
             summary=run.text[-2000:],

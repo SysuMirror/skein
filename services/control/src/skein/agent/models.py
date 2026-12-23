@@ -1,15 +1,17 @@
 """Minimal domain vocabulary for the Super Agent core.
 
-The core keeps only the objects the paper needs: events, threads, work, worker
-sessions, upward reports/plans, submissions, memories and decision/turn logs.
+Three session layers: a Conversation/Thread (person <-> Router), a Project Session
+(Router <-> Workers, code ``S-XXXXXX``) and a Worker Session (one live per work item).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from typing import Any
 
 WORK_OPEN = "open"
+WORK_QUEUED = "queued"
 WORK_ACTIVE = "active"
 WORK_WAITING = "waiting"
 WORK_REVIEW = "review"
@@ -17,6 +19,7 @@ WORK_DONE = "done"
 WORK_CANCELLED = "cancelled"
 WORK_STATUSES = (
     WORK_OPEN,
+    WORK_QUEUED,
     WORK_ACTIVE,
     WORK_WAITING,
     WORK_REVIEW,
@@ -39,10 +42,12 @@ SESSION_STATUSES = (
 LIVE_SESSION_STATUSES = (SESSION_ACTIVE, SESSION_WAITING, SESSION_SUBMITTED)
 
 REPORT_PLAN = "plan"
+REPORT_PROGRESS = "progress"
 REPORT_CONCERN = "concern"
 REPORT_PROPOSAL = "proposal"
 REPORT_BLOCKER = "blocker"
-REPORT_KINDS = (REPORT_PLAN, REPORT_CONCERN, REPORT_PROPOSAL, REPORT_BLOCKER)
+REPORT_KINDS = (REPORT_PLAN, REPORT_PROGRESS, REPORT_CONCERN, REPORT_PROPOSAL, REPORT_BLOCKER)
+NEEDS_DECISION_KINDS = (REPORT_PLAN, REPORT_BLOCKER, REPORT_PROPOSAL, REPORT_CONCERN)
 REPORT_OPEN = "open"
 REPORT_APPROVED = "approved"
 REPORT_REJECTED = "rejected"
@@ -53,13 +58,12 @@ SUBMISSION_APPROVED = "approved"
 SUBMISSION_REJECTED = "rejected"
 
 EVENT_MESSAGE = "message"
-# The core's own event types: a submission awaiting human review, a worker run that died,
-# work a person filed without the Router, and a system notice (for example a refused
-# action or an exhausted autonomy budget).
+EVENT_TRIGGER = "trigger"
 EVENT_SUBMISSION = "submission"
 EVENT_WORKER_FAILED = "worker_failed"
 EVENT_WORK_FILED = "work_filed"
 EVENT_NOTICE = "notice"
+EVENT_TICK = "tick"
 
 EVENT_PENDING = "pending"
 EVENT_PROCESSING = "processing"
@@ -76,58 +80,16 @@ EVENT_STATUSES = (
 # The core files worker outcomes under this source; an external caller must not forge them.
 RESERVED_SOURCES = ("worker",)
 
-MEMORY_SCOPES = ("global", "thread", "work")
+MEMORY_SCOPES = ("global", "session", "work")
 
-# One client request (a message or filed work in a thread) authorizes this many automatic
-# worker launches — create-and-dispatch, dispatch, plan approval/request_changes and
-# steer. Past it the core refuses further launches and the Router must ask the client.
+# One client request authorizes this many automatic worker launches.
 MAX_AUTONOMOUS_LAUNCHES = 6
-
-# A Router turn that fails returns its events to the queue with backoff; after this many
-# failed attempts an event becomes `failed` and the core posts one notice for the Router.
-# System notices keep retrying so a model outage does not swallow the explanation.
 MAX_EVENT_ATTEMPTS = 5
-
 MAX_ACCEPTANCE_ITEMS = 20
 MAX_ACCEPTANCE_CHARS = 500
 MAX_SUMMARY_CHARS = 4000
-
-
-@dataclass(frozen=True)
-class WorkSnapshot:
-    id: str
-    code: str
-    thread_id: str
-    title: str
-    summary: str
-    status: str
-    acceptance: list[str] = field(default_factory=list)
-    scope: dict[str, Any] = field(default_factory=dict)
-    plan_first: bool = False
-    origin_event_id: str = ""
-
-
-@dataclass(frozen=True)
-class SessionSnapshot:
-    id: str
-    work_id: str
-    status: str
-    branch: str = ""
-    head_sha: str = ""
-    summary: str = ""
-
-
-@dataclass(frozen=True)
-class ReportSnapshot:
-    id: str
-    work_id: str
-    work_code: str
-    session_id: str
-    kind: str
-    summary: str
-    proposal: dict[str, Any] = field(default_factory=dict)
-    needs_decision: bool = False
-    status: str = REPORT_OPEN
+MAX_MEMORY_ITEMS_PER_SCOPE = 500
+MAX_DECISION_ROWS = 500
 
 
 def action_kind(action: dict[str, Any]) -> str:
@@ -177,11 +139,127 @@ def clean_scope(raw: object) -> dict[str, list[str]]:
     return out
 
 
-def work_snapshot(work: dict[str, Any]) -> WorkSnapshot:
+def _norm_path(value: object) -> str:
+    text = str(value or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _path_matches(path: str, pattern: str) -> bool:
+    pat = _norm_path(pattern)
+    if not pat:
+        return False
+    if fnmatchcase(path, pat):
+        return True
+    if pat.endswith("/**") and (path == pat[:-3] or path.startswith(pat[:-3] + "/")):
+        return True
+    return path == pat.rstrip("/")
+
+
+def check_scope(changed_files: object, scope: object) -> dict[str, Any]:
+    """Compare changed files with the work item's allow/deny glob rules."""
+    clean = clean_scope(scope if isinstance(scope, dict) else {})
+    allow = [str(p) for p in clean.get("allow", [])]
+    deny = [str(p) for p in clean.get("deny", [])]
+    files = [_norm_path(item) for item in (changed_files or []) if str(item).strip()]
+    if not allow and not deny:
+        return {"state": "skipped", "violations": []}
+    violations: list[str] = []
+    for path in files:
+        if any(_path_matches(path, pattern) for pattern in deny):
+            violations.append(path)
+            continue
+        if allow and not any(_path_matches(path, pattern) for pattern in allow):
+            violations.append(path)
+    return {"state": "violated" if violations else "passed", "violations": violations[:100]}
+
+
+def _prefix(regex_pattern: str) -> str:
+    return regex_pattern.split("*", 1)[0]
+
+
+def scopes_overlap(first: object, second: object) -> bool:
+    """A conservative hint that two works may touch the same files."""
+    a = clean_scope(first if isinstance(first, dict) else {})
+    b = clean_scope(second if isinstance(second, dict) else {})
+    allow_a = [str(p) for p in a.get("allow", [])]
+    allow_b = [str(p) for p in b.get("allow", [])]
+    if not allow_a or not allow_b:
+        return True
+    for left in allow_a:
+        for right in allow_b:
+            if left == right:
+                return True
+            pl, pr = _prefix(left), _prefix(right)
+            short, long_ = (pl, pr) if len(pl) <= len(pr) else (pr, pl)
+            if short and long_.startswith(short):
+                return True
+    return False
+
+
+def effective_verification(submission: dict[str, Any]) -> dict[str, Any]:
+    """The verification a reviewer should trust: the latest rerun when present."""
+    verification = submission.get("verification") or {}
+    if not isinstance(verification, dict):
+        return {"state": "skipped"}
+    rerun = verification.get("rerun")
+    if isinstance(rerun, dict) and rerun.get("state"):
+        return rerun
+    return verification
+
+
+def effective_scope(submission: dict[str, Any]) -> dict[str, Any]:
+    scope_check = submission.get("scope_check") or {}
+    if not isinstance(scope_check, dict) or not scope_check:
+        return {"state": "skipped", "violations": []}
+    return scope_check
+
+
+@dataclass(frozen=True)
+class WorkSnapshot:
+    id: str
+    code: str
+    session_id: str
+    thread_id: str
+    title: str
+    summary: str
+    status: str
+    acceptance: list[str] = field(default_factory=list)
+    scope: dict[str, Any] = field(default_factory=dict)
+    plan_first: bool = False
+    origin_event_id: str = ""
+    session_memory: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SessionSnapshot:
+    id: str
+    work_id: str
+    status: str
+    branch: str = ""
+    head_sha: str = ""
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class ReportSnapshot:
+    id: str
+    work_id: str
+    work_code: str
+    session_id: str
+    kind: str
+    summary: str
+    proposal: dict[str, Any] = field(default_factory=dict)
+    status: str = REPORT_OPEN
+
+
+def work_snapshot(work: dict[str, Any], *, session_memory: list[str] | tuple[str, ...] = ()) -> WorkSnapshot:
     return WorkSnapshot(
         id=str(work["id"]),
         code=str(work["code"]),
-        thread_id=str(work["thread_id"]),
+        session_id=str(work.get("session_id") or ""),
+        thread_id=str(work.get("thread_id") or ""),
         title=str(work["title"]),
         summary=str(work.get("summary") or ""),
         status=str(work["status"]),
@@ -189,6 +267,7 @@ def work_snapshot(work: dict[str, Any]) -> WorkSnapshot:
         scope=dict(work.get("scope") or {}),
         plan_first=bool(work.get("plan_first")),
         origin_event_id=str(work.get("origin_event_id") or ""),
+        session_memory=tuple(session_memory),
     )
 
 
@@ -212,6 +291,5 @@ def report_snapshot(report: dict[str, Any]) -> ReportSnapshot:
         kind=str(report["kind"]),
         summary=str(report["summary"]),
         proposal=dict(report.get("proposal") or {}),
-        needs_decision=bool(report.get("needs_decision")),
         status=str(report["status"]),
     )

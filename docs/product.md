@@ -41,10 +41,12 @@ The human gate is hard. The Router may plan, assign, answer and escalate; the sy
 **not** approve a submission or merge code for anyone. Every step — reply, action, tool
 call, decision — lands in one decision ledger.
 
-**Current state:** the Super Agent core is the control plane: one durable event stream,
-one Router loop with read-only planning tools, plan-first work with revisions, background
-worker runs, submission review with `request_changes`, an autonomy budget, and a local
-worktree worker driver. See [status.md](status.md) and the [roadmap](../ROADMAP.md).
+**Current state:** version 2.0.0 is the rebuilt control plane: three session layers
+(conversations, project sessions, worker sessions), asynchronous conversations,
+subscriptions and queued steering, proactive feedback and cross-conversation todos,
+concurrency queueing, verification/scope gates with overrides, scoped pinned memory,
+rolling summaries, local/container/daemon drivers, intake filtering and Watchdog findings.
+See [status.md](status.md) and the [roadmap](../ROADMAP.md).
 
 ## The workbench
 
@@ -52,10 +54,10 @@ The console has four working pages plus an about page, each answering one questi
 
 | Page | Question | Contains |
 | --- | --- | --- |
-| **对话** | What does the manager say, and what needs me? | The Router conversation; core state; open reports waiting for a decision; newest work items |
-| **工作项** | Where is this work, and what do I decide? | List and detail: acceptance, scope, plan decisions, submission review, dispatch/steer/cancel, reports, sessions, the ledger |
-| **记忆** | What does the Router remember? | Scoped memories: recall, add, forget |
-| **流水** | What just happened? | The event stream and the decision ledger |
+| **对话** | What does the manager say across my conversations, and what needs me? | Conversation sidebar with todo badges; message stream with attached project sessions; right rail with core state, cross-conversation todos and newest works |
+| **工作项** | Where is this work, and what do I decide? | Status and project-session filters, plan decisions, submission review with verification/scope/override gates, dispatch/steer/cancel, reports, sessions, the ledger |
+| **记忆** | What does the Router remember? | Scoped memories (global / project session / work): recall, pin, edit, forget |
+| **流水** | What just happened? | The event stream, the decision ledger and Watchdog findings |
 
 Internal mechanics do not get a user-facing settings page; they are either data or need a
 more precise entry point.

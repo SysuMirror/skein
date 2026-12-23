@@ -1,9 +1,10 @@
 """SQLite persistence for the Super Agent core.
 
-One small schema with a single idempotent event stream, a minimal work/session
-lifecycle, upward reports/plans, submissions, messages, memories and append-only
-turn/decision ledgers. All multi-row writes go through short BEGIN IMMEDIATE
-transactions; callers never hold a transaction while awaiting a model or worker.
+Fresh-only schema v1: project sessions, conversations (threads), their many-to-many links,
+messages (chat projection), the single event stream (queue/fact stream), works, worker
+sessions, subscriptions, the per-session inbox, reports, submissions, memories, and the
+append-only decision/turn ledgers. All multi-row writes run in one short BEGIN IMMEDIATE
+transaction; callers never hold a transaction while awaiting a model or a worker.
 """
 
 from __future__ import annotations
@@ -19,22 +20,59 @@ from typing import Any
 
 from skein.agent import models
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 1
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_sessions (
+    id             TEXT PRIMARY KEY,
+    code           TEXT NOT NULL UNIQUE,
+    title          TEXT NOT NULL,
+    goal           TEXT NOT NULL DEFAULT '',
+    summary        TEXT NOT NULL DEFAULT '',
+    summary_upto_at REAL NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'active'
+                   CHECK (status IN ('active', 'archived')),
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL,
+    last_active_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS threads (
-    id           TEXT PRIMARY KEY,
-    channel      TEXT NOT NULL,
-    external_key TEXT NOT NULL,
-    title        TEXT NOT NULL DEFAULT '',
-    created_at   REAL NOT NULL,
-    updated_at   REAL NOT NULL,
+    id                      TEXT PRIMARY KEY,
+    channel                 TEXT NOT NULL,
+    external_key            TEXT NOT NULL,
+    title                   TEXT NOT NULL DEFAULT '',
+    summary                 TEXT NOT NULL DEFAULT '',
+    summary_upto_message_id TEXT NOT NULL DEFAULT '',
+    archived_at             REAL NULL,
+    created_at              REAL NOT NULL,
+    updated_at              REAL NOT NULL,
+    last_message_at         REAL NOT NULL,
     UNIQUE (channel, external_key)
 );
+CREATE INDEX IF NOT EXISTS idx_threads_last_message ON threads (last_message_at);
+CREATE TABLE IF NOT EXISTS thread_sessions (
+    thread_id  TEXT NOT NULL REFERENCES threads(id),
+    session_id TEXT NOT NULL REFERENCES project_sessions(id),
+    created_at REAL NOT NULL,
+    UNIQUE (thread_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_sessions_session ON thread_sessions (session_id, thread_id);
+CREATE TABLE IF NOT EXISTS messages (
+    id         TEXT PRIMARY KEY,
+    thread_id  TEXT NOT NULL REFERENCES threads(id),
+    role       TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+    author     TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL,
+    channel    TEXT NOT NULL DEFAULT '',
+    event_id   TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages (thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_event ON messages (event_id);
 CREATE TABLE IF NOT EXISTS events (
     id           TEXT PRIMARY KEY,
     source       TEXT NOT NULL,
@@ -54,25 +92,27 @@ CREATE TABLE IF NOT EXISTS events (
     processed_at REAL,
     UNIQUE (source, external_id)
 );
-CREATE INDEX IF NOT EXISTS idx_agent_events_pending ON events (status, available_at);
-CREATE INDEX IF NOT EXISTS idx_agent_events_thread ON events (thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_pending ON events (status, available_at);
+CREATE INDEX IF NOT EXISTS idx_events_thread ON events (thread_id, created_at);
 CREATE TABLE IF NOT EXISTS works (
-    id             TEXT PRIMARY KEY,
-    code           TEXT NOT NULL UNIQUE,
-    thread_id      TEXT NOT NULL REFERENCES threads(id),
-    title          TEXT NOT NULL,
-    summary        TEXT NOT NULL DEFAULT '',
-    status         TEXT NOT NULL DEFAULT 'open'
-                   CHECK (status IN ('open', 'active', 'waiting', 'review', 'done', 'cancelled')),
-    acceptance     TEXT NOT NULL DEFAULT '[]',
-    scope          TEXT NOT NULL DEFAULT '{}',
-    plan_first     INTEGER NOT NULL DEFAULT 0,
+    id              TEXT PRIMARY KEY,
+    code            TEXT NOT NULL UNIQUE,
+    session_id      TEXT NOT NULL REFERENCES project_sessions(id),
+    thread_id       TEXT REFERENCES threads(id),
+    title           TEXT NOT NULL,
+    summary         TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'open'
+                    CHECK (status IN ('open', 'queued', 'active', 'waiting', 'review', 'done', 'cancelled')),
+    acceptance      TEXT NOT NULL DEFAULT '[]',
+    scope           TEXT NOT NULL DEFAULT '{}',
+    plan_first      INTEGER NOT NULL DEFAULT 0,
     origin_event_id TEXT NOT NULL DEFAULT '',
-    created_at     REAL NOT NULL,
-    updated_at     REAL NOT NULL
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_agent_works_status ON works (status, updated_at);
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE INDEX IF NOT EXISTS idx_works_status ON works (status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_works_session ON works (session_id, status);
+CREATE TABLE IF NOT EXISTS worker_sessions (
     id         TEXT PRIMARY KEY,
     work_id    TEXT NOT NULL REFERENCES works(id),
     status     TEXT NOT NULL DEFAULT 'active'
@@ -83,17 +123,35 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_sessions_live
-    ON sessions (work_id) WHERE status IN ('active', 'waiting', 'submitted');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_sessions_live
+    ON worker_sessions (work_id) WHERE status IN ('active', 'waiting', 'submitted');
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id         TEXT PRIMARY KEY,
+    thread_id  TEXT NOT NULL REFERENCES threads(id),
+    session_id TEXT NOT NULL REFERENCES worker_sessions(id),
+    status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'released')),
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_active
+    ON subscriptions (thread_id, session_id) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS session_inbox (
+    id              TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL REFERENCES worker_sessions(id),
+    source_event_id TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT 'steer' CHECK (kind IN ('steer', 'direct')),
+    text            TEXT NOT NULL,
+    created_at      REAL NOT NULL,
+    delivered_at    REAL NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_inbox ON session_inbox (session_id, created_at);
 CREATE TABLE IF NOT EXISTS reports (
     id            TEXT PRIMARY KEY,
     work_id       TEXT NOT NULL REFERENCES works(id),
-    session_id    TEXT NOT NULL REFERENCES sessions(id),
-    kind          TEXT NOT NULL
-                  CHECK (kind IN ('plan', 'concern', 'proposal', 'blocker')),
+    session_id    TEXT NOT NULL REFERENCES worker_sessions(id),
+    kind          TEXT NOT NULL CHECK (kind IN ('plan', 'progress', 'concern', 'proposal', 'blocker')),
     summary       TEXT NOT NULL,
     proposal      TEXT NOT NULL DEFAULT '{}',
-    needs_decision INTEGER NOT NULL DEFAULT 0,
     status        TEXT NOT NULL DEFAULT 'open'
                   CHECK (status IN ('open', 'approved', 'rejected', 'revising')),
     decision      TEXT NOT NULL DEFAULT '',
@@ -103,38 +161,43 @@ CREATE TABLE IF NOT EXISTS reports (
     created_at    REAL NOT NULL,
     updated_at    REAL NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_reports_open_plan
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_open_plan
     ON reports (work_id) WHERE kind = 'plan' AND status = 'open';
 CREATE TABLE IF NOT EXISTS submissions (
-    id            TEXT PRIMARY KEY,
-    work_id       TEXT NOT NULL REFERENCES works(id),
-    session_id    TEXT NOT NULL REFERENCES sessions(id),
-    branch        TEXT NOT NULL DEFAULT '',
-    head_sha      TEXT NOT NULL DEFAULT '',
-    changed_files TEXT NOT NULL DEFAULT '[]',
-    verification  TEXT NOT NULL DEFAULT '{}',
-    summary       TEXT NOT NULL DEFAULT '',
-    status        TEXT NOT NULL DEFAULT 'pending'
-                  CHECK (status IN ('pending', 'revising', 'approved', 'rejected')),
-    reviewed_by   TEXT NOT NULL DEFAULT '',
-    review_note   TEXT NOT NULL DEFAULT '',
-    reviewed_at   REAL,
-    created_at    REAL NOT NULL,
-    updated_at    REAL NOT NULL
+    id              TEXT PRIMARY KEY,
+    work_id         TEXT NOT NULL REFERENCES works(id),
+    session_id      TEXT NOT NULL REFERENCES worker_sessions(id),
+    branch          TEXT NOT NULL DEFAULT '',
+    head_sha        TEXT NOT NULL DEFAULT '',
+    base_sha        TEXT NOT NULL DEFAULT '',
+    changed_files   TEXT NOT NULL DEFAULT '[]',
+    verification    TEXT NOT NULL DEFAULT '{}',
+    scope_check     TEXT NOT NULL DEFAULT '{}',
+    summary         TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'revising', 'approved', 'rejected')),
+    reviewed_by     TEXT NOT NULL DEFAULT '',
+    review_note     TEXT NOT NULL DEFAULT '',
+    review_override INTEGER NOT NULL DEFAULT 0,
+    reviewed_at     REAL,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_submissions_pending
+CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_pending
     ON submissions (work_id) WHERE status = 'pending';
-CREATE TABLE IF NOT EXISTS messages (
+CREATE TABLE IF NOT EXISTS memories (
     id         TEXT PRIMARY KEY,
-    thread_id  TEXT NOT NULL REFERENCES threads(id),
-    role       TEXT NOT NULL,
+    scope      TEXT NOT NULL CHECK (scope IN ('global', 'session', 'work')),
+    scope_id   TEXT NOT NULL DEFAULT '',
     content    TEXT NOT NULL,
-    channel    TEXT NOT NULL DEFAULT '',
-    event_id   TEXT NOT NULL DEFAULT '',
-    created_at REAL NOT NULL
+    tags       TEXT NOT NULL DEFAULT '[]',
+    source     TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_agent_messages_thread ON messages (thread_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_agent_messages_event ON messages (event_id);
+CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories (scope, scope_id);
 CREATE TABLE IF NOT EXISTS decisions (
     id         TEXT PRIMARY KEY,
     turn_id    TEXT NOT NULL DEFAULT '',
@@ -148,27 +211,29 @@ CREATE TABLE IF NOT EXISTS decisions (
     result     TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_agent_decisions_work ON decisions (work_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_decisions_work ON decisions (work_id, created_at);
 CREATE TABLE IF NOT EXISTS turns (
-    id               TEXT PRIMARY KEY,
-    batch_id         TEXT NOT NULL,
-    event_ids        TEXT NOT NULL DEFAULT '[]',
-    model            TEXT NOT NULL DEFAULT '',
-    status           TEXT NOT NULL DEFAULT 'running',
-    prompt_tokens    INTEGER NOT NULL DEFAULT 0,
+    id                TEXT PRIMARY KEY,
+    batch_id          TEXT NOT NULL,
+    event_ids         TEXT NOT NULL DEFAULT '[]',
+    model             TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'running',
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
-    error            TEXT NOT NULL DEFAULT '',
-    created_at       REAL NOT NULL,
-    finished_at      REAL
+    error             TEXT NOT NULL DEFAULT '',
+    created_at        REAL NOT NULL,
+    finished_at       REAL
 );
-CREATE TABLE IF NOT EXISTS memories (
-    id         TEXT PRIMARY KEY,
-    scope      TEXT NOT NULL CHECK (scope IN ('global', 'thread', 'work')),
-    scope_id   TEXT NOT NULL DEFAULT '',
-    content    TEXT NOT NULL,
-    tags       TEXT NOT NULL DEFAULT '[]',
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+CREATE TABLE IF NOT EXISTS watchdog_findings (
+    id          TEXT PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE,
+    severity    TEXT NOT NULL DEFAULT 'info',
+    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    summary     TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '{}',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    resolved_at REAL NULL
 );
 """
 
@@ -206,12 +271,16 @@ class AgentStore:
         self._conn = conn
         self._conn.row_factory = sqlite3.Row
         self._conn.isolation_level = None
-        self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
 
     @classmethod
     def open(cls, path: str | Path) -> AgentStore:
         conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA busy_timeout = 30000")
+        except sqlite3.DatabaseError:
+            pass
         store = cls(conn)
         try:
             store.migrate()
@@ -224,8 +293,7 @@ class AgentStore:
         self._conn.close()
 
     def migrate(self) -> None:
-        # Fresh-only, like the control plane's own database: a file written by another
-        # release is refused instead of being altered in place.
+        # Fresh-only: a file written by another release is refused instead of altered in place.
         has_meta = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_meta'"
         ).fetchone()
@@ -238,7 +306,6 @@ class AgentStore:
                     f"agent database schema {row['value']} is from another release;"
                     f" discard it (this release creates schema {SCHEMA_VERSION})"
                 )
-        # executescript commits implicitly, so keep it outside the explicit transaction.
         self._conn.executescript(_SCHEMA)
         with self.tx() as tx:
             tx.execute(
@@ -261,6 +328,60 @@ class AgentStore:
             self._conn.execute("COMMIT")
 
     # ---------------- row shapes ----------------
+
+    @staticmethod
+    def _project_session(row: sqlite3.Row) -> dict[str, Any]:
+        data = {
+            "id": str(row["id"]),
+            "code": str(row["code"]),
+            "title": str(row["title"]),
+            "goal": str(row["goal"]),
+            "summary": str(row["summary"]),
+            "summary_upto_at": float(row["summary_upto_at"] or 0),
+            "status": str(row["status"]),
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+            "last_active_at": float(row["last_active_at"]),
+        }
+        for extra in ("works_count", "threads_count"):
+            try:
+                data[extra] = int(row[extra])
+            except (IndexError, KeyError, TypeError, ValueError):
+                pass
+        return data
+
+    @staticmethod
+    def _thread(row: sqlite3.Row) -> dict[str, Any]:
+        data = {
+            "id": str(row["id"]),
+            "channel": str(row["channel"]),
+            "external_key": str(row["external_key"]),
+            "title": str(row["title"]),
+            "summary": str(row["summary"]),
+            "summary_upto_message_id": str(row["summary_upto_message_id"]),
+            "archived_at": row["archived_at"],
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+            "last_message_at": float(row["last_message_at"]),
+        }
+        try:
+            data["message_count"] = int(row["message_count"])
+        except (IndexError, KeyError, TypeError, ValueError):
+            pass
+        return data
+
+    @staticmethod
+    def _message(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "thread_id": str(row["thread_id"]),
+            "role": str(row["role"]),
+            "author": str(row["author"]),
+            "content": str(row["content"]),
+            "channel": str(row["channel"]),
+            "event_id": str(row["event_id"]),
+            "created_at": float(row["created_at"]),
+        }
 
     @staticmethod
     def _event(row: sqlite3.Row) -> dict[str, Any]:
@@ -287,7 +408,8 @@ class AgentStore:
         return {
             "id": str(row["id"]),
             "code": str(row["code"]),
-            "thread_id": str(row["thread_id"]),
+            "session_id": str(row["session_id"]),
+            "thread_id": str(row["thread_id"] or ""),
             "title": str(row["title"]),
             "summary": str(row["summary"]),
             "status": str(row["status"]),
@@ -321,7 +443,6 @@ class AgentStore:
             "kind": str(row["kind"]),
             "summary": str(row["summary"]),
             "proposal": _json_object(row["proposal"]),
-            "needs_decision": bool(row["needs_decision"]),
             "status": str(row["status"]),
             "decision": str(row["decision"]),
             "decision_note": str(row["decision_note"]),
@@ -344,70 +465,726 @@ class AgentStore:
             "session_id": str(row["session_id"]),
             "branch": str(row["branch"]),
             "head_sha": str(row["head_sha"]),
+            "base_sha": str(row["base_sha"]),
             "changed_files": [str(x) for x in _json_list(row["changed_files"])],
             "verification": _json_object(row["verification"]),
+            "scope_check": _json_object(row["scope_check"]),
             "summary": str(row["summary"]),
             "status": str(row["status"]),
             "reviewed_by": str(row["reviewed_by"]),
             "review_note": str(row["review_note"]),
+            "review_override": bool(row["review_override"]),
             "reviewed_at": row["reviewed_at"],
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
 
     @staticmethod
-    def _message(row: sqlite3.Row) -> dict[str, Any]:
+    def _memory(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": str(row["id"]),
-            "thread_id": str(row["thread_id"]),
-            "role": str(row["role"]),
+            "scope": str(row["scope"]),
+            "scope_id": str(row["scope_id"]),
             "content": str(row["content"]),
-            "channel": str(row["channel"]),
-            "event_id": str(row["event_id"]),
+            "tags": [str(x) for x in _json_list(row["tags"])],
+            "source": str(row["source"]),
+            "created_by": str(row["created_by"]),
+            "pinned": bool(row["pinned"]),
             "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
         }
 
-    # ---------------- threads, events, messages ----------------
+    @staticmethod
+    def _decision(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["args"] = _json_object(row["args"])
+        data["result"] = _json_object(row["result"])
+        return data
 
-    def ensure_thread(self, channel: str, external_key: str, title: str = "") -> dict[str, Any]:
+    # ---------------- project sessions ----------------
+
+    def create_project_session(
+        self, *, title: str, goal: str = "", summary: str = ""
+    ) -> dict[str, Any]:
+        clean_title = " ".join(str(title or "").split())[:200]
+        if not clean_title:
+            raise ValueError("project session title is required")
+        now = time.time()
+        with self.tx() as tx:
+            for _ in range(8):
+                code = "S-" + uuid.uuid4().hex[:6].upper()
+                if tx.execute(
+                    "SELECT 1 FROM project_sessions WHERE code = ?", (code,)
+                ).fetchone() is None:
+                    break
+            else:
+                raise RuntimeError("could not allocate project session code")
+            session_id = _new_id("ps")
+            tx.execute(
+                "INSERT INTO project_sessions"
+                " (id, code, title, goal, summary, status, created_at, updated_at, last_active_at)"
+                " VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                (session_id, code, clean_title, str(goal or "")[:4000], str(summary or "")[:4000], now, now, now),
+            )
+            row = tx.execute(
+                "SELECT * FROM project_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return self._project_session(row)
+
+    @staticmethod
+    def _resolve_session_row(conn: sqlite3.Connection, ref: str) -> sqlite3.Row | None:
+        value = str(ref or "").strip()
+        if not value:
+            return None
+        row = conn.execute(
+            "SELECT * FROM project_sessions WHERE id = ?", (value,)
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT * FROM project_sessions WHERE upper(code) = upper(?)", (value,)
+            ).fetchone()
+        return row
+
+    def get_project_session(self, ref: str) -> dict[str, Any] | None:
+        row = self._resolve_session_row(self._conn, ref)
+        return self._project_session(row) if row is not None else None
+
+    def list_project_sessions(
+        self, *, limit: int = 50, status: str = "", thread_id: str = ""
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("s.status = ?")
+            params.append(status)
+        if thread_id:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.session_id = s.id AND ts.thread_id = ?)"
+            )
+            params.append(thread_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(models.bounded_limit(limit, 50, 200))
+        rows = self._conn.execute(
+            "SELECT s.*,"
+            " (SELECT COUNT(*) FROM works w WHERE w.session_id = s.id) AS works_count,"
+            " (SELECT COUNT(*) FROM thread_sessions ts WHERE ts.session_id = s.id) AS threads_count"
+            " FROM project_sessions AS s" + where +
+            " ORDER BY s.last_active_at DESC, s.rowid DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [self._project_session(row) for row in rows]
+
+    def update_project_session(
+        self,
+        ref: str,
+        *,
+        title: str | None = None,
+        goal: str | None = None,
+        summary: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any] | None:
+        row = self._resolve_session_row(self._conn, ref)
+        if row is None:
+            return None
+        session_id = str(row["id"])
+        fields: list[str] = []
+        params: list[Any] = []
+        if title is not None:
+            clean = " ".join(str(title).split())[:200]
+            if not clean:
+                raise ValueError("project session title is required")
+            fields.append("title = ?")
+            params.append(clean)
+        if goal is not None:
+            fields.append("goal = ?")
+            params.append(str(goal)[:4000])
+        if summary is not None:
+            fields.append("summary = ?")
+            params.append(str(summary)[:4000])
+        if status is not None:
+            if status not in ("active", "archived"):
+                raise ValueError("project session status must be active or archived")
+            fields.append("status = ?")
+            params.append(status)
+        now = time.time()
+        fields.append("updated_at = ?")
+        params.append(now)
+        if title is not None or goal is not None:
+            fields.append("last_active_at = ?")
+            params.append(now)
+        params.append(session_id)
+        with self.tx() as tx:
+            tx.execute(
+                "UPDATE project_sessions SET " + ", ".join(fields) + " WHERE id = ?", params
+            )
+            updated = tx.execute(
+                "SELECT * FROM project_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return self._project_session(updated)
+
+    def update_project_session_summary(
+        self, session_id: str, summary: str, upto_at: float
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        with self.tx() as tx:
+            cursor = tx.execute(
+                "UPDATE project_sessions SET summary = ?, summary_upto_at = ?,"
+                " updated_at = ?, last_active_at = ? WHERE id = ?",
+                (str(summary)[:4000], float(upto_at), now, now, session_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = tx.execute(
+                "SELECT * FROM project_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return self._project_session(row)
+
+    def session_activity_since(
+        self, session_id: str, since: float
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        works = [
+            self._work(row)
+            for row in self._conn.execute(
+                "SELECT * FROM works WHERE session_id = ? AND updated_at > ?"
+                " ORDER BY updated_at ASC, rowid ASC LIMIT 50",
+                (session_id, float(since)),
+            ).fetchall()
+        ]
+        decisions = [
+            self._decision(row)
+            for row in self._conn.execute(
+                "SELECT d.* FROM decisions AS d JOIN works AS w ON w.id = d.work_id"
+                " WHERE w.session_id = ? AND d.created_at > ?"
+                " ORDER BY d.created_at ASC, d.rowid ASC LIMIT 80",
+                (session_id, float(since)),
+            ).fetchall()
+        ]
+        return works, decisions
+
+    def merge_project_sessions(self, source_id: str, target_id: str) -> dict[str, Any] | None:
+        if source_id == target_id:
+            raise ValueError("cannot merge a session into itself")
+        now = time.time()
+        with self.tx() as tx:
+            source = tx.execute(
+                "SELECT * FROM project_sessions WHERE id = ?", (source_id,)
+            ).fetchone()
+            target = tx.execute(
+                "SELECT * FROM project_sessions WHERE id = ?", (target_id,)
+            ).fetchone()
+            if source is None or target is None:
+                return None
+            if str(target["status"]) != "active":
+                raise ConflictError("target_session_archived")
+            works_moved = tx.execute(
+                "UPDATE works SET session_id = ?, updated_at = ? WHERE session_id = ?",
+                (target_id, now, source_id),
+            ).rowcount
+            tx.execute(
+                "INSERT OR IGNORE INTO thread_sessions (thread_id, session_id, created_at)"
+                " SELECT thread_id, ?, ? FROM thread_sessions WHERE session_id = ?",
+                (target_id, now, source_id),
+            )
+            tx.execute("DELETE FROM thread_sessions WHERE session_id = ?", (source_id,))
+            memories_moved = 0
+            memories_deduped = 0
+            existing_rows = tx.execute(
+                "SELECT * FROM memories WHERE scope = 'session' AND scope_id = ?",
+                (target_id,),
+            ).fetchall()
+            by_content = {str(row["content"]): row for row in existing_rows}
+            source_rows = tx.execute(
+                "SELECT * FROM memories WHERE scope = 'session' AND scope_id = ?"
+                " ORDER BY created_at ASC, rowid ASC",
+                (source_id,),
+            ).fetchall()
+            for row in source_rows:
+                content = str(row["content"])
+                existing = by_content.get(content)
+                if existing is not None:
+                    merged_tags = list(
+                        dict.fromkeys(
+                            [*_json_list(existing["tags"]), *_json_list(row["tags"])]
+                        )
+                    )[:10]
+                    tx.execute(
+                        "UPDATE memories SET tags = ?, pinned = ?, updated_at = ? WHERE id = ?",
+                        (
+                            json.dumps(merged_tags, ensure_ascii=False),
+                            1 if (bool(existing["pinned"]) or bool(row["pinned"])) else 0,
+                            now,
+                            str(existing["id"]),
+                        ),
+                    )
+                    tx.execute("DELETE FROM memories WHERE id = ?", (str(row["id"]),))
+                    memories_deduped += 1
+                else:
+                    tx.execute(
+                        "UPDATE memories SET scope_id = ?, updated_at = ? WHERE id = ?",
+                        (target_id, now, str(row["id"])),
+                    )
+                    memories_moved += 1
+            merged_summary = str(target["summary"] or "").strip()
+            source_summary = str(source["summary"] or "").strip()
+            if source_summary:
+                addition = f"Merged from {source['code']}: {source_summary}"
+                merged_summary = f"{merged_summary}\n{addition}".strip() if merged_summary else addition
+            tx.execute(
+                "UPDATE project_sessions SET summary = ?, updated_at = ?, last_active_at = ?"
+                " WHERE id = ?",
+                (merged_summary[:4000], now, now, target_id),
+            )
+            tx.execute(
+                "UPDATE project_sessions SET status = 'archived', updated_at = ? WHERE id = ?",
+                (now, source_id),
+            )
+            row = tx.execute(
+                "SELECT * FROM project_sessions WHERE id = ?", (target_id,)
+            ).fetchone()
+        result = self._project_session(row)
+        result["works_moved"] = int(works_moved)
+        result["memories_moved"] = int(memories_moved)
+        result["memories_deduped"] = int(memories_deduped)
+        return result
+
+    def move_works_to_session(
+        self, source_id: str, target_id: str, work_ids: list[str]
+    ) -> int:
+        now = time.time()
+        moved = 0
+        with self.tx() as tx:
+            for work_id in work_ids:
+                row = tx.execute(
+                    "SELECT * FROM works WHERE id = ? AND session_id = ?",
+                    (work_id, source_id),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("work_not_in_source_session")
+            for work_id in work_ids:
+                row = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
+                tx.execute(
+                    "UPDATE works SET session_id = ?, updated_at = ? WHERE id = ?",
+                    (target_id, now, work_id),
+                )
+                thread_id = str(row["thread_id"] or "") if row is not None else ""
+                if thread_id:
+                    tx.execute(
+                        "INSERT OR IGNORE INTO thread_sessions"
+                        " (thread_id, session_id, created_at) VALUES (?, ?, ?)",
+                        (thread_id, target_id, now),
+                    )
+                moved += 1
+            tx.execute(
+                "UPDATE project_sessions SET updated_at = ?, last_active_at = ? WHERE id = ?",
+                (now, now, target_id),
+            )
+        return moved
+
+    def touch_project_session(self, session_id: str) -> None:
         now = time.time()
         with self.tx() as tx:
             tx.execute(
-                "INSERT INTO threads (id, channel, external_key, title, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(channel, external_key) DO UPDATE SET updated_at = excluded.updated_at",
-                (_new_id("th"), channel, external_key, title[:200], now, now),
+                "UPDATE project_sessions SET last_active_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, session_id),
+            )
+
+    def attach_thread(self, session_ref: str, thread_id: str) -> dict[str, Any] | None:
+        now = time.time()
+        with self.tx() as tx:
+            session = self._resolve_session_row(tx, session_ref)
+            if session is None:
+                return None
+            thread = tx.execute(
+                "SELECT * FROM threads WHERE id = ?", (thread_id,)
+            ).fetchone()
+            if thread is None:
+                raise ValueError("thread_not_found")
+            tx.execute(
+                "INSERT OR IGNORE INTO thread_sessions (thread_id, session_id, created_at)"
+                " VALUES (?, ?, ?)",
+                (thread_id, str(session["id"]), now),
+            )
+            tx.execute(
+                "UPDATE project_sessions SET last_active_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, str(session["id"])),
             )
             row = tx.execute(
-                "SELECT * FROM threads WHERE channel = ? AND external_key = ?",
-                (channel, external_key),
+                "SELECT * FROM project_sessions WHERE id = ?", (str(session["id"]),)
             ).fetchone()
-        return dict(row)
+        return self._project_session(row)
+
+    def detach_thread(self, session_ref: str, thread_id: str) -> bool:
+        with self.tx() as tx:
+            session = self._resolve_session_row(tx, session_ref)
+            if session is None:
+                return False
+            cursor = tx.execute(
+                "DELETE FROM thread_sessions WHERE session_id = ? AND thread_id = ?",
+                (str(session["id"]), thread_id),
+            )
+        return cursor.rowcount == 1
+
+    def touch_project_sessions_for_thread(self, thread_id: str) -> None:
+        now = time.time()
+        with self.tx() as tx:
+            tx.execute(
+                "UPDATE project_sessions SET last_active_at = ?, updated_at = ?"
+                " WHERE id IN (SELECT session_id FROM thread_sessions WHERE thread_id = ?)",
+                (now, now, thread_id),
+            )
+
+    def list_project_sessions_for_thread(self, thread_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT s.* FROM project_sessions AS s"
+            " JOIN thread_sessions AS ts ON ts.session_id = s.id"
+            " WHERE ts.thread_id = ? ORDER BY s.last_active_at DESC, s.rowid DESC",
+            (thread_id,),
+        ).fetchall()
+        return [self._project_session(row) for row in rows]
+
+    def list_threads_for_session(self, session_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT t.* FROM threads AS t"
+            " JOIN thread_sessions AS ts ON ts.thread_id = t.id"
+            " WHERE ts.session_id = ? ORDER BY t.last_message_at DESC, t.rowid DESC",
+            (session_id,),
+        ).fetchall()
+        return [self._thread(row) for row in rows]
+
+    # ---------------- threads and messages ----------------
+
+    def ensure_thread(self, channel: str, external_key: str, title: str = "") -> dict[str, Any]:
+        ch = str(channel or "").strip()[:64] or "console"
+        key = str(external_key or "").strip()[:200] or _new_id("th")
+        now = time.time()
+        clean_title = " ".join(str(title or "").split())[:200]
+        with self.tx() as tx:
+            existing = tx.execute(
+                "SELECT * FROM threads WHERE channel = ? AND external_key = ?", (ch, key)
+            ).fetchone()
+            if existing is not None:
+                tx.execute(
+                    "UPDATE threads SET updated_at = ? WHERE id = ?", (now, str(existing["id"]))
+                )
+                if clean_title and not existing["title"]:
+                    tx.execute(
+                        "UPDATE threads SET title = ? WHERE id = ?",
+                        (clean_title, str(existing["id"])),
+                    )
+                row = tx.execute(
+                    "SELECT * FROM threads WHERE id = ?", (str(existing["id"]),)
+                ).fetchone()
+            else:
+                thread_id = _new_id("th")
+                tx.execute(
+                    "INSERT INTO threads"
+                    " (id, channel, external_key, title, created_at, updated_at, last_message_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (thread_id, ch, key, clean_title, now, now, now),
+                )
+                row = tx.execute(
+                    "SELECT * FROM threads WHERE id = ?", (thread_id,)
+                ).fetchone()
+        return self._thread(row)
+
+    def create_thread(self, *, title: str = "", channel: str = "console") -> dict[str, Any]:
+        return self.ensure_thread(channel, _new_id("c"), title=title)
 
     def get_thread(self, thread_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM threads WHERE id = ?", (thread_id,)
         ).fetchone()
-        return dict(row) if row is not None else None
+        return self._thread(row) if row is not None else None
 
-    def list_threads(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def get_thread_by(self, channel: str, external_key: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM threads WHERE channel = ? AND external_key = ?",
+            (channel, external_key),
+        ).fetchone()
+        return self._thread(row) if row is not None else None
+
+    def list_threads(self, *, limit: int = 50, include_archived: bool = False) -> list[dict[str, Any]]:
+        where = "" if include_archived else " WHERE t.archived_at IS NULL"
         rows = self._conn.execute(
             "SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS message_count"
-            " FROM threads AS t ORDER BY t.updated_at DESC, t.rowid DESC LIMIT ?",
-            (models.bounded_limit(limit, 50, 200),),
+            " FROM threads AS t" + where +
+            " ORDER BY t.last_message_at DESC, t.rowid DESC LIMIT ?",
+            (models.bounded_limit(limit, 50, 500),),
         ).fetchall()
-        return [
-            {
-                "id": str(row["id"]),
-                "channel": str(row["channel"]),
-                "external_key": str(row["external_key"]),
-                "title": str(row["title"]),
-                "message_count": int(row["message_count"]),
-                "created_at": float(row["created_at"]),
-                "updated_at": float(row["updated_at"]),
-            }
-            for row in rows
-        ]
+        return [self._thread(row) for row in rows]
+
+    def update_thread(
+        self,
+        thread_id: str,
+        *,
+        title: str | None = None,
+        archived: bool | None = None,
+    ) -> dict[str, Any] | None:
+        row = self.get_thread(thread_id)
+        if row is None:
+            return None
+        now = time.time()
+        fields: list[str] = []
+        params: list[Any] = []
+        if title is not None:
+            fields.append("title = ?")
+            params.append(" ".join(str(title).split())[:200])
+        if archived is not None:
+            fields.append("archived_at = ?")
+            params.append(now if archived else None)
+        fields.append("updated_at = ?")
+        params.append(now)
+        params.append(thread_id)
+        with self.tx() as tx:
+            tx.execute("UPDATE threads SET " + ", ".join(fields) + " WHERE id = ?", params)
+            updated = tx.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        return self._thread(updated)
+
+    def set_thread_summary(self, thread_id: str, summary: str, upto_message_id: str) -> None:
+        now = time.time()
+        with self.tx() as tx:
+            tx.execute(
+                "UPDATE threads SET summary = ?, summary_upto_message_id = ?, updated_at = ?"
+                " WHERE id = ?",
+                (str(summary)[:4000], upto_message_id, now, thread_id),
+            )
+
+    def append_message(
+        self,
+        thread_id: str,
+        role: str,
+        content: str,
+        *,
+        author: str = "",
+        channel: str = "",
+        event_id: str = "",
+    ) -> dict[str, Any]:
+        if role not in ("user", "assistant", "system"):
+            raise ValueError(f"invalid message role: {role}")
+        now = time.time()
+        message_id = _new_id("msg")
+        with self.tx() as tx:
+            if tx.execute("SELECT 1 FROM threads WHERE id = ?", (thread_id,)).fetchone() is None:
+                raise ValueError("thread_not_found")
+            tx.execute(
+                "INSERT INTO messages"
+                " (id, thread_id, role, author, content, channel, event_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (message_id, thread_id, role, author[:200], content[:16000], channel[:64], event_id, now),
+            )
+            tx.execute(
+                "UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, thread_id),
+            )
+            row = tx.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return self._message(row)
+
+    def thread_messages(
+        self,
+        thread_id: str,
+        *,
+        limit: int = 100,
+        after: str = "",
+        before: str = "",
+    ) -> list[dict[str, Any]]:
+        limit = models.bounded_limit(limit, 100, 500)
+        if after:
+            anchor = self._conn.execute(
+                "SELECT rowid FROM messages WHERE id = ? AND thread_id = ?", (after, thread_id)
+            ).fetchone()
+            if anchor is None:
+                return []
+            rows = self._conn.execute(
+                "SELECT * FROM messages WHERE thread_id = ? AND rowid > ?"
+                " ORDER BY rowid ASC LIMIT ?",
+                (thread_id, int(anchor["rowid"]), limit),
+            ).fetchall()
+            return [self._message(row) for row in rows]
+        if before:
+            anchor = self._conn.execute(
+                "SELECT rowid FROM messages WHERE id = ? AND thread_id = ?", (before, thread_id)
+            ).fetchone()
+            if anchor is None:
+                return []
+            rows = self._conn.execute(
+                "SELECT * FROM (SELECT rowid AS _rid, * FROM messages"
+                " WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?)"
+                " ORDER BY _rid ASC",
+                (thread_id, int(anchor["rowid"]), limit),
+            ).fetchall()
+            return [self._message(row) for row in rows]
+        rows = self._conn.execute(
+            "SELECT * FROM (SELECT rowid AS _rid, * FROM messages WHERE thread_id = ?"
+            " ORDER BY rowid DESC LIMIT ?) ORDER BY _rid ASC",
+            (thread_id, limit),
+        ).fetchall()
+        return [self._message(row) for row in rows]
+
+    def recent_thread_messages(self, thread_id: str, limit: int = 12) -> list[dict[str, Any]]:
+        return self.thread_messages(thread_id, limit=models.bounded_limit(limit, 12, 200))
+
+    def messages_after(self, thread_id: str, after_message_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        if after_message_id:
+            return self.thread_messages(thread_id, after=after_message_id, limit=limit)
+        return self.thread_messages(thread_id, limit=limit)
+
+    def message_count(self, thread_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM messages WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        return int(row["total"])
+
+    def reply_for_event(self, event_id: str) -> str:
+        row = self._conn.execute(
+            "SELECT content FROM messages WHERE event_id = ? AND role = 'assistant'"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (event_id,),
+        ).fetchone()
+        return str(row["content"]) if row is not None else ""
+
+    def thread_pending_count(self, thread_id: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM events WHERE thread_id = ?"
+            " AND status IN ('pending', 'processing')",
+            (thread_id,),
+        ).fetchone()
+        return int(row["total"])
+
+    # ---------------- events ----------------
+
+    def _insert_event_tx(
+        self,
+        tx: sqlite3.Connection,
+        *,
+        source: str,
+        external_id: str,
+        event_type: str,
+        thread_id: str,
+        actor: str,
+        text: str,
+        payload: dict[str, Any] | None,
+        status: str,
+        now: float,
+    ) -> str:
+        event_id = _new_id("ev")
+        tx.execute(
+            "INSERT INTO events"
+            " (id, source, external_id, type, thread_id, actor, text, payload,"
+            "  status, attempts, available_at, batch_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', ?, ?)",
+            (
+                event_id,
+                source,
+                external_id,
+                event_type[:64],
+                thread_id,
+                actor[:200],
+                text,
+                json.dumps(payload or {}, ensure_ascii=False),
+                status,
+                now,
+                now,
+                now,
+            ),
+        )
+        return event_id
+
+    def event_exists(self, source: str, external_id: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM events WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        return row is not None
+
+    def ingest_event(
+        self,
+        *,
+        source: str,
+        external_id: str,
+        event_type: str,
+        thread_id: str,
+        actor: str = "",
+        text: str = "",
+        payload: dict[str, Any] | None = None,
+        status: str = models.EVENT_PENDING,
+        message_role: str = "",
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+        """Store one idempotent event; message/notice project into messages in the same tx."""
+        now = time.time()
+        if status not in models.EVENT_STATUSES:
+            raise ValueError(f"invalid event status: {status}")
+        with self.tx() as tx:
+            existing = tx.execute(
+                "SELECT * FROM events WHERE source = ? AND external_id = ?",
+                (source, external_id),
+            ).fetchone()
+            if existing is not None:
+                return self._event(existing), None, False
+            event_payload = dict(payload or {})
+            if message_role:
+                if message_role not in ("user", "system"):
+                    raise ValueError(f"invalid message role: {message_role}")
+                event_id = _new_id("ev")
+                message_id = _new_id("msg")
+                event_payload.setdefault("message_id", message_id)
+                tx.execute(
+                    "INSERT INTO events"
+                    " (id, source, external_id, type, thread_id, actor, text, payload,"
+                    "  status, attempts, available_at, batch_id, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', ?, ?)",
+                    (
+                        event_id,
+                        source,
+                        external_id,
+                        event_type[:64],
+                        thread_id,
+                        actor[:200],
+                        text,
+                        json.dumps(event_payload, ensure_ascii=False),
+                        status,
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                tx.execute(
+                    "INSERT INTO messages"
+                    " (id, thread_id, role, author, content, channel, event_id, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        message_id,
+                        thread_id,
+                        message_role,
+                        actor[:200],
+                        text[:16000],
+                        source[:64],
+                        event_id,
+                        now,
+                    ),
+                )
+                tx.execute(
+                    "UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?",
+                    (now, now, thread_id),
+                )
+                row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+                message = tx.execute(
+                    "SELECT * FROM messages WHERE id = ?", (message_id,)
+                ).fetchone()
+                return self._event(row), self._message(message), True
+            event_id = self._insert_event_tx(
+                tx,
+                source=source,
+                external_id=external_id,
+                event_type=event_type,
+                thread_id=thread_id,
+                actor=actor,
+                text=text,
+                payload=event_payload,
+                status=status,
+                now=now,
+            )
+            row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+        return self._event(row), None, True
 
     def enqueue_event(
         self,
@@ -431,33 +1208,63 @@ class AgentStore:
             ).fetchone()
             if existing is not None:
                 return self._event(existing), False
-            event_id = _new_id("ev")
-            tx.execute(
-                "INSERT INTO events"
-                " (id, source, external_id, type, thread_id, actor, text, payload,"
-                "  status, attempts, available_at, batch_id, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', ?, ?)",
-                (
-                    event_id,
-                    source,
-                    external_id,
-                    event_type[:64],
-                    thread_id,
-                    actor[:200],
-                    text,
-                    json.dumps(payload or {}, ensure_ascii=False),
-                    status,
-                    now,
-                    now,
-                    now,
-                ),
+            event_id = self._insert_event_tx(
+                tx,
+                source=source,
+                external_id=external_id,
+                event_type=event_type,
+                thread_id=thread_id,
+                actor=actor,
+                text=text,
+                payload=payload,
+                status=status,
+                now=now,
             )
             row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
         return self._event(row), True
 
     def get_event(self, event_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+        return self._event(row) if row is not None else None
+
+    def recent_events(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (models.bounded_limit(limit, 50, 200),),
+        ).fetchall()
+        return [self._event(row) for row in rows]
+
+    def pending_event_count(self, thread_id: str = "") -> int:
+        if thread_id:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM events WHERE thread_id = ? AND status = 'pending'",
+                (thread_id,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS total FROM events WHERE status = 'pending'"
+            ).fetchone()
+        return int(row["total"])
+
+    def pending_tick_count(self, thread_id: str) -> int:
         row = self._conn.execute(
-            "SELECT * FROM events WHERE id = ?", (event_id,)
+            "SELECT COUNT(*) AS total FROM events WHERE thread_id = ? AND type = ?"
+            " AND status IN ('pending', 'processing')",
+            (thread_id, models.EVENT_TICK),
+        ).fetchone()
+        return int(row["total"])
+
+    def failed_event_count(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM events WHERE status = 'failed'"
+        ).fetchone()
+        return int(row["total"])
+
+    def pending_tick_event(self, thread_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM events WHERE thread_id = ? AND type = ? AND status = 'pending'"
+            " ORDER BY created_at ASC LIMIT 1",
+            (thread_id, models.EVENT_TICK),
         ).fetchone()
         return self._event(row) if row is not None else None
 
@@ -494,75 +1301,6 @@ class AgentStore:
             ).fetchall()
         return turn_id, [self._event(row) for row in updated]
 
-    def fail_turn(
-        self, turn_id: str, event_ids: list[str], error: str
-    ) -> list[dict[str, Any]]:
-        """Return a failed turn's events to the queue; events past the attempt cap fail.
-
-        Returns the events that became permanently ``failed`` so the caller can escalate
-        them. System notices are never abandoned: they keep retrying so the Router can
-        still explain the failure once the model recovers.
-        """
-        now = time.time()
-        abandoned_ids: list[str] = []
-        with self.tx() as tx:
-            for event_id in event_ids:
-                row = tx.execute(
-                    "SELECT type, attempts FROM events WHERE id = ? AND status = 'processing'",
-                    (event_id,),
-                ).fetchone()
-                if row is None:
-                    continue
-                attempts = int(row["attempts"])
-                if (
-                    attempts >= models.MAX_EVENT_ATTEMPTS
-                    and str(row["type"]) != models.EVENT_NOTICE
-                ):
-                    tx.execute(
-                        "UPDATE events SET status = 'failed', batch_id = '',"
-                        " processed_at = ?, updated_at = ? WHERE id = ?",
-                        (now, now, event_id),
-                    )
-                    abandoned_ids.append(event_id)
-                    continue
-                backoff = min(60.0, float(2 ** min(attempts, 5)))
-                tx.execute(
-                    "UPDATE events SET status = 'pending', batch_id = '',"
-                    " available_at = ?, updated_at = ? WHERE id = ?",
-                    (now + backoff, now, event_id),
-                )
-            tx.execute(
-                "UPDATE turns SET status = 'failed', error = ?, finished_at = ?"
-                " WHERE id = ?",
-                (error[:1000], now, turn_id),
-            )
-            abandoned: list[dict[str, Any]] = []
-            for event_id in abandoned_ids:
-                row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
-                if row is not None:
-                    abandoned.append(self._event(row))
-        return abandoned
-
-    def requeue_failed_event(self, event_id: str) -> dict[str, Any] | None:
-        """Return a permanently failed event to the queue; ignores its pending failure notice."""
-        now = time.time()
-        with self.tx() as tx:
-            cursor = tx.execute(
-                "UPDATE events SET status = 'pending', batch_id = '', attempts = 0,"
-                " available_at = ?, processed_at = NULL, updated_at = ?"
-                " WHERE id = ? AND status = 'failed'",
-                (now, now, event_id),
-            )
-            if cursor.rowcount != 1:
-                return None
-            tx.execute(
-                "UPDATE events SET status = 'ignored', updated_at = ?"
-                " WHERE source = 'system' AND external_id = ? AND status = 'pending'",
-                (now, f"event-failed:{event_id}"),
-            )
-            row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
-        return self._event(row)
-
     def finish_turn(
         self,
         turn_id: str,
@@ -587,28 +1325,143 @@ class AgentStore:
                 (int(prompt_tokens), int(completion_tokens), now, turn_id),
             )
 
-    def pending_event_count(self) -> int:
-        row = self._conn.execute(
-            "SELECT COUNT(*) FROM events WHERE status = 'pending'"
-        ).fetchone()
-        return int(row[0])
+    def fail_turn(self, turn_id: str, event_ids: list[str], error: str) -> dict[str, Any]:
+        now = time.time()
+        failed: list[str] = []
+        notices: list[str] = []
+        with self.tx() as tx:
+            for event_id in event_ids:
+                row = tx.execute(
+                    "SELECT * FROM events WHERE id = ? AND status = 'processing'", (event_id,)
+                ).fetchone()
+                if row is None:
+                    continue
+                attempts = int(row["attempts"])
+                if row["type"] != models.EVENT_NOTICE and attempts >= models.MAX_EVENT_ATTEMPTS:
+                    tx.execute(
+                        "UPDATE events SET status = 'failed', batch_id = '', updated_at = ?"
+                        " WHERE id = ?",
+                        (now, event_id),
+                    )
+                    failed.append(event_id)
+                    self._decision_tx(
+                        tx,
+                        actor="system",
+                        action="event_failed",
+                        args={"event_id": event_id, "type": str(row["type"]), "attempts": attempts},
+                        result={"ok": False, "error": error[:500]},
+                        event_id=event_id,
+                        now=now,
+                    )
+                    notice_external = f"event-failed:{event_id}"
+                    existing = tx.execute(
+                        "SELECT id FROM events WHERE source = 'system' AND external_id = ?",
+                        (notice_external,),
+                    ).fetchone()
+                    if existing is None:
+                        notice_text = (
+                            f"An event could not be processed after {attempts} attempts and was"
+                            f" marked failed ({error[:200]}). Tell the client plainly and suggest"
+                            " the next step; an operator can retry it from the activity view."
+                        )
+                        notice_id = _new_id("ev")
+                        payload = {"failed_event_id": event_id, "error": error[:500]}
+                        tx.execute(
+                            "INSERT INTO events"
+                            " (id, source, external_id, type, thread_id, actor, text, payload,"
+                            "  status, attempts, available_at, batch_id, created_at, updated_at)"
+                            " VALUES (?, 'system', ?, 'notice', ?, 'system', ?, ?, 'pending', 0, ?, '', ?, ?)",
+                            (
+                                notice_id,
+                                notice_external,
+                                str(row["thread_id"]),
+                                notice_text,
+                                json.dumps(payload, ensure_ascii=False),
+                                now,
+                                now,
+                                now,
+                            ),
+                        )
+                        self._insert_message_tx(
+                            tx,
+                            thread_id=str(row["thread_id"]),
+                            role="system",
+                            content=notice_text,
+                            author="system",
+                            channel="system",
+                            event_id=notice_id,
+                            now=now,
+                        )
+                        notices.append(notice_id)
+                else:
+                    backoff = min(60.0, float(2 ** min(attempts, 5)))
+                    tx.execute(
+                        "UPDATE events SET status = 'pending', batch_id = '',"
+                        " available_at = ?, updated_at = ? WHERE id = ?",
+                        (now + backoff, now, event_id),
+                    )
+            tx.execute(
+                "UPDATE turns SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+                (error[:1000], now, turn_id),
+            )
+        return {"failed": failed, "notices": notices}
 
-    def failed_event_count(self) -> int:
-        row = self._conn.execute(
-            "SELECT COUNT(*) FROM events WHERE status = 'failed'"
-        ).fetchone()
-        return int(row[0])
+    def _insert_message_tx(
+        self,
+        tx: sqlite3.Connection,
+        *,
+        thread_id: str,
+        role: str,
+        content: str,
+        author: str = "",
+        channel: str = "",
+        event_id: str = "",
+        now: float,
+    ) -> str:
+        message_id = _new_id("msg")
+        tx.execute(
+            "INSERT INTO messages"
+            " (id, thread_id, role, author, content, channel, event_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (message_id, thread_id, role, author[:200], content[:16000], channel[:64], event_id, now),
+        )
+        tx.execute(
+            "UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, thread_id),
+        )
+        return message_id
 
-    def recent_events(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """The newest events first, for operators watching the stream."""
-        rows = self._conn.execute(
-            "SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (models.bounded_limit(limit, 50, 200),),
-        ).fetchall()
-        return [self._event(row) for row in rows]
+    def retry_event(self, event_id: str, actor: str = "operator") -> dict[str, Any]:
+        now = time.time()
+        with self.tx() as tx:
+            row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            if row is None:
+                raise ValueError("event_not_found")
+            if str(row["status"]) != "failed":
+                raise ConflictError(f"event_not_failed:{row['status']}")
+            tx.execute(
+                "UPDATE events SET status = 'pending', attempts = 0, available_at = ?,"
+                " batch_id = '', updated_at = ? WHERE id = ?",
+                (now, now, event_id),
+            )
+            tx.execute(
+                "UPDATE events SET status = 'ignored', updated_at = ?"
+                " WHERE source = 'system' AND external_id = ? AND status = 'pending'",
+                (now, f"event-failed:{event_id}"),
+            )
+            self._decision_tx(
+                tx,
+                actor=actor,
+                action="event_retried",
+                args={"event_id": event_id},
+                result={"ok": True},
+                event_id=event_id,
+                now=now,
+            )
+            updated = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+        return self._event(updated)
 
     def requeue_processing_events(self) -> int:
-        """Return events claimed by a turn that never finished (a crash); startup only."""
         now = time.time()
         with self.tx() as tx:
             cursor = tx.execute(
@@ -624,70 +1477,29 @@ class AgentStore:
             )
         return count
 
-    def append_message(
-        self,
-        thread_id: str,
-        role: str,
-        content: str,
-        *,
-        channel: str = "",
-        event_id: str = "",
-    ) -> dict[str, Any]:
+    def mark_event_status(self, event_id: str, status: str) -> None:
+        if status not in models.EVENT_STATUSES:
+            raise ValueError(f"invalid event status: {status}")
         now = time.time()
-        message_id = _new_id("msg")
         with self.tx() as tx:
             tx.execute(
-                "INSERT INTO messages"
-                " (id, thread_id, role, content, channel, event_id, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "UPDATE events SET status = ?, batch_id = '', processed_at = ?, updated_at = ?"
+                " WHERE id = ?",
                 (
-                    message_id,
-                    thread_id,
-                    role[:32],
-                    content[:16000],
-                    channel[:64],
-                    event_id,
+                    status,
+                    now if status in (models.EVENT_DONE, models.EVENT_IGNORED) else None,
                     now,
+                    event_id,
                 ),
             )
-            row = tx.execute(
-                "SELECT * FROM messages WHERE id = ?", (message_id,)
-            ).fetchone()
-        return self._message(row)
 
-    def recent_messages(self, *, limit: int = 12) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT * FROM (SELECT rowid AS _rid, * FROM messages"
-            " ORDER BY created_at DESC, rowid DESC LIMIT ?)"
-            " ORDER BY created_at ASC, _rid ASC",
-            (max(1, int(limit)),),
-        ).fetchall()
-        return [self._message(row) for row in rows]
-
-    def reply_for_event(self, event_id: str) -> str:
-        row = self._conn.execute(
-            "SELECT content FROM messages WHERE event_id = ? AND role = 'assistant'"
-            " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (event_id,),
-        ).fetchone()
-        return str(row["content"]) if row is not None else ""
-
-    def thread_messages(self, thread_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
-        """One thread's conversation, oldest first."""
-        rows = self._conn.execute(
-            "SELECT * FROM (SELECT rowid AS _rid, * FROM messages WHERE thread_id = ?"
-            " ORDER BY created_at DESC, rowid DESC LIMIT ?)"
-            " ORDER BY created_at ASC, _rid ASC",
-            (thread_id, models.bounded_limit(limit, 100, 500)),
-        ).fetchall()
-        return [self._message(row) for row in rows]
-
-    # ---------------- works and sessions ----------------
+    # ---------------- works ----------------
 
     def create_work(
         self,
         *,
-        thread_id: str,
+        session_id: str,
+        thread_id: str = "",
         title: str,
         summary: str = "",
         acceptance: list[str] | None = None,
@@ -701,29 +1513,32 @@ class AgentStore:
         now = time.time()
         with self.tx() as tx:
             if tx.execute(
+                "SELECT 1 FROM project_sessions WHERE id = ?", (session_id,)
+            ).fetchone() is None:
+                raise ValueError("session_not_found")
+            if thread_id and tx.execute(
                 "SELECT 1 FROM threads WHERE id = ?", (thread_id,)
             ).fetchone() is None:
                 raise ValueError("thread_not_found")
             for _ in range(8):
                 code = "W-" + uuid.uuid4().hex[:6].upper()
-                if tx.execute(
-                    "SELECT 1 FROM works WHERE code = ?", (code,)
-                ).fetchone() is None:
+                if tx.execute("SELECT 1 FROM works WHERE code = ?", (code,)).fetchone() is None:
                     break
             else:
                 raise RuntimeError("could not allocate work code")
             work_id = _new_id("wk")
             tx.execute(
                 "INSERT INTO works"
-                " (id, code, thread_id, title, summary, status, acceptance, scope,"
+                " (id, code, session_id, thread_id, title, summary, status, acceptance, scope,"
                 "  plan_first, origin_event_id, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
                 (
                     work_id,
                     code,
-                    thread_id,
+                    session_id,
+                    thread_id or None,
                     clean_title,
-                    str(summary or "")[:models.MAX_SUMMARY_CHARS],
+                    str(summary or "")[: models.MAX_SUMMARY_CHARS],
                     json.dumps(models.clean_acceptance(acceptance), ensure_ascii=False),
                     json.dumps(models.clean_scope(scope), ensure_ascii=False),
                     1 if plan_first else 0,
@@ -747,23 +1562,37 @@ class AgentStore:
         return self._work(row) if row is not None else None
 
     def list_works(
-        self, *, limit: int = 12, statuses: list[str] | None = None
+        self,
+        *,
+        limit: int = 50,
+        statuses: list[str] | None = None,
+        session_id: str = "",
     ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
         params: list[Any] = []
-        where = ""
         if statuses:
-            marks = ",".join("?" for _ in statuses)
-            where = f" WHERE status IN ({marks})"
+            clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             params.extend(statuses)
-        params.append(models.bounded_limit(limit, 12, 100))
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(models.bounded_limit(limit, 50, 200))
         rows = self._conn.execute(
             "SELECT * FROM works" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             params,
         ).fetchall()
         return [self._work(row) for row in rows]
 
+    def queued_works(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM works WHERE status = 'queued' ORDER BY updated_at ASC, rowid ASC LIMIT ?",
+            (models.bounded_limit(limit, 50, 100),),
+        ).fetchall()
+        return [self._work(row) for row in rows]
+
     def search_works(
-        self, query: str, *, status: str = "", limit: int = 5
+        self, query: str, *, status: str = "", session_id: str = "", limit: int = 5
     ) -> list[dict[str, Any]]:
         terms = [" ".join(part.split()) for part in str(query or "").split() if part.strip()][:8]
         if status and status not in models.WORK_STATUSES:
@@ -773,6 +1602,9 @@ class AgentStore:
         if status:
             clauses.append("status = ?")
             params.append(status)
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
         for term in terms:
             escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             clauses.append(
@@ -788,11 +1620,23 @@ class AgentStore:
         ).fetchall()
         return [self._work(row) for row in rows]
 
-    def open_report_count(self) -> int:
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS total FROM reports WHERE status = 'open'"
-        ).fetchone()
-        return int(row["total"])
+    def search_threads(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+        terms = [" ".join(part.split()) for part in str(query or "").split() if part.strip()][:8]
+        if not terms:
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        for term in terms:
+            escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("lower(title || ' ' || summary) LIKE ? ESCAPE '\\'")
+            params.append(f"%{escaped}%")
+        params.append(models.bounded_limit(limit, 5, 20))
+        rows = self._conn.execute(
+            "SELECT * FROM threads WHERE " + " AND ".join(clauses) +
+            " ORDER BY last_message_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [self._thread(row) for row in rows]
 
     def work_counts(self) -> dict[str, int]:
         rows = self._conn.execute(
@@ -800,28 +1644,27 @@ class AgentStore:
         ).fetchall()
         return {str(row["status"]): int(row["total"]) for row in rows}
 
-    def metrics(self) -> dict[str, Any]:
-        """Counts by state for operators; never any work content."""
+    def count_queued_works(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM works WHERE status = 'queued'"
+        ).fetchone()
+        return int(row["total"])
 
-        def by(table: str, column: str) -> dict[str, int]:
+    def works_in_session(
+        self, session_id: str, *, active_only: bool = False, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        if active_only:
             rows = self._conn.execute(
-                f"SELECT {column} AS key, COUNT(*) AS total FROM {table} GROUP BY {column}"
+                "SELECT * FROM works WHERE session_id = ? AND status IN ('queued','active','waiting','review')"
+                " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                (session_id, models.bounded_limit(limit, 50, 200)),
             ).fetchall()
-            return {str(row["key"]): int(row["total"]) for row in rows}
-
-        return {
-            "works": self.work_counts(),
-            "sessions": by("sessions", "status"),
-            "reports": by("reports", "status"),
-            "submissions": by("submissions", "status"),
-            "events": by("events", "type"),
-            "events_pending": self.pending_event_count(),
-            "events_failed": self.failed_event_count(),
-            "reports_open": self.open_report_count(),
-            "turns": int(
-                self._conn.execute("SELECT COUNT(*) AS total FROM turns").fetchone()["total"]
-            ),
-        }
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM works WHERE session_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                (session_id, models.bounded_limit(limit, 50, 200)),
+            ).fetchall()
+        return [self._work(row) for row in rows]
 
     def _set_status(
         self,
@@ -857,48 +1700,50 @@ class AgentStore:
             raise ValueError(f"invalid work status: {to_state}")
         return self._set_status("works", work_id, to_state, from_states)
 
+    # ---------------- worker sessions, subscriptions, inbox ----------------
+
     def start_session(self, work_id: str) -> dict[str, Any]:
         now = time.time()
         with self.tx() as tx:
             work = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
             if work is None:
                 raise ValueError("work_not_found")
-            if str(work["status"]) != models.WORK_OPEN:
-                raise ConflictError(f"work_not_open:{work['status']}")
+            status = str(work["status"])
+            if status not in (models.WORK_OPEN, models.WORK_QUEUED):
+                raise ConflictError(f"work_not_open:{status}")
             if tx.execute(
-                "SELECT 1 FROM sessions WHERE work_id = ?"
+                "SELECT 1 FROM worker_sessions WHERE work_id = ?"
                 " AND status IN ('active', 'waiting', 'submitted')",
                 (work_id,),
             ).fetchone() is not None:
                 raise ConflictError("work_already_has_session")
             session_id = _new_id("ws")
             tx.execute(
-                "INSERT INTO sessions"
-                " (id, work_id, status, created_at, updated_at)"
+                "INSERT INTO worker_sessions (id, work_id, status, created_at, updated_at)"
                 " VALUES (?, ?, 'active', ?, ?)",
                 (session_id, work_id, now, now),
             )
             cursor = tx.execute(
                 "UPDATE works SET status = 'active', updated_at = ?"
-                " WHERE id = ? AND status = 'open'",
+                " WHERE id = ? AND status IN ('open', 'queued')",
                 (now, work_id),
             )
             if cursor.rowcount != 1:
                 raise ConflictError("work_not_open")
             row = tx.execute(
-                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+                "SELECT * FROM worker_sessions WHERE id = ?", (session_id,)
             ).fetchone()
         return self._session(row)
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
-            "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            "SELECT * FROM worker_sessions WHERE id = ?", (session_id,)
         ).fetchone()
         return self._session(row) if row is not None else None
 
     def live_session_for_work(self, work_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
-            "SELECT * FROM sessions WHERE work_id = ?"
+            "SELECT * FROM worker_sessions WHERE work_id = ?"
             " AND status IN ('active', 'waiting', 'submitted')"
             " ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (work_id,),
@@ -922,7 +1767,7 @@ class AgentStore:
             params.extend(statuses)
         params.append(models.bounded_limit(limit, 50, 500))
         rows = self._conn.execute(
-            "SELECT * FROM sessions"
+            "SELECT * FROM worker_sessions"
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
             + " ORDER BY created_at DESC, rowid DESC LIMIT ?",
             params,
@@ -938,7 +1783,125 @@ class AgentStore:
     ) -> bool:
         if to_state not in models.SESSION_STATUSES:
             raise ValueError(f"invalid session status: {to_state}")
-        return self._set_status("sessions", session_id, to_state, from_states)
+        return self._set_status("worker_sessions", session_id, to_state, from_states)
+
+    def subscribe(self, thread_id: str, session_id: str) -> dict[str, Any] | None:
+        now = time.time()
+        with self.tx() as tx:
+            existing = tx.execute(
+                "SELECT * FROM subscriptions WHERE thread_id = ? AND session_id = ? AND status = 'active'",
+                (thread_id, session_id),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+            sub_id = _new_id("sub")
+            tx.execute(
+                "INSERT INTO subscriptions (id, thread_id, session_id, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, 'active', ?, ?)",
+                (sub_id, thread_id, session_id, now, now),
+            )
+            row = tx.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return dict(row)
+
+    def release_subscriptions(self, session_id: str) -> int:
+        now = time.time()
+        with self.tx() as tx:
+            cursor = tx.execute(
+                "UPDATE subscriptions SET status = 'released', updated_at = ?"
+                " WHERE session_id = ? AND status = 'active'",
+                (now, session_id),
+            )
+        return cursor.rowcount
+
+    def release_subscription(self, session_id: str, thread_id: str) -> int:
+        now = time.time()
+        with self.tx() as tx:
+            cursor = tx.execute(
+                "UPDATE subscriptions SET status = 'released', updated_at = ?"
+                " WHERE session_id = ? AND thread_id = ? AND status = 'active'",
+                (now, session_id, thread_id),
+            )
+        return cursor.rowcount
+
+    def active_subscriptions_for_thread(self, thread_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT s.id AS subscription_id, s.session_id, s.thread_id, ws.work_id,"
+            " ws.status AS session_status, w.code AS work_code"
+            " FROM subscriptions AS s"
+            " JOIN worker_sessions AS ws ON ws.id = s.session_id"
+            " JOIN works AS w ON w.id = ws.work_id"
+            " WHERE s.thread_id = ? AND s.status = 'active'"
+            " AND ws.status IN ('active', 'waiting', 'submitted')"
+            " ORDER BY s.created_at ASC",
+            (thread_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_subscriptions(self, session_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM subscriptions WHERE session_id = ? ORDER BY created_at ASC",
+            (session_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def enqueue_inbox(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        kind: str = "steer",
+        source_event_id: str = "",
+    ) -> dict[str, Any]:
+        if kind not in ("steer", "direct"):
+            raise ValueError(f"invalid inbox kind: {kind}")
+        now = time.time()
+        inbox_id = _new_id("inb")
+        with self.tx() as tx:
+            if tx.execute(
+                "SELECT 1 FROM worker_sessions WHERE id = ?", (session_id,)
+            ).fetchone() is None:
+                raise ValueError("session_not_found")
+            tx.execute(
+                "INSERT INTO session_inbox"
+                " (id, session_id, source_event_id, kind, text, created_at, delivered_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                (inbox_id, session_id, source_event_id, kind, str(text)[:4000], now),
+            )
+            row = tx.execute("SELECT * FROM session_inbox WHERE id = ?", (inbox_id,)).fetchone()
+        return dict(row)
+
+    def pending_inbox(self, session_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM session_inbox WHERE session_id = ? AND delivered_at IS NULL"
+            " ORDER BY created_at ASC, rowid ASC",
+            (session_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def consume_inbox(self, session_id: str) -> list[dict[str, Any]]:
+        now = time.time()
+        with self.tx() as tx:
+            rows = tx.execute(
+                "SELECT * FROM session_inbox WHERE session_id = ? AND delivered_at IS NULL"
+                " ORDER BY created_at ASC, rowid ASC",
+                (session_id,),
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [str(row["id"]) for row in rows]
+            marks = ",".join("?" for _ in ids)
+            tx.execute(
+                f"UPDATE session_inbox SET delivered_at = ? WHERE id IN ({marks})", (now, *ids)
+            )
+        return [dict(row) for row in rows]
+
+    def clear_inbox(self, session_id: str) -> int:
+        with self.tx() as tx:
+            cursor = tx.execute(
+                "DELETE FROM session_inbox WHERE session_id = ? AND delivered_at IS NULL",
+                (session_id,),
+            )
+        return cursor.rowcount
 
     # ---------------- reports and submissions ----------------
 
@@ -950,19 +1913,16 @@ class AgentStore:
         kind: str,
         summary: str,
         proposal: dict[str, Any] | None = None,
-        needs_decision: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if kind not in models.REPORT_KINDS:
             raise ValueError(f"invalid report kind: {kind}")
         clean_summary = " ".join(str(summary or "").split())[:1000]
         if not clean_summary:
             raise ValueError("report summary is required")
-        if kind == models.REPORT_PLAN:
-            needs_decision = True
         now = time.time()
         with self.tx() as tx:
             session = tx.execute(
-                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+                "SELECT * FROM worker_sessions WHERE id = ?", (session_id,)
             ).fetchone()
             if session is None:
                 raise ValueError("session_not_found")
@@ -975,8 +1935,7 @@ class AgentStore:
                 raise ValueError("work_not_found")
             if kind == models.REPORT_PLAN:
                 if tx.execute(
-                    "SELECT 1 FROM reports WHERE work_id = ? AND kind = 'plan'"
-                    " AND status = 'open'",
+                    "SELECT 1 FROM reports WHERE work_id = ? AND kind = 'plan' AND status = 'open'",
                     (work_id,),
                 ).fetchone() is not None:
                     raise ConflictError("plan_already_open")
@@ -985,7 +1944,7 @@ class AgentStore:
                 if str(work["status"]) != models.WORK_ACTIVE:
                     raise ConflictError(f"work_not_active:{work['status']}")
                 tx.execute(
-                    "UPDATE sessions SET status = 'waiting', updated_at = ? WHERE id = ?",
+                    "UPDATE worker_sessions SET status = 'waiting', updated_at = ? WHERE id = ?",
                     (now, session_id),
                 )
                 tx.execute(
@@ -995,9 +1954,8 @@ class AgentStore:
             report_id = _new_id("rp")
             tx.execute(
                 "INSERT INTO reports"
-                " (id, work_id, session_id, kind, summary, proposal, needs_decision,"
-                "  status, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                " (id, work_id, session_id, kind, summary, proposal, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)",
                 (
                     report_id,
                     work_id,
@@ -1005,43 +1963,31 @@ class AgentStore:
                     kind,
                     clean_summary,
                     json.dumps(proposal or {}, ensure_ascii=False),
-                    1 if needs_decision else 0,
                     now,
                     now,
                 ),
             )
-            event_id = _new_id("ev")
-            tx.execute(
-                "INSERT INTO events"
-                " (id, source, external_id, type, thread_id, actor, text, payload,"
-                "  status, attempts, available_at, batch_id, created_at, updated_at)"
-                " VALUES (?, 'worker', ?, 'report', ?, ?, ?, ?, 'pending', 0, ?, '', ?, ?)",
-                (
-                    event_id,
-                    f"report:{report_id}",
-                    str(work["thread_id"]),
-                    session_id,
-                    clean_summary,
-                    json.dumps(
-                        {
-                            "report_id": report_id,
-                            "work_id": work_id,
-                            "session_id": session_id,
-                            "kind": kind,
-                            "needs_decision": needs_decision,
-                        },
-                        ensure_ascii=False,
-                    ),
-                    now,
-                    now,
-                    now,
-                ),
+            event_id = self._insert_event_tx(
+                tx,
+                source="worker",
+                external_id=f"report:{report_id}",
+                event_type="report",
+                thread_id=str(work["thread_id"] or ""),
+                actor=session_id,
+                text=clean_summary,
+                payload={
+                    "report_id": report_id,
+                    "work_id": work_id,
+                    "work_code": str(work["code"]),
+                    "session_id": session_id,
+                    "kind": kind,
+                },
+                status=models.EVENT_PENDING,
+                now=now,
             )
-            report = tx.execute(
-                "SELECT * FROM reports WHERE id = ?", (report_id,)
-            ).fetchone()
-            event = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
-        return self._report(report), self._event(event)
+            report = tx.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+            event_row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+        return self._report(report), self._event(event_row)
 
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
@@ -1051,18 +1997,16 @@ class AgentStore:
         ).fetchone()
         return self._report(row) if row is not None else None
 
-    def list_open_reports(self, *, limit: int = 8) -> list[dict[str, Any]]:
+    def list_open_reports(self, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT r.*, w.code AS work_code FROM reports AS r"
             " JOIN works AS w ON w.id = r.work_id"
             " WHERE r.status = 'open' ORDER BY r.created_at ASC, r.rowid ASC LIMIT ?",
-            (max(1, int(limit)),),
+            (models.bounded_limit(limit, 50, 200),),
         ).fetchall()
         return [self._report(row) for row in rows]
 
-    def list_reports_for_work(
-        self, work_id: str, *, limit: int = 10
-    ) -> list[dict[str, Any]]:
+    def list_reports_for_work(self, work_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT r.*, w.code AS work_code FROM reports AS r"
             " JOIN works AS w ON w.id = r.work_id"
@@ -1080,11 +2024,7 @@ class AgentStore:
         actor: str,
         note: str = "",
     ) -> dict[str, Any] | None:
-        if status not in (
-            models.REPORT_APPROVED,
-            models.REPORT_REJECTED,
-            models.REPORT_REVISING,
-        ):
+        if status not in (models.REPORT_APPROVED, models.REPORT_REJECTED, models.REPORT_REVISING):
             raise ValueError(f"invalid report status: {status}")
         now = time.time()
         with self.tx() as tx:
@@ -1092,15 +2032,7 @@ class AgentStore:
                 "UPDATE reports SET status = ?, decision = ?, decision_note = ?,"
                 " decided_by = ?, decided_at = ?, updated_at = ?"
                 " WHERE id = ? AND status = 'open'",
-                (
-                    status,
-                    decision[:32],
-                    note[:2000],
-                    actor[:200],
-                    now,
-                    now,
-                    report_id,
-                ),
+                (status, decision[:32], note[:2000], actor[:200], now, now, report_id),
             )
             if cursor.rowcount != 1:
                 return None
@@ -1118,14 +2050,16 @@ class AgentStore:
         session_id: str,
         branch: str = "",
         head_sha: str = "",
+        base_sha: str = "",
         changed_files: list[str] | None = None,
         verification: dict[str, Any] | None = None,
+        scope_check: dict[str, Any] | None = None,
         summary: str = "",
     ) -> dict[str, Any]:
         now = time.time()
         with self.tx() as tx:
             session = tx.execute(
-                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+                "SELECT * FROM worker_sessions WHERE id = ?", (session_id,)
             ).fetchone()
             if session is None:
                 raise ValueError("session_not_found")
@@ -1139,31 +2073,32 @@ class AgentStore:
             if str(work["status"]) != models.WORK_ACTIVE:
                 raise ConflictError(f"work_not_active:{work['status']}")
             if tx.execute(
-                "SELECT 1 FROM submissions WHERE work_id = ? AND status = 'pending'",
-                (work_id,),
+                "SELECT 1 FROM submissions WHERE work_id = ? AND status = 'pending'", (work_id,)
             ).fetchone() is not None:
                 raise ConflictError("submission_already_pending")
             submission_id = _new_id("sub")
             tx.execute(
                 "INSERT INTO submissions"
-                " (id, work_id, session_id, branch, head_sha, changed_files,"
-                "  verification, summary, status, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                " (id, work_id, session_id, branch, head_sha, base_sha, changed_files,"
+                "  verification, scope_check, summary, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (
                     submission_id,
                     work_id,
                     session_id,
                     branch[:240],
                     head_sha[:128],
+                    base_sha[:128],
                     json.dumps([str(x) for x in (changed_files or [])][:500], ensure_ascii=False),
                     json.dumps(verification or {}, ensure_ascii=False),
-                    str(summary or "")[:models.MAX_SUMMARY_CHARS],
+                    json.dumps(scope_check or {}, ensure_ascii=False),
+                    str(summary or "")[: models.MAX_SUMMARY_CHARS],
                     now,
                     now,
                 ),
             )
             tx.execute(
-                "UPDATE sessions SET status = 'submitted', branch = ?, head_sha = ?,"
+                "UPDATE worker_sessions SET status = 'submitted', branch = ?, head_sha = ?,"
                 " summary = ?, updated_at = ? WHERE id = ?",
                 (branch[:240], head_sha[:128], str(summary or "")[:4000], now, session_id),
             )
@@ -1201,32 +2136,6 @@ class AgentStore:
         ).fetchone()
         return self._submission(row) if row is not None else None
 
-    def record_submission_rerun(
-        self, submission_id: str, rerun: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        """Attach a fresh verification run beside the node-reported one, while pending."""
-        now = time.time()
-        with self.tx() as tx:
-            row = tx.execute(
-                "SELECT verification FROM submissions WHERE id = ? AND status = 'pending'",
-                (submission_id,),
-            ).fetchone()
-            if row is None:
-                return None
-            verification = _json_object(row["verification"])
-            verification["rerun"] = rerun
-            cursor = tx.execute(
-                "UPDATE submissions SET verification = ?, updated_at = ?"
-                " WHERE id = ? AND status = 'pending'",
-                (json.dumps(verification, ensure_ascii=False), now, submission_id),
-            )
-            if cursor.rowcount != 1:
-                return None
-            updated = tx.execute(
-                "SELECT * FROM submissions WHERE id = ?", (submission_id,)
-            ).fetchone()
-        return self._submission(updated)
-
     def resolve_submission(
         self,
         submission_id: str,
@@ -1234,6 +2143,7 @@ class AgentStore:
         status: str,
         actor: str,
         note: str = "",
+        override: bool = False,
     ) -> dict[str, Any] | None:
         if status not in (
             models.SUBMISSION_APPROVED,
@@ -1245,8 +2155,9 @@ class AgentStore:
         with self.tx() as tx:
             cursor = tx.execute(
                 "UPDATE submissions SET status = ?, reviewed_by = ?, review_note = ?,"
-                " reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
-                (status, actor[:200], note[:2000], now, now, submission_id),
+                " review_override = ?, reviewed_at = ?, updated_at = ?"
+                " WHERE id = ? AND status = 'pending'",
+                (status, actor[:200], note[:2000], 1 if override else 0, now, now, submission_id),
             )
             if cursor.rowcount != 1:
                 return None
@@ -1255,7 +2166,66 @@ class AgentStore:
             ).fetchone()
         return self._submission(row)
 
+    def set_verification_rerun(
+        self, submission_id: str, rerun: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        with self.tx() as tx:
+            row = tx.execute(
+                "SELECT * FROM submissions WHERE id = ?", (submission_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            verification = _json_object(row["verification"])
+            verification["rerun"] = rerun
+            tx.execute(
+                "UPDATE submissions SET verification = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(verification, ensure_ascii=False), now, submission_id),
+            )
+            updated = tx.execute(
+                "SELECT * FROM submissions WHERE id = ?", (submission_id,)
+            ).fetchone()
+        return self._submission(updated)
+
     # ---------------- decisions, turns, memories ----------------
+
+    @staticmethod
+    def _decision_tx(
+        tx: sqlite3.Connection,
+        *,
+        actor: str,
+        action: str,
+        args: dict[str, Any] | None = None,
+        result: dict[str, Any] | None = None,
+        turn_id: str = "",
+        event_id: str = "",
+        work_id: str = "",
+        session_id: str = "",
+        report_id: str = "",
+        now: float | None = None,
+    ) -> str:
+        decision_id = _new_id("dec")
+        created = time.time() if now is None else now
+        tx.execute(
+            "INSERT INTO decisions"
+            " (id, turn_id, event_id, work_id, session_id, report_id, actor, action,"
+            "  args, result, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                decision_id,
+                turn_id,
+                event_id,
+                work_id,
+                session_id,
+                report_id,
+                actor[:200],
+                action[:64],
+                json.dumps(args or {}, ensure_ascii=False),
+                json.dumps(result or {}, ensure_ascii=False),
+                created,
+            ),
+        )
+        return decision_id
 
     def record_decision(
         self,
@@ -1270,74 +2240,54 @@ class AgentStore:
         session_id: str = "",
         report_id: str = "",
     ) -> dict[str, Any]:
-        decision_id = _new_id("dec")
-        now = time.time()
         with self.tx() as tx:
-            tx.execute(
-                "INSERT INTO decisions"
-                " (id, turn_id, event_id, work_id, session_id, report_id, actor, action,"
-                "  args, result, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    decision_id,
-                    turn_id,
-                    event_id,
-                    work_id,
-                    session_id,
-                    report_id,
-                    actor[:200],
-                    action[:64],
-                    json.dumps(args or {}, ensure_ascii=False),
-                    json.dumps(result or {}, ensure_ascii=False),
-                    now,
-                ),
+            decision_id = self._decision_tx(
+                tx,
+                actor=actor,
+                action=action,
+                args=args,
+                result=result,
+                turn_id=turn_id,
+                event_id=event_id,
+                work_id=work_id,
+                session_id=session_id,
+                report_id=report_id,
             )
-            row = tx.execute(
-                "SELECT * FROM decisions WHERE id = ?", (decision_id,)
-            ).fetchone()
-        data = dict(row)
-        data["args"] = _json_object(row["args"])
-        data["result"] = _json_object(row["result"])
-        return data
+            row = tx.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+        return self._decision(row)
 
-    def list_decisions(
-        self, *, work_id: str = "", limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def list_decisions(self, *, work_id: str = "", limit: int = 50) -> list[dict[str, Any]]:
         params: list[Any] = []
         where = ""
         if work_id:
             where = " WHERE work_id = ?"
             params.append(work_id)
-        params.append(models.bounded_limit(limit, 50, 500))
+        params.append(models.bounded_limit(limit, 50, models.MAX_DECISION_ROWS))
         rows = self._conn.execute(
-            "SELECT * FROM decisions" + where + " ORDER BY created_at ASC, rowid ASC LIMIT ?",
+            "SELECT * FROM (SELECT rowid AS _rid, * FROM decisions" + where +
+            " ORDER BY created_at DESC, _rid DESC LIMIT ?) ORDER BY created_at ASC, _rid ASC",
             params,
         ).fetchall()
-        out = []
-        for row in rows:
-            data = dict(row)
-            data["args"] = _json_object(row["args"])
-            data["result"] = _json_object(row["result"])
-            out.append(data)
-        return out
+        return [self._decision(row) for row in rows]
 
     def recent_decisions(self, *, limit: int = 6) -> list[dict[str, Any]]:
+        return self.list_decisions(limit=models.bounded_limit(limit, 6, 50))
+
+    def recent_decisions_since(self, since: float, *, action: str = "", limit: int = 200) -> list[dict[str, Any]]:
+        clauses = ["created_at >= ?"]
+        params: list[Any] = [since]
+        if action:
+            clauses.append("action = ?")
+            params.append(action)
+        params.append(models.bounded_limit(limit, 200, 1000))
         rows = self._conn.execute(
-            "SELECT * FROM (SELECT rowid AS _rid, * FROM decisions"
-            " ORDER BY created_at DESC, rowid DESC LIMIT ?)"
-            " ORDER BY created_at ASC, _rid ASC",
-            (max(1, int(limit)),),
+            "SELECT * FROM decisions WHERE " + " AND ".join(clauses) +
+            " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            params,
         ).fetchall()
-        out = []
-        for row in rows:
-            data = dict(row)
-            data["args"] = _json_object(row["args"])
-            data["result"] = _json_object(row["result"])
-            out.append(data)
-        return out
+        return [self._decision(row) for row in rows]
 
     def consecutive_worker_failures(self, work_id: str) -> int:
-        """Failures since the work's last worker report or submission."""
         rows = self._conn.execute(
             "SELECT action FROM decisions WHERE work_id = ?"
             " AND action IN ('worker_failed', 'worker_report', 'worker_submit')"
@@ -1352,10 +2302,9 @@ class AgentStore:
         return count
 
     def human_activity(self, thread_id: str) -> tuple[str, float]:
-        """The newest person-originated event of a thread: (id, created_at); ("", 0.0) if none."""
         row = self._conn.execute(
             "SELECT id, created_at FROM events WHERE thread_id = ?"
-            " AND type IN ('message', 'work_filed')"
+            " AND type IN ('message', 'work_filed', 'trigger')"
             " ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (thread_id,),
         ).fetchone()
@@ -1364,7 +2313,6 @@ class AgentStore:
         return str(row["id"]), float(row["created_at"])
 
     def autonomous_launches(self, thread_id: str) -> int:
-        """Worker launches the Router started in this thread since the last person event."""
         _, since = self.human_activity(thread_id)
         rows = self._conn.execute(
             "SELECT d.action, d.args, d.result FROM decisions AS d"
@@ -1388,15 +2336,49 @@ class AgentStore:
                 count += 1
         return count
 
-    def get_turn(self, turn_id: str) -> dict[str, Any] | None:
+    def reminded_keys_since(self, since: float) -> set[str]:
+        keys: set[str] = set()
+        for decision in self.recent_decisions_since(since, action="reminder", limit=1000):
+            for key in _json_list(decision["args"].get("keys")):
+                keys.add(str(key))
+        return keys
+
+    def last_worker_activity(self, session_id: str, work_id: str) -> float:
         row = self._conn.execute(
-            "SELECT * FROM turns WHERE id = ?", (turn_id,)
+            "SELECT MAX(created_at) AS latest FROM decisions"
+            " WHERE work_id = ? AND session_id = ?"
+            " AND action IN ('worker_report', 'worker_submit')",
+            (work_id, session_id),
         ).fetchone()
+        return float(row["latest"]) if row and row["latest"] is not None else 0.0
+
+    def get_turn(self, turn_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
         if row is None:
             return None
         data = dict(row)
         data["event_ids"] = _json_list(row["event_ids"])
         return data
+
+    def _resolve_memory_scope(self, conn: sqlite3.Connection, scope: str, scope_id: str) -> str:
+        target = str(scope_id or "").strip()
+        if scope == "global":
+            return ""
+        if not target:
+            raise ValueError("scope_id is required for session/work memories")
+        if scope == "session":
+            row = self._resolve_session_row(conn, target)
+            if row is None:
+                raise ValueError("session_not_found")
+            return str(row["id"])
+        if scope == "work":
+            row = conn.execute(
+                "SELECT id FROM works WHERE id = ? OR upper(code) = upper(?)", (target, target)
+            ).fetchone()
+            if row is None:
+                raise ValueError("work_not_found")
+            return str(row["id"])
+        raise ValueError(f"invalid memory scope: {scope}")
 
     def remember(
         self,
@@ -1405,59 +2387,114 @@ class AgentStore:
         content: str,
         scope_id: str = "",
         tags: list[str] | None = None,
+        source: str = "",
+        created_by: str = "",
+        pinned: bool = False,
     ) -> dict[str, Any]:
         if scope not in models.MEMORY_SCOPES:
             raise ValueError(f"invalid memory scope: {scope}")
         clean = " ".join(str(content or "").split())[:4000]
         if not clean:
             raise ValueError("memory content is required")
-        target = str(scope_id or "").strip()
-        if scope != "global" and not target:
-            raise ValueError("scope_id is required for thread/work memories")
+        clean_tags = []
+        for tag in tags or []:
+            text = " ".join(str(tag).split())[:60]
+            if text and text not in clean_tags:
+                clean_tags.append(text)
+        clean_tags = clean_tags[:10]
+        now = time.time()
         with self.tx() as tx:
-            if scope == "thread" and tx.execute(
-                "SELECT 1 FROM threads WHERE id = ?", (target,)
-            ).fetchone() is None:
-                raise ValueError("thread_not_found")
-            if scope == "work":
-                work = tx.execute(
-                    "SELECT id FROM works WHERE id = ? OR upper(code) = upper(?)",
-                    (target, target),
+            target = self._resolve_memory_scope(tx, scope, scope_id)
+            existing = tx.execute(
+                "SELECT * FROM memories WHERE scope = ? AND scope_id = ? AND content = ?",
+                (scope, target, clean),
+            ).fetchone()
+            if existing is not None:
+                merged = list(dict.fromkeys([*_json_list(existing["tags"]), *clean_tags]))[:10]
+                tx.execute(
+                    "UPDATE memories SET tags = ?, pinned = ?, updated_at = ? WHERE id = ?",
+                    (
+                        json.dumps(merged, ensure_ascii=False),
+                        1 if (pinned or bool(existing["pinned"])) else 0,
+                        now,
+                        str(existing["id"]),
+                    ),
+                )
+                row = tx.execute(
+                    "SELECT * FROM memories WHERE id = ?", (str(existing["id"]),)
                 ).fetchone()
-                if work is None:
-                    raise ValueError("work_not_found")
-                target = str(work["id"])
+                memory = self._memory(row)
+                memory["deduplicated"] = True
+                return memory
+            count_row = tx.execute(
+                "SELECT COUNT(*) AS total FROM memories WHERE scope = ? AND scope_id = ?",
+                (scope, target),
+            ).fetchone()
+            if int(count_row["total"]) >= models.MAX_MEMORY_ITEMS_PER_SCOPE:
+                raise ValueError("memory_scope_full")
             memory_id = _new_id("mem")
-            now = time.time()
             tx.execute(
-                "INSERT INTO memories (id, scope, scope_id, content, tags, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO memories"
+                " (id, scope, scope_id, content, tags, source, created_by, pinned, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     memory_id,
                     scope,
-                    target if scope != "global" else "",
+                    target,
                     clean,
-                    json.dumps([str(t)[:60] for t in (tags or [])][:10], ensure_ascii=False),
+                    json.dumps(clean_tags, ensure_ascii=False),
+                    str(source or "")[:200],
+                    str(created_by or "")[:200],
+                    1 if pinned else 0,
                     now,
                     now,
                 ),
             )
-            row = tx.execute(
-                "SELECT * FROM memories WHERE id = ?", (memory_id,)
-            ).fetchone()
+            row = tx.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         return self._memory(row)
 
-    @staticmethod
-    def _memory(row: sqlite3.Row) -> dict[str, Any]:
-        return {
-            "id": str(row["id"]),
-            "scope": str(row["scope"]),
-            "scope_id": str(row["scope_id"]),
-            "content": str(row["content"]),
-            "tags": [str(x) for x in _json_list(row["tags"])],
-            "created_at": float(row["created_at"]),
-            "updated_at": float(row["updated_at"]),
-        }
+    def get_memory(self, memory_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        return self._memory(row) if row is not None else None
+
+    def update_memory(
+        self,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        tags: list[str] | None = None,
+        pinned: bool | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_memory(memory_id)
+        if existing is None:
+            return None
+        fields: list[str] = []
+        params: list[Any] = []
+        if content is not None:
+            clean = " ".join(str(content).split())[:4000]
+            if not clean:
+                raise ValueError("memory content is required")
+            fields.append("content = ?")
+            params.append(clean)
+        if tags is not None:
+            clean_tags = []
+            for tag in tags:
+                text = " ".join(str(tag).split())[:60]
+                if text and text not in clean_tags:
+                    clean_tags.append(text)
+            fields.append("tags = ?")
+            params.append(json.dumps(clean_tags[:10], ensure_ascii=False))
+        if pinned is not None:
+            fields.append("pinned = ?")
+            params.append(1 if pinned else 0)
+        now = time.time()
+        fields.append("updated_at = ?")
+        params.append(now)
+        params.append(memory_id)
+        with self.tx() as tx:
+            tx.execute("UPDATE memories SET " + ", ".join(fields) + " WHERE id = ?", params)
+            row = tx.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        return self._memory(row)
 
     def forget(self, memory_id: str) -> bool:
         with self.tx() as tx:
@@ -1465,53 +2502,180 @@ class AgentStore:
         return cursor.rowcount == 1
 
     def recall_memories(
-        self, query: str, *, scope: str = "", limit: int = 5
+        self,
+        query: str = "",
+        *,
+        scope: str = "",
+        scope_id: str = "",
+        visible: list[tuple[str, str]] | None = None,
+        limit: int = 10,
+        pinned: bool | None = None,
     ) -> list[dict[str, Any]]:
         if scope and scope not in models.MEMORY_SCOPES:
             raise ValueError(f"invalid memory scope: {scope}")
-        terms = [part.strip().lower() for part in str(query or "").split() if part.strip()][:8]
-        limit = models.bounded_limit(limit, 5, 20)
-        if not terms:
-            if scope:
-                rows = self._conn.execute(
-                    "SELECT * FROM memories WHERE scope = ?"
-                    " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
-                    (scope, limit),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM memories ORDER BY updated_at DESC, rowid DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            return [self._memory(row) for row in rows]
+        limit = models.bounded_limit(limit, 10, 50)
+        clauses: list[str] = []
+        params: list[Any] = []
         if scope:
-            rows = self._conn.execute(
-                "SELECT * FROM memories WHERE scope = ?"
-                " ORDER BY updated_at DESC, rowid DESC LIMIT 200",
-                (scope,),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM memories ORDER BY updated_at DESC, rowid DESC LIMIT 200"
-            ).fetchall()
-        memories = [self._memory(row) for row in rows]
-        scored: list[tuple[int, float, dict[str, Any]]] = []
-        for memory in memories:
-            haystack = (memory["content"] + " " + " ".join(memory["tags"])).lower()
-            score = sum(1 for term in terms if term in haystack)
-            if score:
-                scored.append((score, memory["updated_at"], memory))
-        scored.sort(key=lambda item: (-item[0], -item[1]))
-        return [item[2] for item in scored[:limit]]
-
-    def list_memories(self, *, limit: int = 10) -> list[dict[str, Any]]:
+            clauses.append("scope = ?")
+            params.append(scope)
+        if scope_id:
+            clauses.append("scope_id = ?")
+            params.append(scope_id)
+        if pinned is not None:
+            clauses.append("pinned = ?")
+            params.append(1 if pinned else 0)
+        if visible is not None:
+            visible_clauses: list[str] = []
+            for vis_scope, vis_id in visible:
+                if vis_scope == "global":
+                    visible_clauses.append("(scope = 'global')")
+                else:
+                    visible_clauses.append("(scope = ? AND scope_id = ?)")
+                    params.extend([vis_scope, vis_id])
+            if not visible_clauses:
+                return []
+            clauses.append("(" + " OR ".join(visible_clauses) + ")")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         rows = self._conn.execute(
-            "SELECT * FROM (SELECT rowid AS _rid, * FROM memories"
-            " ORDER BY updated_at DESC, rowid DESC LIMIT ?)"
-            " ORDER BY updated_at ASC, _rid ASC",
-            (max(1, int(limit)),),
+            "SELECT * FROM memories" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT 500",
+            params,
         ).fetchall()
-        return [self._memory(row) for row in rows]
+        memories = [self._memory(row) for row in rows]
+        terms = [part.strip().lower() for part in str(query or "").split() if part.strip()][:8]
+        if terms:
+            scored: list[tuple[int, int, float, dict[str, Any]]] = []
+            for memory in memories:
+                haystack = (memory["content"] + " " + " ".join(memory["tags"])).lower()
+                score = sum(1 for term in terms if term in haystack)
+                if score:
+                    scored.append((1 if memory["pinned"] else 0, score, memory["updated_at"], memory))
+            scored.sort(key=lambda item: (-item[0], -item[1], -item[2]))
+            return [item[3] for item in scored[:limit]]
+        memories.sort(key=lambda m: (1 if m["pinned"] else 0, m["updated_at"]), reverse=True)
+        return memories[:limit]
+
+    def list_memories(
+        self, *, limit: int = 10, scope: str = "", scope_id: str = "", pinned: bool | None = None
+    ) -> list[dict[str, Any]]:
+        return self.recall_memories("", scope=scope, scope_id=scope_id, limit=limit, pinned=pinned)
+
+    def metrics(self) -> dict[str, Any]:
+        """Counts by state for operators; never any work content."""
+
+        def by(table: str, column: str) -> dict[str, int]:
+            rows = self._conn.execute(
+                f"SELECT {column} AS key, COUNT(*) AS total FROM {table} GROUP BY {column}"
+            ).fetchall()
+            return {str(row["key"]): int(row["total"]) for row in rows}
+
+        return {
+            "works": self.work_counts(),
+            "sessions": by("worker_sessions", "status"),
+            "reports": by("reports", "status"),
+            "submissions": by("submissions", "status"),
+            "events": by("events", "type"),
+            "events_pending": self.pending_event_count(),
+            "events_failed": self.failed_event_count(),
+            "reports_open": int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS total FROM reports WHERE status = 'open'"
+                ).fetchone()["total"]
+            ),
+            "queued_works": self.count_queued_works(),
+            "turns": int(self._conn.execute("SELECT COUNT(*) AS total FROM turns").fetchone()["total"]),
+        }
+
+    # ---------------- watchdog findings (Phase 3) ----------------
+
+    def upsert_finding(
+        self, *, key: str, severity: str, summary: str, detail: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self.tx() as tx:
+            existing = tx.execute(
+                "SELECT * FROM watchdog_findings WHERE key = ?", (key,)
+            ).fetchone()
+            if existing is not None:
+                tx.execute(
+                    "UPDATE watchdog_findings SET severity = ?, summary = ?, detail = ?,"
+                    " status = 'open', updated_at = ?, resolved_at = NULL WHERE id = ?",
+                    (
+                        severity[:32],
+                        str(summary)[:1000],
+                        json.dumps(detail or {}, ensure_ascii=False),
+                        now,
+                        str(existing["id"]),
+                    ),
+                )
+                finding_id = str(existing["id"])
+            else:
+                finding_id = _new_id("wf")
+                tx.execute(
+                    "INSERT INTO watchdog_findings"
+                    " (id, key, severity, status, summary, detail, created_at, updated_at)"
+                    " VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
+                    (
+                        finding_id,
+                        key[:200],
+                        severity[:32],
+                        str(summary)[:1000],
+                        json.dumps(detail or {}, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+            row = tx.execute(
+                "SELECT * FROM watchdog_findings WHERE id = ?", (finding_id,)
+            ).fetchone()
+        data = dict(row)
+        data["detail"] = _json_object(row["detail"])
+        return data
+
+    def resolve_finding(self, finding_id: str, *, resolved: bool = True) -> dict[str, Any] | None:
+        now = time.time()
+        with self.tx() as tx:
+            row = tx.execute(
+                "SELECT * FROM watchdog_findings WHERE id = ? OR key = ?",
+                (finding_id, finding_id),
+            ).fetchone()
+            if row is None:
+                return None
+            tx.execute(
+                "UPDATE watchdog_findings SET status = ?, updated_at = ?, resolved_at = ? WHERE id = ?",
+                ("resolved" if resolved else "open", now, now if resolved else None, str(row["id"])),
+            )
+            updated = tx.execute(
+                "SELECT * FROM watchdog_findings WHERE id = ?", (str(row["id"]),)
+            ).fetchone()
+        data = dict(updated)
+        data["detail"] = _json_object(updated["detail"])
+        return data
+
+    def list_findings(self, *, status: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        clauses = ""
+        params: list[Any] = []
+        if status:
+            clauses = " WHERE status = ?"
+            params.append(status)
+        params.append(models.bounded_limit(limit, 50, 200))
+        rows = self._conn.execute(
+            "SELECT * FROM watchdog_findings" + clauses +
+            " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+            params,
+        ).fetchall()
+        out = []
+        for row in rows:
+            data = dict(row)
+            data["detail"] = _json_object(row["detail"])
+            out.append(data)
+        return out
+
+    def open_finding_count(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS total FROM watchdog_findings WHERE status = 'open'"
+        ).fetchone()
+        return int(row["total"])
 
 
 __all__ = ["SCHEMA_VERSION", "AgentStore", "ConflictError"]

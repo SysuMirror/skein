@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from helpers import Rig, make_app
 
@@ -21,4 +23,7 @@ def rigs(tmp_path):
 
     yield factory
     for rig in made:
-        rig.agent.close()
+        try:
+            rig.agent.close()
+        except sqlite3.Error:
+            pass

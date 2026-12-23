@@ -2,7 +2,7 @@
 
 Every route declares its permission with ``require(...)``; the matrix lives in
 ``skein.access``. The Super Agent core (``skein.agent``) owns all state; this module mounts
-its router under ``/internal/agent`` and runs its loop in the app lifespan.
+its router under ``/internal/agent`` and runs its loops in the app lifespan.
 """
 
 from __future__ import annotations
@@ -124,12 +124,16 @@ def create_app(
         authenticator=authenticator,
         machine_token=token,
     )
-    # Request bodies are capped before any model or database work.
     app.add_middleware(BodyLimit, limit=body_limit, under="/internal/")
 
     async def startup() -> None:
         await agent.recover()
         supervisor.spawn(agent.run_forever(), name="agent-loop")
+        if getattr(agent, "pulse_interval_s", 0) > 0:
+            supervisor.spawn(agent.run_pulse(), name="pulse")
+        run_watchdog = getattr(agent, "run_watchdog_forever", None)
+        if getattr(agent, "watchdog", "off") == "on" and callable(run_watchdog):
+            supervisor.spawn(run_watchdog(), name="watchdog")
 
     async def shutdown() -> None:
         await supervisor.shutdown()
@@ -160,9 +164,12 @@ def create_app(
             )
         }
 
-    console_root = (
-        Path(console_dir) if console_dir else Path(__file__).resolve().parents[3] / "console"
-    )
+    if console_dir:
+        console_root = Path(console_dir)
+    else:
+        source_root = Path(__file__).resolve().parents[3] / "console"
+        packaged_root = Path(__file__).resolve().parent / "console_dist"
+        console_root = source_root if (source_root / "dist").is_dir() or not packaged_root.is_dir() else packaged_root
     dist_dir = console_root / "dist"
     if dist_dir.is_dir():
         app.mount(

@@ -1,63 +1,87 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { ApiError, isNotFound } from "../api";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { useDialog, useMessage } from "naive-ui";
+import { errorText, isNotFound } from "../api";
 import {
-  fetchAgentReports,
+  attachSessionThread,
+  createAgentThread,
+  detachSessionThread,
+  fetchAgentSessions,
   fetchAgentState,
-  fetchAgentThreadMessages,
+  fetchAgentThread,
   fetchAgentThreads,
+  fetchAgentTodos,
   fetchAgentWorks,
-  sendAgentChat,
-  type AgentReport,
+  postAgentMessage,
+  updateAgentThread,
+  type AgentMessage,
+  type AgentProjectSession,
   type AgentState,
+  type AgentThread,
+  type AgentThreadDetail,
+  type AgentTodoList,
   type AgentWork,
 } from "../coreApi";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
 import StateBar from "../components/StateBar.vue";
 import StatusTag from "../components/StatusTag.vue";
-import { reportKindLabel, workStatusLabel, workTone } from "../labels";
+import { workStatusLabel, workTone } from "../labels";
 import { useConsoleStore } from "../store";
 import { formatShort } from "../time";
-
-interface ChatMessage {
-  role: string;
-  content: string;
-  created_at?: number;
-}
 
 const SUGGESTIONS = [
   "现在有哪些工作项，各在什么状态？",
   "有什么方案或提交在等我决定？",
-  "把最近卡住的工作项情况汇报给我",
+  "帮我改一下项目里的一个小问题",
 ];
 
+const route = useRoute();
+const router = useRouter();
+const dialog = useDialog();
+const message = useMessage();
 const store = useConsoleStore();
 const canChat = computed(() => store.can("agent.chat"));
+const canOperate = computed(() => store.can("work.operate"));
 
 const state = ref<AgentState | null>(null);
 const unavailable = ref(false);
-const openReports = ref<AgentReport[]>([]);
+const threads = ref<AgentThread[]>([]);
+const activeThread = ref<AgentThreadDetail | null>(null);
+const messages = ref<AgentMessage[]>([]);
+const todos = ref<AgentTodoList | null>(null);
 const works = ref<AgentWork[]>([]);
-const messages = ref<ChatMessage[]>([]);
+const availableSessions = ref<AgentProjectSession[]>([]);
+const showArchived = ref(false);
+
 const draft = ref("");
+const toRouter = ref(false);
 const pending = ref(false);
 const loading = ref(true);
+const sending = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
 
 let alive = true;
-let threadSeq = 0;
-let primaryThreadId = "";
 let pollTimer: number | undefined;
 let railTimer: number | undefined;
+let replyTimer: number | undefined;
 
-function stopReplyPoll() {
-  if (pollTimer !== undefined) {
-    window.clearTimeout(pollTimer);
-    pollTimer = undefined;
-  }
+const routeThreadId = computed(() => (typeof route.params.threadId === "string" ? route.params.threadId : ""));
+const archiveVisible = computed(() => threads.value.filter((t) => showArchived.value || !t.archived_at));
+const todoCount = computed(() => todos.value?.counts?.total ?? 0);
+
+function todoCountForThread(threadId: string): number {
+  return (todos.value?.todos ?? []).filter((item) => item.thread_id === threadId).length;
+}
+
+function stopTimers() {
+  if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+  if (replyTimer !== undefined) window.clearTimeout(replyTimer);
+  pollTimer = undefined;
+  replyTimer = undefined;
 }
 
 async function scrollBottom() {
@@ -67,14 +91,14 @@ async function scrollBottom() {
 
 async function loadRail() {
   try {
-    const [stateBody, reportBody, workBody] = await Promise.all([
+    const [stateBody, todoBody, workBody] = await Promise.all([
       fetchAgentState(),
-      fetchAgentReports(),
+      fetchAgentTodos(),
       fetchAgentWorks({ limit: 6 }),
     ]);
     if (!alive) return;
     state.value = stateBody;
-    openReports.value = reportBody.reports;
+    todos.value = todoBody;
     works.value = workBody.works;
     unavailable.value = false;
   } catch (err) {
@@ -83,113 +107,236 @@ async function loadRail() {
   }
 }
 
-async function findPrimaryThread(): Promise<string> {
-  if (primaryThreadId) return primaryThreadId;
-  const body = await fetchAgentThreads(50);
-  const primary = body.threads.find(
-    (item) => item.channel === "console" && item.external_key === "primary",
-  );
-  primaryThreadId = primary?.id ?? "";
-  return primaryThreadId;
-}
-
-function toMessages(items: { role: string; content: string; created_at: number }[]): ChatMessage[] {
-  return items.map((item) => ({
-    role: item.role,
-    content: item.content,
-    created_at: item.created_at,
-  }));
-}
-
-async function loadThread() {
-  const seq = ++threadSeq;
+async function refreshThreads() {
   try {
-    const threadId = await findPrimaryThread();
-    if (!alive || seq !== threadSeq) return;
-    if (!threadId) {
-      messages.value = [];
-      return;
+    const body = await fetchAgentThreads(50, showArchived.value);
+    if (!alive) return;
+    threads.value = body.threads;
+    if (!routeThreadId.value && body.threads.length && !activeThread.value) {
+      await selectThread(body.threads[0].id, true);
+    } else if (!routeThreadId.value && !activeThread.value) {
+      loading.value = false;
     }
-    const history = await fetchAgentThreadMessages(threadId, 200);
-    if (!alive || seq !== threadSeq) return;
-    messages.value = toMessages(history.messages);
-    await scrollBottom();
   } catch (err) {
     if (!alive) return;
     if (isNotFound(err)) unavailable.value = true;
-  } finally {
-    if (alive && seq === threadSeq) loading.value = false;
+    else error.value = errorText(err);
   }
 }
 
-async function pollForReply() {
+async function loadThreadMessages(threadId: string) {
+  const detail = await fetchAgentThread(threadId);
+  if (!alive || routeThreadId.value !== threadId) return;
+  activeThread.value = detail;
+  messages.value = detail.messages;
+  loading.value = false;
+  await scrollBottom();
+}
+
+async function selectThread(threadId: string, push = true) {
+  if (push && routeThreadId.value !== threadId) {
+    await router.push(`/chat/${threadId}`);
+    return;
+  }
+  error.value = null;
+  notice.value = null;
+  loading.value = true;
+  stopTimers();
+  try {
+    await loadThreadMessages(threadId);
+  } catch (err) {
+    if (!alive) return;
+    loading.value = false;
+    if (isNotFound(err)) {
+      activeThread.value = null;
+      messages.value = [];
+      await router.replace("/chat");
+    } else {
+      error.value = errorText(err);
+    }
+  }
+}
+
+async function newThread() {
+  if (!canChat.value) return;
+  try {
+    const { thread } = await createAgentThread("");
+    await refreshThreads();
+    await selectThread(thread.id);
+    notice.value = null;
+  } catch (err) {
+    error.value = errorText(err);
+  }
+}
+
+async function renameThread() {
+  const thread = activeThread.value;
+  if (!thread || !canChat.value) return;
+  const title = window.prompt("重命名对话", thread.title || "");
+  if (title === null) return;
+  try {
+    await updateAgentThread(thread.id, { title: title.trim() });
+    await refreshThreads();
+    await loadThreadMessages(thread.id);
+  } catch (err) {
+    message.error(errorText(err));
+  }
+}
+
+async function archiveThread() {
+  const thread = activeThread.value;
+  if (!thread || !canChat.value) return;
+  const archiving = !thread.archived_at;
+  dialog.warning({
+    title: archiving ? "归档这个对话？" : "恢复这个对话？",
+    content: archiving ? "归档后不再出现在默认列表里，消息与挂接的项目会话仍保留。" : "恢复后重新出现在对话列表里。",
+    positiveText: archiving ? "归档" : "恢复",
+    negativeText: "取消",
+    onPositiveClick: async () => {
+      try {
+        await updateAgentThread(thread.id, { archived: archiving });
+        await refreshThreads();
+        await loadThreadMessages(thread.id);
+      } catch (err) {
+        message.error(errorText(err));
+      }
+    },
+  });
+}
+
+async function loadAttachOptions() {
+  if (availableSessions.value.length) return;
+  try {
+    const body = await fetchAgentSessions({ status: "active", limit: 100 });
+    if (!alive) return;
+    availableSessions.value = body.sessions;
+  } catch {
+    availableSessions.value = [];
+  }
+}
+
+async function attachSession(sessionCode: string) {
+  const thread = activeThread.value;
+  if (!thread || !canOperate.value || !sessionCode) return;
+  try {
+    await attachSessionThread(sessionCode, thread.id);
+    await loadThreadMessages(thread.id);
+    await refreshThreads();
+  } catch (err) {
+    message.error(errorText(err));
+  }
+}
+
+async function detachSession(sessionCode: string) {
+  const thread = activeThread.value;
+  if (!thread || !canOperate.value) return;
+  try {
+    await detachSessionThread(sessionCode, thread.id);
+    await loadThreadMessages(thread.id);
+    await refreshThreads();
+  } catch (err) {
+    message.error(errorText(err));
+  }
+}
+
+async function onAttachSelect(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const code = select.value;
+  select.value = "";
+  if (code) await attachSession(code);
+}
+
+async function pollForReply(threadId: string) {
   const started = Date.now();
   const tick = async () => {
     if (!alive) return;
-    if (Date.now() - started > 150000) {
-      pollTimer = undefined;
-      notice.value = "还没等到回复，稍后可以点“刷新”再看。";
+    if (Date.now() - started > 30000) {
+      pending.value = false;
+      replyTimer = undefined;
       return;
     }
     if (document.hidden) {
-      pollTimer = window.setTimeout(() => void tick(), 5000);
+      replyTimer = window.setTimeout(() => void tick(), 2500);
       return;
     }
     try {
-      const threadId = await findPrimaryThread();
-      if (threadId) {
-        const latest = await fetchAgentThreadMessages(threadId, 1);
-        const last = latest.messages[latest.messages.length - 1];
-        if (last && last.role === "assistant") {
-          await loadThread();
-          notice.value = null;
-          pollTimer = undefined;
-          return;
-        }
+      const before = messages.value.length;
+      const detail = await fetchAgentThread(threadId);
+      if (!alive) return;
+      if (detail.messages.length > before) {
+        activeThread.value = detail;
+        messages.value = detail.messages;
+        pending.value = false;
+        replyTimer = undefined;
+        await scrollBottom();
+        void loadRail();
+        return;
       }
     } catch {
-      // keep polling; a transient failure should not hide the reply
+      // keep polling; transient failures should not hide the reply
     }
-    pollTimer = window.setTimeout(() => void tick(), 5000);
+    replyTimer = window.setTimeout(() => void tick(), 2000);
   };
-  pollTimer = window.setTimeout(() => void tick(), 4000);
+  replyTimer = window.setTimeout(() => void tick(), 1500);
 }
 
 async function send(text?: string) {
-  const message = (text ?? draft.value).trim();
-  if (!message || pending.value || !canChat.value) return;
+  const body = (text ?? draft.value).trim();
+  if (!body || sending.value || !canChat.value) return;
   error.value = null;
   notice.value = null;
-  stopReplyPoll();
-  messages.value.push({ role: "user", content: message });
-  draft.value = "";
-  pending.value = true;
-  await scrollBottom();
+  sending.value = true;
   try {
-    const result = await sendAgentChat(message, "primary");
-    if (!alive) return;
-    primaryThreadId = result.thread_id || primaryThreadId;
-    await loadThread();
-    if (!result.reply && alive) {
-      notice.value = "Router 处理了这条消息，但没有留下文字回复；可以到「工作项」或「流水」看它做了什么。";
+    let threadId = activeThread.value?.id ?? "";
+    if (!threadId) {
+      const created = await createAgentThread("");
+      threadId = created.thread.id;
+      await selectThread(threadId);
+      await refreshThreads();
     }
+    const result = await postAgentMessage(threadId, body, toRouter.value);
+    draft.value = "";
+    pending.value = true;
+    // Optimistic user message until the thread reloads.
+    const optimistic: AgentMessage = {
+      id: result.message_id,
+      thread_id: threadId,
+      role: "user",
+      author: store.user?.name ?? "你",
+      content: body,
+      created_at: Date.now() / 1000,
+    };
+    if (activeThread.value?.id === threadId) {
+      messages.value = [...messages.value, optimistic];
+    } else {
+      activeThread.value = { ...createdThread(threadId), messages: [optimistic] };
+      messages.value = [optimistic];
+    }
+    await scrollBottom();
+    await refreshThreads();
+    await loadThreadMessages(threadId);
+    void pollForReply(threadId);
     void loadRail();
   } catch (err) {
-    if (!alive) return;
-    if (err instanceof ApiError && err.status === 503) {
-      notice.value = "Router 还在处理这条消息，回复稍后会自动出现在对话里。";
-      void pollForReply();
-    } else if (isNotFound(err)) {
-      unavailable.value = true;
-    } else {
-      error.value = err instanceof Error && err.message ? err.message : "发送失败";
-    }
+    error.value = errorText(err);
   } finally {
-    if (alive) {
-      pending.value = false;
-      await scrollBottom();
-    }
+    sending.value = false;
   }
+}
+
+function createdThread(threadId: string): AgentThreadDetail {
+  return {
+    id: threadId,
+    channel: "console",
+    external_key: "",
+    title: "",
+    summary: "",
+    archived_at: null,
+    created_at: Date.now() / 1000,
+    updated_at: Date.now() / 1000,
+    last_message_at: Date.now() / 1000,
+    messages: [],
+  };
 }
 
 function refresh() {
@@ -197,21 +344,42 @@ function refresh() {
   notice.value = null;
   loading.value = messages.value.length === 0;
   void loadRail();
-  void loadThread();
+  void refreshThreads();
+  if (activeThread.value) void loadThreadMessages(activeThread.value.id);
 }
+
+watch(routeThreadId, (value) => {
+  if (value) {
+    if (value !== activeThread.value?.id) void selectThread(value, false);
+  } else {
+    stopTimers();
+    activeThread.value = null;
+    messages.value = [];
+    loading.value = false;
+  }
+});
+
+watch(showArchived, () => {
+  void refreshThreads();
+});
 
 onMounted(() => {
   void loadRail();
-  if (canChat.value) void loadThread();
-  else loading.value = false;
+  const initialThread = routeThreadId.value;
+  if (initialThread) void selectThread(initialThread, false);
+  void refreshThreads();
+  if (canOperate.value) void loadAttachOptions();
   railTimer = window.setInterval(() => {
     if (!document.hidden) void loadRail();
+  }, 5000);
+  pollTimer = window.setInterval(() => {
+    if (!document.hidden && activeThread.value && !pending.value) void loadThreadMessages(activeThread.value.id).catch(() => undefined);
   }, 8000);
 });
 
 onBeforeUnmount(() => {
   alive = false;
-  stopReplyPoll();
+  stopTimers();
   if (railTimer !== undefined) window.clearInterval(railTimer);
 });
 </script>
@@ -225,19 +393,67 @@ onBeforeUnmount(() => {
   </section>
 
   <section v-else class="page chat-page">
+    <aside class="threads card" aria-label="对话列表">
+      <header class="threads__head">
+        <h2>对话</h2>
+        <button v-if="canChat" type="button" class="btn btn--sm btn--primary" @click="newThread">＋ 新对话</button>
+      </header>
+      <label class="threads__toggle">
+        <input v-model="showArchived" type="checkbox" />
+        <span>显示已归档</span>
+      </label>
+      <ul v-if="archiveVisible.length" class="threads__list">
+        <li v-for="thread in archiveVisible" :key="thread.id">
+          <button
+            type="button"
+            class="thread-item"
+            :class="{ active: thread.id === routeThreadId, muted: Boolean(thread.archived_at) }"
+            @click="selectThread(thread.id)"
+          >
+            <span class="thread-item__title">{{ thread.title || "未命名对话" }}</span>
+            <span class="thread-item__meta">
+              <span class="mono">{{ formatShort(thread.last_message_at) }}</span>
+              <span v-if="todoCountForThread(thread.id)" class="chip chip--accent">{{ todoCountForThread(thread.id) }} 待办</span>
+              <span v-else-if="thread.archived_at" class="chip">已归档</span>
+            </span>
+            <span v-if="thread.sessions?.length" class="thread-item__codes mono">
+              {{ thread.sessions.map((s) => s.code).join(" · ") }}
+            </span>
+          </button>
+        </li>
+      </ul>
+      <p v-else class="rail-empty">还没有对话，点「新对话」开始。</p>
+    </aside>
+
     <div class="chat-main">
-      <header class="page-head">
-        <div>
-          <h1>超级代理</h1>
-          <p class="page-sub">
-            Router 是你的经理：接活、拆活、审方案、向上汇报；员工在隔离的 worktree 里干活，
-            方案与提交都要等你点头。
-          </p>
+      <header class="page-head chat-head">
+        <div class="chat-head__title">
+          <h1>{{ activeThread?.title || "新对话" }}</h1>
+          <p v-if="activeThread?.summary" class="page-sub">{{ activeThread.summary }}</p>
+          <p v-else class="page-sub">对 Router 说清要做什么、怎么算做完；复杂的事先出方案等你批准。</p>
+          <div v-if="activeThread" class="session-chips">
+            <span v-for="s in activeThread.sessions ?? []" :key="s.id" class="chip chip--accent" :title="s.title">
+              <router-link :to="`/works?session=${encodeURIComponent(s.code)}`" class="chip__link">{{ s.code }}</router-link>
+              <span class="chip__title">{{ s.title }}</span>
+              <button v-if="canOperate" type="button" class="chip__x" title="解除挂接" @click="detachSession(s.code)">×</button>
+            </span>
+            <select
+              v-if="canOperate && activeThread"
+              class="input input--sm"
+              aria-label="挂接项目会话"
+              @change="onAttachSelect"
+            >
+              <option value="">＋ 挂接项目会话…</option>
+              <option v-for="s in availableSessions" :key="s.code" :value="s.code">{{ s.code }} · {{ s.title }}</option>
+            </select>
+          </div>
         </div>
         <div class="page-head__side">
-          <button type="button" class="btn" :disabled="loading" @click="refresh">
-            {{ loading ? "读取中" : "刷新" }}
+          <button v-if="activeThread && canChat" type="button" class="btn btn--sm" @click="renameThread">重命名</button>
+          <button v-if="activeThread && canChat" type="button" class="btn btn--sm" @click="archiveThread">
+            {{ activeThread.archived_at ? "恢复" : "归档" }}
           </button>
+          <button type="button" class="btn btn--sm" :disabled="loading" @click="refresh">刷新</button>
         </div>
       </header>
 
@@ -261,7 +477,7 @@ onBeforeUnmount(() => {
                 </svg>
               </div>
               <h2>有什么要交给超级代理的？</h2>
-              <p>说清要做什么、怎么算做完。复杂的事它会先出方案等你批准，再让员工动手。</p>
+              <p>说清项目、要做什么、怎么算做完。Router 会路由到对应的项目会话，再让员工动手。</p>
               <div class="welcome__suggestions">
                 <button v-for="item in SUGGESTIONS" :key="item" type="button" @click="send(item)">
                   {{ item }}
@@ -270,27 +486,27 @@ onBeforeUnmount(() => {
             </div>
 
             <article
-              v-for="(message, index) in messages"
-              :key="index"
+              v-for="item in messages"
+              :key="item.id"
               class="bubble"
-              :class="message.role === 'user' ? 'bubble--user' : 'bubble--agent'"
+              :class="item.role === 'user' ? 'bubble--user' : item.role === 'system' ? 'bubble--system' : 'bubble--agent'"
             >
-              <div v-if="message.role !== 'user'" class="bubble__avatar" aria-hidden="true">雁</div>
+              <div v-if="item.role !== 'user'" class="bubble__avatar" aria-hidden="true">{{ item.role === "system" ? "!" : "雁" }}</div>
               <div class="bubble__body">
                 <div class="bubble__meta">
-                  <span>{{ message.role === "user" ? "你" : "超级代理 Router" }}</span>
-                  <span v-if="message.created_at" class="mono">
-                    {{ formatShort(message.created_at, "", { blankZero: true, unit: "seconds" }) }}
+                  <span>{{ item.role === "user" ? "你" : item.role === "system" ? "系统" : "超级代理 Router" }}</span>
+                  <span v-if="item.created_at" class="mono">
+                    {{ formatShort(item.created_at, "", { blankZero: true, unit: "seconds" }) }}
                   </span>
                 </div>
-                <div class="bubble__text">{{ message.content }}</div>
+                <div class="bubble__text">{{ item.content }}</div>
               </div>
             </article>
 
             <article v-if="pending" class="bubble bubble--agent">
               <div class="bubble__avatar" aria-hidden="true">雁</div>
               <div class="bubble__body">
-                <div class="bubble__meta"><span>超级代理 Router</span></div>
+                <div class="bubble__meta"><span>超级代理 Router</span><span>处理中…</span></div>
                 <div class="typing" aria-label="正在处理"><i></i><i></i><i></i></div>
               </div>
             </article>
@@ -304,14 +520,18 @@ onBeforeUnmount(() => {
           <textarea
             v-model="draft"
             rows="2"
-            placeholder="例如：帮我做一个先分析再实施的功能… / 现在有哪些方案等我决定？"
-            :disabled="pending"
+            placeholder="例如：帮我改一下项目 X 的登录 bug；或者问：现在有哪些方案等我决定？"
+            :disabled="sending"
             @keydown.enter.exact.prevent="send()"
           ></textarea>
           <div class="composer__bar">
+            <label class="composer__check">
+              <input v-model="toRouter" type="checkbox" />
+              <span>对 Router 说（不直通已订阅的员工）</span>
+            </label>
             <span class="composer__hint">Enter 发送 · Shift+Enter 换行 · 方案与提交始终由你验收</span>
-            <button class="btn btn--primary" type="submit" :disabled="pending || !draft.trim()">
-              {{ pending ? "处理中" : "发送" }}
+            <button class="btn btn--primary" type="submit" :disabled="sending || !draft.trim()">
+              {{ sending ? "发送中" : "发送" }}
             </button>
           </div>
         </form>
@@ -326,23 +546,23 @@ onBeforeUnmount(() => {
 
       <section class="rail-card card">
         <header class="rail-card__head">
-          <h3>等你决定</h3>
-          <span class="chip" :class="{ 'chip--accent': openReports.length > 0 }">
-            {{ openReports.length }}
-          </span>
+          <h3>待办</h3>
+          <span class="chip" :class="{ 'chip--accent': todoCount > 0 }">{{ todoCount }}</span>
         </header>
-        <ul v-if="openReports.length" class="rail-list">
-          <li v-for="report in openReports" :key="report.id">
-            <router-link
-              v-if="report.work_code"
-              :to="`/works/${encodeURIComponent(report.work_code)}`"
-              class="rail-item"
-            >
+        <ul v-if="todos?.todos.length" class="rail-list">
+          <li v-for="item in todos.todos.slice(0, 8)" :key="`${item.kind}:${item.id}`">
+            <router-link v-if="item.work_code" :to="`/works/${encodeURIComponent(item.work_code)}`" class="rail-item">
               <span class="rail-item__top">
-                <span class="rail-item__code mono">{{ report.work_code }}</span>
-                <span class="rail-item__kind">{{ reportKindLabel(report.kind) }}</span>
+                <span class="rail-item__code mono">{{ item.work_code }}</span>
+                <span class="rail-item__kind">{{ item.kind === "submission" ? "待验收" : item.kind === "report" ? "待决定" : item.kind === "failed_event" ? "失败事件" : "发现" }}</span>
               </span>
-              <span class="rail-item__title">{{ report.summary }}</span>
+              <span class="rail-item__title">{{ item.title }}</span>
+            </router-link>
+            <router-link v-else to="/activity" class="rail-item">
+              <span class="rail-item__top">
+                <span class="rail-item__kind">{{ item.kind }}</span>
+              </span>
+              <span class="rail-item__title">{{ item.title }}</span>
             </router-link>
           </li>
         </ul>
@@ -374,14 +594,134 @@ onBeforeUnmount(() => {
 <style scoped>
 .chat-page {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  gap: 20px;
+  grid-template-columns: 230px minmax(0, 1fr) 280px;
+  gap: 16px;
   align-items: start;
   height: calc(100vh - 44px);
-  min-height: 520px;
-  max-width: 1320px;
+  min-height: 560px;
+  max-width: 1520px;
 }
-
+.threads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+}
+.threads__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.threads__head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+}
+.threads__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.threads__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.thread-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.thread-item:hover {
+  background: var(--bg-elevated);
+}
+.thread-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.thread-item.muted {
+  opacity: 0.65;
+}
+.thread-item__title {
+  font-size: 13px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-item__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.thread-item__codes {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.chat-head__title {
+  min-width: 0;
+}
+.chat-head h1 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+.session-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.chip__link {
+  color: inherit;
+  text-decoration: none;
+  font-weight: 600;
+}
+.chip__title {
+  margin: 0 2px 0 4px;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip__x {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 1px;
+}
+.input--sm {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  width: auto;
+  max-width: 200px;
+}
 .chat-main {
   display: flex;
   flex-direction: column;
@@ -390,25 +730,21 @@ onBeforeUnmount(() => {
   min-height: 0;
   height: 100%;
 }
-
 .chat-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   padding: 4px 2px 8px;
 }
-
 .chat-thread {
   max-width: 860px;
   margin: 0 auto;
 }
-
 .welcome {
   max-width: 560px;
-  margin: 9vh auto 0;
+  margin: 7vh auto 0;
   text-align: center;
 }
-
 .welcome__mark {
   display: inline-flex;
   align-items: center;
@@ -420,21 +756,18 @@ onBeforeUnmount(() => {
   background: var(--accent-soft);
   color: var(--accent);
 }
-
 .welcome h2 {
   margin: 0 0 8px;
   color: var(--text);
   font-size: 19px;
   font-weight: 650;
 }
-
 .welcome p {
   margin: 0;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
 }
-
 .welcome__suggestions {
   display: flex;
   flex-wrap: wrap;
@@ -442,7 +775,6 @@ onBeforeUnmount(() => {
   gap: 8px;
   margin-top: 18px;
 }
-
 .welcome__suggestions button {
   padding: 5px 14px;
   border: 1px solid var(--line-strong);
@@ -451,275 +783,204 @@ onBeforeUnmount(() => {
   color: var(--text);
   font: 500 12.5px/1.5 var(--sans);
   cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease;
 }
-
-.welcome__suggestions button:hover,
-.welcome__suggestions button:focus-visible {
+.welcome__suggestions button:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
-
 .bubble {
   display: flex;
   gap: 10px;
   margin: 0 0 14px;
 }
-
 .bubble--user {
   justify-content: flex-end;
 }
-
 .bubble__avatar {
   flex: 0 0 auto;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  margin-top: 2px;
+  width: 28px;
+  height: 28px;
   border-radius: 8px;
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 650;
 }
-
 .bubble__body {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.bubble--agent .bubble__body {
-  flex: 1 1 auto;
-  padding: 11px 14px;
+  max-width: 78%;
+  padding: 9px 12px;
   border: 1px solid var(--line);
-  border-radius: 4px 12px 12px 12px;
+  border-radius: 12px;
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
 }
-
 .bubble--user .bubble__body {
-  max-width: min(640px, 86%);
-  padding: 10px 14px;
-  border-radius: 12px 4px 12px 12px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-soft);
+  border-color: transparent;
 }
-
+.bubble--system .bubble__body {
+  background: var(--warn-soft, var(--bg-elevated));
+}
 .bubble__meta {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   margin-bottom: 4px;
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-.bubble--user .bubble__meta {
-  color: rgba(255, 255, 255, 0.75);
-}
-
-.bubble__meta .mono {
   font-size: 11px;
+  color: var(--muted);
 }
-
 .bubble__text {
-  color: var(--text);
-  font-size: 13.5px;
-  line-height: 1.68;
   white-space: pre-wrap;
   word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.65;
 }
-
-.bubble--user .bubble__text {
-  color: #fff;
-}
-
 .typing {
   display: inline-flex;
   gap: 4px;
   padding: 4px 0;
 }
-
 .typing i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--muted);
-  animation: typing 1.2s infinite ease-in-out;
+  animation: typing 1s ease-in-out infinite;
 }
-
 .typing i:nth-child(2) {
   animation-delay: 0.15s;
 }
-
 .typing i:nth-child(3) {
   animation-delay: 0.3s;
 }
-
 @keyframes typing {
-  0%,
-  70%,
-  100% {
-    opacity: 0.25;
-    transform: translateY(0);
-  }
-  35% {
-    opacity: 1;
-    transform: translateY(-3px);
-  }
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
 }
-
 .composer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  width: 100%;
-  padding: 10px 12px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
-
-.composer:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
 .composer textarea {
-  width: 100%;
-  min-height: 50px;
-  resize: vertical;
-  padding: 2px;
   border: none;
   background: transparent;
   color: var(--text);
-  font: 13.5px/1.6 var(--sans);
-}
-
-.composer textarea::placeholder {
-  color: var(--faint);
-}
-
-.composer textarea:focus {
+  font: inherit;
+  resize: vertical;
   outline: none;
 }
-
 .composer__bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
-
+.composer__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .composer__hint {
-  color: var(--faint);
+  flex: 1 1 auto;
   font-size: 11.5px;
-  line-height: 1.4;
+  color: var(--muted);
 }
-
 .chat-rail {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  min-width: 0;
-  max-height: 100%;
+  min-height: 0;
+  height: 100%;
   overflow: auto;
 }
-
 .rail-card {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 13px 14px;
+  padding: 12px;
 }
-
 .rail-card h3 {
   margin: 0;
-  color: var(--text);
   font-size: 13px;
   font-weight: 650;
 }
-
 .rail-card__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  margin-bottom: 8px;
 }
-
 .rail-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  gap: 6px;
 }
-
 .rail-item {
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding: 7px 8px;
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-decoration: none;
   color: inherit;
-  text-decoration: none;
-  transition: background 0.12s ease;
+  background: var(--bg-elevated);
 }
-
 .rail-item:hover {
-  background: var(--bg-sunken);
-  text-decoration: none;
+  border-color: var(--accent);
 }
-
 .rail-item__top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-}
-
-.rail-item__code {
+  font-size: 11px;
   color: var(--muted);
-  font-size: 11.5px;
 }
-
-.rail-item__kind {
-  color: var(--accent);
-  font-size: 11.5px;
+.rail-item__code {
+  color: var(--text);
   font-weight: 600;
 }
-
 .rail-item__title {
-  overflow: hidden;
-  color: var(--text);
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.45;
+  overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
-
 .rail-empty {
-  margin: 0;
+  margin: 6px 0 0;
+  font-size: 12px;
   color: var(--muted);
-  font-size: 12.5px;
 }
-
-@media (max-width: 1040px) {
+@media (max-width: 1240px) {
+  .chat-page {
+    grid-template-columns: 210px minmax(0, 1fr);
+  }
+  .chat-rail {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
   .chat-page {
     grid-template-columns: 1fr;
     height: auto;
-    min-height: 0;
   }
-
-  .chat-body {
-    max-height: 56vh;
+  .threads {
+    height: auto;
+    max-height: 220px;
+  }
+  .chat-main {
+    height: 70vh;
   }
 }
 </style>

@@ -1,4 +1,4 @@
-.PHONY: help install test lint check-docs run-control build-console smoke-console
+.PHONY: help install test lint check-docs run-control build-console wheel smoke-console
 
 help:
 	@echo "install         install the control plane (editable, with dev extras)"
@@ -7,6 +7,7 @@ help:
 	@echo "check-docs      verify relative links in Markdown"
 	@echo "run-control     run the control plane locally with a mock external SSO"
 	@echo "build-console   typecheck and build the console"
+	@echo "wheel           build the console and package it inside the control-plane wheel"
 	@echo "smoke-console   console/API smoke test (control plane running, console built)"
 
 install:
@@ -28,6 +29,9 @@ run-control:
 
 build-console:
 	cd services/console && npm ci && npm run build
+
+wheel:
+	bash deploy/scripts/build-wheel.sh
 
 smoke-console:
 	node deploy/scripts/console-smoke.mjs

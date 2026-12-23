@@ -1,8 +1,8 @@
 """The single Router loop for the Super Agent core.
 
-There is no separate chat/intake/tick loop: all events are claimed from one durable
-queue, rendered into one bounded context bundle, and handled by one model turn with one
-JSON envelope. Replies and actions are recorded against the same turn and event ids.
+There is no separate chat/intake/tick loop: all events are claimed from one durable queue,
+rendered into one bounded context bundle, and handled by one model turn with one JSON envelope.
+Replies and actions are recorded against the same turn and event ids.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ class RouterLoop:
         self,
         core: SuperAgent,
         store: AgentStore,
+        model_client: ChatModel | None,
         model: str = "router",
     ) -> None:
         self._core = core
@@ -43,12 +44,15 @@ class RouterLoop:
         event_ids = [str(event["id"]) for event in events]
         if self._model_client is None:
             error = "no model configured"
-            abandoned = self._store.fail_turn(turn_id, event_ids, error)
-            for event in abandoned:
-                self._escalate_failed_event(event, error)
-            return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids}
+            outcome = self._store.fail_turn(turn_id, event_ids, error)
+            return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids, **outcome}
         try:
-            bundle = context.build_router_context(self._store, events)
+            bundle = context.build_router_context(
+                self._store,
+                events,
+                thread_messages=int(getattr(self._core, "thread_messages", 12)),
+                memory_inline=int(getattr(self._core, "memory_inline", 12)),
+            )
             messages = prompts.router_messages(context.render_for_prompt(bundle))
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(
                 messages
@@ -60,7 +64,7 @@ class RouterLoop:
                     break
                 tool_results: list[dict[str, Any]] = []
                 for action in read_actions[:4]:
-                    result = self._core.read_tool(action)
+                    result = self._core.read_tool(action, events=events)
                     tool_results.append(result)
                     self._store.record_decision(
                         actor="router",
@@ -83,18 +87,14 @@ class RouterLoop:
                 prompt_tokens += used_prompt
                 completion_tokens += used_completion
                 read_rounds += 1
-        except Exception as exc:  # noqa: BLE001 - any failure returns events to queue
+        except Exception as exc:  # noqa: BLE001 - any failure returns events to queue or fails them
             error = f"{type(exc).__name__}: {exc}"
             log.warning("router turn %s failed: %s", turn_id, error)
-            abandoned = self._store.fail_turn(turn_id, event_ids, error)
-            for event in abandoned:
-                self._escalate_failed_event(event, error)
-            return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids}
+            outcome = self._store.fail_turn(turn_id, event_ids, error)
+            return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids, **outcome}
 
         by_id = {str(event["id"]): event for event in events}
-        reply_results = self._record_replies(
-            parsed, by_id, events, turn_id=turn_id
-        )
+        reply_results = self._record_replies(parsed, by_id, events, turn_id=turn_id)
         action_results: list[dict[str, Any]] = []
         raw_actions = parsed.get("actions")
         if isinstance(raw_actions, list):
@@ -115,9 +115,7 @@ class RouterLoop:
                     )
                     continue
                 action_results.append(
-                    await self._core.apply_router_action(
-                        action, events, turn_id=turn_id
-                    )
+                    await self._core.apply_router_action(action, events, turn_id=turn_id)
                 )
         self._store.finish_turn(
             turn_id,
@@ -135,50 +133,8 @@ class RouterLoop:
             "completion_tokens": completion_tokens,
             "read_rounds": read_rounds,
             "context_truncated": bool(bundle.get("truncated")),
+            "focus_sessions": list(bundle.get("focus_sessions") or []),
         }
-
-    def _escalate_failed_event(self, event: dict[str, Any], error: str) -> None:
-        """Post one notice for an event that used up its attempts and record the failure."""
-        if str(event.get("type") or "") == models.EVENT_NOTICE:
-            return
-        event_id = str(event["id"])
-        attempts = int(event.get("attempts") or 0)
-        payload = event.get("payload") or {}
-        _, created = self._store.enqueue_event(
-            source="system",
-            external_id=f"event-failed:{event_id}",
-            event_type=models.EVENT_NOTICE,
-            thread_id=str(event["thread_id"]),
-            actor="system",
-            text=(
-                f"Event {event_id} ({event.get('type')} from {event.get('source')}) could"
-                f" not be processed after {attempts} attempts: {error[:500]}. Tell the"
-                " client it failed and what they can do next; do not claim it was handled."
-            ),
-            payload={
-                "reason": "event_attempts_exhausted",
-                "event_id": event_id,
-                "event_type": str(event.get("type") or ""),
-                "attempts": attempts,
-                "error": error[:1000],
-            },
-        )
-        self._store.record_decision(
-            actor="system",
-            action="event_failed",
-            args={
-                "event_id": event_id,
-                "type": str(event.get("type") or ""),
-                "source": str(event.get("source") or ""),
-                "attempts": attempts,
-            },
-            result={"ok": False, "error": error[:500]},
-            event_id=event_id,
-            work_id=str(payload.get("work_id") or ""),
-            session_id=str(payload.get("session_id") or ""),
-        )
-        if created:
-            self._core.wake()
 
     @property
     def _model_client(self) -> ChatModel | None:
@@ -254,7 +210,7 @@ class RouterLoop:
             items = [item for item in raw if isinstance(item, dict)]
         elif isinstance(parsed.get("reply"), str) and parsed["reply"].strip():
             message_event = next(
-                (event for event in events if event.get("type") == "message"),
+                (event for event in events if event.get("type") in (models.EVENT_MESSAGE, models.EVENT_TICK)),
                 None,
             )
             if message_event is not None:

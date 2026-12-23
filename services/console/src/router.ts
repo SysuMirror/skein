@@ -9,7 +9,7 @@ export const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
   routes: [
     { path: "/", redirect: "/chat" },
-    { path: "/chat", component: ChatView },
+    { path: "/chat/:threadId?", component: ChatView },
     { path: "/works/:ref?", component: WorksView },
     { path: "/memories", component: MemoriesView },
     { path: "/activity", component: ActivityView },

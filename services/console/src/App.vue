@@ -196,8 +196,8 @@ onMounted(() => {
             </div>
             <p class="landing__pitch">把一件事交给经理，方案、实施与验收都留下记录。</p>
             <p class="landing__copy">
-              Router 接活、拆活、审方案；员工在隔离的 worktree 里干活；
-              方案与提交都停在你的验收前。
+              Router 在对话里接活，路由到项目会话，再让员工在隔离的 worktree 里干活；
+              方案与提交都停在你的验收前，待办会主动推给你。
             </p>
             <div class="landing__status" :class="{ 'is-down': landingStatusDown }">
               <span class="landing__dot" aria-hidden="true"></span>

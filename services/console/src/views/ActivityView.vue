@@ -6,9 +6,12 @@ import {
   fetchAgentDecisions,
   fetchAgentEvents,
   fetchAgentState,
+  fetchWatchdogFindings,
+  resolveWatchdogFinding,
   retryAgentEvent,
   type AgentDecision,
   type AgentEvent,
+  type AgentFinding,
   type AgentState,
 } from "../coreApi";
 import EmptyState from "../components/EmptyState.vue";
@@ -30,11 +33,13 @@ const canOperate = computed(() => store.can("work.operate"));
 const state = ref<AgentState | null>(null);
 const events = ref<AgentEvent[]>([]);
 const decisions = ref<AgentDecision[]>([]);
+const findings = ref<AgentFinding[]>([]);
 const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
 const auto = ref(true);
 const retrying = ref("");
+const resolving = ref("");
 
 let alive = true;
 let seq = 0;
@@ -46,15 +51,17 @@ async function load(kind: "load" | "refresh") {
   else refreshing.value = true;
   error.value = null;
   try {
-    const [stateBody, eventBody, decisionBody] = await Promise.all([
+    const [stateBody, eventBody, decisionBody, findingBody] = await Promise.all([
       fetchAgentState(),
       fetchAgentEvents(80),
       fetchAgentDecisions({ limit: 80 }),
+      fetchWatchdogFindings({ limit: 50 }),
     ]);
     if (!alive || token !== seq) return;
     state.value = stateBody;
     events.value = eventBody.events;
     decisions.value = decisionBody.decisions;
+    findings.value = findingBody.findings;
   } catch (err) {
     if (!alive || token !== seq) return;
     error.value = errorText(err);
@@ -80,6 +87,24 @@ async function retryEvent(event: AgentEvent) {
   }
 }
 
+async function toggleFinding(finding: AgentFinding) {
+  if (resolving.value) return;
+  resolving.value = finding.id;
+  try {
+    await resolveWatchdogFinding(finding.id, finding.status !== "resolved");
+    message.success(finding.status === "resolved" ? "已重新打开发现" : "已标记为解决");
+    await load("refresh");
+  } catch (err) {
+    message.error(errorText(err));
+  } finally {
+    resolving.value = "";
+  }
+}
+
+function findingTone(severity: string): string {
+  return severity === "critical" || severity === "high" || severity === "error" ? "is-bad" : "is-warn";
+}
+
 function toggleAuto() {
   auto.value = !auto.value;
   if (auto.value) void load("refresh");
@@ -92,7 +117,27 @@ function payloadKeys(event: AgentEvent): string[] {
 function argsSummary(decision: AgentDecision): string {
   const args = decision.args ?? {};
   const parts: string[] = [];
-  for (const key of ["work", "report", "text", "note", "decision", "title", "content", "query"]) {
+  for (const key of [
+    "work",
+    "work_code",
+    "report",
+    "report_id",
+    "text",
+    "note",
+    "decision",
+    "title",
+    "content",
+    "query",
+    "scope",
+    "scope_id",
+    "scope_code",
+    "reasons",
+    "thread",
+    "thread_id",
+    "session",
+    "session_code",
+    "finding",
+  ]) {
     const value = args[key];
     if (value == null || value === "") continue;
     const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -142,7 +187,43 @@ onBeforeUnmount(() => {
       <EmptyState title="还没有流水" description="在对话里说一句话，或建一个工作项，这里就会出现事件与决定。" />
     </div>
 
-    <div v-else class="columns">
+    <template v-else>
+      <section v-if="findings.length" class="panel" aria-label="Watchdog 发现">
+        <h2 class="section-title">
+          Watchdog 发现
+          <span class="chip" :class="{ 'chip--accent': findings.some((f) => f.status === 'open') }">
+            {{ findings.filter((f) => f.status === "open").length }} 未解决 / {{ findings.length }}
+          </span>
+        </h2>
+        <ul class="findings">
+          <li v-for="finding in findings" :key="finding.id" class="card finding" :class="{ 'finding--resolved': finding.status === 'resolved' }">
+            <div class="event__head">
+              <span class="type" :class="findingTone(finding.severity)">{{ finding.severity }}</span>
+              <span class="chip mono">{{ finding.key }}</span>
+              <span class="event__status" :class="finding.status === 'open' ? 'is-failed' : 'is-done'">
+                {{ finding.status === "open" ? "未解决" : "已解决" }}
+              </span>
+              <span class="event__time mono">{{ formatShort(finding.updated_at) }}</span>
+              <button
+                v-if="canOperate"
+                type="button"
+                class="btn btn--sm"
+                :disabled="resolving === finding.id"
+                @click="toggleFinding(finding)"
+              >
+                {{ finding.status === "resolved" ? "重新打开" : "标记已解决" }}
+              </button>
+            </div>
+            <p class="event__text">{{ finding.summary }}</p>
+            <details v-if="Object.keys(finding.detail ?? {}).length" class="payload">
+              <summary>详情</summary>
+              <pre>{{ JSON.stringify(finding.detail, null, 2) }}</pre>
+            </details>
+          </li>
+        </ul>
+      </section>
+
+      <div class="columns">
       <section class="panel" aria-label="最近事件">
         <h2 class="section-title">最近事件 <span class="chip">{{ events.length }}</span></h2>
         <EmptyState v-if="!events.length" title="还没有事件" />
@@ -194,6 +275,7 @@ onBeforeUnmount(() => {
         </ul>
       </section>
     </div>
+    </template>
   </section>
 </template>
 
@@ -223,13 +305,35 @@ onBeforeUnmount(() => {
 }
 
 .events,
-.decisions {
+.decisions,
+.findings {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.finding {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+}
+
+.finding--resolved {
+  opacity: 0.72;
+}
+
+.type.is-bad {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.type.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .event,

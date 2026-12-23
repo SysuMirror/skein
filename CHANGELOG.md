@@ -6,103 +6,108 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-23
+
+Full rebuild of the Super Agent control plane around the conversation layer.
+
 ### Added
 
-- Super Agent core (`skein/agent/`) — one durable event stream (`message`, `report`,
-  `submission`, `worker_failed`, `work_filed`, `notice`) and one Router loop whose turn
-  claims a batch (≤ 8) and returns one JSON envelope (`replies` + `actions`). The Router can
-  call bounded read-only tools (`search`, `inspect`, `recall`) for up to two rounds before
-  replying; empty replies are retried once, non-JSON prose is repaired once, failed turns
-  requeue with backoff. Everything lands in one decision ledger.
-- Plan-first work: the worker submits a `kind='plan'` report and waits; approve resumes
-  it, reject cancels the work, `request_changes` (note required) marks the plan `revising`
-  and asks the same worker for a new plan.
-- Submission review: `approve` marks the work `done` and releases the worktree, `reject`
-  cancels, `request_changes` (note required) marks the submission `revising` and steers the
-  same worker to submit a new revision on the same branch. Approval never merges.
-- Verification rerun: `POST /internal/agent/works/{ref}/verify` (`work.operate`) re-runs
-  the verification command in the pending submission's worktree through the driver's
-  optional `verify(session, work)` method. The fresh state, command, exit code, log tail,
-  actor and time are stored beside the node report as `verification.rerun` (the original
-  report is never overwritten) and a `verify` row lands in the decision ledger; the
-  console's submission card shows the rerun and offers a 「重新验证」 button.
-- Event failure escalation: a failed Router turn still backs off and retries, but after
-  five failed attempts the event becomes `failed`, one `notice` asks the Router to explain
-  the failure to the client, and `event_failed` lands in the decision ledger. System
-  notices never become failed (they keep retrying so an outage does not swallow the
-  explanation). HTTP chat now answers 503 `router_turn_failed` for a failed event;
-  `state` reports `failed_events`, `/metrics` exports `skein_events_failed`, and the
-  console shows failed events with a 「重试」 button.
-- `POST /internal/agent/events/{event_id}/retry` (`work.operate`) returns a permanently
-  failed event to the queue with a fresh attempt budget and marks its still-pending
-  failure notice `ignored`.
-- Background worker runs: dispatch, plan decisions, returned submissions and steer start
-  tracked tasks; outcomes return as `report` / `submission` / `worker_failed` events. A
-  failed run closes open reports, marks the session `failed`, returns the work to `open`
-  and reports the consecutive failure count. `cancel_work` stops a run without counting a
-  failure. Startup `recover()` requeues interrupted turns and reports lost sessions.
-- Autonomy budget: one client request pays for at most six Router-initiated worker
-  launches; past that the core refuses with `autonomy_budget_exhausted`, posts one `notice`
-  and starts nothing automatically until the client writes again.
-- Local worktree worker driver (`SKEIN_AGENT_WORKER=local`): a per-session git worktree,
-  branch and home directory, an OS-only environment with by-name pass-through
-  (`SKEIN_AGENT_ENV`), `SKEIN_PLAN:` parsing, commit + verification, process-tree
-  termination and a workspace state file for resume across restarts.
-- HTTP API under `/internal/agent` (state, events, decisions, threads, chat, works,
-  dispatch / steer / cancel / review, reports and decisions, memories) behind
-  `require(...)` from `access.py`; `/api/session` for external sign-in.
-- Console rebuilt around the core: 对话 (`/chat`), 工作项 (`/works/:ref?`), 记忆
-  (`/memories`), 流水 (`/activity`), 这是什么 (`/about`), with a light/dark theme,
-  permission-aware actions and a new visual system.
-- `AgentStore.metrics()` snapshot behind `/metrics`.
+- **Three session layers.** Conversations (`threads`) between a person and the Router, project
+  sessions (`project_sessions`, `S-XXXXXX`) between the Router and workers, and one live worker
+  session per work item. Conversations and project sessions are many-to-many (`thread_sessions`):
+  one conversation can drive several project sessions and one project session can serve several
+  conversations.
+- **Asynchronous conversations.** `POST /internal/agent/threads/{id}/messages` returns `202` with
+  the event and projected message; the console renders an optimistic bubble, polls for the reply
+  and pauses when the tab is hidden. `POST /internal/agent/chat` keeps the bounded-wait convenience
+  path. `/router` prefix or `to_router` always bypasses subscriptions.
+- **Subscriptions and queued full-duplex input.** Dispatched works subscribe their origin
+  conversation; follow-ups go straight into the worker's `session_inbox` (`direct_through`), with
+  `subscribe`/`unsubscribe` Router actions for explicit changes. `steer_worker` and direct delivery
+  are accepted `202` and merged at the next run boundary instead of failing with `worker_busy`.
+- **Proactive feedback.** Workers report `plan` / `progress` / `concern` / `proposal` / `blocker`;
+  the Router proactively surfaces what needs the client, `GET /internal/agent/todos` aggregates
+  cross-conversation todos (also shown in the console), and the deterministic Pulse enqueues at
+  most one `tick` per conversation with cooldown and ledger deduplication.
+- **Concurrency and queueing.** `SKEIN_AGENT_MAX_CONCURRENT` (default 2), `queued` works promoted
+  FIFO when a slot frees, `overlap_with` scope hints on dispatch, and `base_sha` recorded on
+  submissions.
+- **Union gates.** `scope_check` (glob allow/deny against changed files), effective verification
+  (rerun preferred), approval overrides (`override: true` + note, `409 gate_blocked`,
+  `gate_overrides` ledger), and re-run verification (`POST /works/{ref}/verify`).
+- **Durable memory scopes.** `global` / `session` / `work` visibility boundaries, pinned memories,
+  exact deduplication, per-scope cap, memory CRUD API and console page, focus-session context
+  injection, and session-only worker briefs.
+- **Rolling summaries and context budget.** Thread and project-session summaries, bounded Router
+  context (12k chars, focus sessions ≤3), deterministic truncation and inline/spill read-only
+  tools (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 calls per round).
+- **Project session management.** Create, rename, archive, attach/detach conversations, merge
+  sessions (`session_merged`) and split works into a new session (`session_split`).
+- **Execution drivers.** Local worktree driver (`local`), ephemeral container driver
+  (`container`, network `none` by default, only worktree/home mounted), and remote stateless
+  daemon driver (`daemon`, per-node bearer token, `python -m skein.agent.daemon`).
+- **Intake filtering and limits.** `SKEIN_INTAKE_RULES` Fast-Path ignore/record/candidate/process
+  rules, `SKEIN_INTAKE_RATE_LIMIT` per-source rolling-minute budget (`429`), redaction of secret
+  patterns and sensitive payload keys before storage/context, and Router `ignore` action.
+- **Watchdog.** Optional deterministic checks (stalled worker, failed events, retry storms,
+  queued work without a driver, SQLite WAL mode) plus optional model brief findings, with
+  findings API and console panel.
+- **Console rebuilt for the conversation layer.** `/chat/:threadId?` with conversation sidebar,
+  project-session chips, async reply polling and todo badges; works page with session filter,
+  queueing, scope/base/override gates; memory page with scopes, pinning and editing; activity
+  page with failed-event retry and Watchdog findings; about page with the new guarantees.
+- **Fresh schema v1** (`SCHEMA_VERSION = 1`, fresh-only), one idempotent event stream with
+  `message`/`notice` projection in the same transaction, and a single decision ledger.
+
+### Notes
+
+- This is a full replacement of the v1 core and its console; old databases are refused and must
+  be discarded (fresh-only), and old configuration keys are not carried over.
+
+### Core loop and lifecycle details
+
+- **Single Router loop** — one turn claims up to eight due events, builds a bounded 12k-char
+  context (focus sessions ≤3, payload clips at 600 chars keeping small keys), returns one JSON
+  envelope with `replies` and `actions`, supports up to two read-only tool rounds
+  (`search`/`inspect`/`recall`, ≤4 calls each), retries an empty reply once, repairs prose once,
+  requeues failed turns with exponential backoff, and escalates to `failed` + one `notice`
+  after five attempts (`POST /events/{id}/retry` restores a fresh budget).
+- **Plan-first completion and review details** — `plan` reports wait for Router or human
+  decision; approve resumes the same worker, reject cancels, `request_changes` (note required)
+  requests a revised plan. Submission `request_changes` (note required) steers the same worker
+  on the same branch; approve marks `done` and releases the workspace, never merging.
+- **Background runs, budget and recovery** — dispatch/plan decisions/steer start tracked tasks;
+  failures close open reports, mark the session `failed` and post `worker_failed` with the
+  consecutive failure count; one client request pays for at most six Router-initiated launches;
+  `recover()` requeues interrupted turns, fails lost sessions and preserves queued works/inbox.
+- **Console** — `/chat/:threadId?` (conversation sidebar, message stream with optimistic sends
+  and async polling, project-session chips, todo badges, right rail), `/works/:ref?` (filters,
+  gates, verification rerun, override), `/memories` (global/session/work, pin/edit), `/activity`
+  (events, retry, ledger, Watchdog findings), `/about`; light/dark themes.
+- **Schema and data** — fresh-only `SCHEMA_VERSION = 1` SQLite store in WAL mode with partial
+  unique indexes (one live worker session, one open plan, one pending submission per work),
+  idempotent events (`UNIQUE(source, external_id)`), and `message`/`notice` projections written
+  to `messages` in the same transaction as the event.
 
 ### Changed
 
-- The Super Agent core **is** the control plane: `SKEIN_DB` is the agent store directly and
-  the loop runs with the server. The `SKEIN_AGENT` switch and the separate
-  `SKEIN_AGENT_DB` are gone.
-- Permissions are `read`, `work.file` (member: read and file work/events), `work.operate`
-  and `memory.manage` (admin), and the signed-in-only `work.review` and `agent.chat`.
-- New configuration keys: `SKEIN_AGENT_MODEL` (was `SKEIN_ROUTER_MODEL`), `SKEIN_DOCS` (was
-  `SKEIN_API_DOCS`). Removed: `SKEIN_AGENT`, `SKEIN_AGENT_DB`, `SKEIN_BLOB_ROOT`,
-  `SKEIN_NODE_TOKENS`, `SKEIN_PUBLIC_URL`, `SKEIN_ROUTER*`, `SKEIN_WATCHDOG*`, connector
-  and forge keys. Old keys are ignored.
-- The agent store schema is `SCHEMA_VERSION = 3`, fresh-only; a database from another
-  release is refused with a message saying so.
-- Architecture map (`docs/architecture-map.html`) redrawn around the Super Agent core.
-- Cleanup after the v1 removal: the unused `sessions.node_id` column and its dispatch
-  field (`DispatchIn`), dead helpers and constants, the unused `websockets` dependency and
-  old e2e test metadata are gone; wording left over from the node/connector era (Ticket,
-  node token, UniSSO) was neutralized; the store has indexes for per-thread messages and
-  events, and a Router cancel writes one ledger row instead of two.
+- The v1 ticket/node/connector generation is replaced by the Super Agent core and its
+  conversation/session model; old configuration keys and old databases are refused or ignored.
+- Permissions are `read`, `work.file` (member), `work.operate` and `memory.manage` (admin), and
+  the signed-in-only `work.review` and `agent.chat` (`HUMAN_ONLY` in `access.py`).
+- Authorization, configuration parsing, redaction, schema validation and deployment assets
+  each live in one place; the architecture map, docs and tests track the new module layout.
 
 ### Removed
 
-- The v1 core: tickets, triggers, admission, routing, Thread bindings and observations,
-  the v1 Router/Watchdog, connector credentials and the public API, GitHub webhooks and
-  the Forge client, nodes and the reverse channel, memory/transcript/inbox modules, the
-  management CLI, and their routes, tables, tests and docs.
-- `services/node-agent/`, `services/connectors/`, the pod and watchdog deployment assets,
-  and the old console pages and components.
-- In-place schema migrations: both the control plane and the agent store create a fresh
-  baseline only.
+- The v1 core and its node/connector/public-API surfaces, in-place schema migrations and old
+  console pages; old databases must be backed up and discarded.
 
 ### Fixed
 
-- Router context budgeting keeps the newest work items when the bundle has to shrink
-  (works arrive newest-first, so the oldest are dropped from the back) and bounds
-  oversized event payloads so one large payload cannot crowd out the rest of the context
-  or break the character budget.
-- A local worker's coding agent and verification command no longer inherit the control
-  plane's environment: they start from operating-system variables only, and what the agent
-  needs is forwarded by name (`SKEIN_AGENT_ENV`).
-- Every local worker session gets its own home directory, so a host user's agent-CLI
-  settings (for example a `~/.claude/settings.json` pointing at another gateway) can no
-  longer override the configured model gateway.
-- `review` with `request_changes` is refused instead of silently approving when no note is
-  given.
-- The agent store opens its SQLite database in WAL mode as documented, so backups stay
-  consistent and the restore script's in-use probe detects a running control plane.
+- Context budgeting keeps newest works first and bounds oversized payloads; worker processes in
+  local mode never inherit control-plane credentials or host agent-CLI settings; `review`
+  `request_changes` requires a note; the store opens with WAL for consistent backups.
 
 ## [0.1.0] - 2026-11-23
 
@@ -138,5 +143,6 @@ First public release.
 - The chat-proxy integration (`/api/v1/agent/*`) is an optional route mounted only when
   `SKEIN_QA_CHAT_UPSTREAM` is set; assistant keys are not valid on it.
 
-[Unreleased]: https://github.com/SysuMirror/skein/compare/v0.1.0...develop
+[Unreleased]: https://github.com/SysuMirror/skein/compare/v2.0.0...develop
+[2.0.0]: https://github.com/SysuMirror/skein/compare/v0.1.0...v2.0.0
 [0.1.0]: https://github.com/SysuMirror/skein/releases/tag/v0.1.0

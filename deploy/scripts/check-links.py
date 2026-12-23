@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
-SKIP_DIRS = {".git", "node_modules", "dist", ".venv", "__pycache__", "data"}
+SKIP_DIRS = {".git", ".claude", "node_modules", "dist", ".venv", "__pycache__", "data"}
 # [text](target) and [text](<target>) — images included
 LINK = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)

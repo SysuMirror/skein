@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Skein 架构 · Super Agent 控制面</title>
+<title>Skein 2.0 重建架构 · Super Agent 控制面</title>
 <style>
   :root {
     --bg: #16181d;
@@ -100,13 +100,14 @@
 <body>
 <div class="top">
   <div class="title">
-    <h1>Skein 架构 · Super Agent 控制面（一个 Router 循环 · 本地 worktree 员工 · 人审硬闸）</h1>
-    <p>一个控制面 · 一个事件流 · 一个经理（Router）· 隔离 worktree 里的员工 · 方案与提交都停在人的验收前</p>
+    <h1>Skein 2.0 重建架构 · Super Agent 控制面（双层架构 · 事件驱动 · 会话层 · 人审硬闸）</h1>
+    <p>一个控制面 · 一个 Router 循环 · 对话 ↔ 项目会话多对多 · 排队 steer · 范围/验证硬门禁 · Pulse 主动反馈 · 全局/会话记忆（v2.0 已实现）</p>
     <div class="chips">
       <span class="chip"><b>更新</b> 2026-12-23</span>
-      <span class="chip"><b>分支</b> develop</span>
-      <span class="chip"><b>Agent schema</b> v3（fresh-only）</span>
-      <span class="chip"><b>control</b> 102 passed</span>
+      <span class="chip"><b>阶段</b> 2.0 重建实现 · rebuild/</span>
+      <span class="chip"><b>Agent schema</b> v1（fresh-only）</span>
+      <span class="chip"><b>测试</b> control 107 passed · ruff clean</span>
+      <span class="chip"><b>依据</b> Super Agent 原文 + 历史需求</span>
     </div>
   </div>
   <div class="controls">
@@ -119,7 +120,7 @@
 </div>
 <div class="stage-wrap">
   <div class="stage" id="stage">
-    <svg id="map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Skein 当前架构流程图"></svg>
+    <svg id="map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Skein 2.0 重建架构流程图"></svg>
   </div>
   <div class="legend">
     <span><i style="background:var(--edge)"></i>HTTP 调用 / 数据流</span>
@@ -138,96 +139,159 @@
   <p id="ins-desc"></p>
 </div>
 <footer>
-  权威文字文档：<a href="architecture.md">architecture.md</a> · <a href="control-plane.md">control-plane.md</a> · <a href="console.md">console.md</a> · <a href="configuration.md">configuration.md</a> · <a href="status.md">status.md</a>
-  · 本页自包含、离线可用；每次架构切片合入时同步更新本图。
+  设计文档：<a href="../DESIGN.md">../DESIGN.md</a> · 架构说明：<a href="architecture.md">architecture.md</a>
+  · 本页自包含、离线可用；点击节点查看模块与职责，节点虚线=外部信道适配器示例。
 </footer>
 <script>
 (function () {
   'use strict';
   var OY = 40;
   var GROUPS = [
-    {label: '界面 · Console', x: 20, y: 40, w: 240, h: 470},
-    {label: 'HTTP 入口、权限与运行支撑', x: 280, y: 40, w: 280, h: 470},
-    {label: 'Super Agent 核心 · skein/agent', x: 600, y: 40, w: 310, h: 470},
-    {label: '本地执行面 · LocalWorktreeWorkerDriver', x: 940, y: 40, w: 260, h: 470},
-    {label: '外部系统', x: 1240, y: 40, w: 240, h: 470},
-    {label: '不变量 · 可见性与硬兜底', x: 20, y: 550, w: 1460, h: 190}
+    {label: '人与渠道 · Entry', x: 20, y: 40, w: 250, h: 470},
+    {label: '对话层 · Conversations（人 ↔ Router，新）', x: 300, y: 40, w: 280, h: 470},
+    {label: 'Router 层 · 单常驻循环', x: 610, y: 40, w: 320, h: 470},
+    {label: '项目会话 · Work · Workers', x: 950, y: 40, w: 300, h: 560},
+    {label: '执行面 · WorkerDriver（可替换）', x: 1280, y: 40, w: 290, h: 560},
+    {label: '外部系统', x: 1590, y: 40, w: 340, h: 560},
+    {label: '状态、账本与不变量', x: 20, y: 620, w: 1900, h: 330}
   ];
 
   var NODES = {
-    human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 204, h: 58,
-      mod: 'access.py', desc: '甲方与审批人：在 Console 里对话、批准/退回/拒绝方案、验收或驳回或退回修改提交、派工/指示/取消工作项、维护记忆；机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
-    console: {label: 'Console 控制台', sub: 'Vue 3 + naive-ui · /console/', x: 38, y: 178, w: 204, h: 86,
-      mod: 'services/console/src/ · main.ts · router.ts · api.ts · coreApi.ts · store.ts · labels.ts · time.ts · styles.css · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue · ReportCard.vue · StateBar.vue · StatusTag.vue · ErrorBar.vue · EmptyState.vue', desc: '单页应用：对话（/chat，等 Router 回复并自动轮询超时后的回复；右栏显示核心状态、待决定上报与最新工作项）、工作项（/works/:ref：待决定上报的方案审批/退回修改/驳回、提交验收卡（含「重新验证」与最近一次复验结果）、会话与决策账本、派工/指示/取消、新建工作项）、记忆（/memories：搜索/新增/忘记）、流水（/activity：事件与决策账本，失败事件可点「重试」）、这是什么（/about）；调 /api/session 取身份与权限，调 /internal/agent/* 并每 5–8 秒轮询；隐藏当前角色无权执行的按钮，服务端仍再判一次；亮/暗主题。'},
-    auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · human-only', x: 300, y: 84, w: 240, h: 72,
-      mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌或外部认证（http/headers/module 插件）；权限矩阵是唯一角色判断源（成员：read、work.file；管理员/负责人：work.operate、work.review、agent.chat、memory.manage）；每个路由用 require(...) 声明，人审与对话仅限已登录人；登录登出走 /api/session。'},
-    httpapi: {label: 'HTTP 应用与生命周期', sub: 'create_app · lifespan · health · session', x: 300, y: 190, w: 240, h: 72,
-      mod: 'api.py · __main__.py · config.py', desc: 'FastAPI 应用：/health/live、/health/ready、/metrics、/api/session、/api/session/logout、/internal/logs 与静态 /console；启动时组装 AgentStore + 模型客户端 + WorkerDriver、调用 recover() 并托管 run_forever() 后台任务，关闭时 aclose()；config.py 统一读环境变量，__main__.py 负责 serve/version。'},
-    agentapi: {label: '/internal/agent 路由', sub: 'state · events · decisions · chat · works · reports · memories', x: 300, y: 296, w: 240, h: 72,
-      mod: 'agent/api.py · schemas.py', desc: 'Super Agent 核心的 HTTP 面：GET state/events/decisions/works/works/{ref}/reports/threads/threads/{id}/messages/memories，POST events、events/{id}/retry、chat、works、works/{ref}/dispatch|steer|cancel|verify|review、reports/{id}/decision、memories，DELETE memories/{id}；StrictModel 拒绝未知字段；领域错误映射 404/409/422/503（worker 未配置/不支持复验、chat 事件永久失败 503）。'},
-    ops: {label: '可观测性与运行支撑', sub: 'Prometheus · 日志环 · 后台任务', x: 300, y: 402, w: 240, h: 64,
-      mod: 'metrics.py · logbuf.py · middlewares.py · background.py', desc: '/metrics 只输出计数（works/sessions/reports/submissions/events/turns、失败事件 skein_events_failed + uptime）；logbuf 环形日志与 JSON 行日志（GET /internal/logs）；纯 ASGI 中间件（BodyLimit 限请求体 413、SameSiteOnly 防跨站写）；TaskSupervisor 统一托管并随 lifespan 启停后台循环。'},
+    human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 214, h: 54,
+      mod: 'access.py', desc: '甲方与审批人：在控制台对话里发出需求、审批方案、验收或退回修改提交、复验、派工/指示/取消、维护记忆。机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
+    console: {label: 'Console 控制台', sub: '会话侧栏 · 对话 · 工作项 · 记忆 · 流水', x: 38, y: 156, w: 214, h: 78,
+      mod: 'services/console/src/ · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（重建）：左侧对话列表（新建/重命名/归档、待办角标），主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部显示挂接的多个项目会话标签 S-…（可多个，点击看摘要/Works/会话记忆，可添加/解除）；工作项（按项目会话筛选、验收/复验/退回修改），记忆（全局/会话/工作项作用域），流水（失败事件重试、Watchdog findings），关于。按权限隐藏按钮，服务端仍再判；亮/暗主题。'},
+    extr: {label: '外部信道（Phase 3）', sub: 'IM 话题 · GitHub 评论 · CI · webhook', x: 38, y: 252, w: 214, h: 70, kind: 'dashed',
+      mod: '适配器（控制面外的独立小程序）', desc: '环境事件来源：群聊消息、PR 评论、CI 结果、监控告警等。适配器负责验签与归一化，用机器令牌调用 /internal/agent/events；核心不内置任何厂商域名、字段或 SDK，回复可通过拉取会话消息或可选回调实现。'},
+    intake: {label: '事件接入 · 程序层过滤', sub: '幂等入流 · ignore / candidate / process · 限流', x: 38, y: 346, w: 214, h: 66,
+      mod: 'redact.py · ingest · SKEIN_INTAKE_RULES', desc: '所有来源事件的统一入口：source + external_id 幂等；入口对 text/payload 脱敏；程序层 Fast Path 按来源规则直接 ignore/record、作为候选(candidate)或明确处理(process)，挡掉大部分噪音；SKEIN_INTAKE_RATE_LIMIT 按来源限制每分钟新事件数（超限 429 并记账）。默认规则为空时全部交给 Router 判断（保持旧行为）。'},
 
-    core: {label: 'Router 单循环 · SuperAgent', sub: '一个事件流 · 串行回合 · 自主预算', x: 622, y: 84, w: 266, h: 96,
-      mod: 'agent/router.py · agent/prompts.py · agent/context.py · agent/service.py · agent/models.py · agent/worker.py', desc: '全局唯一经理：从 events 队列认领一批（message/report/submission/worker_failed/work_filed/notice），组装有界 Context Bundle，调模型得到一个 JSON（replies + actions），可先做最多两轮只读 search/inspect/recall；动作：create_work、dispatch_work、decide_report、steer_worker、cancel_work、remember；plan-first 方案审批（request_changes 修订）；提交人审 approve/reject/request_changes（退回修改使同一 session 按评审意见重交）；自动修订/派工等每个客户请求 ≤ 6 次自主启动预算，用完后以 autonomy_budget_exhausted 拒绝并发出一次性 notice 要求向客户确认；回合由锁串行，chat 等回复；context 裁剪超长文本与 payload、预算不足时先丢最旧工作项；模型回合失败按退避重试，5 次后事件置 failed 并发一条 notice 请 Router 向客户解释（notice 本身不放弃），事件可经 /events/{id}/retry 重新排队；recover() 恢复被中断的回合与丢失会话。'},
-    tasks: {label: '后台 worker 任务', sub: '_spawn_worker · worker_failed 回流', x: 622, y: 206, w: 266, h: 56, kind: 'dashed',
-      mod: 'agent/service.py · agent/worker.py', desc: 'dispatch、批准的方案、退回的提交与 steer 只启动受追踪的 asyncio.Task，不阻塞 Router；WorkerDriver 协议（start/resume/steer/release）；运行异常时关闭该会话 open 上报、标记 session failed、工作项回 open，并以 worker_failed 事件带连续失败次数通知 Router；cancel_work 先置状态再取消运行（不计失败）。'},
-    store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · SCHEMA_VERSION 3', x: 622, y: 300, w: 266, h: 104, kind: 'db',
-      mod: 'agent/store.py · agent/models.py', desc: '独立 SQLite：threads/events/works/sessions/reports/submissions/messages/decisions/turns/memories；事件 (source, external_id) 幂等；部分唯一索引保证单 live session / 单 open plan / 单 pending submission；启动即 PRAGMA journal_mode=WAL；fresh-only schema v3，异版本库直接拒绝；消息与事件按线程建索引；多行写入用短 BEGIN IMMEDIATE 事务，等待模型/员工时不持事务。'},
+    thread: {label: 'Thread / 对话（新）', sub: '人 ↔ Router · channel+external_key · 标题 · 摘要', x: 318, y: 84, w: 244, h: 74,
+      mod: 'threads · thread_sessions（对话 ↔ 项目会话多对多）', desc: '用户 ↔ Router 的对话：一个控制台对话、一个 IM 话题、一个 PR 评论串都是 Thread。保存 channel、external_key、标题、滚动摘要与摘要位置、归档状态、最后活跃时间；经 thread_sessions 与项目会话多对多挂接（一个对话可挂 0…N 个项目会话，一个项目会话可挂多个对话）。默认单用户多渠道入口（控制台 / 站内反馈 / 论坛自动捕捉）。'},
+    message: {label: '消息与异步回复', sub: 'user / assistant / system · 202 立即返回', x: 318, y: 176, w: 244, h: 70,
+      mod: 'messages（分页 after/before）', desc: '一条 Thread 内的连续对话：用户消息立即接受（202）并落库，不等 Router；Router 的回复、系统 notice（预算耗尽、事件永久失败、Watchdog 发现）都作为消息落到同一 Thread。控制台按 after 增量拉取；连续多条未认领消息会合并进同一个 Router 回合。'},
+    subs: {label: '订阅与直通', sub: 'Thread ↔ Worker 多对多 · Fast Path', x: 318, y: 264, w: 244, h: 72,
+      mod: 'subscriptions · session_inbox', desc: '已订阅 Thread 的后续事件由程序直接投递给订阅它的活跃 Worker（写入 session_inbox，空闲则启动下一轮 steer），不占用 Router 回合，账本记 direct_through；未订阅的线程事件留给 Router（Slow Path）。一个 Worker 可订阅多个 Thread，同一 Thread 可被多个 Worker 订阅；显式“对 Router 说”（to_router 或 /router 前缀）的消息总是走 Router；Router 可用 subscribe/unsubscribe 动作调整订阅。'},
+    events: {label: '单一事件流 events', sub: 'pending → processing → done / failed', x: 318, y: 356, w: 244, h: 74,
+      mod: 'events · UNIQUE(source, external_id)', desc: '所有事件（message、trigger、report、submission、worker_failed、work_filed、notice）的唯一队列：幂等去重、attempts、available_at 退避、batch_id。失败 5 次后置 failed 并发出一次性 notice，可经 retry 接口重新入队（notice 自身永久重试）。'},
 
-    localdriver: {label: 'LocalWorktreeWorkerDriver', sub: '隔离 worktree · 每会话 home · 跨重启续跑', x: 962, y: 84, w: 220, h: 92,
-      mod: 'agent/local_driver.py', desc: '每个 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home 目录（HOME/USERPROFILE 指向它，不读宿主 CLI 配置）；agent 与验证命令只拿操作系统环境 + 按名透传的 SKEIN_AGENT_ENV 变量；plan_first 先跑 PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现并提交；提交前跑 SKEIN_AGENT_VERIFY 记录日志；待验收时可在同一 worktree 复验（verify，结果作为 verification.rerun 附在原报告旁）；超时或取消杀整棵进程树；worktree 状态写 sidecar JSON，等待中的方案跨重启仍可续跑。'},
-    workeragent: {label: '编码 Agent + 验证命令', sub: 'SKEIN_AGENT_COMMAND · SKEIN_AGENT_VERIFY', x: 962, y: 224, w: 220, h: 78, kind: 'dashed',
-      mod: 'agent/local_driver.py', desc: '在 worktree 里调研/改代码/提交；模型网关凭据由 SKEIN_AGENT_ENV 按名透传；验证命令在 worktree 中运行，退出码与日志尾部随提交一起上报（state passed/failed/skipped）。'},
-    repo: {label: '目标仓库 · git worktree', sub: 'SKEIN_AGENT_REPO · 分支 agent/W-…', x: 962, y: 356, w: 220, h: 86, kind: 'db',
-      mod: 'agent/local_driver.py', desc: '控制面本地仓库的隔离 checkout：worktree add/commit/diff 由 driver 执行（作者 Skein Worker）；通过验收的分支保留供人合并，拒绝/取消/失败时 worktree 与 home 被清理；Skein 从不自动合入。'},
+    router: {label: 'Router 单循环', sub: '认领批次 · 一个 JSON（replies + actions）', x: 630, y: 84, w: 280, h: 74,
+      mod: 'agent/router.py · agent/prompts.py', desc: '唯一的常驻经理：每次认领 ≤8 条到期事件（含 Pulse 生成的单个 tick），组装有界上下文，调用一次模型得到一个 JSON（replies + 最多 20 个 actions）。空回复重试一次、散文修复一次、失败退避；回合由锁串行；所有回复/动作/工具结果进同一账本。每回合主动扫描待决定上报/待验收提交/阻塞/失败/notice/watchdog，在相关对话里主动反馈需要客户处理的事，其余保持安静并汇总为跨会话待办（§4.2.3）。路由优先级：to_router → 订阅直通 → Router → 项目会话归属（§4.2.4）。'},
+    context: {label: 'Context Bundle · Inline & Spill', sub: '按会话消息/摘要 · payload 截断 · 预算', x: 630, y: 188, w: 280, h: 78,
+      mod: 'agent/context.py', desc: '按当前批次涉及的对话/项目会话组装：对话摘要 + 最近消息；挂接项目会话全部列 code/title，但只有焦点会话（@S-… / 当前 Work 所属 / 有待办，最多 3 个）展开 goal/summary/Works/会话记忆；open_reports、按可见域与配额过滤的记忆（global + 焦点 session + 当前 work，≤12 条、pinned 优先，recall ≤10 条）、最近决策；长文截断保留引用 ID 与续读入口（Spill），超预算先丢最旧的工作项/上报/消息/记忆/决策，保留最新，payload 截到 600 字符。默认 12k 字符预算，记录 truncated/actual_chars。'},
+    tools: {label: '只读工具 / 链式召回', sub: 'search · inspect · recall（≤2 轮）', x: 630, y: 296, w: 280, h: 60,
+      mod: 'agent/service.py read_tool', desc: '模型可按需展开被 Spill 的内容：search 搜工作项/记忆，inspect 取工作项/上报/提交/会话/事件完整视图，recall 按作用域取记忆；返回值内联下一跳对象 ID 与摘要（链式召回）。最多两轮、每轮最多 4 个调用；每个调用与结果都记账。'},
+    actions: {label: '动作 · 自主预算 · 失败升级', sub: 'create_session / use_session / create_work … remember · ≤6', x: 630, y: 386, w: 280, h: 66,
+      mod: 'agent/service.py apply_router_action · agent/models.py', desc: '动作词汇：create_session（新建项目会话并挂接当前对话）、use_session（路由/挂接到已有项目会话；多对多，不替换原挂接）、create_work（属于项目会话，可 dispatch/plan_first）、dispatch_work（槽满时 work=queued）、decide_report、steer_worker（202 入 session_inbox 排队）、cancel_work、remember（scope=global|session|work，pinned/去重）、subscribe/unsubscribe（显式管理直通订阅）、ignore（语义忽略并记账）。每个客户请求最多支付 6 次 Router 自主启动，用尽以 autonomy_budget_exhausted 拒绝并发一次性 notice；动作失败写 ok:false 回报模型并记账。'},
 
-    modelgw: {label: '模型网关', sub: 'OpenAI-compatible', x: 1260, y: 84, w: 200, h: 70,
-      mod: 'llm.py', desc: 'Router 走 SKEIN_LLM_BASE/KEY + SKEIN_AGENT_MODEL 的 OpenAI 兼容网关（llm.py 单一客户端，支持 JSON 抽取与 max_tokens/extra_body）；worker 的编码 Agent 可用自己的网关，凭据经 SKEIN_AGENT_ENV 透传。'},
-    idp: {label: '外部身份系统', sub: 'SSO · 可信反代头 · plugin', x: 1260, y: 220, w: 200, h: 64,
-      mod: 'auth_providers/http.py · auth_providers/headers.py · auth_providers/claims.py', desc: '部署方的身份提供方：http 会话校验 API、可信反代头或 module 插件；claims 把角色/管理员标志/组映射到 owner/admin/member；Skein 不保存密码。'},
+    psession: {label: 'Project Session 项目会话（新）', sub: 'Router ↔ Workers · S-XXXXXX · 与对话多对多 · 会话记忆边界', x: 970, y: 78, w: 260, h: 60, kind: 'accent',
+      mod: 'project_sessions · thread_sessions（多对多）', desc: 'Router ↔ Workers 的协作与记忆边界：用户说“改一个项目”时，Router 路由到已有项目会话（use_session）或新建（create_session，返回 S-XXXXXX）并把当前对话挂接。对话 ↔ 项目会话多对多：多个对话可指向同一项目会话，同一对话也可同时挂多个项目会话（Router 让用户同时操控多个会话）。一个项目会话包含多个 Work（每个 Work 有自己的 Worker Session 并发执行）、关联对话、订阅、以及会话记忆（memories.scope=session）。同一项目的反馈/论坛捕捉入口也归属到它。它不是第二个 Router——认领、模型、决定、账本仍只有一个。'},
+    work: {label: 'Work 工作项', sub: 'W-XXXXXX · 属于项目会话 · queued/active/waiting/review', x: 970, y: 154, w: 260, h: 56,
+      mod: 'works（session_id 必填 · thread_id 来源对话）', desc: '人追踪的交付单元：标题、摘要、验收标准（≤20 条）、scope（allow/deny glob）、plan_first、所属项目会话 session_id、来源 thread_id 与 origin_event_id。状态 open → queued（并发槽满等待，FIFO 提升）→ active → waiting → review → done / cancelled；Worker 失败回 open；派工返回 scope 重叠提示 overlap_with。'},
+    gates: {label: '方案闸门 · 提交闸门', sub: 'approve / request_changes / reject（人审）· scope/验证门禁', x: 970, y: 226, w: 260, h: 68,
+      mod: 'agent/service.py decide_report / review', desc: '方案闸门：批准→实施；request_changes（note 必填）→同 Worker 重出方案；reject→取消。提交闸门：approve→done 并释放 worktree（不合入）；reject→取消；request_changes（note 必填）→同一 session 同分支重交。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
+    session: {label: 'Worker Session', sub: '每 Work 一个 live · session_inbox 排队 · 独立上下文', x: 970, y: 310, w: 260, h: 58,
+      mod: 'worker_sessions · session_inbox · subscriptions', desc: 'Worker 对一项工作的持续投入：同一 Work 同时最多一个 active/waiting/submitted 会话；同一项目会话里的多个 Work 由多个 Worker 并行（全局并发上限 SKEIN_AGENT_MAX_CONCURRENT 默认 2）。steer 与直通 follow-up 一律 202 写入 session_inbox（不再 409 worker_busy），当前 run 结束后合并为下一轮输入；waiting/submitted 时保留，取消清空。后台任务不阻塞 Router；异常关闭 open 上报、session failed、工作回 open、worker_failed 带连续失败次数。'},
+    reports: {label: 'Report / Plan · 及时上报', sub: 'plan · progress · concern · proposal · blocker', x: 970, y: 384, w: 260, h: 54,
+      mod: 'reports（单 open plan / work）', desc: 'Worker 及时向上的汇报：plan 带结构化 proposal（分析/步骤/文件/风险/验证）并等待决定；progress（进展）、concern（疑虑）、proposal（提议）、blocker（阻塞）在运行中随时上报，写入 reports 与账本并发 report 事件给 Router，用于主动反馈与待办（§4.2.3）。批准/退回/驳回记 decision、note、actor、时间。Router 可在预算内决定方案，人始终可决定。'},
+    submissions: {label: 'Submission · Verification · Scope', sub: 'branch · base_sha · files · verify/rerun · scope_check', x: 970, y: 454, w: 260, h: 64,
+      mod: 'submissions · verification.rerun · scope_check', desc: '可验收的提交：分支、head、base_sha（落后 HEAD 时提示旧基线）、改动文件、摘要、验证结果（state/command/exit_code/log_tail）、scope_check（changed_files 对照 Work allow/deny glob：passed/violated/skipped）与审核 override 标记。验收人可重新验证（POST /works/{ref}/verify，work.operate），新结果存 verification.rerun 并记 verify 决策，原报告不覆盖。'},
 
-    inv1: {label: '单 live worker session', x: 40, y: 596, w: 220, h: 40, kind: 'pill',
-      mod: 'idx_agent_sessions_live', desc: '每个工作项同时最多一个 active/waiting/submitted 的会话（partial unique index）。'},
-    inv2: {label: '单 open 方案上报', x: 272, y: 596, w: 220, h: 40, kind: 'pill',
-      mod: 'idx_agent_reports_open_plan', desc: '每个工作项同时最多一个 open 的 plan 上报，避免重复审批。'},
-    inv3: {label: '单 pending 提交', x: 504, y: 596, w: 220, h: 40, kind: 'pill',
-      mod: 'idx_agent_submissions_pending', desc: '每个工作项同时最多一个待验收提交；退回修改后旧提交为 revising、新提交为 pending。'},
-    inv4: {label: '串行 Router 回合', x: 736, y: 596, w: 230, h: 40, kind: 'pill',
-      mod: 'agent/service.py turn lock', desc: '一个 asyncio.Lock 串行化所有 Router 回合（后台循环、HTTP chat、测试），避免并发决策看到过期状态。'},
-    inv5: {label: '自主启动预算 ≤ 6', x: 978, y: 596, w: 240, h: 40, kind: 'pill',
-      mod: 'agent/models.py MAX_AUTONOMOUS_LAUNCHES', desc: '每个客户请求（message 或 work_filed）最多支付 6 次 Router 自主启动（建单派工/派工/方案批准或退回/steer）；用完后拒绝并发出 notice 要求向客户确认，人工决定不受限。'},
-    inv7: {label: '事件幂等 (source, external_id)', x: 1230, y: 596, w: 230, h: 40, kind: 'pill',
+    driver: {label: 'WorkerDriver 协议', sub: 'start · resume · steer · release · verify（可选）', x: 1295, y: 84, w: 260, h: 70,
+      mod: 'agent/worker.py', desc: '核心与执行面的边界：Driver 只接收快照，通过 core.worker_report / core.worker_submit 回调；不直接写数据库，也不做并发调度（上限、queued、session_inbox 与 Pulse 都在核心）。steer 承载一切后续指令（手动 steer 与订阅直通都经核心排队后调用）；verify 可选用于复验。实现可以是本机、容器或远程 daemon，核心无需变化。'},
+    local: {label: 'LocalWorktreeWorkerDriver', sub: '每会话 worktree + home · OS-only 环境', x: 1295, y: 176, w: 260, h: 74,
+      mod: 'agent/local_driver.py', desc: '本机参考实现：每 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home；agent 与验证命令只拿操作系统环境 + SKEIN_AGENT_ENV 按名透传；PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现提交；进程树终止（taskkill /T、killpg）；sidecar 状态跨重启续跑；release 清理 worktree/home；待验收时可在同一 worktree 复验。卫生隔离，不是安全沙箱。'},
+    container: {label: 'ContainerWorkerDriver', sub: '文件系统 / 进程 / 网络边界', x: 1295, y: 272, w: 260, h: 56,
+      mod: 'agent/container_driver.py', desc: '同一 WorkerDriver 协议：宿主机 git worktree 与独立 home 绑定挂载进一次性容器（默认 --network none），编码 Agent 与验证命令都在容器内运行；只透传 SKEIN_AGENT_ENV 指定的变量，控制面令牌不进入容器；镜像、运行时（docker/podman）、workdir 与额外参数由配置提供。'},
+    daemon: {label: 'RemoteDaemonWorkerDriver', sub: '无状态端侧 daemon · 节点令牌 · 环境留在原地', x: 1295, y: 350, w: 260, h: 70,
+      mod: 'agent/remote_daemon_driver.py · agent/daemon.py', desc: '对应原文计算/状态/环境分离：端侧 daemon（python -m skein.agent.daemon）不保存 Router 状态，只接受每节点 bearer 令牌并执行本地 worktree 驱动，把 worker_report/worker_submit 回调返回给云端重放；云端只发送快照，代码、本地修改与私有凭据留在原地；令牌轮换即吊销节点，daemon 不可达时按 worker_failed 向上失败而不阻塞 Router。'},
+    repo: {label: '仓库 · git worktree', sub: '分支 agent/W-…', x: 1295, y: 442, w: 260, h: 58, kind: 'db',
+      mod: 'SKEIN_AGENT_REPO', desc: '被 Worker 修改的 git 仓库：worktree add / commit / diff 由 Driver 执行（作者 Skein Worker）；通过验收的分支保留供人合并，拒绝/取消/失败时 worktree 与 home 被清理；Skein 从不自动合入。'},
+
+    modelgw: {label: '模型网关', sub: 'OpenAI-compatible · 单客户端', x: 1615, y: 84, w: 290, h: 64,
+      mod: 'llm.py', desc: 'Router 的模型调用走 SKEIN_LLM_BASE / KEY + SKEIN_AGENT_MODEL 的 OpenAI 兼容网关（max_tokens、extra_body、JSON 抽取、错误封装）；Worker 的编码 Agent 可用自己的网关，凭据经 SKEIN_AGENT_ENV 按名透传，不进入控制面或模型上下文。'},
+    idp: {label: '外部身份系统', sub: 'SSO · 可信反代头 · plugin', x: 1615, y: 170, w: 290, h: 58,
+      mod: 'auth_providers/http.py · headers.py · claims.py', desc: '部署方的身份提供方：http 会话校验/撤销 API、可信反代头或 module 插件；claims 把角色/管理员标志/组映射为 owner/admin/member；Skein 不保存密码、不签发登录会话；SKEIN_REQUIRE_AUTH=1 时未配置真实 provider 拒绝启动。'},
+    watchdog: {label: 'Watchdog 外部控制回路', sub: 'brief · findings · 可选模型研判 · 默认关', x: 1615, y: 264, w: 290, h: 92,
+      mod: 'agent/service.py watchdog · watchdog_findings', desc: '独立定时任务：读取脱敏 brief（状态、pending/failed 事件、卡住的会话、连续失败、queued 无驱动、WAL 异常），确定性检查写 open/resolved findings（key 去重、自动恢复）；可选模型研判只生成 finding，不能审批/取消/改权限；默认关闭，配置 SKEIN_WATCHDOG=on 开启；控制台流水页展示并可标记解决。'},
+
+    store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · fresh-only schema v1', x: 40, y: 656, w: 270, h: 84, kind: 'db',
+      mod: 'agent/store.py · agent/models.py', desc: '唯一状态存储（单写者）：project_sessions、threads（对话/线索）、thread_sessions（多对多挂接）、messages（对话投影）、events（队列/事实流，message/notice 与消息同事务写）、works（含 queued）、worker_sessions、session_inbox（排队 steer/direct）、subscriptions、reports、submissions（base_sha/scope_check/override）、memories（pinned）、decisions、turns、watchdog_findings、agent_meta。重建从 SCHEMA_VERSION=1 重新开始（fresh-only，异版本库直接拒绝，不做原地迁移）；短 BEGIN IMMEDIATE 事务，不在等待模型/Worker 时持事务；启动显式 PRAGMA journal_mode=WAL。'},
+    ledger: {label: '决策账本 · Turn 账本', sub: 'decisions · turns（只增不改）', x: 340, y: 656, w: 230, h: 84,
+      mod: 'decisions · turns', desc: '所有 Router 回复、动作、工具调用、worker_report/submit/failed、方案决定、验收、复验、取消、remember/forget、direct_through、summarize_thread、event_failed 都写入 decisions（actor/action/args/result/关联 id/时间）；turns 记录每回合模型、token、状态与错误。流水页与工作项时间线都读它。'},
+    memory: {label: '记忆 Memory', sub: 'global 全局 / session 项目会话 / work 工作项', x: 600, y: 656, w: 240, h: 84,
+      mod: 'memories（scope, scope_id, tags, source, created_by, pinned）', desc: 'Router 的持久笔记，可见域即边界：global（所有对话/项目会话/入口可见）、session（绑定项目会话 S-XXXXXX，仅该会话 Router 上下文与其中 Work 的 Worker brief 可见）、work（可选，绑定 W-XXXXXX）。默认单用户多渠道入口，暂不做权限级划分，保留 source/created_by。精确去重（同域同内容更新）、pinned 必内联、每域软上限 500、上下文内联 ≤12 条（SKEIN_MEMORY_INLINE），Worker brief 只注入所属会话记忆（≤10 条）。HTTP 增删查改（memory.manage）与控制台记忆页；remember/forget 记账。'},
+    ops: {label: '运维与可观测', sub: 'health · /metrics · /internal/logs · backup', x: 840, y: 656, w: 260, h: 84,
+      mod: 'api.py · metrics.py · logbuf.py · background.py · middlewares.py · config.py · schemas.py · __main__.py', desc: '/health/live、/health/ready、/metrics（works/sessions/reports/submissions/events/failed_events/queued/turns/uptime）、/internal/logs 日志环与 JSON 行日志；BodyLimit 413、SameSite 防跨站；TaskSupervisor 托管后台循环（Router run_forever、Pulse 定时调度、Watchdog）；config.py 单入口解析全部 SKEIN_* 键并做启动校验，StrictModel 拒绝未知字段，python -m skein [serve|version]；install-control.sh、backup-skein.sh / restore-skein.py、nginx、compose、CI。'},
+    auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · HUMAN_ONLY', x: 1130, y: 656, w: 280, h: 84,
+      mod: 'auth.py · auth_middleware.py · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌（仅 /internal/*）或外部认证（http/headers/module 插件）；权限矩阵是唯一判断源（成员：read、work.file；管理员/负责人：work.operate、memory.manage、work.review、agent.chat）；每个路由用 require(...) 声明；work.review 与 agent.chat 仅限已登录人。'},
+
+    inv1: {label: '单 live session · 单 open 方案 · 单 pending 提交', x: 40, y: 772, w: 350, h: 40, kind: 'pill',
+      mod: 'partial unique indexes', desc: '每个工作项同时最多一个活跃 Worker 会话、一个 open 的 plan 上报、一个 pending 提交；冲突返回 409 而不是覆盖。'},
+    inv2: {label: '事件幂等 (source, external_id)', x: 410, y: 772, w: 250, h: 40, kind: 'pill',
       mod: 'events UNIQUE(source, external_id)', desc: '同来源同外部 id 的事件只入队一次，重放返回已有事件并标记 duplicate。'},
-    inv6: {label: 'worker_failed 回流', x: 40, y: 656, w: 420, h: 40, kind: 'pill',
-      mod: 'agent/service.py _worker_failed', desc: '失败关闭该会话的上报与待决定项 → session failed → 工作项回 open → worker_failed 事件带连续失败次数，由 Router 决定重派、升级或停止。'},
-    inv8: {label: 'fresh-only schema v3 · 异库拒绝', x: 476, y: 656, w: 420, h: 40, kind: 'pill',
+    inv3: {label: '订阅直通（多对多）', x: 680, y: 772, w: 210, h: 40, kind: 'pill',
+      mod: 'subscriptions · direct_through', desc: '已订阅 Thread 的后续事件由程序直通给所有订阅它的活跃 Worker，Router 只处理未订阅事件与跨任务协调。'},
+    inv4: {label: '自主预算 ≤ 6 / 客户请求', x: 910, y: 772, w: 240, h: 40, kind: 'pill',
+      mod: 'MAX_AUTONOMOUS_LAUNCHES', desc: '每个客户请求最多支付 6 次 Router 自主启动（建单派工/派工/方案批准或退回/steer）；用尽后拒绝并发一次性 notice，人工决定不受限。'},
+    inv5: {label: '人审硬闸 · 永不自动合入', x: 1170, y: 772, w: 260, h: 40, kind: 'pill',
+      mod: 'access.py HUMAN_ONLY', desc: '方案决定与提交验收只能由已登录人执行（方案也可由 Router 按授权决定，但提交只能人验收）；验收只记结论并释放 worktree，分支留给人合并。'},
+    inv6: {label: 'fresh-only schema v1 · 异库拒绝', x: 1450, y: 772, w: 300, h: 40, kind: 'pill',
       mod: 'agent/store.py SCHEMA_VERSION', desc: '启动只创建当前 schema；agent_meta.schema_version 与代码不一致的数据库直接拒绝，不做原地迁移。'},
-    inv9: {label: '人审硬闸 · 不自动合入', x: 912, y: 656, w: 548, h: 40, kind: 'pill',
-      mod: 'access.py HUMAN_ONLY', desc: 'work.review 与 agent.chat 仅限已登录人；通过验收只记结论并释放 worktree，分支留给人合并；Skein 从不自动合入。'}
+    inv7: {label: 'Inline & Spill · 链式召回', x: 40, y: 828, w: 260, h: 40, kind: 'pill',
+      mod: 'context.py · read_tool', desc: '上下文只内联摘要与紧密关联的 ID，长内容截断后可按引用用只读工具逐跳展开。'},
+    inv8: {label: '失败升级 → failed + notice → 人工 retry', x: 320, y: 828, w: 340, h: 40, kind: 'pill',
+      mod: 'router.py MAX_EVENT_ATTEMPTS · event_failed', desc: '事件失败按指数退避重试，5 次后置 failed、发一次性 notice 请 Router 向客户解释并可人工 retry；notice 本身永久重试。'},
+    inv9: {label: '凭据不进 Worker / 模型上下文', x: 680, y: 828, w: 290, h: 40, kind: 'pill',
+      mod: 'local_driver · container_driver · daemon environment allowlist', desc: 'Worker 与验证命令从 OS-only 环境（local）或仅按名透传的环境（container / daemon）与每会话 home 启动，控制面令牌永不进入；模型凭据按名透传且不进入提示词上下文。'},
+    inv10: {label: 'Worker 不直接对人类说话', x: 990, y: 828, w: 270, h: 40, kind: 'pill',
+      mod: 'worker layer', desc: 'Worker 只向 Router 汇报与提交；所有对外回复由 Router 统一发出，避免多个会话各说各话。'},
+    inv11: {label: '一个 Router · 一个循环 · 一本账本', x: 1280, y: 828, w: 400, h: 40, kind: 'pill',
+      mod: 'router.py · service.py', desc: 'Router 的拆分只是内部机制（prompt、工具、动作执行），不拆成多个竞争 Agent；单循环、单记忆、单决策账本。'},
+    inv12: {label: '记忆可见域 global · session · work', x: 1690, y: 828, w: 220, h: 40, kind: 'pill',
+      mod: 'memories.scope · 上下文可见域过滤', desc: '全局记忆跨对话/项目会话/入口可见；会话记忆只属于一个项目会话（多对话、多 Worker 共享但不出会话）；工作项记忆仅该 Work。上下文、recall 与 Worker brief 都按可见域过滤，不串味。'},
+    inv13: {label: '对话 ↔ 项目会话 多对多', x: 40, y: 884, w: 300, h: 40, kind: 'pill',
+      mod: 'thread_sessions（UNIQUE thread_id, session_id）', desc: 'Router 让用户同时操控多个会话：一个项目会话可挂多个对话，同一个对话也可同时挂多个项目会话；Router 按内容把请求路由/挂接到对应项目会话，解除挂接不影响项目会话、Works 与记忆。'},
+    inv14: {label: 'Worker 及时上报 · Router 主动反馈', x: 360, y: 884, w: 360, h: 40, kind: 'pill',
+      mod: 'reports（plan/progress/concern/proposal/blocker）· 待办 · Pulse', desc: 'Worker 运行中及时上报方案/进展/疑虑/提议/阻塞；Router 主动把需要决定、验收、阻塞与失败推给最相关的对话/入口（低打扰、去重），并在控制台汇总跨会话待办；Pulse 每 30s 确定性检查到期事项并生成单个 tick 事件唤醒 Router——人不必逐个盯会话。'},
+    inv15: {label: '范围/验证门禁 · override 记账', x: 740, y: 884, w: 360, h: 40, kind: 'pill',
+      mod: 'scope_check · verification.rerun · gate_blocked', desc: '提交时按 scope allow/deny 检查 changed_files；有效验证（rerun 优先）为 failed 或 scope violated 时，approve 必须显式 override:true + note 并记入账本（gate_overrides），否则 409 gate_blocked。'},
+    inv16: {label: '并发上限 · queued · session_inbox 排队', x: 1120, y: 884, w: 360, h: 40, kind: 'pill',
+      mod: 'SKEIN_AGENT_MAX_CONCURRENT · queued · session_inbox', desc: '全局并发 Worker 上限（默认 2）；超限的派工置 work=queued，槽释放 FIFO 提升；运行中的 steer/直通消息 202 写入 session_inbox，run 结束后的下一轮合并消费——不漏指令、不互相干扰。'},
+    inv17: {label: 'Pulse 定时唤醒 · 跨会话待办 · 投影一致', x: 1500, y: 884, w: 400, h: 40, kind: 'pill',
+      mod: 'pulse · GET /todos · events↔messages 同事务', desc: 'Pulse 不调模型、只入单个 tick 并按冷却去重；GET /todos 聚合待决定/待验收/阻塞/失败；events 是队列/事实流、messages 是对话投影，message/notice 与消息同事务写；状态、事件、账本同事务，外部副作用在提交后。'}
   };
 
   var EDGES = [
-    {from: 'human', to: 'console', fromSide: 'bottom', toSide: 'top', color: 'human', label: '对话 · 批准 · 验收', labelAt: [150, 153, 'start']},
-    {from: 'console', to: 'httpapi', via: [[268, 198], [268, 226]], toSide: 'left', toAt: 0.5},
-    {from: 'console', to: 'agentapi', via: [[252, 244], [252, 332]], toSide: 'left', toAt: 0.5},
-    {from: 'auth', to: 'httpapi', fromSide: 'bottom', toSide: 'top', label: 'require(...)'},
-    {from: 'httpapi', to: 'agentapi', fromSide: 'bottom', toSide: 'top', label: 'include_router'},
-    {from: 'auth', to: 'idp', via: [[566, 120], [566, 24], [1230, 24], [1230, 252]], toSide: 'left', label: '身份校验（http / headers / plugin）', labelAt: [900, 18, 'middle']},
-    {from: 'agentapi', to: 'core', via: [[584, 332], [584, 150]], fromSide: 'right', toSide: 'left', toAt: 0.35, label: '调用', labelAt: [588, 326, 'start']},
-    {from: 'core', to: 'tasks', fromSide: 'bottom', toSide: 'top', label: '只启动后台任务'},
-    {from: 'tasks', to: 'store', fromSide: 'bottom', toSide: 'top', color: 'state', label: 'report / submit / status'},
-    {from: 'core', to: 'store', via: [[608, 120], [608, 352]], fromSide: 'left', toSide: 'left', color: 'state', label: '读写', labelAt: [612, 112, 'start']},
-    {from: 'tasks', to: 'localdriver', via: [[918, 234], [918, 130]], toSide: 'left', label: 'driver.start / resume / steer / release', labelAt: [922, 186, 'start']},
-    {from: 'core', to: 'modelgw', via: [[904, 104], [904, 32], [1222, 32], [1222, 104]], toSide: 'left', toAt: 0.3, label: '模型请求（llm.py）', labelAt: [1090, 26, 'middle']},
-    {from: 'localdriver', to: 'workeragent', fromSide: 'bottom', toSide: 'top', label: '启动 agent'},
-    {from: 'workeragent', to: 'repo', fromSide: 'bottom', toSide: 'top', label: 'cwd = worktree · 改代码'},
-    {from: 'localdriver', to: 'repo', via: [[1196, 150], [1196, 399]], fromSide: 'right', toSide: 'right', toAt: 0.5, label: 'commit / diff / 清理', labelAt: [1200, 372, 'start']},
-    {from: 'workeragent', to: 'modelgw', via: [[1196, 263], [1196, 180], [1360, 180], [1360, 154]], fromSide: 'right', toSide: 'bottom', color: 'context'}
+    {from: 'human', to: 'console', fromSide: 'bottom', toSide: 'top', color: 'human', label: '对话 · 审批 · 验收', labelAt: [150, 150, 'start']},
+    {from: 'console', to: 'thread', fromSide: 'right', toSide: 'left', label: '对话 / 消息', labelAt: [256, 186, 'start']},
+    {from: 'extr', to: 'intake', fromSide: 'bottom', toSide: 'top', label: 'Trigger 归一化', labelAt: [150, 340, 'start']},
+    {from: 'intake', to: 'subs', fromSide: 'right', toSide: 'left', label: 'Fast Path · 已订阅', labelAt: [256, 300, 'start']},
+    {from: 'intake', to: 'events', fromSide: 'right', toSide: 'left', label: 'Slow Path · 入队', labelAt: [256, 398, 'start']},
+    {from: 'thread', to: 'context', fromSide: 'right', toSide: 'left', color: 'context'},
+    {from: 'message', to: 'events', via: [[584, 211], [584, 393]], fromSide: 'right', toSide: 'right'},
+    {from: 'events', to: 'router', via: [[603, 393], [603, 121]], fromSide: 'right', toSide: 'left', label: '认领批次', labelAt: [500, 386, 'start']},
+    {from: 'subs', to: 'session', via: [[440, 528], [958, 528], [958, 339]], fromSide: 'bottom', toSide: 'left', label: '订阅直通 → session_inbox', labelAt: [590, 522, 'start']},
+    {from: 'router', to: 'context', fromSide: 'bottom', toSide: 'top', color: 'context', label: '组装上下文', labelAt: [778, 178, 'start']},
+    {from: 'router', to: 'tools', via: [[620, 121], [620, 326]], fromSide: 'left', toSide: 'left', color: 'context'},
+    {from: 'router', to: 'actions', via: [[934, 121], [934, 419]], fromSide: 'right', toSide: 'right'},
+    {from: 'actions', to: 'psession', via: [[942, 419], [942, 108]], fromSide: 'right', toSide: 'left', label: '路由 / 建项', labelAt: [778, 466, 'start']},
+    {from: 'psession', to: 'work', fromSide: 'bottom', toSide: 'top'},
+    {from: 'work', to: 'gates', fromSide: 'bottom', toSide: 'top'},
+    {from: 'gates', to: 'session', fromSide: 'bottom', toSide: 'top', color: 'human'},
+    {from: 'session', to: 'reports', fromSide: 'bottom', toSide: 'top', label: '上报', labelAt: [1108, 378, 'start']},
+    {from: 'reports', to: 'submissions', fromSide: 'bottom', toSide: 'top', label: '提交', labelAt: [1108, 448, 'start']},
+    {from: 'session', to: 'submissions', via: [[1100, 368], [1246, 368], [1246, 486]], fromSide: 'bottom', toSide: 'right'},
+    {from: 'session', to: 'driver', via: [[1258, 339], [1258, 119]], fromSide: 'right', toSide: 'left', label: 'driver.*', labelAt: [1262, 250, 'start']},
+    {from: 'driver', to: 'local', fromSide: 'bottom', toSide: 'top'},
+    {from: 'local', to: 'repo', via: [[1580, 213], [1580, 471]], fromSide: 'right', toSide: 'right', color: 'state', label: 'worktree · commit · 清理', labelAt: [1584, 250, 'start']},
+    {from: 'router', to: 'modelgw', via: [[770, 22], [1760, 22]], fromSide: 'top', toSide: 'top', color: 'context', label: '模型调用 · 一个 JSON', labelAt: [1200, 16, 'middle']},
+    {from: 'store', to: 'events', via: [[325, 698], [325, 546], [440, 546]], fromSide: 'right', toSide: 'bottom', color: 'state'},
+    {from: 'actions', to: 'store', via: [[770, 562], [175, 562]], fromSide: 'bottom', toSide: 'top', color: 'state', label: '状态读写 · 账本', labelAt: [420, 556, 'middle']}
   ];
   var SVGNS = 'http://www.w3.org/2000/svg';
-  var VIEW_W = 1975;
-  var VIEW_H = 1380;
+  var VIEW_W = 1950;
+  var VIEW_H = 980;
   var COLORS = {
     flow: '#c5ccd6',
     human: '#f0b85a',

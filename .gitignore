@@ -1,6 +1,9 @@
 node_modules/
 data/
 dist/
+services/console/dist/
+services/control/src/skein/console_dist/
+wheelhouse/
 node/
 public/
 .vanilla-bak/

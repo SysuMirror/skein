@@ -1,7 +1,7 @@
 """Runtime configuration. Read from the environment, in one place.
 
-Every key is documented in ``.env.example`` and ``docs/configuration.md``. This release does
-not keep compatibility aliases for old keys: a key that is not listed here is ignored.
+Every key is documented in ``.env.example`` and ``docs/configuration.md``. There are no
+compatibility aliases for old keys: a key that is not listed here is ignored.
 """
 
 from __future__ import annotations
@@ -13,8 +13,7 @@ from dataclasses import dataclass, field
 from skein.access import ROLES
 
 _TRUE = ("1", "true", "yes")
-AUTH_BUILTINS = ("http", "headers")
-AGENT_WORKERS = ("off", "local")
+_AGENT_WORKERS = ("off", "local", "container", "daemon")
 
 
 def _flag(source: dict[str, str], key: str, default: bool) -> bool:
@@ -46,42 +45,78 @@ def _csv(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in (value or "").split(",") if item.strip())
 
 
+def _number(source: dict[str, str], key: str, default: float) -> float:
+    raw = source.get(key)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be a number") from exc
+
+
+def _integer(source: dict[str, str], key: str, default: int) -> int:
+    raw = source.get(key)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be an integer") from exc
+
+
 @dataclass(frozen=True)
 class Config:
-    # The Super Agent core's SQLite database (fresh-only) and its worker worktrees.
+    # Core
     db_path: str = "data/skein.db"
     host: str = "127.0.0.1"
     port: int = 7800
-    # The master token: machines use it for /internal/*. It is not a human login.
     token: str = ""
-    # Router model gateway (OpenAI-compatible).
+    console_dir: str = ""
+    api_docs: bool = False
+    log_format: str = "text"
+
+    # Router model gateway (OpenAI-compatible)
     llm_base: str = ""
     llm_key: str = ""
-    # Shared by a reasoning model's thinking and its answer; extra fields go in the request
-    # body (for example a gateway's "disable thinking" switch).
     llm_max_tokens: int = 1200
     llm_extra_body: dict = field(default_factory=dict)
     agent_model: str = ""
-    # Worker execution plane: off, or local (a coding agent in an isolated git worktree on
-    # the control host).
+
+    # Worker execution plane
     agent_worker: str = "off"
     agent_repo: str = ""
-    # Where worker worktrees and their session homes are created; empty = worktrees/ next
-    # to the database.
     agent_worktrees: str = ""
-    # JSON argv of the coding-agent command; "{prompt}" receives the task.
     agent_command: list[str] = field(default_factory=list)
-    # Command run in the worktree before a submission is offered for review.
     agent_verify: str = ""
-    # Environment variables forwarded by name from the control plane to the worker.
     agent_env: tuple[str, ...] = ()
     agent_timeout_s: float = 900.0
     agent_verify_timeout_s: float = 300.0
+    agent_max_concurrent: int = 2
+    agent_container_image: str = ""
+    agent_container_runtime: str = "docker"
+    agent_container_network: str = "none"
+    agent_container_workdir: str = "/workspace"
+    agent_container_options: list[str] = field(default_factory=list)
+    agent_daemon_url: str = ""
+    agent_daemon_token: str = ""
+    agent_daemon_timeout_s: float = 900.0
 
-    # Human authentication. Empty means no human login is configured; the console and
-    # internal API stay closed while machine credentials keep working. A deployment that
-    # sets SKEIN_REQUIRE_AUTH=1 refuses to start without a configured provider; the
-    # explicit value "none" is accepted only when that requirement is off.
+    # Conversation / context / feedback
+    chat_wait_s: float = 30.0
+    thread_messages: int = 12
+    thread_summary_after: int = 30
+    memory_inline: int = 12
+    pulse_interval_s: float = 30.0
+    feedback_cooldown_s: float = 300.0
+    waiting_remind_after_s: float = 600.0
+    intake_rules: dict = field(default_factory=dict)
+    intake_rate_limit: int = 0
+    watchdog: str = "off"
+    watchdog_interval_s: float = 60.0
+    watchdog_model: str = ""
+
+    # Human authentication
     auth_provider: str = ""
     auth_login_url: str = ""
     auth_logout_url: str = ""
@@ -107,60 +142,125 @@ class Config:
     auth_header_role: str = "X-Forwarded-Role"
     auth_settings: dict = field(default_factory=dict)
 
-    # Deployment
-    log_format: str = "text"
-    console_dir: str = ""
-    # Serve /docs and /openapi.json.
-    api_docs: bool = False
-
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         source = os.environ if env is None else env
         base = cls()
-        agent_worker = (
-            source.get("SKEIN_AGENT_WORKER", base.agent_worker) or "off"
-        ).strip().lower()
-        if agent_worker not in AGENT_WORKERS:
-            raise ValueError(f"SKEIN_AGENT_WORKER must be one of {', '.join(AGENT_WORKERS)}")
-        agent_repo = (source.get("SKEIN_AGENT_REPO", "") or "").strip()
+
+        worker = (source.get("SKEIN_AGENT_WORKER", base.agent_worker) or "off").strip().lower()
+        if worker not in _AGENT_WORKERS:
+            raise ValueError(f"SKEIN_AGENT_WORKER must be one of {', '.join(_AGENT_WORKERS)}")
+        repo = (source.get("SKEIN_AGENT_REPO", "") or "").strip()
         try:
-            agent_command = json.loads(source.get("SKEIN_AGENT_COMMAND", "") or "[]")
+            command = json.loads(source.get("SKEIN_AGENT_COMMAND", "") or "[]")
         except json.JSONDecodeError:
-            agent_command = None
-        if not (
-            isinstance(agent_command, list)
-            and all(isinstance(part, str) and part.strip() for part in agent_command)
-        ):
+            command = None
+        if not (isinstance(command, list) and all(isinstance(part, str) and part.strip() for part in command)):
             raise ValueError("SKEIN_AGENT_COMMAND must be a JSON array of non-empty strings")
-        if agent_worker == "local" and not (agent_repo and agent_command):
+        if worker in ("local", "container") and not (repo and command):
             raise ValueError(
-                "SKEIN_AGENT_WORKER=local requires SKEIN_AGENT_REPO and SKEIN_AGENT_COMMAND"
+                f"SKEIN_AGENT_WORKER={worker} requires SKEIN_AGENT_REPO and SKEIN_AGENT_COMMAND"
             )
-        agent_timeout = float(source.get("SKEIN_AGENT_TIMEOUT", base.agent_timeout_s) or 0)
-        if agent_timeout <= 0:
+        container_image = (
+            source.get("SKEIN_AGENT_CONTAINER_IMAGE", base.agent_container_image) or ""
+        ).strip()
+        if worker == "container" and not container_image:
+            raise ValueError("SKEIN_AGENT_WORKER=container requires SKEIN_AGENT_CONTAINER_IMAGE")
+        container_runtime = (
+            source.get("SKEIN_AGENT_CONTAINER_RUNTIME", base.agent_container_runtime) or "docker"
+        ).strip()
+        if not container_runtime:
+            raise ValueError("SKEIN_AGENT_CONTAINER_RUNTIME must not be empty")
+        container_network = (
+            source.get("SKEIN_AGENT_CONTAINER_NETWORK", base.agent_container_network) or "none"
+        ).strip() or "none"
+        container_workdir = (
+            source.get("SKEIN_AGENT_CONTAINER_WORKDIR", base.agent_container_workdir) or "/workspace"
+        ).strip()
+        if not container_workdir.startswith("/"):
+            raise ValueError("SKEIN_AGENT_CONTAINER_WORKDIR must be an absolute container path")
+        try:
+            container_options = json.loads(
+                source.get("SKEIN_AGENT_CONTAINER_OPTIONS", "") or "[]"
+            )
+        except json.JSONDecodeError:
+            container_options = None
+        if not (
+            isinstance(container_options, list)
+            and all(isinstance(item, str) and item.strip() for item in container_options)
+        ):
+            raise ValueError("SKEIN_AGENT_CONTAINER_OPTIONS must be a JSON array of strings")
+        daemon_url = str(source.get("SKEIN_AGENT_DAEMON_URL", base.agent_daemon_url) or "").strip()
+        daemon_token = str(
+            source.get("SKEIN_AGENT_DAEMON_TOKEN", base.agent_daemon_token) or ""
+        ).strip()
+        daemon_timeout = _number(source, "SKEIN_AGENT_DAEMON_TIMEOUT", base.agent_daemon_timeout_s)
+        if daemon_timeout <= 0:
+            raise ValueError("SKEIN_AGENT_DAEMON_TIMEOUT must be greater than zero")
+        if worker == "daemon":
+            if not daemon_url:
+                raise ValueError("SKEIN_AGENT_WORKER=daemon requires SKEIN_AGENT_DAEMON_URL")
+            if not daemon_token:
+                raise ValueError("SKEIN_AGENT_WORKER=daemon requires SKEIN_AGENT_DAEMON_TOKEN")
+            if not daemon_url.lower().startswith(("http://", "https://")):
+                raise ValueError("SKEIN_AGENT_DAEMON_URL must be an http:// or https:// URL")
+        timeout = _number(source, "SKEIN_AGENT_TIMEOUT", base.agent_timeout_s)
+        if timeout <= 0:
             raise ValueError("SKEIN_AGENT_TIMEOUT must be greater than zero")
-        agent_verify_timeout = float(
-            source.get("SKEIN_AGENT_VERIFY_TIMEOUT", base.agent_verify_timeout_s) or 0
-        )
-        if agent_verify_timeout <= 0:
+        verify_timeout = _number(source, "SKEIN_AGENT_VERIFY_TIMEOUT", base.agent_verify_timeout_s)
+        if verify_timeout <= 0:
             raise ValueError("SKEIN_AGENT_VERIFY_TIMEOUT must be greater than zero")
-        raw_require_auth = source.get("SKEIN_REQUIRE_AUTH")
-        if raw_require_auth is not None and not raw_require_auth.strip():
+        max_concurrent = _integer(source, "SKEIN_AGENT_MAX_CONCURRENT", base.agent_max_concurrent)
+        if max_concurrent < 1:
+            raise ValueError("SKEIN_AGENT_MAX_CONCURRENT must be at least 1")
+
+        chat_wait = _number(source, "SKEIN_CHAT_WAIT", base.chat_wait_s)
+        if chat_wait < 0:
+            raise ValueError("SKEIN_CHAT_WAIT must not be negative")
+        thread_messages = _integer(source, "SKEIN_THREAD_MESSAGES", base.thread_messages)
+        if thread_messages < 1:
+            raise ValueError("SKEIN_THREAD_MESSAGES must be at least 1")
+        summary_after = _integer(source, "SKEIN_THREAD_SUMMARY_AFTER", base.thread_summary_after)
+        if summary_after < 0:
+            raise ValueError("SKEIN_THREAD_SUMMARY_AFTER must not be negative")
+        memory_inline = _integer(source, "SKEIN_MEMORY_INLINE", base.memory_inline)
+        if memory_inline < 1:
+            raise ValueError("SKEIN_MEMORY_INLINE must be at least 1")
+        pulse_interval = _number(source, "SKEIN_PULSE_INTERVAL", base.pulse_interval_s)
+        if pulse_interval < 0:
+            raise ValueError("SKEIN_PULSE_INTERVAL must not be negative")
+        cooldown = _number(source, "SKEIN_FEEDBACK_COOLDOWN", base.feedback_cooldown_s)
+        if cooldown < 0:
+            raise ValueError("SKEIN_FEEDBACK_COOLDOWN must not be negative")
+        remind_after = _number(source, "SKEIN_WAITING_REMIND_AFTER", base.waiting_remind_after_s)
+        if remind_after < 0:
+            raise ValueError("SKEIN_WAITING_REMIND_AFTER must not be negative")
+        intake_rate_limit = _integer(source, "SKEIN_INTAKE_RATE_LIMIT", base.intake_rate_limit)
+        if intake_rate_limit < 0:
+            raise ValueError("SKEIN_INTAKE_RATE_LIMIT must not be negative")
+        watchdog = (source.get("SKEIN_WATCHDOG", base.watchdog) or "off").strip().lower()
+        if watchdog not in ("off", "on"):
+            raise ValueError("SKEIN_WATCHDOG must be 'off' or 'on'")
+        watchdog_interval = _number(
+            source, "SKEIN_WATCHDOG_INTERVAL", base.watchdog_interval_s
+        )
+        if watchdog_interval <= 0:
+            raise ValueError("SKEIN_WATCHDOG_INTERVAL must be greater than zero")
+
+        raw_require = source.get("SKEIN_REQUIRE_AUTH")
+        if raw_require is not None and not raw_require.strip():
             raise ValueError("SKEIN_REQUIRE_AUTH must be 1 or 0")
         require_auth = _strict_flag(source, "SKEIN_REQUIRE_AUTH", False)
         provider = (source.get("SKEIN_AUTH_PROVIDER", "") or "").strip()
         if provider.lower() == "none":
             if require_auth:
-                raise ValueError(
-                    "SKEIN_AUTH_PROVIDER=none is not allowed when SKEIN_REQUIRE_AUTH=1"
-                )
+                raise ValueError("SKEIN_AUTH_PROVIDER=none is not allowed when SKEIN_REQUIRE_AUTH=1")
             provider = ""
         if require_auth and not provider:
             raise ValueError("SKEIN_AUTH_PROVIDER is required when SKEIN_REQUIRE_AUTH=1")
-        if provider and provider not in AUTH_BUILTINS and not provider.startswith("module:"):
+        if provider and provider not in ("http", "headers") and not provider.startswith("module:"):
             raise ValueError(
-                "SKEIN_AUTH_PROVIDER must be 'http', 'headers', 'module:<module>:<factory>'"
-                " or 'none'"
+                "SKEIN_AUTH_PROVIDER must be 'http', 'headers', 'module:<module>:<factory>' or 'none'"
             )
         verify_format = (
             source.get("SKEIN_AUTH_VERIFY_FORMAT", base.auth_verify_format) or "json"
@@ -173,38 +273,61 @@ class Config:
         if default_role and default_role not in ROLES:
             raise ValueError("SKEIN_AUTH_DEFAULT_ROLE must be empty or owner, admin, member")
         verify_url = source.get("SKEIN_AUTH_VERIFY_URL", base.auth_verify_url).strip()
-        session_cookie = source.get(
-            "SKEIN_AUTH_SESSION_COOKIE", base.auth_session_cookie
-        ).strip()
+        session_cookie = source.get("SKEIN_AUTH_SESSION_COOKIE", base.auth_session_cookie).strip()
         if provider == "http":
             if not verify_url:
                 raise ValueError("SKEIN_AUTH_VERIFY_URL is required for the http provider")
             if not session_cookie:
-                raise ValueError(
-                    "SKEIN_AUTH_SESSION_COOKIE is required for the http provider"
-                )
-        timeout = float(source.get("SKEIN_AUTH_TIMEOUT", base.auth_timeout_s) or 0)
-        cache_ttl = float(source.get("SKEIN_AUTH_CACHE_TTL", base.auth_cache_ttl_s) or 0)
+                raise ValueError("SKEIN_AUTH_SESSION_COOKIE is required for the http provider")
+        auth_timeout = _number(source, "SKEIN_AUTH_TIMEOUT", base.auth_timeout_s)
+        cache_ttl = _number(source, "SKEIN_AUTH_CACHE_TTL", base.auth_cache_ttl_s)
+        llm_max_tokens = _integer(source, "SKEIN_LLM_MAX_TOKENS", base.llm_max_tokens)
+        if llm_max_tokens < 1:
+            raise ValueError("SKEIN_LLM_MAX_TOKENS must be at least 1")
+        port = _integer(source, "SKEIN_PORT", base.port)
+
         return cls(
             db_path=source.get("SKEIN_DB", base.db_path),
             host=source.get("SKEIN_HOST", base.host),
-            port=int(source.get("SKEIN_PORT", base.port)),
+            port=port,
             token=source.get("SKEIN_TOKEN", base.token),
+            console_dir=source.get("SKEIN_CONSOLE_DIR", base.console_dir),
+            api_docs=_flag(source, "SKEIN_DOCS", False),
+            log_format=(source.get("SKEIN_LOG_FORMAT", base.log_format) or "text").strip().lower(),
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
-            llm_max_tokens=max(
-                1, int(source.get("SKEIN_LLM_MAX_TOKENS", base.llm_max_tokens) or 0)
-            ),
+            llm_max_tokens=llm_max_tokens,
             llm_extra_body=_json(source, "SKEIN_LLM_EXTRA_BODY"),
             agent_model=str(source.get("SKEIN_AGENT_MODEL", base.agent_model) or "").strip(),
-            agent_worker=agent_worker,
-            agent_repo=agent_repo,
+            agent_worker=worker,
+            agent_repo=repo,
             agent_worktrees=(source.get("SKEIN_AGENT_WORKTREES", "") or "").strip(),
-            agent_command=[part for part in agent_command],
+            agent_command=list(command),
             agent_verify=(source.get("SKEIN_AGENT_VERIFY", "") or "").strip(),
             agent_env=_csv(source.get("SKEIN_AGENT_ENV", "")),
-            agent_timeout_s=agent_timeout,
-            agent_verify_timeout_s=agent_verify_timeout,
+            agent_timeout_s=timeout,
+            agent_verify_timeout_s=verify_timeout,
+            agent_max_concurrent=max_concurrent,
+            agent_container_image=container_image,
+            agent_container_runtime=container_runtime,
+            agent_container_network=container_network,
+            agent_container_workdir=container_workdir,
+            agent_container_options=list(container_options),
+            agent_daemon_url=daemon_url,
+            agent_daemon_token=daemon_token,
+            agent_daemon_timeout_s=daemon_timeout,
+            chat_wait_s=chat_wait,
+            thread_messages=thread_messages,
+            thread_summary_after=summary_after,
+            memory_inline=memory_inline,
+            pulse_interval_s=pulse_interval,
+            feedback_cooldown_s=cooldown,
+            waiting_remind_after_s=remind_after,
+            intake_rules=_json(source, "SKEIN_INTAKE_RULES"),
+            intake_rate_limit=intake_rate_limit,
+            watchdog=watchdog,
+            watchdog_interval_s=watchdog_interval,
+            watchdog_model=str(source.get("SKEIN_WATCHDOG_MODEL", base.watchdog_model) or "").strip(),
             auth_provider=provider,
             auth_login_url=source.get("SKEIN_AUTH_LOGIN_URL", base.auth_login_url),
             auth_logout_url=source.get("SKEIN_AUTH_LOGOUT_URL", base.auth_logout_url),
@@ -213,16 +336,12 @@ class Config:
             auth_revoke_url=source.get("SKEIN_AUTH_REVOKE_URL", base.auth_revoke_url),
             auth_verify_format=verify_format,
             auth_client_id=source.get("SKEIN_AUTH_CLIENT_ID", base.auth_client_id),
-            auth_client_secret=source.get(
-                "SKEIN_AUTH_CLIENT_SECRET", base.auth_client_secret
-            ),
-            auth_timeout_s=timeout if timeout > 0 else base.auth_timeout_s,
+            auth_client_secret=source.get("SKEIN_AUTH_CLIENT_SECRET", base.auth_client_secret),
+            auth_timeout_s=auth_timeout if auth_timeout > 0 else base.auth_timeout_s,
             auth_cache_ttl_s=cache_ttl if cache_ttl > 0 else base.auth_cache_ttl_s,
             auth_default_role=default_role,
             auth_role_field=source.get("SKEIN_AUTH_ROLE_FIELD", base.auth_role_field),
-            auth_groups_field=source.get(
-                "SKEIN_AUTH_GROUPS_FIELD", base.auth_groups_field
-            ),
+            auth_groups_field=source.get("SKEIN_AUTH_GROUPS_FIELD", base.auth_groups_field),
             auth_owner_groups=_csv(
                 source.get("SKEIN_AUTH_OWNER_GROUPS", ",".join(base.auth_owner_groups))
             ),
@@ -232,22 +351,11 @@ class Config:
             auth_require_internal=_flag(
                 source, "SKEIN_AUTH_REQUIRE_INTERNAL", base.auth_require_internal
             ),
-            auth_proxy_secret=source.get(
-                "SKEIN_AUTH_PROXY_SECRET", base.auth_proxy_secret
-            ),
+            auth_proxy_secret=source.get("SKEIN_AUTH_PROXY_SECRET", base.auth_proxy_secret),
             auth_header_user=source.get("SKEIN_AUTH_HEADER_USER", base.auth_header_user),
-            auth_header_email=source.get(
-                "SKEIN_AUTH_HEADER_EMAIL", base.auth_header_email
-            ),
+            auth_header_email=source.get("SKEIN_AUTH_HEADER_EMAIL", base.auth_header_email),
             auth_header_name=source.get("SKEIN_AUTH_HEADER_NAME", base.auth_header_name),
-            auth_header_groups=source.get(
-                "SKEIN_AUTH_HEADER_GROUPS", base.auth_header_groups
-            ),
+            auth_header_groups=source.get("SKEIN_AUTH_HEADER_GROUPS", base.auth_header_groups),
             auth_header_role=source.get("SKEIN_AUTH_HEADER_ROLE", base.auth_header_role),
             auth_settings=_json(source, "SKEIN_AUTH_SETTINGS"),
-            log_format=(source.get("SKEIN_LOG_FORMAT", base.log_format) or "text")
-            .strip()
-            .lower(),
-            console_dir=source.get("SKEIN_CONSOLE_DIR", base.console_dir),
-            api_docs=_flag(source, "SKEIN_DOCS", False),
         )

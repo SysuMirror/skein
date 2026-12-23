@@ -6,127 +6,161 @@
 
 ## The shape
 
-Skein is the control plane for agent-authored changes. One process, one SQLite database,
-one Router loop. The person is the client/owner; the **Router** is the manager; **worker
-sessions** are employees working in isolated git worktrees. Every plan and every submission
-stops at a person before anything is accepted, and Skein never merges.
+Skein is the control plane for agent-authored changes, rebuilt around three session layers.
+One process, one SQLite database, one Router loop, one decision ledger.
+
+- **Conversation / Thread** — the person ↔ Router chat (`threads`). A conversation can be
+  attached to several project sessions (`thread_sessions`, many-to-many), so one conversation
+  can drive several projects and one project session can serve several conversations.
+- **Project session** — the Router ↔ Workers boundary for one project or ongoing goal
+  (`project_sessions`, code `S-XXXXXX`). It owns works, durable session memory and a
+  maintainable summary.
+- **Worker session** — one live employee per work item (`worker_sessions`, statuses `active`,
+  `waiting`, `submitted`, `released`, `failed`). Workers never talk to the person directly.
 
 ```
 person ──chat / approve / review──▶ Console ──/internal/agent/*──▶ Router turn (one JSON)
                                                                        │
-                       ┌───────────────┬───────────────────────────────┤
-                       ▼               ▼                               ▼
-                  AgentStore     background worker task ──▶ driver ──▶ worktree + coding agent
-                  (SQLite)       (report/submission/worker_failed events flow back to the inbox)
+                     ┌────────────────┬───────────────────────────────┤
+                     ▼                ▼                               ▼
+                AgentStore      Pulse / Watchdog ──▶ tick/notice   background worker task
+                (SQLite)        deterministic loops                     │
+                                                     WorkerDriver ◀─────┘
+                                              local worktree · container · remote daemon
 ```
 
-There is one durable event stream (`events`). Chat messages, worker reports, submissions,
-worker failures, directly filed work and system notices are all rows in it; one Router
-turn claims a batch, replies and acts, and records everything in one decision ledger.
+There is one durable event stream (`events`): chat messages, external triggers, worker
+reports, submissions, worker failures, filed work, system notices and Pulse ticks are all
+rows in it. A Router turn claims a batch, replies and acts, and records everything in the
+same decision ledger.
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
-| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), runs uvicorn |
-| `config.py` | Every environment key, read in one place (currently 45; validation for auth and workers) |
-| `api.py` | `create_app`: health, metrics, session, `/internal/logs`, the mounted agent router, static console; lifespan runs `recover()` and the agent loop, shutdown calls `aclose()` |
+| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, runs uvicorn |
+| `config.py` | Every environment key, read in one place (66 keys; validation for auth, drivers, containers, daemon, intake limits, watchdog) |
+| `api.py` | `create_app`: health, metrics, session, `/internal/logs`, the mounted agent router, static console; lifespan runs `recover()` and starts Router/Pulse/Watchdog loops, shutdown calls `aclose()` |
 | `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person |
-| `auth.py`, `auth_middleware.py`, `auth_providers/` | One request middleware: master token or external authenticator (`http` session API, trusted `headers`, `module:` plugin); role/group mapping |
+| `auth.py`, `auth_middleware.py`, `auth_providers/http.py`, `auth_providers/headers.py`, `auth_providers/claims.py` | One request middleware: master token or external authenticator (`http` session API, trusted `headers`, `module:` plugin); role/group mapping |
 | `llm.py` | One OpenAI-compatible model client and JSON extraction |
+| `redact.py` | Secret-pattern redaction for text and payload keys before storage, context and memory |
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422 |
 | `middlewares.py` | Pure ASGI middleware: request-body limit (413) and same-site cookie guard |
 | `background.py` | `TaskSupervisor`: background loops are cancelled and awaited at shutdown |
 | `logbuf.py` | In-process log ring (`GET /internal/logs`) and optional JSON line format |
 | `metrics.py` | Prometheus text counts rendered from the store snapshot |
-| `agent/models.py` | Minimal vocabulary: work/session/report/submission/event statuses, snapshots, acceptance/scope cleaners, `MAX_AUTONOMOUS_LAUNCHES` |
-| `agent/store.py` | Standalone SQLite schema (`SCHEMA_VERSION = 3`, fresh-only) and repository for `threads`, `events`, `works`, `sessions`, `reports`, `submissions`, `messages`, `decisions`, `turns`, `memories`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work |
-| `agent/context.py` | On-demand bounded Router context bundle (`events`, `works`, `open_reports`, `messages`, `memories`, `recent_decisions`) with deterministic clipping and a character budget; event text and payloads are bounded, and shrinking drops the oldest works/reports first |
-| `agent/prompts.py` | The single Router prompt: company roles, event types, one JSON envelope (`replies` + `actions`), action vocabulary, operating rules |
-| `agent/router.py` | The one durable loop step: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`), record replies/actions/tool results; failures requeue with backoff |
-| `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
-| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun in the live worktree, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
-| `agent/service.py` | `SuperAgent` facade: ingest/chat, `file_work`, dispatch, tracked background worker runs, worker reports/submissions, Router action execution, `decide_report`/`review`/`rerun_verification`/`cancel_work` gates, steer/memory APIs, autonomy budget, startup `recover`, `run_forever` |
-| `agent/api.py` | HTTP router under `/internal/agent`: state, events, decision ledger, threads, chat, work (file, list, detail, dispatch, steer, cancel, verify, review), open reports and their decisions, memory |
-| `services/console/src/` | Vue 3 + naive-ui console: the Super Agent workbench (`/chat`, `/works/:ref?`, `/memories`, `/activity`, `/about`) |
+| `agent/models.py` | Minimal vocabulary: work/session/report/submission/event statuses, snapshots, acceptance/scope cleaners, `check_scope`, `effective_verification`, `MAX_AUTONOMOUS_LAUNCHES` |
+| `agent/store.py` | Standalone SQLite schema (`SCHEMA_VERSION = 1`, fresh-only) and repository for `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`, `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `memories`, `decisions`, `turns`, `watchdog_findings`, `agent_meta`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; session merge/split moves works, thread links and memories |
+| `agent/context.py` | Bounded Router context bundle (`events`, `threads`, `messages`, focus `sessions`, `works`, `open_reports`, visible-scope `memories`, `recent_decisions`, `refs`, `budget`, `truncated`) with deterministic clipping; focus sessions (≤3) expand goal/summary/works/memory, payloads clip to 600 chars keeping small keys |
+| `agent/prompts.py` | The single Router prompt: three session layers, routing precedence, one JSON envelope (`replies` + `actions`), action vocabulary including subscribe/unsubscribe/ignore, read-only tools, proactive-feedback and memory rules |
+| `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
+| `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
+| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
+| `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards only configured env names |
+| `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
+| `agent/service.py` | `SuperAgent` facade: ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
+| `agent/api.py` | HTTP router under `/internal/agent`: state, todos, events/retry, decisions, chat, threads/messages, sessions/merge/split/attach/detach, works (file, list, detail, dispatch, steer, cancel, verify, review), reports and decisions, memories CRUD, watchdog brief/findings; every route declares `require(...)` |
+| `services/console/src/` | Vue 3 + naive-ui console: 对话 (`/chat/:threadId?`), 工作项 (`/works/:ref?`), 记忆 (`/memories`), 流水 (`/activity`), 这是什么 (`/about`) |
 
 ## The loop
 
 All entry points use the same `events` table; there is no separate chat/intake/tick loop.
-Event types: `message` (a person's chat message), `report` (a worker's upward report or
-plan — the details are in open reports), `submission` (a worker finished; the work waits
-for review), `worker_failed` (a worker run died; the work is back in `open`, with the
-consecutive failure count in its payload), `work_filed` (a person filed work without the
-Router) and `notice` (a system message, for example a refused action, an exhausted budget
-or an event that failed permanently).
+Event types: `message` (a person's chat message), `trigger` (an external channel event),
+`report` (a worker's upward report or plan), `submission`, `worker_failed` (work back in
+`open` with consecutive failure count), `work_filed`, `notice` (system message; `message`
+and `notice` project into `messages` in the same transaction) and `tick` (Pulse's
+deterministic overdue reminder, at most one pending per thread).
 
-One Router turn claims up to eight pending events, builds the bounded context bundle and
-asks the model for one JSON object: `replies` for events and a small list of `actions` —
-`create_work`, `dispatch_work`, `decide_report`, `steer_worker`, `cancel_work`, `remember`.
-When it needs more than the preloaded context it can first call read-only `search`,
-`inspect` and `recall` tools for up to two rounds; each call and result is recorded in the
-ledger. Empty replies are retried once and non-JSON prose is repaired once before the turn
-fails. A failed turn returns its events to the queue with exponential backoff; after five
-failed attempts an event becomes `failed` (system `notice` events keep retrying), one
-`notice` tells the Router to explain the failure to the client, and `event_failed` lands in
-the ledger. `POST /internal/agent/events/{id}/retry` returns a failed event to the queue
-with a fresh attempt budget and supersedes its still-pending failure notice. Turns are
-serialized by one lock, and `chat` waits for the reply of its own event whoever claims it
-(the HTTP request itself without the background loop, the loop otherwise).
+**Routing precedence.** Explicit `to_router` (console flag or `/router` prefix) always goes
+to the Router. Otherwise, if the thread has active subscriptions to live workers, the
+follow-up is delivered straight into each worker's `session_inbox` (running, waiting or
+submitted) and the event is marked `done` with a `direct_through` decision. Everything
+else waits for the Router. The Router then decides project-session ownership: explicit
+`S-XXXXXX` code, attached session, `search`/`inspect`, or a new `create_session`; ambiguous
+messages ask a clarifying question instead of guessing.
 
-Complex work sets `plan_first=True`: the worker investigates and submits a `kind='plan'`
-report; the work and session wait; only after Router or human approval does the worker
-implement and submit. A rejected plan cancels the work; `request_changes` (note required)
-marks the plan `revising`, returns the work/session to active and asks the worker to
-submit a new plan report, which waits again.
+One Router turn claims up to eight due events, builds the bounded context bundle and asks
+the model for one JSON object: `replies` for events and a small list of `actions` —
+`create_session`, `use_session`, `create_work`, `dispatch_work`, `decide_report`,
+`steer_worker`, `cancel_work`, `remember`, `subscribe`, `unsubscribe`, `ignore`. When it
+needs more than the preloaded context it can first call read-only `search`, `inspect` and
+`recall` tools for up to two rounds; each call and result is recorded in the ledger. Empty
+replies are retried once and non-JSON prose is repaired once before the turn fails. A failed
+turn returns its events to the queue with exponential backoff; after five failed attempts
+an event becomes `failed` (system `notice` events keep retrying), one `notice` tells the
+Router to explain the failure to the client, and `event_failed` lands in the ledger.
+`POST /internal/agent/events/{id}/retry` returns a failed event to the queue with a fresh
+attempt budget and supersedes its still-pending failure notice. Turns are serialized by one
+lock.
 
-A submitted change is reviewed by a person: `approve` marks the work `done` and releases
-the session, `reject` cancels the work, and `request_changes` (note required) marks the
-submission `revising`, returns the work/session to `active` and steers the same worker
-with the note to build a new submission on the same branch, which waits for review again.
-Approval only records the verdict — Skein never merges.
+**Proactive feedback.** Workers can report `plan`, `progress`, `concern`, `proposal` or
+`blocker` while running. The Router scans open reports, pending submissions, failures and
+notices each turn and surfaces only what needs the client; `GET /internal/agent/todos`
+aggregates cross-conversation todos. Pulse is a deterministic loop (no model call) that
+checks overdue items every `SKEIN_PULSE_INTERVAL` with `SKEIN_FEEDBACK_COOLDOWN`
+deduplication and enqueues one `tick` event per conversation.
+
+**Full-duplex steer and concurrency.** `steer_worker` and direct-through follow-ups never
+fail with `worker_busy`: they are accepted `202` and appended to `session_inbox`. After a
+run ends, if the session is still active and has queued input, the core consumes and merges
+it into the next `driver.steer` round. Cancellation drops pending inbox rows (`inbox_dropped`).
+`SKEIN_AGENT_MAX_CONCURRENT` (default 2) bounds live runs; extra dispatches become `queued`
+works and are promoted FIFO when a slot frees. Dispatch returns scope `overlap_with` hints
+and submissions carry `base_sha`.
+
+**Plan-first and review gates.** Complex work sets `plan_first=True`: the worker submits a
+`kind='plan'` report; the work and session wait; only after Router or human approval does the
+worker implement and submit. A rejected plan cancels the work; `request_changes` (note
+required) asks the same worker for a new plan. Submitted changes go to a person: `approve`
+marks the work `done` and releases the session, `reject` cancels, `request_changes` (note
+required) steers the same worker on the same branch. Approval only records a verdict —
+Skein never merges. Effective verification (latest `verification.rerun` wins) and
+`scope_check` (`changed_files` vs the work's allow/deny globs) gate approval: a failed
+verification or violated scope needs `override: true` plus a note, otherwise the API answers
+409 `gate_blocked`; the override lands in the ledger as `gate_overrides`. `POST
+/works/{ref}/verify` re-runs verification through the driver (`work.operate`).
 
 ### Worker runs are background tasks
 
 Dispatch, an approved or revised plan, a returned submission and a steer only start a
 tracked asyncio task, so one Router turn keeps answering events while employees work. The
-outcome of a run returns through the same event stream: `report`, `submission` or
-`worker_failed`. A failed run closes the reports its session left open, marks the session
-`failed`, returns the work to `open` and tells the Router with the consecutive failure
-count — the Router decides whether to re-dispatch, escalate or stop, instead of a
-hard-coded retry loop. `cancel_work` is the hard stop for a person: it closes open reports
-and the pending submission, cancels the work and stops the run without reporting it as a
-failure.
-
-At startup `recover()` requeues events claimed by a turn that never finished and reports
-sessions that were running when the process died. `run_forever` drains the queue
-continuously, sleeps on an async wake event (new events call `wake()`) and stops cleanly.
+outcome returns through the same event stream. A failed run closes open reports, marks the
+session `failed`, returns the work to `open` and tells the Router with the consecutive
+failure count. `cancel_work` stops a run without counting a failure and works for `queued`
+items too. At startup `recover()` requeues interrupted turns, fails lost active sessions,
+keeps `queued` works and queued inbox rows, and `run_forever` drains the queue continuously,
+sleeping on an async wake event.
 
 ### Autonomy is bounded
 
 One client request (a message or filed work in a thread) pays for at most six
-Router-initiated worker launches — create-and-dispatch, dispatch, plan
-approval/`request_changes` and steer each count once. Past that the core refuses the
-launch with `autonomy_budget_exhausted`, posts one `notice` event ("tell the client where
-things stand and what you need them to decide") and starts nothing automatically until the
-client writes again. A decision made by a person through the API is never capped.
+Router-initiated worker launches — create-and-dispatch, dispatch, plan approval or
+`request_changes`, and steer each count once. Past that the core refuses with
+`autonomy_budget_exhausted`, posts one `notice` and starts nothing automatically until the
+client writes again. Decisions made by a person through the API are never capped.
+
+### Memory, context and summaries
+
+Memories have one of three visible scopes: `global` (every conversation/session/entry),
+`session` (one project session `S-XXXXXX`; visible to its Router contexts and its workers'
+briefs) and `work` (one work item). The scope is a context boundary, not a permission
+boundary. Remembering the same content in the same scope updates tags/pin instead of adding
+a row; each scope has a soft cap of 500; `pinned` memories are inlined first. When a
+conversation is attached to several project sessions, only focus sessions (explicit
+`@S-…`/payload reference or having due items, ≤3) expand in the context and contribute
+session memories. Long conversations and project sessions produce rolling summaries once
+the pending activity exceeds `SKEIN_THREAD_SUMMARY_AFTER`; failures leave clipping in place.
 
 ## Data
 
 One SQLite database (`SKEIN_DB`) owned by `AgentStore`, WAL mode, short `BEGIN IMMEDIATE`
 transactions; no transaction is held while awaiting a model or a worker. Tables:
+`project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`,
+`worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `memories`,
+`decisions`, `turns`, `watchdog_findings`, `agent_meta`.
 
-- `threads`, `events` — threads per channel and the single idempotent event stream
-  (`UNIQUE (source, external_id)`);
-- `works`, `sessions` — the work item and its worker session (one live session per work);
-- `reports`, `submissions` — upward reports/plans (one open plan per work) and reviewable
-  submissions (one pending submission per work);
-- `messages` — thread conversation;
-- `decisions`, `turns` — the append-only decision and Router-turn ledgers;
-- `memories` — scoped durable notes (`global` / `thread` / `work`);
-- `agent_meta` — schema version.
-
-The schema is fresh-only (`agent/store.py`, `SCHEMA_VERSION = 3`): a fresh data directory
+The schema is fresh-only (`agent/store.py`, `SCHEMA_VERSION = 1`): a fresh data directory
 is created on startup, and an existing database from another release is refused with a
 message saying so. There are no in-place migrations: discard the old data directory.
 
@@ -134,26 +168,29 @@ message saying so. There are no in-place migrations: discard the old data direct
 
 | Object | States |
 | --- | --- |
-| Work | `open` → `active` → `waiting` (plan) → `review` (submitted) → `done` / `cancelled`; a failed worker returns it to `open`; a rejected plan or submission cancels it |
-| Session | `active`, `waiting`, `submitted`, `released`, `failed` |
+| Work | `open` → `queued` (capacity full) → `active` → `waiting` (plan) → `review` (submitted) → `done` / `cancelled`; a failed worker returns it to `open`; a rejected plan or submission cancels it |
+| Worker session | `active`, `waiting`, `submitted`, `released`, `failed` |
+| Worker inbox | queued `steer`/`direct` rows, delivered, dropped on cancel |
 | Report | `open`, `approved`, `rejected`, `revising` |
 | Submission | `pending`, `revising`, `approved`, `rejected` |
 | Event | `pending`, `processing`, `done`, `ignored`, `failed` |
+| Project session | `active`, `archived` |
+| Subscription | `active`, `released` |
 
 ## Roles and gates
 
-The person is the client and the only gate. The Router may approve or return plans within
-its budget, assign work, answer, remember and escalate; it never approves a submission,
-cancels only when asked or clearly obsolete, and never merges.
+The person is the client and the only final gate. The Router may approve or return plans
+within its budget, assign work, answer, remember and escalate; it never approves a
+submission, cancels only when asked or clearly obsolete, and never merges.
 
 | Permission | Member | Admin / Owner | Machine token |
 | --- | --- | --- | --- |
 | `read` (everything the console shows) | ✓ | ✓ | ✓ |
 | `work.file` (file work, raise events) | ✓ | ✓ | ✓ |
-| `work.operate` (dispatch, steer, cancel, re-run verification, retry a failed event) | | ✓ | ✓ |
+| `work.operate` (dispatch, steer, cancel, re-run verification, retry a failed event, merge/split sessions, resolve findings) | | ✓ | ✓ |
 | `memory.manage` | | ✓ | ✓ |
-| `work.review` (plan/report decisions, submission review) | | ✓ | never (signed-in only) |
-| `agent.chat` (talk to the Router) | | ✓ | never (signed-in only) |
+| `work.review` (report decisions, submission review) | | ✓ | never (signed-in only) |
+| `agent.chat` (create/rename/archive conversations, send messages) | | ✓ | never (signed-in only) |
 
 Every route declares its permission with `require(...)` from `api.py`; `access.py` is the
 only place roles are interpreted.
@@ -162,36 +199,43 @@ only place roles are interpreted.
 
 - Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`,
   `/api/session/logout`.
-- Internal (`/internal/agent`, authenticated): reads (`state` with pending/failed event
-  counts, `events`, `decisions`, `works`, `works/{ref}`, `reports`, `threads`,
-  `threads/{id}/messages`, `memories`), chat, event ingest and retry
-  (`events/{id}/retry`), file work, dispatch/steer/cancel/verify/review, report decisions,
-  memory add/forget; `/internal/logs` (read) exposes the log ring.
+- Internal (`/internal/agent`, authenticated): reads (`state`, `todos`, `events`,
+  `decisions`, `works`, `works/{ref}`, `reports`, `threads`, `threads/{id}`,
+  `threads/{id}/messages`, `sessions`, `sessions/{ref}`, `memories`, `watchdog/brief`,
+  `watchdog/findings`), chat, async message post `202`, event ingest and retry,
+  session create/patch/attach/detach/merge/split, file work, dispatch/steer (202)/cancel/
+  verify/review, report decisions, memory create/patch/delete, finding resolve; `/internal/logs`
+  (read) exposes the log ring.
 - Request bodies use `StrictModel`: unknown fields are 422. Domain errors map to 404
-  (`*_not_found`), 409 (conflicts such as `worker_busy`, `work_not_open`),
-  422 (validation) and 503 (worker driver not configured, or chat whose event failed).
+  (`*_not_found`), 409 (conflicts such as `work_not_open`, `gate_blocked`,
+  `no_active_worker`), 422 (validation), 429 (`intake_rate_limited`) and 503 (worker driver
+  unavailable/verify unsupported or chat whose event failed).
 
 ## The console
 
-`services/console` is one Vue 3 + naive-ui single-page app: 对话 (`/`, `/chat`), 工作项
-(`/works/:ref?`), 记忆 (`/memories`), 流水 (`/activity`) and 这是什么 (`/about`). There
-is no other core. It signs in through `/api/session` and drives `/internal/agent/*`,
-polling a few seconds apart; see [console.md](console.md).
+`services/console` is one Vue 3 + naive-ui single-page app: 对话 (`/chat/:threadId?`),
+工作项 (`/works/:ref?`), 记忆 (`/memories`), 流水 (`/activity`) and 这是什么 (`/about`).
+It signs in through `/api/session` and drives `/internal/agent/*`, polling a few seconds
+apart and pausing on hidden tabs; see [console.md](console.md).
 
 ## Safety boundaries
 
 - **Local workers are hygiene, not a sandbox.** `LocalWorktreeWorkerDriver` runs a coding
-  agent as the control process's user in a per-session worktree with its own home
-  directory and an operating-system-only environment: control-plane credentials are never
-  inherited and the host user's agent-CLI settings are never read; what the agent needs is
-  forwarded by name (`SKEIN_AGENT_ENV`). Use it only for trusted repositories; a container
-  or microVM backend would implement the same `WorkerDriver`.
-- Verified in the worktree: the submission carries the verification command's state,
-  exit code and log tail; the reviewer sees it next to the branch, files and worker note.
-  A reviewer (or the machine token) can re-run the same command on the pending
-  submission's worktree: the fresh result is stored beside the worker's original
-  verification as `verification.rerun` (state, command, exit code, log tail, actor, time)
-  and recorded in the decision ledger as `verify`; the original report is never overwritten.
-- Human gates: plan approval/return, submission approve/reject/request_changes and cancel
-  are signed-in only; approval never merges.
-- The autonomy budget keeps an autonomous loop from burning runs without the client.
+  agent as the control process's user in a per-session worktree with its own home directory
+  and an operating-system-only environment: control-plane credentials are never inherited
+  and the host user's agent-CLI settings are never read; what the agent needs is forwarded
+  by name (`SKEIN_AGENT_ENV`). Use it only for trusted repositories.
+- **Containers add a real boundary.** `ContainerWorkerDriver` bind-mounts only the session
+  worktree and home, defaults the network to `none`, forwards only configured env names and
+  runs verification inside the same container.
+- **The daemon keeps code and local tools at the edge.** `RemoteDaemonWorkerDriver` sends
+  snapshots to a stateless edge daemon authenticated by a per-node token; rotating the token
+  revokes the node; the control-plane token never leaves the control plane.
+- **Untrusted input is data.** Entry redaction strips obvious secret patterns before
+  storage/context/memory; external events can be filtered and rate-limited
+  (`SKEIN_INTAKE_RULES`, `SKEIN_INTAKE_RATE_LIMIT`); Router output can only request
+  validated actions and can never bypass human gates, approval overrides or the budget.
+- **Human gates.** Plan/report decisions, submission approve/reject/request_changes and
+  conversation control are signed-in only; approval never merges.
+- **Watchdog is read-only except findings.** Deterministic checks and optional model
+  analysis only write `watchdog_findings`; they cannot approve, cancel or change permissions.

@@ -8,49 +8,51 @@
 
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
-| `/chat` (default) | 对话 | `/internal/agent/chat`, `/threads`, `/state`, `/reports`, `/works` | Talk to the Router and see its replies (a slow reply times out at 120 s and is picked up automatically when it lands); a right rail shows the core state (loop, model, driver, running workers, queued events, open reports), 「等你决定」 (open plans/reports with a link to their work item) and the newest work items |
-| `/works`, `/works/:ref` | 工作项 | `/internal/agent/works`, `/works/{ref}`, `/reports` | Status filters; 「新建工作项」 (title, summary, acceptance lines, scope allow/deny, plan-first); a「待决定的上报」strip with approve / `request_changes` / reject for every open plan or report; a work item's detail with acceptance, scope, dispatch / steer / cancel, the submission for review (branch, head, changed files, verification state, command, exit code and log, 「重新验证」 for a pending submission with the latest rerun shown beside the original report, the worker's note, and approve / `request_changes` / reject), reports, sessions and the decision ledger |
-| `/memories` | 记忆 | `/internal/agent/memories` | Keyword recall, scope filter, add a memory (global / thread / work, tags) and forget one |
-| `/activity` | 流水 | `/internal/agent/state`, `/events`, `/decisions` | The newest events (type, source, actor, status, payload; a failed event offers 「重试」 to an admin, posting `/events/{id}/retry`) and decisions (actor, action, args, result), refreshed every 5 s; the state bar shows failed events beside queued ones |
-| `/about` | 这是什么 | — | What the product is and its guarantees (also readable signed out) |
+| `/chat/:threadId?` (default `/chat`) | 对话 | `/threads`, `/threads/{id}`, `/threads/{id}/messages`, `/state`, `/todos`, `/works`, `/sessions` | Left conversation list (new, rename, archive/restore, archived toggle, todo badges); message stream (optimistic bubble, 处理中 indicator, 202 send, poll for reply, hidden-tab pause); attached project-session chips (open a session's works, detach, attach another); optional「对 Router 说」flag (or `/router` prefix); right rail with core state, cross-conversation todos and newest works |
+| `/works`, `/works/:ref` | 工作项 | `/internal/agent/works`, `/works/{ref}`, `/reports`, `/sessions` | Status filter (including 排队中) and project-session filter; 「新建工作项」 with acceptance lines, scope allow/deny, plan-first and optional project session; pending-report strip; detail with acceptance, scope, project session and origin conversation links, dispatch (queue hint + overlap note) / steer (queued hint) / cancel, submission card with branch/head/base_sha/changed files/verification + rerun/scope check + violations and gate override checkbox (approve requires override + note when gated), reports, sessions, decision ledger |
+| `/memories` | 记忆 | `/internal/agent/memories`, `/sessions`, `/works` | Filter by visible scope (global / project session / work) and pinned-only, keyword recall, add with scope target and pin, edit content/tags, toggle pin, forget |
+| `/activity` | 流水 | `/internal/agent/state`, `/events`, `/decisions`, `/watchdog/findings` | Events (type, source, actor, status, payload; failed events offer 「重试」 to an operator), decision ledger, Watchdog findings with resolve/reopen |
+| `/about` | 这是什么 | — | The three session layers, proactive feedback and guarantees (readable signed out) |
 
 ## Interaction conventions
 
 - **Sign-in is external.** The console loads signed out and asks `/api/session`; the landing
   page links to the deployment's login URL. No password or session lives in the console.
 - **The workbench hides what a role cannot do; the server enforces it regardless.** A
-  member sees everything read-only, can file work items and chat is hidden; an admin/owner
-  gets dispatch, review decisions, chat and memory management. The permission names follow
+  member sees everything read-only and can file work items; an admin/owner gets dispatch,
+  review decisions, conversation control and memory management. Permission names follow
   `access.py`: `read`, `work.file`, `work.operate`, `work.review`, `agent.chat`,
   `memory.manage`.
-- **A plan decision reaches the worker; a submission approval does not merge.** Approving
-  or returning a plan resumes the worker; approving a submission records the verdict and
-  releases the session's worktree, while the branch stays for a person to merge. Sending a
-  submission back (退回修改, note required) marks it 待修订 and the same worker posts a new
-  revision of the branch on the same card.
-- **The Router is one manager.** Chat replies and actions are in the same ledger as worker
-  outcomes; a system `notice` (for example an exhausted autonomy budget) arrives in the
-  thread as a Router message.
+- **Conversations are the user-facing objects.** Worker sessions are never managed directly;
+  a work detail only shows its session trail and ledger.
+- **Gates are visible.** Approving a submission whose effective verification failed or whose
+  changed files violate scope requires checking 「越过门禁通过」 and writing a note; the
+  ledger records `gate_overrides`. Approval never merges.
+- **Async replies.** Sending a message returns immediately; the console shows the optimistic
+  bubble and a processing indicator, then polls until a new message arrives (up to 30 s) and
+  pauses polling while the tab is hidden. `/internal/agent/chat` remains available for simple
+  clients.
 - Pages poll their reads a few seconds apart (5–8 s) and stop on unmount.
-- Deep links work for a work item (`/works/W-XXXXXX`) and a status filter
-  (`/works?status=waiting`).
+- Deep links work for a conversation (`/chat/<threadId>`), a work item
+  (`/works/W-XXXXXX`), a status filter (`/works?status=waiting`) and a project session
+  (`/works?session=S-XXXXXX`).
 
 ## What each role sees
 
 | | member | admin | owner |
 | --- | --- | --- | --- |
-| Read everything (work items, reports, ledger, memory, activity) | ✓ | ✓ | ✓ |
+| Read everything (conversations, works, reports, ledger, memory, activity) | ✓ | ✓ | ✓ |
 | File a work item or an event | ✓ | ✓ | ✓ |
-| Dispatch / steer / cancel | | ✓ | ✓ |
-| Decide plans and reports; review submissions | | ✓ | ✓ |
-| Talk to the Router | | ✓ | ✓ |
-| Remember / forget memories | | ✓ | ✓ |
+| Dispatch / steer / cancel / verify / retry / merge or split sessions | | ✓ | ✓ |
+| Decide reports; review submissions | | ✓ | ✓ |
+| Create/rename/archive conversations; talk to the Router | | ✓ | ✓ |
+| Remember / edit / forget memories | | ✓ | ✓ |
 
-The master token can do everything except the actions reserved for people: deciding plans
-or reports, reviewing submissions, and talking to the Router (`HUMAN_ONLY` in `access.py`).
+The master token can do everything except the actions reserved for people: deciding reports,
+reviewing submissions, and talking to the Router (`HUMAN_ONLY` in `access.py`).
 
 ## Appearance
 
 Light and dark themes (the toggle is in the sidebar; the choice is remembered in
-`localStorage`). The layout collapses to a top navigation bar under 900 px and the chat rail
-stacks under the conversation under 1040 px.
+`localStorage`). The layout collapses to a top navigation bar under 900 px; the chat rail
+hides under 1240 px and the conversation list stacks under 900 px.

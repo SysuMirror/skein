@@ -12,10 +12,15 @@ export function statusTone(status: string): StatusTone {
     case "review":
     case "revising":
     case "pending":
+    case "queued":
+    case "waiting":
       return "warn";
     case "rejected":
     case "failed":
+    case "violated":
       return "bad";
+    case "running":
+      return "info";
     default:
       return "neutral";
   }
@@ -23,6 +28,7 @@ export function statusTone(status: string): StatusTone {
 
 export const WORK_STATUS_LABEL: Record<string, string> = {
   open: "待派",
+  queued: "排队中",
   active: "进行中",
   waiting: "等决定",
   review: "待验收",
@@ -40,6 +46,7 @@ export const SESSION_STATUS_LABEL: Record<string, string> = {
 
 export const REPORT_KIND_LABEL: Record<string, string> = {
   plan: "方案",
+  progress: "进展",
   concern: "顾虑",
   proposal: "提议",
   blocker: "阻塞",
@@ -61,11 +68,13 @@ export const SUBMISSION_STATUS_LABEL: Record<string, string> = {
 
 export const EVENT_TYPE_LABEL: Record<string, string> = {
   message: "消息",
+  trigger: "外部事件",
   report: "上报",
   submission: "提交",
   worker_failed: "员工失败",
-  work_filed: "人工建单",
+  work_filed: "人工建项",
   notice: "系统提示",
+  tick: "定时提醒",
 };
 
 export const EVENT_STATUS_LABEL: Record<string, string> = {
@@ -76,22 +85,53 @@ export const EVENT_STATUS_LABEL: Record<string, string> = {
   failed: "失败",
 };
 
+export const SCOPE_LABEL: Record<string, string> = {
+  global: "全局",
+  session: "项目会话",
+  work: "工作项",
+};
+
 export const ACTION_LABEL: Record<string, string> = {
-  create_work: "建单",
-  file_work: "人工建单",
+  create_session: "新建项目会话",
+  use_session: "路由到项目会话",
+  attach_thread: "挂接对话",
+  detach_thread: "解除挂接",
+  create_work: "建项",
+  file_work: "人工建项",
   dispatch_work: "派工",
+  work_queued: "排队",
+  work_promoted: "出队开工",
   decide_report: "决策上报",
   steer_worker: "指示员工",
   cancel_work: "取消工作",
   review: "验收",
   verify: "重新验证",
+  gate_overrides: "越过门禁",
   remember: "记住",
   forget: "忘记",
+  memory_updated: "更新记忆",
   worker_report: "员工上报",
   worker_submit: "员工提交",
   worker_failed: "员工失败",
+  direct_through: "订阅直通",
+  subscribe: "订阅直通",
+  unsubscribe: "取消直通订阅",
+  inbox_dropped: "清空排队",
+  ignore: "忽略事件",
+  intake_rate_limited: "入口限流",
+  reminder: "到期提醒",
+  summarize_thread: "对话摘要",
+  summarize_session: "项目会话摘要",
+  session_merged: "合并项目会话",
+  session_split: "拆分项目会话",
   event_failed: "事件失败",
-  retry_event: "重试事件",
+  event_retried: "重试事件",
+  finding_resolved: "解决发现",
+  finding_reopened: "重开发现",
+  watchdog_model: "Watchdog 研判",
+  thread_created: "新建对话",
+  thread_updated: "更新对话",
+  update_session: "更新项目会话",
   reply: "回复",
   search: "检索",
   inspect: "查看",
@@ -130,10 +170,15 @@ export function actionLabel(action: string): string {
   return ACTION_LABEL[action] ?? action;
 }
 
+export function scopeLabel(scope: string): string {
+  return SCOPE_LABEL[scope] ?? scope;
+}
+
 export function workTone(status: string): StatusTone {
   switch (status) {
     case "active":
       return "info";
+    case "queued":
     case "waiting":
     case "review":
       return "warn";
@@ -154,6 +199,8 @@ export function verificationLabel(state: string): string {
       return "未配置检查";
     case "missing":
       return "无检查";
+    case "violated":
+      return "超出范围";
     default:
       return statusLabel(state);
   }
@@ -176,13 +223,15 @@ export function decisionResultLabel(decision: { result: Record<string, unknown> 
   const result = decision.result ?? {};
   if (result.ok === false) return String(result.error ?? "失败");
   const parts: string[] = [];
-  for (const key of ["work_code", "work_status", "session_status"]) {
+  for (const key of ["work_code", "session_code", "work_status", "session_status", "session_title"]) {
     if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
   }
   if (result.resumed === true) parts.push("重新启动员工");
+  if (result.queued === true) parts.push("已排队");
   if (typeof result.state === "string" && result.state) parts.push(verificationLabel(result.state));
   if (result.memory_id) parts.push("记忆");
   if (Array.isArray(result.results)) parts.push(`${result.results.length} 条结果`);
   if (Array.isArray(result.memories)) parts.push(`${result.memories.length} 条记忆`);
+  if (typeof result.count === "number") parts.push(`${result.count} 项`);
   return parts.join(" · ") || "成功";
 }

@@ -1,9 +1,10 @@
 # Deployment
 
 One part: the **control plane** — one process, its SQLite database, the console it serves.
-Workers run on the same host through the local driver (`SKEIN_AGENT_WORKER=local`); on a
-plain server the control plane and its workers are the same unit. People sign in through
-your own identity system.
+Workers run through one of three drivers: `local` on the same host, `container` on the same
+host with OCI isolation (mount the repository and make the runtime socket available to the
+service user), or `daemon` pointing at an edge daemon (`python -m skein.agent.daemon`) on a
+worker machine. People sign in through your own identity system.
 
 ## Docker compose
 
@@ -58,12 +59,20 @@ Not using systemd? Run `python -m skein` yourself with the same variables. The c
 served by the control plane: if `services/console/dist` exists it is mounted at `/console/`
 (`SKEIN_CONSOLE_DIR` points at it when the layout differs).
 
+## Wheel with the built console
+
+`make wheel` (or `bash deploy/scripts/build-wheel.sh`) builds the console, copies its
+`dist/` into `services/control/src/skein/console_dist/dist`, and writes a self-contained
+wheel under `wheelhouse/`. Installing that wheel gives `python -m skein` a console even when
+no source checkout ships next to it; a separate `services/console/dist` still takes
+precedence in a source checkout, and `SKEIN_CONSOLE_DIR` overrides both.
+
 ## Behind a reverse proxy
 
-Start from `deploy/nginx/skein.conf`. The only requirement is a long read timeout on the
-chat route: `POST /internal/agent/chat` waits up to 120 seconds for the Router's reply (a
-reply that arrives after the timeout still lands in the thread and the console picks it up
-on its next poll). There are no server-sent events or WebSockets. If you use
+Start from `deploy/nginx/skein.conf`. The only requirement is a read timeout at least as
+long as `SKEIN_CHAT_WAIT` (default 30 seconds): `POST /internal/agent/chat` waits for the
+Router's reply (a reply that arrives after the timeout still lands in the conversation and
+the console picks it up on its next poll). There are no server-sent events or WebSockets. If you use
 `SKEIN_AUTH_PROVIDER=headers`, the proxy must strip client-supplied identity headers and
 inject the configured ones (and `X-Skein-Auth-Secret` when `SKEIN_AUTH_PROXY_SECRET` is set),
 and the control plane port must not be reachable directly.
@@ -72,9 +81,11 @@ and the control plane port must not be reachable directly.
 
 The control plane needs **one replica** with a persistent volume for `SKEIN_DB` (and the
 worker directory next to it, unless `SKEIN_AGENT_WORKTREES` points elsewhere); SQLite with
-WAL is the single write point. The same pod runs local workers when `SKEIN_AGENT_WORKER=local`
-with a repository clone on the volume; give it `git` and the agent CLI, and forward the
-agent's credentials by name with `SKEIN_AGENT_ENV` from a Secret.
+WAL is the single write point. The same pod can run local or container workers when
+`SKEIN_AGENT_WORKER=local|container` with a repository clone on the volume; give it `git`
+and the agent CLI, and forward the agent's credentials by name with `SKEIN_AGENT_ENV` from a
+Secret. With `SKEIN_AGENT_WORKER=daemon`, the pod only needs outbound access to each edge
+daemon's URL; the repository and agent CLI stay on the worker machine.
 
 ## Environment variables
 

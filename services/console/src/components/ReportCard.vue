@@ -21,6 +21,8 @@ const emit = defineEmits<{
 
 const note = ref("");
 const open = computed(() => props.report.status === "open");
+const informational = computed(() => props.report.kind === "progress");
+const needsDecision = computed(() => open.value && !informational.value);
 const kindTone = computed<StatusTone>(() => {
   if (props.report.kind === "blocker") return "bad";
   if (props.report.kind === "plan") return "info";
@@ -82,7 +84,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
         {{ report.work_code }}
       </router-link>
       <StatusTag :status="report.status" :label="reportStatusLabel(report.status)" :tone="statusTone(report.status)" />
-      <span v-if="report.needs_decision && open" class="report__flag">需要你决定</span>
+      <span v-if="needsDecision" class="report__flag">需要你决定</span>
       <span class="report__time mono">{{ formatShort(report.created_at) }}</span>
     </header>
 
@@ -103,7 +105,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
       </dl>
     </details>
 
-    <div v-if="open && canReview" class="report__decide">
+    <div v-if="open && canReview && !informational" class="report__decide">
       <textarea
         v-model="note"
         class="textarea"
@@ -111,13 +113,15 @@ function decide(decision: "approve" | "reject" | "request_changes") {
         :placeholder="
           report.kind === 'plan'
             ? '决定说明（退回修改时写清楚要改什么；批准时可留空）'
-            : '决定说明（交给员工时作为指示；可留空）'
+            : report.kind === 'blocker'
+              ? '决定说明（如何解决阻塞；会作为指示交给员工）'
+              : '决定说明（交给员工时作为指示；可留空）'
         "
         :disabled="busy"
       ></textarea>
       <div class="report__actions">
         <button type="button" class="btn btn--primary btn--sm" :disabled="busy" @click="decide('approve')">
-          {{ report.kind === "plan" ? "批准方案" : "批准" }}
+          {{ report.kind === "plan" ? "批准方案" : report.kind === "blocker" ? "解除阻塞" : "批准" }}
         </button>
         <button
           v-if="report.kind === 'plan'"
@@ -133,6 +137,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
         </button>
       </div>
     </div>
+    <p v-else-if="informational && open" class="report__hint muted">员工进展汇报，仅记录，无需决定。</p>
     <p v-else-if="open" class="report__hint muted">
       只有管理员或负责人可以决定；你可以先查看{{ report.kind === "plan" ? "方案" : "内容" }}。
     </p>

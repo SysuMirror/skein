@@ -1,9 +1,6 @@
 import { request } from "./api";
 
-/**
- * The Super Agent core's HTTP surface (`/internal/agent/*`): the control plane's only
- * core.
- */
+/** The Super Agent core's HTTP surface: conversations, project sessions, works and memory. */
 
 export interface AgentState {
   running: boolean;
@@ -12,7 +9,10 @@ export interface AgentState {
   pending_events: number;
   failed_events: number;
   workers: number;
+  queued_works: number;
+  max_concurrent: number;
   open_reports: number;
+  open_findings: number;
 }
 
 export interface AgentScope {
@@ -23,6 +23,8 @@ export interface AgentScope {
 export interface AgentWork {
   id: string;
   code: string;
+  session_id: string;
+  thread_id: string;
   title: string;
   summary: string;
   status: string;
@@ -35,18 +37,23 @@ export interface AgentWork {
 
 export interface AgentSession {
   id: string;
+  work_id?: string;
   status: string;
   branch: string;
+  head_sha?: string;
+  summary?: string;
   updated_at: number;
 }
 
 export interface AgentReport {
   id: string;
+  work_id: string;
+  session_id: string;
   kind: string;
   summary: string;
   proposal: Record<string, unknown>;
-  needs_decision: boolean;
   status: string;
+  decision?: string;
   decision_note: string;
   decided_by: string;
   decided_at: number | null;
@@ -64,22 +71,33 @@ export interface AgentVerification {
     command?: string;
     exit_code?: number | null;
     log_tail?: string;
-    by?: string;
+    actor?: string;
     at?: number;
   };
 }
 
+export interface AgentScopeCheck {
+  state?: string;
+  violations?: string[];
+}
+
 export interface AgentSubmission {
   id: string;
+  work_id?: string;
+  session_id?: string;
   branch: string;
   head_sha: string;
+  base_sha?: string;
   changed_files: string[];
   verification: AgentVerification & Record<string, unknown>;
+  scope_check?: AgentScopeCheck;
   summary: string;
   status: string;
   reviewed_by: string;
   review_note: string;
+  review_override?: boolean;
   reviewed_at: number | null;
+  created_at?: number;
 }
 
 export interface AgentDecision {
@@ -88,30 +106,82 @@ export interface AgentDecision {
   action: string;
   args: Record<string, unknown>;
   result: Record<string, unknown>;
+  work_id?: string;
+  event_id?: string;
+  session_id?: string;
+  report_id?: string;
   created_at: number;
 }
 
 export interface AgentEvent {
   id: string;
   source: string;
+  external_id?: string;
   type: string;
+  thread_id: string;
   actor: string;
   text: string;
   payload: Record<string, unknown>;
   status: string;
+  attempts?: number;
   created_at: number;
+}
+
+export interface AgentThreadSessionRef {
+  id: string;
+  code: string;
+  title: string;
 }
 
 export interface AgentThread {
   id: string;
   channel: string;
   external_key: string;
+  title: string;
+  summary: string;
+  archived_at: number | null;
+  created_at: number;
+  updated_at: number;
+  last_message_at: number;
+  message_count?: number;
+  pending_events?: number;
+  sessions?: AgentThreadSessionRef[];
 }
 
 export interface AgentMessage {
+  id: string;
+  thread_id: string;
   role: string;
+  author: string;
   content: string;
+  channel?: string;
+  event_id?: string;
   created_at: number;
+}
+
+export interface AgentThreadDetail extends AgentThread {
+  messages: AgentMessage[];
+}
+
+export interface AgentProjectSession {
+  id: string;
+  code: string;
+  title: string;
+  goal: string;
+  summary: string;
+  status: string;
+  created_at: number;
+  updated_at: number;
+  last_active_at: number;
+  works_count?: number;
+  threads_count?: number;
+}
+
+export interface AgentProjectSessionDetail {
+  session: AgentProjectSession;
+  works: AgentWork[];
+  threads: AgentThread[];
+  memories: AgentMemory[];
 }
 
 export interface AgentMemory {
@@ -120,11 +190,51 @@ export interface AgentMemory {
   scope_id: string;
   content: string;
   tags: string[];
+  source?: string;
+  created_by?: string;
+  pinned: boolean;
   updated_at: number;
+}
+
+export interface AgentTodoItem {
+  kind: string;
+  id: string;
+  title: string;
+  work_id?: string;
+  work_code?: string;
+  report_kind?: string;
+  event_type?: string;
+  thread_id?: string;
+  project_session?: { id: string; code: string; title: string };
+  verification_state?: string;
+  scope_state?: string;
+  blocked?: boolean;
+  severity?: string;
+  age_seconds?: number;
+  created_at?: number;
+}
+
+export interface AgentTodoList {
+  todos: AgentTodoItem[];
+  counts: Record<string, number>;
+}
+
+export interface AgentFinding {
+  id: string;
+  key: string;
+  severity: string;
+  status: string;
+  summary: string;
+  detail: Record<string, unknown>;
+  created_at: number;
+  updated_at: number;
+  resolved_at: number | null;
 }
 
 export interface AgentWorkDetail {
   work: AgentWork;
+  project_session: AgentProjectSession | null;
+  thread: AgentThread | null;
   sessions: AgentSession[];
   reports: AgentReport[];
   latest_submission: AgentSubmission | null;
@@ -134,6 +244,7 @@ export interface AgentWorkDetail {
 export interface AgentChatResult {
   reply: string;
   thread_id: string;
+  event?: AgentEvent;
 }
 
 export interface AgentActionAck {
@@ -143,9 +254,11 @@ export interface AgentActionAck {
   work_status: string;
   session_id: string;
   session_status?: string;
+  queued?: boolean;
+  overlap_with?: string[];
 }
 
-function withQuery(path: string, params: Record<string, string | number | undefined>): string {
+function withQuery(path: string, params: Record<string, string | number | boolean | undefined>): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== "") query.set(key, String(value));
@@ -158,13 +271,19 @@ export function fetchAgentState(): Promise<AgentState> {
   return request<AgentState>("/internal/agent/state");
 }
 
+export function fetchAgentTodos(): Promise<AgentTodoList> {
+  return request<AgentTodoList>("/internal/agent/todos");
+}
+
 export function fetchAgentWorks(params?: {
   status?: string;
+  session?: string;
   limit?: number;
 }): Promise<{ works: AgentWork[] }> {
   return request<{ works: AgentWork[] }>(
     withQuery("/internal/agent/works", {
       status: params?.status,
+      session: params?.session,
       limit: params?.limit ?? 100,
     }),
   );
@@ -181,6 +300,7 @@ export function fileAgentWork(payload: {
   scope?: AgentScope;
   plan_first?: boolean;
   thread_key?: string;
+  session?: string;
 }): Promise<AgentWork> {
   return request<AgentWork>("/internal/agent/works", {
     method: "POST",
@@ -194,8 +314,11 @@ export function dispatchAgentWork(ref: string): Promise<AgentActionAck> {
   });
 }
 
-export function steerAgentWork(ref: string, text: string): Promise<AgentActionAck & { text: string }> {
-  return request<AgentActionAck & { text: string }>(
+export function steerAgentWork(
+  ref: string,
+  text: string,
+): Promise<AgentActionAck & { text: string; queued: boolean }> {
+  return request<AgentActionAck & { text: string; queued: boolean }>(
     `/internal/agent/works/${encodeURIComponent(ref)}/steer`,
     { method: "POST", body: JSON.stringify({ text }) },
   );
@@ -208,23 +331,18 @@ export function cancelAgentWork(ref: string, note = ""): Promise<AgentActionAck>
   });
 }
 
-export function rerunAgentVerification(ref: string): Promise<{
-  ok: boolean;
-  work_id: string;
-  work_code: string;
-  work_status: string;
-  submission: AgentSubmission;
-  verification: NonNullable<AgentVerification["rerun"]>;
-}> {
-  return request(`/internal/agent/works/${encodeURIComponent(ref)}/verify`, {
-    method: "POST",
-  });
+export function rerunAgentVerification(ref: string): Promise<{ submission: AgentSubmission }> {
+  return request<{ submission: AgentSubmission }>(
+    `/internal/agent/works/${encodeURIComponent(ref)}/verify`,
+    { method: "POST" },
+  );
 }
 
 export function reviewAgentWork(
   ref: string,
   decision: "approve" | "reject" | "request_changes",
   note = "",
+  override = false,
 ): Promise<{
   ok: boolean;
   work_id: string;
@@ -235,7 +353,7 @@ export function reviewAgentWork(
 }> {
   return request(`/internal/agent/works/${encodeURIComponent(ref)}/review`, {
     method: "POST",
-    body: JSON.stringify({ decision, note }),
+    body: JSON.stringify({ decision, note, override }),
   });
 }
 
@@ -267,8 +385,8 @@ export function fetchAgentEvents(limit = 50): Promise<{ events: AgentEvent[] }> 
   return request<{ events: AgentEvent[] }>(withQuery("/internal/agent/events", { limit }));
 }
 
-export function retryAgentEvent(eventId: string): Promise<{ ok: boolean; event: AgentEvent }> {
-  return request<{ ok: boolean; event: AgentEvent }>(
+export function retryAgentEvent(eventId: string): Promise<{ event: AgentEvent }> {
+  return request<{ event: AgentEvent }>(
     `/internal/agent/events/${encodeURIComponent(eventId)}/retry`,
     { method: "POST" },
   );
@@ -286,17 +404,60 @@ export function fetchAgentDecisions(params?: {
   );
 }
 
-export function fetchAgentThreads(limit = 50): Promise<{ threads: AgentThread[] }> {
-  return request<{ threads: AgentThread[] }>(withQuery("/internal/agent/threads", { limit }));
+// ---------------- conversations ----------------
+
+export function fetchAgentThreads(
+  limit = 50,
+  includeArchived = false,
+): Promise<{ threads: AgentThread[] }> {
+  return request<{ threads: AgentThread[] }>(
+    withQuery("/internal/agent/threads", { limit, include_archived: includeArchived || undefined }),
+  );
+}
+
+export function createAgentThread(title = ""): Promise<{ thread: AgentThread }> {
+  return request<{ thread: AgentThread }>("/internal/agent/threads", {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export function fetchAgentThread(threadId: string): Promise<AgentThreadDetail> {
+  return request<AgentThreadDetail>(`/internal/agent/threads/${encodeURIComponent(threadId)}`);
+}
+
+export function updateAgentThread(
+  threadId: string,
+  payload: { title?: string; archived?: boolean },
+): Promise<{ thread: AgentThread }> {
+  return request<{ thread: AgentThread }>(`/internal/agent/threads/${encodeURIComponent(threadId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function fetchAgentThreadMessages(
   threadId: string,
-  limit = 200,
+  params?: { limit?: number; after?: string; before?: string },
 ): Promise<{ messages: AgentMessage[] }> {
   return request<{ messages: AgentMessage[] }>(
-    withQuery(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, { limit }),
+    withQuery(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
+      limit: params?.limit ?? 200,
+      after: params?.after,
+      before: params?.before,
+    }),
   );
+}
+
+export function postAgentMessage(
+  threadId: string,
+  text: string,
+  toRouter = false,
+): Promise<{ event_id: string; message_id: string; event: AgentEvent }> {
+  return request(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ text, to_router: toRouter }),
+  });
 }
 
 export function sendAgentChat(message: string, threadKey = "primary"): Promise<AgentChatResult> {
@@ -306,25 +467,90 @@ export function sendAgentChat(message: string, threadKey = "primary"): Promise<A
   });
 }
 
+// ---------------- project sessions ----------------
+
+export function fetchAgentSessions(params?: {
+  status?: string;
+  thread?: string;
+  limit?: number;
+}): Promise<{ sessions: AgentProjectSession[] }> {
+  return request<{ sessions: AgentProjectSession[] }>(
+    withQuery("/internal/agent/sessions", {
+      status: params?.status,
+      thread: params?.thread,
+      limit: params?.limit ?? 100,
+    }),
+  );
+}
+
+export function createAgentSession(payload: {
+  title: string;
+  goal?: string;
+  thread_id?: string;
+}): Promise<{ session: AgentProjectSession }> {
+  return request<{ session: AgentProjectSession }>("/internal/agent/sessions", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAgentSession(ref: string): Promise<AgentProjectSessionDetail> {
+  return request<AgentProjectSessionDetail>(`/internal/agent/sessions/${encodeURIComponent(ref)}`);
+}
+
+export function updateAgentSession(
+  ref: string,
+  payload: { title?: string; goal?: string; status?: "active" | "archived" },
+): Promise<{ session: AgentProjectSession }> {
+  return request<{ session: AgentProjectSession }>(
+    `/internal/agent/sessions/${encodeURIComponent(ref)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export function attachSessionThread(
+  ref: string,
+  threadId: string,
+): Promise<{ session: AgentProjectSession }> {
+  return request<{ session: AgentProjectSession }>(
+    `/internal/agent/sessions/${encodeURIComponent(ref)}/threads`,
+    { method: "POST", body: JSON.stringify({ thread_id: threadId }) },
+  );
+}
+
+export function detachSessionThread(ref: string, threadId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/internal/agent/sessions/${encodeURIComponent(ref)}/threads/${encodeURIComponent(threadId)}`,
+    { method: "DELETE" },
+  );
+}
+
+// ---------------- memory ----------------
+
 export function fetchAgentMemories(params?: {
   query?: string;
   scope?: string;
+  scope_id?: string;
   limit?: number;
+  pinned?: boolean;
 }): Promise<{ memories: AgentMemory[] }> {
   return request<{ memories: AgentMemory[] }>(
     withQuery("/internal/agent/memories", {
       query: params?.query,
       scope: params?.scope,
-      limit: params?.limit ?? 50,
+      scope_id: params?.scope_id,
+      limit: params?.limit ?? 100,
+      pinned: params?.pinned,
     }),
   );
 }
 
 export function rememberAgentMemory(payload: {
   content: string;
-  scope: "global" | "thread" | "work";
+  scope: "global" | "session" | "work";
   scope_id?: string;
   tags?: string[];
+  pinned?: boolean;
 }): Promise<{ memory: AgentMemory }> {
   return request<{ memory: AgentMemory }>("/internal/agent/memories", {
     method: "POST",
@@ -332,9 +558,44 @@ export function rememberAgentMemory(payload: {
   });
 }
 
+export function updateAgentMemory(
+  id: string,
+  payload: { content?: string; tags?: string[]; pinned?: boolean },
+): Promise<{ memory: AgentMemory }> {
+  return request<{ memory: AgentMemory }>(`/internal/agent/memories/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function forgetAgentMemory(id: string): Promise<{ ok: boolean; id: string }> {
-  return request<{ ok: boolean; id: string }>(
-    `/internal/agent/memories/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
+  return request<{ ok: boolean; id: string }>(`/internal/agent/memories/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+// ---------------- watchdog ----------------
+
+export function fetchWatchdogFindings(params?: {
+  status?: string;
+  limit?: number;
+}): Promise<{ findings: AgentFinding[] }> {
+  return request<{ findings: AgentFinding[] }>(
+    withQuery("/internal/agent/watchdog/findings", {
+      status: params?.status,
+      limit: params?.limit ?? 50,
+    }),
+  );
+}
+
+export function resolveWatchdogFinding(
+  id: string,
+  resolved = true,
+): Promise<{ finding: AgentFinding }> {
+  return request<{ finding: AgentFinding }>(
+    withQuery(`/internal/agent/watchdog/findings/${encodeURIComponent(id)}`, {
+      resolved: resolved ? undefined : false,
+    }),
+    { method: "PATCH" },
   );
 }

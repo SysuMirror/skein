@@ -1,25 +1,33 @@
 """Bounded, read-only context assembly for the Super Agent Router.
 
-The bundle is built on demand from durable tables; it never copies transcripts into a
-second store. Events in the current batch are always included; supporting state (works,
-open reports, recent messages, memories, recent decisions) is clipped and dropped from
-the lowest-priority end to fit a fixed character budget.
+The bundle is built on demand from durable tables. Events in the current batch are always
+included; supporting state (threads and their messages, attached project sessions, works, open
+reports, visible memories, recent decisions) is clipped and dropped from the lowest-priority end
+to fit a fixed character budget. Only the focus project sessions (explicitly mentioned, referenced
+by the batch, or carrying pending decisions; at most three) are expanded.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
+from skein.agent import models
 from skein.agent.store import AgentStore
 
 DEFAULT_MAX_CHARS = 12_000
 MAX_EVENT_TEXT = 1_500
 MAX_EVENT_PAYLOAD = 600
 MAX_WORK_SUMMARY = 400
+MAX_REPORT_SUMMARY = 500
 MAX_REPORT_PROPOSAL = 700
 MAX_MESSAGE_CHARS = 400
 MAX_MEMORY_CHARS = 400
+MAX_THREADS_IN_CONTEXT = 6
+MAX_FOCUS_SESSIONS = 3
+
+_SESSION_CODE = re.compile(r"\bS-[A-Za-z0-9]{6}\b")
 
 
 def _clip(text: object, limit: int) -> str:
@@ -35,63 +43,6 @@ def _size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False))
 
 
-def _clip_payload_value(value: Any, *, text_limit: int) -> Any:
-    if isinstance(value, str):
-        return _clip(value, text_limit)
-    if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
-        return value
-    if isinstance(value, list):
-        out = [
-            _clip(item, 60)
-            if isinstance(item, str)
-            else _clip(json.dumps(item, ensure_ascii=False), 60)
-            for item in value[:3]
-        ]
-        if len(value) > 3:
-            out.append(f"…+{len(value) - 3}")
-        return out
-    if isinstance(value, dict):
-        nested = json.dumps(value, ensure_ascii=False)
-        if len(nested) <= 160:
-            return value
-        return {"preview": _clip(nested, 120)}
-    return _clip(value, 60)
-
-
-def _clip_payload(payload: object, limit: int = MAX_EVENT_PAYLOAD) -> dict[str, Any]:
-    """Bound one event payload's JSON size while keeping small keys whenever possible."""
-    if not isinstance(payload, dict) or not payload:
-        return {}
-    text = json.dumps(payload, ensure_ascii=False)
-    if len(text) <= limit:
-        return payload
-    text_limit = max(24, min(160, limit // 6))
-    rendered: list[tuple[str, Any]] = []
-    truncated = False
-    for raw_key, value in payload.items():
-        clipped_value = _clip_payload_value(value, text_limit=text_limit)
-        if clipped_value != value:
-            truncated = True
-        rendered.append((str(raw_key)[:80], clipped_value))
-    kept: dict[str, Any] = {}
-    # Small fields (ids, counts, flags) are added first so a large field cannot crowd
-    # them out; keys dropped for room set `truncated` explicitly.
-    ordered = sorted(
-        rendered, key=lambda item: len(json.dumps(item[1], ensure_ascii=False))
-    )
-    for key, value in ordered:
-        if _size({**kept, key: value}) > limit - 24:
-            truncated = True
-            continue
-        kept[key] = value
-    clipped = {key: kept[key] for key, _ in rendered if key in kept}
-    if truncated:
-        clipped["truncated"] = True
-    if _size(clipped) > limit:
-        return {"preview": _clip(text, max(1, limit - 30)), "truncated": True}
-    return clipped
-
-
 def _clip_proposal(proposal: dict[str, Any], limit: int) -> dict[str, Any]:
     if not proposal:
         return {}
@@ -102,15 +53,148 @@ def _clip_proposal(proposal: dict[str, Any], limit: int) -> dict[str, Any]:
     return {"summary": _clip(summary, max(1, limit - 20))}
 
 
+def _clip_payload(payload: object, limit: int = MAX_EVENT_PAYLOAD) -> dict[str, Any]:
+    if not isinstance(payload, dict) or not payload:
+        return {}
+    if _size(payload) <= limit:
+        return payload
+    out: dict[str, Any] = {}
+    used = 2
+    for key, value in payload.items():
+        if len(out) >= 12:
+            break
+        if isinstance(value, str):
+            item: Any = value[:150]
+        elif isinstance(value, (int, float, bool)) or value is None:
+            item = value
+        else:
+            continue
+        cost = _size(key) + _size(item) + 2
+        if used + cost > limit - 20:
+            continue
+        out[str(key)] = item
+        used += cost
+    out["_truncated"] = True
+    return out
+
+
+def _event_refs(payload: dict[str, Any]) -> dict[str, str]:
+    refs: dict[str, str] = {}
+    for key, name in (
+        ("work_id", "work_id"),
+        ("session_id", "worker_session_id"),
+        ("report_id", "report_id"),
+        ("submission_id", "submission_id"),
+        ("failed_event_id", "failed_event_id"),
+    ):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            refs[name] = value
+    return refs
+
+
+def focus_session_ids(
+    store: AgentStore,
+    events: list[dict[str, Any]],
+    *,
+    limit: int = MAX_FOCUS_SESSIONS,
+) -> list[str]:
+    """Resolve the project sessions worth expanding for this batch, in priority order."""
+    ordered: list[str] = []
+
+    def add(session_id: str) -> None:
+        if session_id and session_id not in ordered:
+            ordered.append(session_id)
+
+    threads: list[str] = []
+    for event in events:
+        thread_id = str(event.get("thread_id") or "")
+        if thread_id and thread_id not in threads:
+            threads.append(thread_id)
+
+    # 1) Explicitly mentioned codes in the event text/payload.
+    mentioned: list[str] = []
+    for event in events:
+        blob = str(event.get("text") or "") + " " + json.dumps(event.get("payload") or {})
+        for code in _SESSION_CODE.findall(blob):
+            mentioned.append(code.upper())
+    for code in mentioned:
+        session = store.get_project_session(code)
+        if session is not None:
+            add(str(session["id"]))
+
+    # 2) Referenced by payload (work/report/submission/worker session).
+    for event in events:
+        payload = event.get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        work = None
+        if payload.get("work_id"):
+            work = store.get_work(str(payload["work_id"]))
+        elif payload.get("report_id"):
+            report = store.get_report(str(payload["report_id"]))
+            work = store.get_work(str(report["work_id"])) if report else None
+        elif payload.get("submission_id"):
+            submission = store.get_submission(str(payload["submission_id"]))
+            work = store.get_work(str(submission["work_id"])) if submission else None
+        elif payload.get("session_id"):
+            worker_session = store.get_session(str(payload["session_id"]))
+            work = store.get_work(str(worker_session["work_id"])) if worker_session else None
+        if work is not None and work.get("session_id"):
+            add(str(work["session_id"]))
+
+    # 3) Sessions attached to the involved conversations, preferring those with pending work.
+    attached: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for thread_id in threads:
+        for session in store.list_project_sessions_for_thread(thread_id):
+            if session["id"] not in seen:
+                seen.add(session["id"])
+                attached.append(session)
+
+    def has_pending(session_id: str) -> bool:
+        works = store.works_in_session(session_id, active_only=True, limit=20)
+        return any(w["status"] in (models.WORK_WAITING, models.WORK_REVIEW) for w in works)
+
+    for session in sorted(attached, key=lambda s: (not has_pending(s["id"]), -s["last_active_at"])):
+        if len(ordered) >= limit:
+            break
+        add(str(session["id"]))
+    return ordered[:limit]
+
+
+def _visible_memory_scopes(
+    store: AgentStore,
+    events: list[dict[str, Any]],
+    focus_ids: list[str],
+) -> list[tuple[str, str]]:
+    visible: list[tuple[str, str]] = [("global", "")]
+    for session_id in focus_ids:
+        visible.append(("session", session_id))
+    seen_works: set[str] = set()
+    for event in events:
+        payload = event.get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        work_id = str(payload.get("work_id") or "")
+        if not work_id:
+            continue
+        work = store.get_work(work_id)
+        if work is not None and str(work["session_id"]) in focus_ids and work_id not in seen_works:
+            seen_works.add(work_id)
+            visible.append(("work", str(work["id"])))
+    return visible
+
+
 def build_router_context(
     store: AgentStore,
     events: list[dict[str, Any]],
     *,
+    thread_messages: int = 12,
+    memory_inline: int = 12,
     max_chars: int = DEFAULT_MAX_CHARS,
     max_works: int = 12,
     max_reports: int = 8,
-    max_messages: int = 12,
-    max_memories: int = 8,
     max_decisions: int = 6,
 ) -> dict[str, Any]:
     """Assemble the Router's current workspace context within a character budget."""
@@ -128,16 +212,89 @@ def build_router_context(
         }
         for event in events
     ]
+
+    thread_ids: list[str] = []
+    for event in events:
+        thread_id = str(event.get("thread_id") or "")
+        if thread_id and thread_id not in thread_ids:
+            thread_ids.append(thread_id)
+    thread_ids = thread_ids[:MAX_THREADS_IN_CONTEXT]
+
+    focus_ids = focus_session_ids(store, events)
+
+    thread_items: list[dict[str, Any]] = []
+    message_items: list[dict[str, Any]] = []
+    attached_sessions: dict[str, dict[str, Any]] = {}
+    for thread_id in thread_ids:
+        thread = store.get_thread(thread_id)
+        if thread is None:
+            continue
+        sessions = store.list_project_sessions_for_thread(thread_id)
+        for session in sessions:
+            attached_sessions[str(session["id"])] = session
+        thread_items.append(
+            {
+                "id": thread["id"],
+                "channel": thread["channel"],
+                "title": _clip(thread["title"], 120),
+                "summary": _clip(thread["summary"], 600),
+                "session_codes": [s["code"] for s in sessions],
+                "archived": bool(thread.get("archived_at")),
+                "pending_events": store.thread_pending_count(thread_id),
+            }
+        )
+        if thread.get("summary_upto_message_id"):
+            messages = store.messages_after(
+                thread_id, str(thread["summary_upto_message_id"]), limit=thread_messages
+            )
+        else:
+            messages = store.recent_thread_messages(thread_id, limit=thread_messages)
+        for message in messages:
+            message_items.append(
+                {
+                    "id": message["id"],
+                    "thread_id": message["thread_id"],
+                    "role": message["role"],
+                    "author": message["author"],
+                    "content": _clip(message["content"], MAX_MESSAGE_CHARS),
+                    "created_at": message["created_at"],
+                }
+            )
+
+    for session_id in focus_ids:
+        attached_sessions.setdefault(session_id, store.get_project_session(session_id) or {})
+    session_items: list[dict[str, Any]] = []
+    for session_id, session in attached_sessions.items():
+        if not session:
+            continue
+        focus = session_id in focus_ids
+        session_items.append(
+            {
+                "id": session.get("id", session_id),
+                "code": session.get("code", ""),
+                "title": _clip(session.get("title", ""), 120),
+                "focus": focus,
+                "goal": _clip(session.get("goal", ""), 400) if focus else "",
+                "summary": _clip(session.get("summary", ""), 600) if focus else "",
+                "works": (
+                    [w["code"] for w in store.works_in_session(session_id, limit=6)]
+                    if focus
+                    else []
+                ),
+            }
+        )
+
     works = [
         {
             "id": work["id"],
             "code": work["code"],
+            "session_id": work["session_id"],
             "thread_id": work["thread_id"],
-            "title": work["title"],
+            "title": _clip(work["title"], 160),
             "status": work["status"],
             "plan_first": work["plan_first"],
             "summary": _clip(work["summary"], MAX_WORK_SUMMARY),
-            "acceptance": work["acceptance"][:10],
+            "acceptance": work["acceptance"][:6],
             "scope": work["scope"],
         }
         for work in store.list_works(limit=max_works)
@@ -149,22 +306,13 @@ def build_router_context(
             "work_code": report.get("work_code", ""),
             "session_id": report["session_id"],
             "kind": report["kind"],
-            "summary": _clip(report["summary"], MAX_REPORT_PROPOSAL),
+            "summary": _clip(report["summary"], MAX_REPORT_SUMMARY),
             "proposal": _clip_proposal(report["proposal"], MAX_REPORT_PROPOSAL),
-            "needs_decision": report["needs_decision"],
             "created_at": report["created_at"],
         }
         for report in store.list_open_reports(limit=max_reports)
     ]
-    messages = [
-        {
-            "role": message["role"],
-            "thread_id": message["thread_id"],
-            "event_id": message["event_id"],
-            "content": _clip(message["content"], MAX_MESSAGE_CHARS),
-        }
-        for message in store.recent_messages(limit=max_messages)
-    ]
+    visible = _visible_memory_scopes(store, events, focus_ids)
     memories = [
         {
             "id": memory["id"],
@@ -172,51 +320,64 @@ def build_router_context(
             "scope_id": memory["scope_id"],
             "content": _clip(memory["content"], MAX_MEMORY_CHARS),
             "tags": memory["tags"],
+            "pinned": memory["pinned"],
         }
-        for memory in store.list_memories(limit=max_memories)
+        for memory in store.recall_memories("", visible=visible, limit=memory_inline)
     ]
     decisions = [
         {
             "actor": decision["actor"],
             "action": decision["action"],
             "work_id": decision["work_id"],
-            "summary": _clip(
-                json.dumps(decision["result"], ensure_ascii=False), 240
-            ),
+            "summary": _clip(json.dumps(decision["result"], ensure_ascii=False), 240),
         }
         for decision in store.recent_decisions(limit=max_decisions)
     ]
+
     bundle: dict[str, Any] = {
         "events": event_items,
+        "threads": thread_items,
+        "messages": message_items,
+        "sessions": session_items,
+        "focus_sessions": focus_ids,
         "works": works,
         "open_reports": reports,
-        "messages": messages,
         "memories": memories,
         "recent_decisions": decisions,
+        "refs": {
+            "thread_ids": thread_ids,
+            "session_codes": [s["code"] for s in session_items if s.get("code")],
+            "work_codes": [w["code"] for w in works],
+            "report_ids": [r["id"] for r in reports],
+        },
         "budget": {"max_chars": budget},
         "truncated": False,
     }
-    # Drop the lowest-priority detail first until the bundle fits. Recent decisions,
-    # memories, messages and open reports are oldest-first (drop the front); works are
-    # newest-first (drop the back), so the newest work items survive. Events are the
-    # current activation and are never dropped (their text and payload are bounded).
+
     shrink_order = (
-        ("recent_decisions", "front"),
-        ("memories", "front"),
-        ("messages", "front"),
-        ("works", "back"),
-        ("open_reports", "front"),
+        ("recent_decisions", 0),
+        ("memories", 0),
+        ("messages", 0),
+        ("works", 0),
+        ("open_reports", 0),
+        ("sessions", 0),
     )
     while _size(bundle) > budget:
         changed = False
-        for key, side in shrink_order:
-            if len(bundle[key]) > 0:
-                bundle[key].pop(0 if side == "front" else -1)
-                bundle["truncated"] = True
-                changed = True
-                break
+        for key, minimum in shrink_order:
+            items = bundle[key]
+            if len(items) <= minimum:
+                continue
+            drop_index = 0
+            if key == "memories":
+                drop_index = next((i for i, m in enumerate(items) if not m.get("pinned")), -1)
+                if drop_index < 0:
+                    continue
+            items.pop(drop_index)
+            bundle["truncated"] = True
+            changed = True
+            break
         if not changed:
-            # Last resort: trim proposal/summary text in reports/works.
             for item in bundle["open_reports"]:
                 if isinstance(item.get("proposal"), dict) and item["proposal"]:
                     item["proposal"] = {}
@@ -231,6 +392,21 @@ def build_router_context(
                         changed = True
                         break
             if not changed:
+                for item in bundle["threads"]:
+                    if item["summary"]:
+                        item["summary"] = ""
+                        bundle["truncated"] = True
+                        changed = True
+                        break
+            if not changed:
+                for item in bundle["sessions"]:
+                    if item.get("summary") or item.get("goal"):
+                        item["summary"] = ""
+                        item["goal"] = ""
+                        bundle["truncated"] = True
+                        changed = True
+                        break
+            if not changed:
                 break
     bundle["budget"]["actual_chars"] = _size(bundle)
     return bundle
@@ -241,4 +417,4 @@ def render_for_prompt(context: dict[str, Any]) -> str:
     return json.dumps(context, ensure_ascii=False, separators=(",", ":"))
 
 
-__all__ = ["DEFAULT_MAX_CHARS", "build_router_context", "render_for_prompt"]
+__all__ = ["DEFAULT_MAX_CHARS", "build_router_context", "focus_session_ids", "render_for_prompt"]

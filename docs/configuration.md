@@ -73,7 +73,7 @@ It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(re
 ## Router model
 
 One OpenAI-compatible gateway serves the Router's turns (structured JSON replies, read-only
-tool rounds).
+tool rounds, rolling summaries).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -82,24 +82,60 @@ tool rounds).
 | `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
 | `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every model request, for example `{"chat_template_kwargs":{"enable_thinking":false}}` to turn thinking off for the Router's short structured calls |
 
-## Workers
-
-The Super Agent core hands work to worker sessions through a `WorkerDriver`. This release
-ships one driver: `local`, which runs a coding-agent command in an isolated git worktree on
-the control host and runs the configured verification command before offering a submission
-for review.
+## Conversations, context, proactive feedback and memory
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_AGENT_WORKER` | `off` | `off` or `local`. Without a worker the Router can chat, plan and remember but cannot execute work. `local` requires `SKEIN_AGENT_REPO` and `SKEIN_AGENT_COMMAND` |
-| `SKEIN_AGENT_REPO` | empty | Repository the local workers change; required for `local` |
-| `SKEIN_AGENT_COMMAND` | `[]` | JSON argv of the coding-agent command; required for `local`. `{prompt}` receives the task, otherwise the task is appended as the last argument |
-| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded from the control plane's environment to the agent. Nothing else is: the agent starts from an operating-system-only environment with its own home directory, never inherits the control plane's credentials and never reads the host user's agent-CLI settings |
-| `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree before a submission is offered for review; its result is recorded with the submission. Empty skips verification |
+| `SKEIN_CHAT_WAIT` | `30` | Seconds `POST /internal/agent/chat` waits for a Router reply; on timeout it returns the pending event instead of failing |
+| `SKEIN_THREAD_MESSAGES` | `12` | Recent messages per conversation included in the Router context (older ones are replaced by the summary) |
+| `SKEIN_THREAD_SUMMARY_AFTER` | `30` | Rolling summary threshold in messages for conversations and project sessions; `0` disables summaries |
+| `SKEIN_MEMORY_INLINE` | `12` | Memories inlined into the Router context (pinned first, then recent/relevant across visible scopes) |
+| `SKEIN_PULSE_INTERVAL` | `30` | Seconds between deterministic Pulse passes; `0` disables Pulse. Pulse enqueues at most one `tick` per conversation with overdue items |
+| `SKEIN_FEEDBACK_COOLDOWN` | `300` | Seconds an item is not reminded again after a Pulse tick or Router reminder |
+| `SKEIN_WAITING_REMIND_AFTER` | `600` | Seconds an open plan/report, pending submission or stalled worker waits before Pulse treats it as overdue |
+| `SKEIN_INTAKE_RULES` | `{}` | JSON Fast-Path filter: `{"sources":{"ci":"ignore","forum":"record","feedback":"process"},"default":"candidate"}`. Values: `ignore`/`record` store the event as `ignored`; `candidate` and `process` hand it to the Router. Empty keeps the old behaviour (every event reaches the Router) |
+| `SKEIN_INTAKE_RATE_LIMIT` | `0` | Maximum new events per source per rolling minute (`0` = unlimited). Duplicates replay without counting; excess events get `429 intake_rate_limited` and a ledger record |
+
+## Workers
+
+The Super Agent core hands work to worker sessions through a `WorkerDriver`. This release
+ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container) and `daemon`
+(remote stateless node daemon).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_AGENT_WORKER` | `off` | `off`, `local`, `container`, or `daemon`. Without a worker the Router can chat, plan and remember but cannot execute work. `local`/`container` require `SKEIN_AGENT_REPO` and `SKEIN_AGENT_COMMAND`; `container` also requires an image; `daemon` requires URL and token |
+| `SKEIN_AGENT_REPO` | empty | Repository the workers change; required for `local` and `container` |
+| `SKEIN_AGENT_COMMAND` | `[]` | JSON argv of the coding-agent command; required for `local`/`container`. `{prompt}` receives the task, otherwise the task is appended as the last argument |
+| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded to the agent. Nothing else is: the agent starts from an operating-system-only environment with its own home directory, never inherits the control plane's credentials and never reads the host user's agent-CLI settings |
+| `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree/container before a submission is offered for review; its result is recorded with the submission. Empty skips verification |
 | `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
-| `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree) and reported as a failed worker |
+| `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree/container) and reported as a failed worker |
 | `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
+| `SKEIN_AGENT_MAX_CONCURRENT` | `2` | Maximum concurrent live worker runs; extra dispatched works wait as `queued` and are promoted FIFO as slots free. `1` is serial execution |
+| `SKEIN_AGENT_CONTAINER_IMAGE` | empty | OCI image with the agent and verification tools; required for `container` |
+| `SKEIN_AGENT_CONTAINER_RUNTIME` | `docker` | Container CLI executable (`docker`, `podman`, ...) |
+| `SKEIN_AGENT_CONTAINER_NETWORK` | `none` | Container network mode; `none` keeps it offline unless you opt in |
+| `SKEIN_AGENT_CONTAINER_WORKDIR` | `/workspace` | Absolute mount point of the worktree inside the container |
+| `SKEIN_AGENT_CONTAINER_OPTIONS` | `[]` | Extra JSON argv added to `runtime run`, e.g. `["--memory","1g","--cpus","2"]` |
+| `SKEIN_AGENT_DAEMON_URL` | empty | Base URL of the edge daemon; required for `daemon` |
+| `SKEIN_AGENT_DAEMON_TOKEN` | empty | Per-node bearer token accepted by the daemon; required for `daemon`. Rotate or clear it to revoke the node |
+| `SKEIN_AGENT_DAEMON_TIMEOUT` | `900` | HTTP client timeout in seconds for daemon calls |
 
 `local` is hygiene, not isolation, like the verifier of any CI runner: the coding agent
 runs as the control process's user and can read what that user can read. Point it only at
-trusted repositories; a container or microVM backend would implement the same `WorkerDriver`.
+trusted repositories. `container` adds filesystem/process/network boundaries: only the
+session worktree and its home directory are mounted, the network defaults to `none`, and
+only `SKEIN_AGENT_ENV` names are forwarded into the container. `daemon` leaves the local
+repository and toolchain on the worker machine; the edge daemon
+(`python -m skein.agent.daemon --token ... --repo ... --worktrees ... --agent-command ...`)
+holds no Router state and only accepts its per-node token, never the control-plane token.
+The daemon's mount, runtime and agent command are flags of its own command line.
+
+## Watchdog
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SKEIN_WATCHDOG` | `off` | `on` runs deterministic liveness/anomaly checks (stalled workers, failed events, retry storms, queued work without a driver, SQLite WAL mode) and writes findings; `open_findings` appears in state/todos |
+| `SKEIN_WATCHDOG_INTERVAL` | `60` | Seconds between Watchdog passes |
+| `SKEIN_WATCHDOG_MODEL` | empty | Optional model name for a brief-driven Watchdog finding (`key=watchdog_summary`). Empty = deterministic checks only |

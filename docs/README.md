@@ -7,10 +7,11 @@ may lag behind and say so.
 
 1. [../README.md](../README.md) — what Skein is, and the shortest path to seeing it work
 2. [quickstart.md](quickstart.md) — compose demo, from source, a real worker, the HTTP API
-3. [concepts.md](concepts.md) — Router, Event, Thread, Work, Session, Report, Submission,
-   Verification, Decision ledger, Memory, Autonomy budget
-4. [architecture.md](architecture.md) — one process, one stream, one Router loop; the
-   maintained visual companion is [architecture-map.html](architecture-map.html)
+3. [concepts.md](concepts.md) — Router, Event, Conversation, Project session, Work, Worker
+   session, Report, Submission, Verification, Decision ledger, Memory, Autonomy budget
+4. [architecture.md](architecture.md) — one process, one stream, one Router loop, three
+   session layers; the maintained visual companion is
+   [architecture-map.html](architecture-map.html)
 5. [product.md](product.md) — who it is for, the loop, the workbench
 6. [status.md](status.md) — what is implemented, and what is roadmap
 7. [../ROADMAP.md](../ROADMAP.md) — the public roadmap
