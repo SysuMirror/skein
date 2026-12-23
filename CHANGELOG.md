@@ -89,6 +89,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Router context budgeting keeps the newest work items when the bundle has to shrink
+  (works arrive newest-first, so the oldest are dropped from the back) and bounds
+  oversized event payloads so one large payload cannot crowd out the rest of the context
+  or break the character budget.
 - A local worker's coding agent and verification command no longer inherit the control
   plane's environment: they start from operating-system variables only, and what the agent
   needs is forwarded by name (`SKEIN_AGENT_ENV`).

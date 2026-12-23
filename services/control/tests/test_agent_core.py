@@ -596,6 +596,83 @@ def test_context_is_bounded_and_keeps_current_events(core_rig):
     assert [item["id"] for item in bundle["events"]] == [event["id"] for event in events]
 
 
+def test_context_budget_keeps_the_newest_works_when_it_shrinks(tmp_path):
+    store = AgentStore.open(tmp_path / "context-budget.db")
+    try:
+        thread = store.ensure_thread("console", "main")
+        created = []
+        for index in range(6):
+            work = store.create_work(
+                thread_id=thread["id"],
+                title=f"Work {index}",
+                summary=f"Summary {index} " + "x" * 180,
+            )
+            created.append(work)
+            store._conn.execute(
+                "UPDATE works SET updated_at = ? WHERE id = ?",
+                (1000.0 + index, work["id"]),
+            )
+        event = store.enqueue_event(
+            source="console",
+            external_id="ctx-newest-1",
+            event_type="message",
+            thread_id=thread["id"],
+            text="current activation",
+        )[0]
+        bundle = core_context.build_router_context(
+            store,
+            [event],
+            max_chars=1_000,
+            max_reports=0,
+            max_messages=0,
+            max_memories=0,
+            max_decisions=0,
+        )
+        assert bundle["truncated"] is True
+        assert bundle["budget"]["actual_chars"] <= bundle["budget"]["max_chars"]
+        codes = [item["code"] for item in bundle["works"]]
+        newest_first = [work["code"] for work in reversed(created)]
+        assert 1 <= len(codes) < len(created)
+        assert codes == newest_first[: len(codes)]
+        assert created[0]["code"] not in codes
+        assert [item["id"] for item in bundle["events"]] == [event["id"]]
+    finally:
+        store.close()
+
+
+def test_context_clips_oversized_event_payloads(tmp_path):
+    store = AgentStore.open(tmp_path / "context-payload.db")
+    try:
+        thread = store.ensure_thread("ci", "build")
+        event = store.enqueue_event(
+            source="ci",
+            external_id="huge-1",
+            event_type="message",
+            thread_id=thread["id"],
+            text="build failed",
+            payload={
+                "job": "nightly",
+                "failed": 2,
+                "details": "y" * 5000,
+                "files": ["src/" + "z" * 200 for _ in range(50)],
+                "extra": {"nested": "w" * 2000},
+            },
+        )[0]
+        bundle = core_context.build_router_context(store, [event], max_chars=20_000)
+        item = bundle["events"][0]
+        payload = item["payload"]
+        assert item["text"] == "build failed"
+        assert payload["job"] == "nightly" and payload["failed"] == 2
+        assert len(json.dumps(payload, ensure_ascii=False)) <= core_context.MAX_EVENT_PAYLOAD
+        assert payload.get("truncated") is True
+        assert len(payload["details"]) < 200
+        assert len(payload["files"]) <= 4
+        assert all(len(entry) <= 61 for entry in payload["files"])
+        assert payload["extra"]["preview"].startswith("{\"nested\"")
+    finally:
+        store.close()
+
+
 def test_human_gates_and_store_invariants(tmp_path):
     store = AgentStore.open(tmp_path / "guards.db")
     driver = PlanFirstWorker()
