@@ -22,6 +22,9 @@ defineProps<{ state: AgentState | null }>();
     <span class="state-bar__chip">
       排队事件 <b class="mono">{{ state.pending_events }}</b>
     </span>
+    <span v-if="state.failed_events > 0" class="state-bar__chip is-warn">
+      失败事件 <b class="mono">{{ state.failed_events }}</b>
+    </span>
     <span class="state-bar__chip" :class="{ 'is-warn': state.open_reports > 0 }">
       待决定 <b class="mono">{{ state.open_reports }}</b>
     </span>

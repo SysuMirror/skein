@@ -130,6 +130,11 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
         )
         return {"event": event, "created": not event.get("duplicate", False)}
 
+    @router.post("/events/{event_id}/retry")
+    @guarded
+    async def retry_event(event_id: str, principal: Any = operate) -> dict:
+        return core.retry_event(event_id, actor=principal.label)
+
     @router.get("/decisions")
     async def decisions(work: str = "", limit: int = 50, _: Any = read) -> dict:
         work = work.strip()
@@ -146,6 +151,8 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
         result = await core.converse(
             body.message, actor=principal.label, thread_key=body.thread_key
         )
+        if result["event"]["status"] == models.EVENT_FAILED:
+            raise HTTPException(status_code=503, detail="router_turn_failed")
         if result["event"]["status"] in (models.EVENT_PENDING, models.EVENT_PROCESSING):
             raise HTTPException(status_code=503, detail="router_reply_timeout")
         return {

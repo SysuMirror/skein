@@ -45,6 +45,11 @@ transaction, and no transaction is held while a model call or a worker runs.
 State transitions are guarded: `update_work_status` / `update_session_status` take
 `from_states`, and a lost race is a `ConflictError` (HTTP 409) rather than an overwrite.
 
+An event becomes `failed` after five failed Router turns (`MAX_EVENT_ATTEMPTS`); system
+`notice` events are exempt and keep retrying with backoff. Requeueing a failed event resets
+its attempts and marks its pending `event-failed:<id>` notice `ignored` in the same
+transaction.
+
 ## Fresh-only schema
 
 The schema is created on startup from one baseline (`SCHEMA_VERSION = 3`). There is **no

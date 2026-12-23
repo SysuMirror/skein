@@ -17,8 +17,8 @@ from agent_helpers import (
 )
 from helpers import machine, signed_in
 
-from skein.agent import AgentStore, SuperAgent
-from skein.llm import ChatResult
+from skein.agent import AgentStore, SuperAgent, models
+from skein.llm import ChatResult, ModelError
 
 BASE = "/internal/agent"
 ADMIN = signed_in("u1", "admin")
@@ -72,6 +72,7 @@ def test_agent_routes_declare_their_permissions(rigs, agent):
         ("post", f"/works/{code}/verify", None),
         ("post", f"/works/{code}/review", {"decision": "approve"}),
         ("post", "/reports/rp_none/decision", {"decision": "approve"}),
+        ("post", "/events/ev_none/retry", None),
         ("post", "/memories", {"content": "x"}),
         ("delete", "/memories/mem_none", None),
     ):
@@ -519,6 +520,58 @@ def test_review_request_changes_over_http_resumes_the_worker(rigs, agent):
             headers=ADMIN,
         )
         assert approved.status_code == 200 and approved.json()["work_status"] == "done"
+
+
+def test_failed_events_are_escalated_and_retryable_over_http(rigs, agent):
+    client = rigs(agent=agent).client
+    agent.model_client = ScriptedModel([ModelError("gateway down")] * 20)
+    event = client.post(
+        f"{BASE}/events",
+        json={"text": "handle me", "source": "ci", "external_id": "http-fail-1"},
+        headers=machine(),
+    ).json()["event"]
+    for _ in range(models.MAX_EVENT_ATTEMPTS):
+        agent.store._conn.execute("UPDATE events SET available_at = 0 WHERE status = 'pending'")
+        turn = asyncio.run(agent.run_once())
+        assert turn is not None and turn["ok"] is False
+
+    listing = client.get(f"{BASE}/events", params={"limit": 5}, headers=MEMBER).json()["events"]
+    failed_row = next(item for item in listing if item["id"] == event["id"])
+    assert failed_row["status"] == "failed"
+    notice = next(item for item in listing if item["type"] == "notice")
+    assert notice["payload"]["reason"] == "event_attempts_exhausted"
+    assert notice["payload"]["event_id"] == event["id"]
+    assert client.get(f"{BASE}/state", headers=MEMBER).json()["failed_events"] == 1
+    assert "skein_events_failed 1" in client.get("/metrics").text
+
+    assert client.post(f"{BASE}/events/{event['id']}/retry", headers=MEMBER).status_code == 403
+    assert client.post(f"{BASE}/events/ev_none/retry", headers=machine()).status_code == 404
+    assert client.post(f"{BASE}/events/{notice['id']}/retry", headers=machine()).status_code == 409
+
+    retried = client.post(f"{BASE}/events/{event['id']}/retry", headers=ADMIN)
+    assert retried.status_code == 200
+    assert retried.json()["event"]["status"] == "pending"
+    assert retried.json()["event"]["attempts"] == 0
+    assert client.post(f"{BASE}/events/{event['id']}/retry", headers=ADMIN).status_code == 409
+    events = client.get(f"{BASE}/events", params={"limit": 5}, headers=ADMIN).json()["events"]
+    assert next(item for item in events if item["id"] == notice["id"])["status"] == "ignored"
+    ledger = client.get(f"{BASE}/decisions", headers=MEMBER).json()["decisions"]
+    assert ledger[-1]["action"] == "retry_event" and ledger[-1]["actor"] == "u1"
+
+
+def test_chat_reports_a_failed_router_turn_over_http(rigs, agent, monkeypatch):
+    client = rigs(agent=agent).client
+    monkeypatch.setattr(models, "MAX_EVENT_ATTEMPTS", 1)
+    agent.model_client = ScriptedModel([ModelError("gateway down")] * 5)
+    agent.chat_timeout = 1.0
+    failed = client.post(f"{BASE}/chat", json={"message": "在吗"}, headers=ADMIN)
+    assert failed.status_code == 503
+    assert failed.json()["detail"] == "router_turn_failed"
+    events = client.get(f"{BASE}/events", params={"limit": 5}, headers=ADMIN).json()["events"]
+    chat_event = next(item for item in events if item["type"] == "message")
+    assert chat_event["status"] == "failed"
+    notice = next(item for item in events if item["type"] == "notice")
+    assert notice["payload"]["event_id"] == chat_event["id"]
 
 
 def test_health_metrics_logs_and_console_root(rigs):

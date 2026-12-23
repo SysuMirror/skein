@@ -392,6 +392,134 @@ def test_worker_concern_report_steering_memory_and_review(tmp_path):
         core.close()
 
 
+def test_failed_events_become_terminal_and_a_notice_reaches_the_client(tmp_path):
+    store = AgentStore.open(tmp_path / "failed-events.db")
+    core = SuperAgent(store, model_client=ScriptedModel([ModelError("gateway down")] * 40))
+    event = core.ingest(
+        source="console", text="please handle", external_id="fail-1", thread_key="main"
+    )
+    try:
+        def failing_attempt():
+            store._conn.execute("UPDATE events SET available_at = 0 WHERE status = 'pending'")
+            turn = asyncio.run(core.run_once())
+            assert turn is not None and turn["ok"] is False
+            return turn
+
+        for attempt in range(1, models.MAX_EVENT_ATTEMPTS):
+            failing_attempt()
+            stored = store.get_event(event["id"])
+            assert stored["status"] == "pending"
+            assert stored["attempts"] == attempt
+            assert store.failed_event_count() == 0
+
+        failing_attempt()
+        stored = store.get_event(event["id"])
+        assert stored["status"] == "failed"
+        assert stored["attempts"] == models.MAX_EVENT_ATTEMPTS
+        assert store.failed_event_count() == 1
+        assert core.state()["failed_events"] == 1
+        assert store.metrics()["events_failed"] == 1
+
+        notices = [item for item in store.recent_events(limit=10) if item["type"] == "notice"]
+        assert len(notices) == 1
+        notice = notices[0]
+        assert notice["thread_id"] == event["thread_id"]
+        assert notice["payload"]["reason"] == "event_attempts_exhausted"
+        assert notice["payload"]["event_id"] == event["id"]
+        assert notice["payload"]["attempts"] == models.MAX_EVENT_ATTEMPTS
+        assert "ModelError" in notice["text"] and "5 attempts" in notice["text"]
+        decision = store.list_decisions(limit=20)[-1]
+        assert decision["action"] == "event_failed"
+        assert decision["actor"] == "system"
+        assert decision["result"]["ok"] is False
+        assert "gateway down" in decision["result"]["error"]
+
+        # System notices are never abandoned: a still-broken model keeps one notice pending
+        # instead of spawning a notice about the notice.
+        for _ in range(models.MAX_EVENT_ATTEMPTS + 2):
+            failing_attempt()
+        pending_notice = store.get_event(notice["id"])
+        assert pending_notice["status"] == "pending"
+        assert pending_notice["attempts"] > models.MAX_EVENT_ATTEMPTS
+        assert store.failed_event_count() == 1
+        assert len([item for item in store.recent_events(limit=20) if item["type"] == "notice"]) == 1
+
+        # Once the gateway recovers the notice is processed and explains the failure.
+        def handler(messages):
+            ctx = context_of(messages)
+            return {
+                "replies": [
+                    {"event": item["id"], "text": "刚才那条消息我没能处理，请再发一次。"}
+                    for item in ctx["events"]
+                    if item["type"] == "notice"
+                ],
+                "actions": [],
+            }
+
+        core.model_client = FunctionModel(handler)
+        store._conn.execute("UPDATE events SET available_at = 0 WHERE status = 'pending'")
+        turn = asyncio.run(core.run_once())
+        assert turn is not None and turn["ok"] is True
+        assert store.get_event(notice["id"])["status"] == "done"
+        assert store.reply_for_event(notice["id"]) == "刚才那条消息我没能处理，请再发一次。"
+    finally:
+        core.close()
+
+
+def test_a_failed_event_can_be_retried_and_supersedes_its_pending_notice(tmp_path):
+    store = AgentStore.open(tmp_path / "retry-event.db")
+    core = SuperAgent(store, model_client=ScriptedModel([ModelError("down")] * 20))
+    event = core.ingest(
+        source="console", text="retry me", external_id="retry-1", thread_key="main"
+    )
+    try:
+        for _ in range(models.MAX_EVENT_ATTEMPTS):
+            store._conn.execute("UPDATE events SET available_at = 0 WHERE status = 'pending'")
+            asyncio.run(core.run_once())
+        assert store.get_event(event["id"])["status"] == "failed"
+        notice = next(item for item in store.recent_events(limit=10) if item["type"] == "notice")
+        assert notice["status"] == "pending"
+
+        with pytest.raises(ValueError):
+            core.retry_event("ev_none", actor="ops")
+        with pytest.raises(ValueError):
+            core.retry_event(event["id"], actor="")
+        with pytest.raises(ConflictError):
+            core.retry_event(notice["id"], actor="ops")
+
+        retried = core.retry_event(event["id"], actor="ops")
+        assert retried["ok"] is True
+        assert retried["event"]["status"] == "pending"
+        assert retried["event"]["attempts"] == 0
+        assert store.get_event(notice["id"])["status"] == "ignored"
+        assert store.failed_event_count() == 0
+        decision = store.list_decisions(limit=20)[-1]
+        assert decision["action"] == "retry_event" and decision["actor"] == "ops"
+        with pytest.raises(ConflictError):
+            core.retry_event(event["id"], actor="ops")
+
+        def handler(messages):
+            ctx = context_of(messages)
+            return {
+                "replies": [
+                    {"event": item["id"], "text": "这次处理好了。"}
+                    for item in ctx["events"]
+                    if item["type"] == "message"
+                ],
+                "actions": [],
+            }
+
+        core.model_client = FunctionModel(handler)
+        turn = asyncio.run(core.run_once())
+        assert turn is not None and turn["ok"] is True
+        assert turn["events"] == [event["id"]]
+        assert store.get_event(event["id"])["status"] == "done"
+        assert store.reply_for_event(event["id"]) == "这次处理好了。"
+        assert store.get_event(notice["id"])["status"] == "ignored"
+    finally:
+        core.close()
+
+
 def test_model_failure_requeues_events_and_retries(core_rig):
     core, _, _ = core_rig
     core.model_client = ScriptedModel(

@@ -109,6 +109,10 @@ generated, so the call is not idempotent. `source='worker'` is reserved and refu
 event is stored as a `message` in thread `(source, thread_key)` (default key `default`) and
 the actor is the caller's principal label.
 
+An event that fails five Router turns becomes `failed` and posts one `notice` for the
+Router. After fixing the cause, `POST /internal/agent/events/{id}/retry` (`work.operate`)
+requeues it with a fresh attempt budget and supersedes the still-pending failure notice.
+
 ## Rules for a new extension
 
 - New configuration keys go in `config.py`, `.env.example` and

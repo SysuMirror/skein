@@ -493,17 +493,37 @@ class AgentStore:
             ).fetchall()
         return turn_id, [self._event(row) for row in updated]
 
-    def fail_turn(self, turn_id: str, event_ids: list[str], error: str) -> None:
+    def fail_turn(
+        self, turn_id: str, event_ids: list[str], error: str
+    ) -> list[dict[str, Any]]:
+        """Return a failed turn's events to the queue; events past the attempt cap fail.
+
+        Returns the events that became permanently ``failed`` so the caller can escalate
+        them. System notices are never abandoned: they keep retrying so the Router can
+        still explain the failure once the model recovers.
+        """
         now = time.time()
+        abandoned_ids: list[str] = []
         with self.tx() as tx:
             for event_id in event_ids:
                 row = tx.execute(
-                    "SELECT attempts FROM events WHERE id = ? AND status = 'processing'",
+                    "SELECT type, attempts FROM events WHERE id = ? AND status = 'processing'",
                     (event_id,),
                 ).fetchone()
                 if row is None:
                     continue
                 attempts = int(row["attempts"])
+                if (
+                    attempts >= models.MAX_EVENT_ATTEMPTS
+                    and str(row["type"]) != models.EVENT_NOTICE
+                ):
+                    tx.execute(
+                        "UPDATE events SET status = 'failed', batch_id = '',"
+                        " processed_at = ?, updated_at = ? WHERE id = ?",
+                        (now, now, event_id),
+                    )
+                    abandoned_ids.append(event_id)
+                    continue
                 backoff = min(60.0, float(2 ** min(attempts, 5)))
                 tx.execute(
                     "UPDATE events SET status = 'pending', batch_id = '',"
@@ -515,6 +535,32 @@ class AgentStore:
                 " WHERE id = ?",
                 (error[:1000], now, turn_id),
             )
+            abandoned: list[dict[str, Any]] = []
+            for event_id in abandoned_ids:
+                row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+                if row is not None:
+                    abandoned.append(self._event(row))
+        return abandoned
+
+    def requeue_failed_event(self, event_id: str) -> dict[str, Any] | None:
+        """Return a permanently failed event to the queue; ignores its pending failure notice."""
+        now = time.time()
+        with self.tx() as tx:
+            cursor = tx.execute(
+                "UPDATE events SET status = 'pending', batch_id = '', attempts = 0,"
+                " available_at = ?, processed_at = NULL, updated_at = ?"
+                " WHERE id = ? AND status = 'failed'",
+                (now, now, event_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+            tx.execute(
+                "UPDATE events SET status = 'ignored', updated_at = ?"
+                " WHERE source = 'system' AND external_id = ? AND status = 'pending'",
+                (now, f"event-failed:{event_id}"),
+            )
+            row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+        return self._event(row)
 
     def finish_turn(
         self,
@@ -543,6 +589,12 @@ class AgentStore:
     def pending_event_count(self) -> int:
         row = self._conn.execute(
             "SELECT COUNT(*) FROM events WHERE status = 'pending'"
+        ).fetchone()
+        return int(row[0])
+
+    def failed_event_count(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM events WHERE status = 'failed'"
         ).fetchone()
         return int(row[0])
 
@@ -763,6 +815,7 @@ class AgentStore:
             "submissions": by("submissions", "status"),
             "events": by("events", "type"),
             "events_pending": self.pending_event_count(),
+            "events_failed": self.failed_event_count(),
             "reports_open": self.open_report_count(),
             "turns": int(
                 self._conn.execute("SELECT COUNT(*) AS total FROM turns").fetchone()["total"]

@@ -16,8 +16,8 @@ inbox. Event types:
 - submission: a worker finished and the work now waits for the client's review
 - worker_failed: a worker run died and its work is back in `open`
 - work_filed: a person filed a work item directly; it is open and unassigned
-- notice: a message from the system (a refused action or an exhausted budget); explain it
-  to the client
+- notice: a message from the system (a refused action, an exhausted budget, or an event
+  that failed permanently); explain it to the client
 
 Workers run in the background and never block you: you assign, decide, steer and answer
 while they work, and their outcomes return to this inbox.

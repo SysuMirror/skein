@@ -57,8 +57,8 @@ Event types: `message` (a person's chat message), `report` (a worker's upward re
 plan — the details are in open reports), `submission` (a worker finished; the work waits
 for review), `worker_failed` (a worker run died; the work is back in `open`, with the
 consecutive failure count in its payload), `work_filed` (a person filed work without the
-Router) and `notice` (a system message, for example a refused action or an exhausted
-budget).
+Router) and `notice` (a system message, for example a refused action, an exhausted budget
+or an event that failed permanently).
 
 One Router turn claims up to eight pending events, builds the bounded context bundle and
 asks the model for one JSON object: `replies` for events and a small list of `actions` —
@@ -66,7 +66,11 @@ asks the model for one JSON object: `replies` for events and a small list of `ac
 When it needs more than the preloaded context it can first call read-only `search`,
 `inspect` and `recall` tools for up to two rounds; each call and result is recorded in the
 ledger. Empty replies are retried once and non-JSON prose is repaired once before the turn
-fails. A failed turn returns its events to the queue with exponential backoff. Turns are
+fails. A failed turn returns its events to the queue with exponential backoff; after five
+failed attempts an event becomes `failed` (system `notice` events keep retrying), one
+`notice` tells the Router to explain the failure to the client, and `event_failed` lands in
+the ledger. `POST /internal/agent/events/{id}/retry` returns a failed event to the queue
+with a fresh attempt budget and supersedes its still-pending failure notice. Turns are
 serialized by one lock, and `chat` waits for the reply of its own event whoever claims it
 (the HTTP request itself without the background loop, the loop otherwise).
 
@@ -146,7 +150,7 @@ cancels only when asked or clearly obsolete, and never merges.
 | --- | --- | --- | --- |
 | `read` (everything the console shows) | ✓ | ✓ | ✓ |
 | `work.file` (file work, raise events) | ✓ | ✓ | ✓ |
-| `work.operate` (dispatch, steer, cancel, re-run verification) | | ✓ | ✓ |
+| `work.operate` (dispatch, steer, cancel, re-run verification, retry a failed event) | | ✓ | ✓ |
 | `memory.manage` | | ✓ | ✓ |
 | `work.review` (plan/report decisions, submission review) | | ✓ | never (signed-in only) |
 | `agent.chat` (talk to the Router) | | ✓ | never (signed-in only) |
@@ -158,13 +162,14 @@ only place roles are interpreted.
 
 - Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`,
   `/api/session/logout`.
-- Internal (`/internal/agent`, authenticated): reads (`state`, `events`, `decisions`,
-  `works`, `works/{ref}`, `reports`, `threads`, `threads/{id}/messages`, `memories`), chat,
-  event ingest, file work, dispatch/steer/cancel/review, report decisions, memory
-  add/forget; `/internal/logs` (read) exposes the log ring.
+- Internal (`/internal/agent`, authenticated): reads (`state` with pending/failed event
+  counts, `events`, `decisions`, `works`, `works/{ref}`, `reports`, `threads`,
+  `threads/{id}/messages`, `memories`), chat, event ingest and retry
+  (`events/{id}/retry`), file work, dispatch/steer/cancel/verify/review, report decisions,
+  memory add/forget; `/internal/logs` (read) exposes the log ring.
 - Request bodies use `StrictModel`: unknown fields are 422. Domain errors map to 404
   (`*_not_found`), 409 (conflicts such as `worker_busy`, `work_not_open`),
-  422 (validation) and 503 (worker driver not configured).
+  422 (validation) and 503 (worker driver not configured, or chat whose event failed).
 
 ## The console
 

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useMessage } from "naive-ui";
 import { errorText } from "../api";
 import {
   fetchAgentDecisions,
   fetchAgentEvents,
   fetchAgentState,
+  retryAgentEvent,
   type AgentDecision,
   type AgentEvent,
   type AgentState,
@@ -18,7 +20,12 @@ import {
   eventStatusLabel,
   eventTypeLabel,
 } from "../labels";
+import { useConsoleStore } from "../store";
 import { formatShort } from "../time";
+
+const message = useMessage();
+const store = useConsoleStore();
+const canOperate = computed(() => store.can("work.operate"));
 
 const state = ref<AgentState | null>(null);
 const events = ref<AgentEvent[]>([]);
@@ -27,6 +34,7 @@ const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
 const auto = ref(true);
+const retrying = ref("");
 
 let alive = true;
 let seq = 0;
@@ -55,6 +63,20 @@ async function load(kind: "load" | "refresh") {
       loading.value = false;
       refreshing.value = false;
     }
+  }
+}
+
+async function retryEvent(event: AgentEvent) {
+  if (retrying.value) return;
+  retrying.value = event.id;
+  try {
+    await retryAgentEvent(event.id);
+    message.success("事件已重新排队");
+    await load("refresh");
+  } catch (err) {
+    message.error(errorText(err));
+  } finally {
+    retrying.value = "";
   }
 }
 
@@ -132,6 +154,15 @@ onBeforeUnmount(() => {
               <span class="muted">{{ event.actor || "—" }}</span>
               <span class="event__status" :class="`is-${event.status}`">{{ eventStatusLabel(event.status) }}</span>
               <span class="event__time mono">{{ formatShort(event.created_at) }}</span>
+              <button
+                v-if="event.status === 'failed' && canOperate"
+                type="button"
+                class="btn btn--sm"
+                :disabled="retrying === event.id"
+                @click="retryEvent(event)"
+              >
+                {{ retrying === event.id ? "重试中" : "重试" }}
+              </button>
             </div>
             <p class="event__text">{{ event.text || "（无正文）" }}</p>
             <details v-if="payloadKeys(event).length" class="payload">

@@ -25,10 +25,12 @@ One row in the single durable event stream (`events`), idempotent per
 | `submission` | A worker finished a change; the work waits for review |
 | `worker_failed` | A worker run died; the work is back in `open`, with the consecutive failure count |
 | `work_filed` | A person filed a work item without going through the Router |
-| `notice` | A system message, for example a refused action or an exhausted autonomy budget |
+| `notice` | A system message, for example a refused action, an exhausted autonomy budget or an event that failed permanently |
 
 Events are `pending` → `processing` → `done` (or `ignored` / `failed`). A failed Router turn
-returns them to `pending` with exponential backoff.
+returns them to `pending` with exponential backoff; after five failed attempts an event
+becomes `failed` (system notices keep retrying), a `notice` asks the Router to explain it to
+the client, and `POST /internal/agent/events/{id}/retry` puts it back in the queue.
 
 ## Thread
 

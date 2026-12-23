@@ -83,6 +83,11 @@ MEMORY_SCOPES = ("global", "thread", "work")
 # steer. Past it the core refuses further launches and the Router must ask the client.
 MAX_AUTONOMOUS_LAUNCHES = 6
 
+# A Router turn that fails returns its events to the queue with backoff; after this many
+# failed attempts an event becomes `failed` and the core posts one notice for the Router.
+# System notices keep retrying so a model outage does not swallow the explanation.
+MAX_EVENT_ATTEMPTS = 5
+
 MAX_ACCEPTANCE_ITEMS = 20
 MAX_ACCEPTANCE_CHARS = 500
 MAX_SUMMARY_CHARS = 4000

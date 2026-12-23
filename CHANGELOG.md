@@ -26,6 +26,16 @@ All notable changes to this project are documented here. The format follows
   actor and time are stored beside the node report as `verification.rerun` (the original
   report is never overwritten) and a `verify` row lands in the decision ledger; the
   console's submission card shows the rerun and offers a 「重新验证」 button.
+- Event failure escalation: a failed Router turn still backs off and retries, but after
+  five failed attempts the event becomes `failed`, one `notice` asks the Router to explain
+  the failure to the client, and `event_failed` lands in the decision ledger. System
+  notices never become failed (they keep retrying so an outage does not swallow the
+  explanation). HTTP chat now answers 503 `router_turn_failed` for a failed event;
+  `state` reports `failed_events`, `/metrics` exports `skein_events_failed`, and the
+  console shows failed events with a 「重试」 button.
+- `POST /internal/agent/events/{event_id}/retry` (`work.operate`) returns a permanently
+  failed event to the queue with a fresh attempt budget and marks its still-pending
+  failure notice `ignored`.
 - Background worker runs: dispatch, plan decisions, returned submissions and steer start
   tracked tasks; outcomes return as `report` / `submission` / `worker_failed` events. A
   failed run closes open reports, marks the session `failed`, returns the work to `open`

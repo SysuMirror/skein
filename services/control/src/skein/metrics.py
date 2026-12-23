@@ -51,6 +51,12 @@ def render(snapshot: dict[str, Any]) -> str:
     )
     _total(
         lines,
+        "skein_events_failed",
+        "Events that used up their attempts and failed permanently.",
+        int(snapshot.get("events_failed", 0)),
+    )
+    _total(
+        lines,
         "skein_reports_open",
         "Open worker reports awaiting a decision.",
         int(snapshot.get("reports_open", 0)),

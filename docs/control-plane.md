@@ -35,11 +35,12 @@ token.
 | GET | `/api/session` | — | Configured provider and login/logout URLs; with a session, the user and permissions |
 | POST | `/api/session/logout` | — | Revoke the upstream session and return the logout URL |
 | GET | `/internal/logs` | `read` | Recent log records (`limit`, `level`, `component`) |
-| GET | `/internal/agent/state` | `read` | Loop and worker state: running, driver, model, pending events, workers, open reports, work counts |
+| GET | `/internal/agent/state` | `read` | Loop and worker state: running, driver, model, pending/failed events, workers, open reports, work counts |
 | GET | `/internal/agent/events` | `read` | Newest events |
+| POST | `/internal/agent/events/{event_id}/retry` | `work.operate` | Return a permanently failed event to the queue with attempts reset; its still-pending failure notice is marked `ignored`; 404 unknown, 409 unless the event is `failed` |
 | GET | `/internal/agent/decisions` | `read` | Newest decisions, or one work's timeline (`?work=W-…`) |
 | POST | `/internal/agent/events` | `work.file` | Put a message on the Router's inbox (idempotent per `source` + `external_id`; `source='worker'` is refused) |
-| POST | `/internal/agent/chat` | `agent.chat` (signed-in) | Talk to the Router; waits up to 120 s for its reply, then answers 503 `router_reply_timeout` while the reply still lands in the thread |
+| POST | `/internal/agent/chat` | `agent.chat` (signed-in) | Talk to the Router; waits up to 120 s for its reply, then answers 503 `router_reply_timeout` while the reply still lands in the thread; an event that used up its attempts answers 503 `router_turn_failed` |
 | GET | `/internal/agent/threads` | `read` | Recent threads with message counts |
 | GET | `/internal/agent/threads/{id}/messages` | `read` | One thread's conversation |
 | GET | `/internal/agent/works` | `read` | Work items, newest first (`?status=`, `?limit=`) |

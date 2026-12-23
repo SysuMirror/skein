@@ -10,6 +10,7 @@ export interface AgentState {
   driver: string;
   model: string;
   pending_events: number;
+  failed_events: number;
   workers: number;
   open_reports: number;
   works: Record<string, number>;
@@ -293,6 +294,13 @@ export function decideAgentReport(
 
 export function fetchAgentEvents(limit = 50): Promise<{ events: AgentEvent[] }> {
   return request<{ events: AgentEvent[] }>(withQuery("/internal/agent/events", { limit }));
+}
+
+export function retryAgentEvent(eventId: string): Promise<{ ok: boolean; event: AgentEvent }> {
+  return request<{ ok: boolean; event: AgentEvent }>(
+    `/internal/agent/events/${encodeURIComponent(eventId)}/retry`,
+    { method: "POST" },
+  );
 }
 
 export function fetchAgentDecisions(params?: {

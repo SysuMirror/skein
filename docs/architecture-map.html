@@ -7,7 +7,7 @@
       <span class="chip"><b>更新</b> 2026-12-20</span>
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Agent schema</b> v3（fresh-only）</span>
-      <span class="chip"><b>control</b> 95 passed</span>
+      <span class="chip"><b>control</b> 99 passed</span>
     </div>
   </div>
   <div class="controls">
@@ -59,18 +59,18 @@
     human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 204, h: 58,
       mod: 'access.py', desc: '甲方与审批人：在 Console 里对话、批准/退回/拒绝方案、验收或驳回或退回修改提交、派工/指示/取消工作项、维护记忆；机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
     console: {label: 'Console 控制台', sub: 'Vue 3 + naive-ui · /console/', x: 38, y: 178, w: 204, h: 86,
-      mod: 'services/console/src/ · main.ts · router.ts · api.ts · coreApi.ts · store.ts · labels.ts · time.ts · styles.css · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue · ReportCard.vue · StateBar.vue · StatusTag.vue · ErrorBar.vue · EmptyState.vue', desc: '单页应用：对话（/chat，等 Router 回复并自动轮询超时后的回复；右栏显示核心状态、待决定上报与最新工作项）、工作项（/works/:ref：待决定上报的方案审批/退回修改/驳回、提交验收卡（含「重新验证」与最近一次复验结果）、会话与决策账本、派工/指示/取消、新建工作项）、记忆（/memories：搜索/新增/忘记）、流水（/activity：事件与决策账本）、这是什么（/about）；调 /api/session 取身份与权限，调 /internal/agent/* 并每 5–8 秒轮询；隐藏当前角色无权执行的按钮，服务端仍再判一次；亮/暗主题。'},
+      mod: 'services/console/src/ · main.ts · router.ts · api.ts · coreApi.ts · store.ts · labels.ts · time.ts · styles.css · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue · ReportCard.vue · StateBar.vue · StatusTag.vue · ErrorBar.vue · EmptyState.vue', desc: '单页应用：对话（/chat，等 Router 回复并自动轮询超时后的回复；右栏显示核心状态、待决定上报与最新工作项）、工作项（/works/:ref：待决定上报的方案审批/退回修改/驳回、提交验收卡（含「重新验证」与最近一次复验结果）、会话与决策账本、派工/指示/取消、新建工作项）、记忆（/memories：搜索/新增/忘记）、流水（/activity：事件与决策账本，失败事件可点「重试」）、这是什么（/about）；调 /api/session 取身份与权限，调 /internal/agent/* 并每 5–8 秒轮询；隐藏当前角色无权执行的按钮，服务端仍再判一次；亮/暗主题。'},
     auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · human-only', x: 300, y: 84, w: 240, h: 72,
       mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌或外部认证（http/headers/module 插件）；权限矩阵是唯一角色判断源（成员：read、work.file；管理员/负责人：work.operate、work.review、agent.chat、memory.manage）；每个路由用 require(...) 声明，人审与对话仅限已登录人；登录登出走 /api/session。'},
     httpapi: {label: 'HTTP 应用与生命周期', sub: 'create_app · lifespan · health · session', x: 300, y: 190, w: 240, h: 72,
       mod: 'api.py · __main__.py · config.py', desc: 'FastAPI 应用：/health/live、/health/ready、/metrics、/api/session、/api/session/logout、/internal/logs 与静态 /console；启动时组装 AgentStore + 模型客户端 + WorkerDriver、调用 recover() 并托管 run_forever() 后台任务，关闭时 aclose()；config.py 统一读环境变量，__main__.py 负责 serve/version。'},
     agentapi: {label: '/internal/agent 路由', sub: 'state · events · decisions · chat · works · reports · memories', x: 300, y: 296, w: 240, h: 72,
-      mod: 'agent/api.py · schemas.py', desc: 'Super Agent 核心的 HTTP 面：GET state/events/decisions/works/works/{ref}/reports/threads/threads/{id}/messages/memories，POST events、chat、works、works/{ref}/dispatch|steer|cancel|verify|review、reports/{id}/decision、memories，DELETE memories/{id}；StrictModel 拒绝未知字段；领域错误映射 404/409/422/503（worker 未配置/不支持复验 503）。'},
+      mod: 'agent/api.py · schemas.py', desc: 'Super Agent 核心的 HTTP 面：GET state/events/decisions/works/works/{ref}/reports/threads/threads/{id}/messages/memories，POST events、events/{id}/retry、chat、works、works/{ref}/dispatch|steer|cancel|verify|review、reports/{id}/decision、memories，DELETE memories/{id}；StrictModel 拒绝未知字段；领域错误映射 404/409/422/503（worker 未配置/不支持复验、chat 事件永久失败 503）。'},
     ops: {label: '可观测性与运行支撑', sub: 'Prometheus · 日志环 · 后台任务', x: 300, y: 402, w: 240, h: 64,
       mod: 'metrics.py · logbuf.py · middlewares.py · background.py', desc: '/metrics 只输出计数（works/sessions/reports/submissions/events/turns + uptime）；logbuf 环形日志与 JSON 行日志（GET /internal/logs）；纯 ASGI 中间件（BodyLimit 限请求体 413、SameSiteOnly 防跨站写）；TaskSupervisor 统一托管并随 lifespan 启停后台循环。'},
 
     core: {label: 'Router 单循环 · SuperAgent', sub: '一个事件流 · 串行回合 · 自主预算', x: 622, y: 84, w: 266, h: 96,
-      mod: 'agent/router.py · agent/prompts.py · agent/context.py · agent/service.py · agent/models.py · agent/worker.py', desc: '全局唯一经理：从 events 队列认领一批（message/report/submission/worker_failed/work_filed/notice），组装有界 Context Bundle，调模型得到一个 JSON（replies + actions），可先做最多两轮只读 search/inspect/recall；动作：create_work、dispatch_work、decide_report、steer_worker、cancel_work、remember；plan-first 方案审批（request_changes 修订）；提交人审 approve/reject/request_changes（退回修改使同一 session 按评审意见重交）；自动修订/派工等每个客户请求 ≤ 6 次自主启动预算，用完后以 autonomy_budget_exhausted 拒绝并发出一次性 notice 要求向客户确认；回合由锁串行，chat 等回复；recover() 恢复被中断的回合与丢失会话。'},
+      mod: 'agent/router.py · agent/prompts.py · agent/context.py · agent/service.py · agent/models.py · agent/worker.py', desc: '全局唯一经理：从 events 队列认领一批（message/report/submission/worker_failed/work_filed/notice），组装有界 Context Bundle，调模型得到一个 JSON（replies + actions），可先做最多两轮只读 search/inspect/recall；动作：create_work、dispatch_work、decide_report、steer_worker、cancel_work、remember；plan-first 方案审批（request_changes 修订）；提交人审 approve/reject/request_changes（退回修改使同一 session 按评审意见重交）；自动修订/派工等每个客户请求 ≤ 6 次自主启动预算，用完后以 autonomy_budget_exhausted 拒绝并发出一次性 notice 要求向客户确认；回合由锁串行，chat 等回复；模型回合失败按退避重试，5 次后事件置 failed 并发一条 notice 请 Router 向客户解释（notice 本身不放弃），事件可经 /events/{id}/retry 重新排队；recover() 恢复被中断的回合与丢失会话。'},
     tasks: {label: '后台 worker 任务', sub: '_spawn_worker · worker_failed 回流', x: 622, y: 206, w: 266, h: 56, kind: 'dashed',
       mod: 'agent/service.py · agent/worker.py', desc: 'dispatch、批准的方案、退回的提交与 steer 只启动受追踪的 asyncio.Task，不阻塞 Router；WorkerDriver 协议（start/resume/steer/release）；运行异常时关闭该会话 open 上报、标记 session failed、工作项回 open，并以 worker_failed 事件带连续失败次数通知 Router；cancel_work 先置状态再取消运行（不计失败）。'},
     store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · SCHEMA_VERSION 3', x: 622, y: 300, w: 266, h: 104, kind: 'db',

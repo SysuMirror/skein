@@ -226,6 +226,7 @@ class SuperAgent:
             "driver": type(self.driver).__name__ if self.driver is not None else "",
             "model": self.model,
             "pending_events": self.store.pending_event_count(),
+            "failed_events": self.store.failed_event_count(),
             "workers": sum(1 for task in self._worker_tasks.values() if not task.done()),
             "open_reports": self.store.open_report_count(),
             "works": self.store.work_counts(),
@@ -263,6 +264,40 @@ class SuperAgent:
     def wake(self) -> None:
         """Wake the background loop after a new event was enqueued."""
         self._wake.set()
+
+    def retry_event(self, event_id: str, *, actor: str = "router") -> dict[str, Any]:
+        """Return a failed event to the queue after the cause was fixed.
+
+        The pending failure notice for the event is superseded (marked ``ignored``) so the
+        Router processes the retried event instead of explaining a failure to the client.
+        """
+        clean_actor = str(actor or "").strip()
+        if not clean_actor:
+            raise ValueError("actor is required")
+        event = self.store.get_event(str(event_id).strip())
+        if event is None:
+            raise ValueError("event_not_found")
+        if event["status"] != models.EVENT_FAILED:
+            raise ConflictError(f"event_not_failed:{event['status']}")
+        requeued = self.store.requeue_failed_event(str(event["id"]))
+        if requeued is None:
+            raise ConflictError("event_not_failed")
+        payload = requeued.get("payload") or {}
+        self.store.record_decision(
+            actor=clean_actor,
+            action="retry_event",
+            args={
+                "event_id": str(event["id"]),
+                "type": str(event["type"]),
+                "source": str(event["source"]),
+            },
+            result={"ok": True, "status": requeued["status"], "attempts": 0},
+            event_id=str(event["id"]),
+            work_id=str(payload.get("work_id") or ""),
+            session_id=str(payload.get("session_id") or ""),
+        )
+        self.wake()
+        return {"ok": True, "event": requeued}
 
     def stop(self) -> None:
         """Ask run_forever to exit after the current turn."""

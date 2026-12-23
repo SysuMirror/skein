@@ -90,6 +90,8 @@ export const ACTION_LABEL: Record<string, string> = {
   worker_report: "员工上报",
   worker_submit: "员工提交",
   worker_failed: "员工失败",
+  event_failed: "事件失败",
+  retry_event: "重试事件",
   reply: "回复",
   search: "检索",
   inspect: "查看",

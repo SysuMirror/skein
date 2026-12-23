@@ -44,7 +44,9 @@ class RouterLoop:
         event_ids = [str(event["id"]) for event in events]
         if self._model_client is None:
             error = "no model configured"
-            self._store.fail_turn(turn_id, event_ids, error)
+            abandoned = self._store.fail_turn(turn_id, event_ids, error)
+            for event in abandoned:
+                self._escalate_failed_event(event, error)
             return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids}
         try:
             bundle = context.build_router_context(self._store, events)
@@ -85,7 +87,9 @@ class RouterLoop:
         except Exception as exc:  # noqa: BLE001 - any failure returns events to queue
             error = f"{type(exc).__name__}: {exc}"
             log.warning("router turn %s failed: %s", turn_id, error)
-            self._store.fail_turn(turn_id, event_ids, error)
+            abandoned = self._store.fail_turn(turn_id, event_ids, error)
+            for event in abandoned:
+                self._escalate_failed_event(event, error)
             return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids}
 
         by_id = {str(event["id"]): event for event in events}
@@ -133,6 +137,49 @@ class RouterLoop:
             "read_rounds": read_rounds,
             "context_truncated": bool(bundle.get("truncated")),
         }
+
+    def _escalate_failed_event(self, event: dict[str, Any], error: str) -> None:
+        """Post one notice for an event that used up its attempts and record the failure."""
+        if str(event.get("type") or "") == models.EVENT_NOTICE:
+            return
+        event_id = str(event["id"])
+        attempts = int(event.get("attempts") or 0)
+        payload = event.get("payload") or {}
+        _, created = self._store.enqueue_event(
+            source="system",
+            external_id=f"event-failed:{event_id}",
+            event_type=models.EVENT_NOTICE,
+            thread_id=str(event["thread_id"]),
+            actor="system",
+            text=(
+                f"Event {event_id} ({event.get('type')} from {event.get('source')}) could"
+                f" not be processed after {attempts} attempts: {error[:500]}. Tell the"
+                " client it failed and what they can do next; do not claim it was handled."
+            ),
+            payload={
+                "reason": "event_attempts_exhausted",
+                "event_id": event_id,
+                "event_type": str(event.get("type") or ""),
+                "attempts": attempts,
+                "error": error[:1000],
+            },
+        )
+        self._store.record_decision(
+            actor="system",
+            action="event_failed",
+            args={
+                "event_id": event_id,
+                "type": str(event.get("type") or ""),
+                "source": str(event.get("source") or ""),
+                "attempts": attempts,
+            },
+            result={"ok": False, "error": error[:500]},
+            event_id=event_id,
+            work_id=str(payload.get("work_id") or ""),
+            session_id=str(payload.get("session_id") or ""),
+        )
+        if created:
+            self._core.wake()
 
     @property
     def _model_client(self) -> ChatModel | None:
