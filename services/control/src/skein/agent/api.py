@@ -219,6 +219,11 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             ref, actor=principal.label, note=body.note if body is not None else ""
         )
 
+    @router.post("/works/{ref}/verify")
+    @guarded
+    async def verify(ref: str, principal: Any = operate) -> dict:
+        return await core.rerun_verification(ref, actor=principal.label)
+
     @router.post("/works/{ref}/review")
     @guarded
     async def review_work(ref: str, body: DecisionIn, principal: Any = review) -> dict:

@@ -7,7 +7,7 @@
       <span class="chip"><b>更新</b> 2026-12-20</span>
       <span class="chip"><b>分支</b> develop</span>
       <span class="chip"><b>Agent schema</b> v3（fresh-only）</span>
-      <span class="chip"><b>control</b> 90 passed</span>
+      <span class="chip"><b>control</b> 95 passed</span>
     </div>
   </div>
   <div class="controls">
@@ -59,13 +59,13 @@
     human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 204, h: 58,
       mod: 'access.py', desc: '甲方与审批人：在 Console 里对话、批准/退回/拒绝方案、验收或驳回或退回修改提交、派工/指示/取消工作项、维护记忆；机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
     console: {label: 'Console 控制台', sub: 'Vue 3 + naive-ui · /console/', x: 38, y: 178, w: 204, h: 86,
-      mod: 'services/console/src/ · main.ts · router.ts · api.ts · coreApi.ts · store.ts · labels.ts · time.ts · styles.css · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue · ReportCard.vue · StateBar.vue · StatusTag.vue · ErrorBar.vue · EmptyState.vue', desc: '单页应用：对话（/chat，等 Router 回复并自动轮询超时后的回复；右栏显示核心状态、待决定上报与最新工作项）、工作项（/works/:ref：待决定上报的方案审批/退回修改/驳回、提交验收卡、会话与决策账本、派工/指示/取消、新建工作项）、记忆（/memories：搜索/新增/忘记）、流水（/activity：事件与决策账本）、这是什么（/about）；调 /api/session 取身份与权限，调 /internal/agent/* 并每 5–8 秒轮询；隐藏当前角色无权执行的按钮，服务端仍再判一次；亮/暗主题。'},
+      mod: 'services/console/src/ · main.ts · router.ts · api.ts · coreApi.ts · store.ts · labels.ts · time.ts · styles.css · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue · ReportCard.vue · StateBar.vue · StatusTag.vue · ErrorBar.vue · EmptyState.vue', desc: '单页应用：对话（/chat，等 Router 回复并自动轮询超时后的回复；右栏显示核心状态、待决定上报与最新工作项）、工作项（/works/:ref：待决定上报的方案审批/退回修改/驳回、提交验收卡（含「重新验证」与最近一次复验结果）、会话与决策账本、派工/指示/取消、新建工作项）、记忆（/memories：搜索/新增/忘记）、流水（/activity：事件与决策账本）、这是什么（/about）；调 /api/session 取身份与权限，调 /internal/agent/* 并每 5–8 秒轮询；隐藏当前角色无权执行的按钮，服务端仍再判一次；亮/暗主题。'},
     auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · human-only', x: 300, y: 84, w: 240, h: 72,
       mod: 'auth.py · auth_middleware.py · auth_providers/ · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌或外部认证（http/headers/module 插件）；权限矩阵是唯一角色判断源（成员：read、work.file；管理员/负责人：work.operate、work.review、agent.chat、memory.manage）；每个路由用 require(...) 声明，人审与对话仅限已登录人；登录登出走 /api/session。'},
     httpapi: {label: 'HTTP 应用与生命周期', sub: 'create_app · lifespan · health · session', x: 300, y: 190, w: 240, h: 72,
       mod: 'api.py · __main__.py · config.py', desc: 'FastAPI 应用：/health/live、/health/ready、/metrics、/api/session、/api/session/logout、/internal/logs 与静态 /console；启动时组装 AgentStore + 模型客户端 + WorkerDriver、调用 recover() 并托管 run_forever() 后台任务，关闭时 aclose()；config.py 统一读环境变量，__main__.py 负责 serve/version。'},
     agentapi: {label: '/internal/agent 路由', sub: 'state · events · decisions · chat · works · reports · memories', x: 300, y: 296, w: 240, h: 72,
-      mod: 'agent/api.py · schemas.py', desc: 'Super Agent 核心的 HTTP 面：GET state/events/decisions/works/works/{ref}/reports/threads/threads/{id}/messages/memories，POST events、chat、works、works/{ref}/dispatch|steer|cancel|review、reports/{id}/decision、memories，DELETE memories/{id}；StrictModel 拒绝未知字段；领域错误映射 404/409/422/503（worker 未配置 503）。'},
+      mod: 'agent/api.py · schemas.py', desc: 'Super Agent 核心的 HTTP 面：GET state/events/decisions/works/works/{ref}/reports/threads/threads/{id}/messages/memories，POST events、chat、works、works/{ref}/dispatch|steer|cancel|verify|review、reports/{id}/decision、memories，DELETE memories/{id}；StrictModel 拒绝未知字段；领域错误映射 404/409/422/503（worker 未配置/不支持复验 503）。'},
     ops: {label: '可观测性与运行支撑', sub: 'Prometheus · 日志环 · 后台任务', x: 300, y: 402, w: 240, h: 64,
       mod: 'metrics.py · logbuf.py · middlewares.py · background.py', desc: '/metrics 只输出计数（works/sessions/reports/submissions/events/turns + uptime）；logbuf 环形日志与 JSON 行日志（GET /internal/logs）；纯 ASGI 中间件（BodyLimit 限请求体 413、SameSiteOnly 防跨站写）；TaskSupervisor 统一托管并随 lifespan 启停后台循环。'},
 
@@ -77,7 +77,7 @@
       mod: 'agent/store.py · agent/models.py', desc: '独立 SQLite：threads/events/works/sessions/reports/submissions/messages/decisions/turns/memories；事件 (source, external_id) 幂等；部分唯一索引保证单 live session / 单 open plan / 单 pending submission；fresh-only schema v3，异版本库直接拒绝；多行写入用短 BEGIN IMMEDIATE 事务，等待模型/员工时不持事务。'},
 
     localdriver: {label: 'LocalWorktreeWorkerDriver', sub: '隔离 worktree · 每会话 home · 跨重启续跑', x: 962, y: 84, w: 220, h: 92,
-      mod: 'agent/local_driver.py', desc: '每个 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home 目录（HOME/USERPROFILE 指向它，不读宿主 CLI 配置）；agent 与验证命令只拿操作系统环境 + 按名透传的 SKEIN_AGENT_ENV 变量；plan_first 先跑 PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现并提交；提交前跑 SKEIN_AGENT_VERIFY 记录日志；超时或取消杀整棵进程树；worktree 状态写 sidecar JSON，等待中的方案跨重启仍可续跑。'},
+      mod: 'agent/local_driver.py', desc: '每个 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home 目录（HOME/USERPROFILE 指向它，不读宿主 CLI 配置）；agent 与验证命令只拿操作系统环境 + 按名透传的 SKEIN_AGENT_ENV 变量；plan_first 先跑 PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现并提交；提交前跑 SKEIN_AGENT_VERIFY 记录日志；待验收时可在同一 worktree 复验（verify，结果作为 verification.rerun 附在原报告旁）；超时或取消杀整棵进程树；worktree 状态写 sidecar JSON，等待中的方案跨重启仍可续跑。'},
     workeragent: {label: '编码 Agent + 验证命令', sub: 'SKEIN_AGENT_COMMAND · SKEIN_AGENT_VERIFY', x: 962, y: 224, w: 220, h: 78, kind: 'dashed',
       mod: 'agent/local_driver.py', desc: '在 worktree 里调研/改代码/提交；模型网关凭据由 SKEIN_AGENT_ENV 按名透传；验证命令在 worktree 中运行，退出码与日志尾部随提交一起上报（state passed/failed/skipped）。'},
     repo: {label: '目标仓库 · git worktree', sub: 'SKEIN_AGENT_REPO · 分支 agent/W-…', x: 962, y: 356, w: 220, h: 86, kind: 'db',

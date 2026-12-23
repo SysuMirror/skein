@@ -48,6 +48,7 @@ token.
 | POST | `/internal/agent/works/{ref}/dispatch` | `work.operate` | Start a worker session (409 unless the work is `open`) |
 | POST | `/internal/agent/works/{ref}/steer` | `work.operate` | Instruct a running worker (409 `no_active_worker` / `worker_busy`) |
 | POST | `/internal/agent/works/{ref}/cancel` | `work.operate` | Cancel the work and stop its run; closes open reports and the pending submission |
+| POST | `/internal/agent/works/{ref}/verify` | `work.operate` | Re-run the verification command in the pending submission's worktree; the fresh result is stored as `verification.rerun` and recorded as a `verify` decision (409 unless the work is in `review`, 503 if the driver cannot verify) |
 | POST | `/internal/agent/works/{ref}/review` | `work.review` (signed-in) | Review a submission (`approve` / `reject`, or `request_changes` with a required note: submission `revising`, work and session back to `active`, the same worker is steered with the note to resubmit on the same branch) |
 | GET | `/internal/agent/reports` | `read` | Open worker reports and plans waiting for a decision |
 | POST | `/internal/agent/reports/{id}/decision` | `work.review` (signed-in) | Decide an open report (`approve` / `reject` / `request_changes`, the latter for plans only) |

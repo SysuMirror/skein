@@ -379,6 +379,14 @@ changes, and stop. Do not push.
 """,
         )
 
+    async def verify(self, session: SessionSnapshot, work: WorkSnapshot) -> dict[str, Any]:
+        """Re-run the verification command in the session's existing worktree."""
+        info = self._info(session.id)
+        worktree = Path(info["worktree"])
+        if not worktree.is_dir():
+            raise RuntimeError("worker session worktree is unavailable")
+        return await self._run_verify(worktree, self._home(session.id, info))
+
     async def steer(
         self, session: SessionSnapshot, work: WorkSnapshot, text: str
     ) -> None:

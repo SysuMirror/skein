@@ -1247,6 +1247,77 @@ class SuperAgent:
             )
         return result
 
+    async def rerun_verification(
+        self, work_ref: str, *, actor: str = "reviewer"
+    ) -> dict[str, Any]:
+        """Re-run verification on the pending submission's worktree.
+
+        The original node-reported verification stays intact; the fresh run is stored
+        beside it as ``verification.rerun`` and recorded in the decision ledger.
+        """
+        clean_actor = str(actor or "").strip()
+        if not clean_actor:
+            raise ValueError("actor is required")
+        work = self.store.get_work(str(work_ref).strip())
+        if work is None:
+            raise ValueError("work_not_found")
+        if work["status"] != models.WORK_REVIEW:
+            raise ConflictError(f"work_not_in_review:{work['status']}")
+        submission = self.store.pending_submission_for_work(str(work["id"]))
+        if submission is None:
+            raise ConflictError("no_pending_submission")
+        driver = self.driver
+        if driver is None:
+            raise WorkerUnavailable("worker_driver_not_configured")
+        verify = getattr(driver, "verify", None)
+        if not callable(verify):
+            raise WorkerUnavailable("worker_verify_not_supported")
+        session = self.store.get_session(str(submission["session_id"]))
+        if session is None:
+            raise RuntimeError("session_not_found")
+        if session["status"] != models.SESSION_SUBMITTED:
+            raise ConflictError(f"session_not_submitted:{session['status']}")
+        checked = await verify(session_snapshot(session), work_snapshot(work))
+        if not isinstance(checked, dict):
+            checked = {}
+        rerun = {
+            "state": str(checked.get("state") or "skipped"),
+            "command": str(checked.get("command") or ""),
+            "exit_code": checked.get("exit_code"),
+            "log_tail": str(checked.get("log_tail") or "")[-4000:],
+            "by": clean_actor,
+            "at": time.time(),
+        }
+        updated = self.store.record_submission_rerun(str(submission["id"]), rerun)
+        if updated is None:
+            raise ConflictError("submission_already_resolved")
+        self.store.record_decision(
+            actor=clean_actor,
+            action="verify",
+            args={
+                "work": work_ref,
+                "submission_id": str(submission["id"]),
+                "branch": str(submission["branch"]),
+                "head_sha": str(submission["head_sha"]),
+            },
+            result={
+                "ok": True,
+                "state": rerun["state"],
+                "command": rerun["command"],
+                "exit_code": rerun["exit_code"],
+            },
+            work_id=str(work["id"]),
+            session_id=str(submission["session_id"]),
+        )
+        return {
+            "ok": True,
+            "work_id": str(work["id"]),
+            "work_code": str(work["code"]),
+            "work_status": str(work["status"]),
+            "submission": updated,
+            "verification": rerun,
+        }
+
     async def _cancel_work(self, work_ref: str, *, actor: str, note: str = "") -> dict[str, Any]:
         clean_actor = str(actor or "").strip()
         if not clean_actor:

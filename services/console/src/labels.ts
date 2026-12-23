@@ -84,6 +84,7 @@ export const ACTION_LABEL: Record<string, string> = {
   steer_worker: "指示员工",
   cancel_work: "取消工作",
   review: "验收",
+  verify: "重新验证",
   remember: "记住",
   forget: "忘记",
   worker_report: "员工上报",
@@ -177,6 +178,7 @@ export function decisionResultLabel(decision: { result: Record<string, unknown> 
     if (typeof result[key] === "string" && result[key]) parts.push(String(result[key]));
   }
   if (result.resumed === true) parts.push("重新启动员工");
+  if (typeof result.state === "string" && result.state) parts.push(verificationLabel(result.state));
   if (result.memory_id) parts.push("记忆");
   if (Array.isArray(result.results)) parts.push(`${result.results.length} 条结果`);
   if (Array.isArray(result.memories)) parts.push(`${result.memories.length} 条记忆`);

@@ -20,6 +20,12 @@ All notable changes to this project are documented here. The format follows
 - Submission review: `approve` marks the work `done` and releases the worktree, `reject`
   cancels, `request_changes` (note required) marks the submission `revising` and steers the
   same worker to submit a new revision on the same branch. Approval never merges.
+- Verification rerun: `POST /internal/agent/works/{ref}/verify` (`work.operate`) re-runs
+  the verification command in the pending submission's worktree through the driver's
+  optional `verify(session, work)` method. The fresh state, command, exit code, log tail,
+  actor and time are stored beside the node report as `verification.rerun` (the original
+  report is never overwritten) and a `verify` row lands in the decision ledger; the
+  console's submission card shows the rerun and offers a 「重新验证」 button.
 - Background worker runs: dispatch, plan decisions, returned submissions and steer start
   tracked tasks; outcomes return as `report` / `submission` / `worker_failed` events. A
   failed run closes open reports, marks the session `failed`, returns the work to `open`

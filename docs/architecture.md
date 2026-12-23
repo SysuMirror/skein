@@ -45,9 +45,9 @@ turn claims a batch, replies and acts, and records everything in one decision le
 | `agent/prompts.py` | The single Router prompt: company roles, event types, one JSON envelope (`replies` + `actions`), action vocabulary, operating rules |
 | `agent/router.py` | The one durable loop step: claim a batch, call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`), record replies/actions/tool results; failures requeue with backoff |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`); drivers call back with `worker_report` and `worker_submit` |
-| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
-| `agent/service.py` | `SuperAgent` facade: ingest/chat, `file_work`, dispatch, tracked background worker runs, worker reports/submissions, Router action execution, `decide_report`/`review`/`cancel_work` gates, steer/memory APIs, autonomy budget, startup `recover`, `run_forever` |
-| `agent/api.py` | HTTP router under `/internal/agent`: state, events, decision ledger, threads, chat, work (file, list, detail, dispatch, steer, cancel, review), open reports and their decisions, memory |
+| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun in the live worktree, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
+| `agent/service.py` | `SuperAgent` facade: ingest/chat, `file_work`, dispatch, tracked background worker runs, worker reports/submissions, Router action execution, `decide_report`/`review`/`rerun_verification`/`cancel_work` gates, steer/memory APIs, autonomy budget, startup `recover`, `run_forever` |
+| `agent/api.py` | HTTP router under `/internal/agent`: state, events, decision ledger, threads, chat, work (file, list, detail, dispatch, steer, cancel, verify, review), open reports and their decisions, memory |
 | `services/console/src/` | Vue 3 + naive-ui console: the Super Agent workbench (`/chat`, `/works/:ref?`, `/memories`, `/activity`, `/about`) |
 
 ## The loop
@@ -146,7 +146,7 @@ cancels only when asked or clearly obsolete, and never merges.
 | --- | --- | --- | --- |
 | `read` (everything the console shows) | ✓ | ✓ | ✓ |
 | `work.file` (file work, raise events) | ✓ | ✓ | ✓ |
-| `work.operate` (dispatch, steer, cancel) | | ✓ | ✓ |
+| `work.operate` (dispatch, steer, cancel, re-run verification) | | ✓ | ✓ |
 | `memory.manage` | | ✓ | ✓ |
 | `work.review` (plan/report decisions, submission review) | | ✓ | never (signed-in only) |
 | `agent.chat` (talk to the Router) | | ✓ | never (signed-in only) |
@@ -183,6 +183,10 @@ polling a few seconds apart; see [console.md](console.md).
   or microVM backend would implement the same `WorkerDriver`.
 - Verified in the worktree: the submission carries the verification command's state,
   exit code and log tail; the reviewer sees it next to the branch, files and worker note.
+  A reviewer (or the machine token) can re-run the same command on the pending
+  submission's worktree: the fresh result is stored beside the node report as
+  `verification.rerun` (state, command, exit code, log tail, actor, time) and recorded in
+  the decision ledger as `verify`; the original report is never overwritten.
 - Human gates: plan approval/return, submission approve/reject/request_changes and cancel
   are signed-in only; approval never merges.
 - The autonomy budget keeps an autonomous loop from burning runs without the client.

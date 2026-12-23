@@ -8,6 +8,7 @@ import json
 import pytest
 from agent_helpers import (
     CrashingWorker,
+    DirectWorker,
     FunctionModel,
     GatedWorker,
     PlanFirstWorker,
@@ -21,7 +22,7 @@ from skein.agent import AgentStore, SuperAgent, models
 from skein.agent import context as core_context
 from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.agent.store import ConflictError
-from skein.agent.worker import WorkerDriver
+from skein.agent.worker import WorkerDriver, WorkerUnavailable
 from skein.llm import ChatResult, ModelError
 
 
@@ -840,6 +841,106 @@ def test_local_worktree_driver_resumes_a_plan_approved_after_a_restart(tmp_path)
         assert submission["changed_files"] == ["src/app.txt"]
     finally:
         second.close()
+
+
+def test_verification_rerun_keeps_the_original_and_records_the_fresh_run(tmp_path):
+    store = AgentStore.open(tmp_path / "verify.db")
+    driver = PlanFirstWorker()
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver)
+    driver.core = core
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="Verify again")
+    try:
+        run(core, core.dispatch_work(work["code"], actor="router"))
+        pending = store.pending_submission_for_work(work["id"])
+        assert pending is not None
+        assert pending["verification"]["state"] == "passed"
+        assert "rerun" not in pending["verification"]
+
+        verified = asyncio.run(core.rerun_verification(work["code"], actor="reviewer"))
+        assert verified["ok"] is True and verified["work_status"] == "review"
+        rerun = verified["verification"]
+        assert rerun["state"] == "passed" and rerun["command"] == "pytest -q"
+        assert rerun["exit_code"] == 0 and rerun["by"] == "reviewer"
+        assert rerun["at"] > 0 and "3 passed" in rerun["log_tail"]
+        assert driver.verified == [(verified["submission"]["session_id"], work["code"])]
+
+        stored = store.pending_submission_for_work(work["id"])
+        assert stored["verification"]["state"] == "passed"  # node report stays intact
+        assert stored["verification"]["rerun"] == rerun
+        ledger = store.list_decisions(work_id=work["id"])
+        assert ledger[-1]["action"] == "verify"
+        assert ledger[-1]["result"]["state"] == "passed"
+        assert ledger[-1]["result"]["exit_code"] == 0
+
+        with pytest.raises(ValueError):
+            asyncio.run(core.rerun_verification(work["code"], actor=""))
+        with pytest.raises(ValueError):
+            asyncio.run(core.rerun_verification("W-NONE", actor="reviewer"))
+        asyncio.run(core.review(work["code"], "approve", actor="reviewer"))
+        with pytest.raises(ConflictError):
+            asyncio.run(core.rerun_verification(work["code"], actor="reviewer"))
+    finally:
+        core.close()
+
+
+def test_verification_rerun_needs_a_driver_that_supports_it(tmp_path):
+    store = AgentStore.open(tmp_path / "no-verify.db")
+    driver = DirectWorker()
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver)
+    driver.core = core
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="No rerun")
+    try:
+        run(core, core.dispatch_work(work["code"], actor="router"))
+        with pytest.raises(WorkerUnavailable, match="worker_verify_not_supported"):
+            asyncio.run(core.rerun_verification(work["code"], actor="reviewer"))
+        pending = store.pending_submission_for_work(work["id"])
+        assert pending is not None and "rerun" not in pending["verification"]
+
+        core.driver = None
+        with pytest.raises(WorkerUnavailable, match="worker_driver_not_configured"):
+            asyncio.run(core.rerun_verification(work["code"], actor="reviewer"))
+    finally:
+        core.close()
+
+
+def test_local_worktree_driver_reruns_verification_in_the_submitted_worktree(tmp_path):
+    import sys
+
+    repo, agent_command, verify_command, _ = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo,
+        worktree_root=tmp_path / "worktrees",
+        agent_command=agent_command,
+        verify_command=verify_command,
+    )
+    store = AgentStore.open(tmp_path / "verify-driver.db")
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver)
+    thread = store.ensure_thread("console", "main")
+    work = store.create_work(thread_id=thread["id"], title="Verify twice")
+    try:
+        run(core, core.dispatch_work(work["code"], actor="router"))
+        pending = store.pending_submission_for_work(work["id"])
+        assert pending is not None and pending["verification"]["state"] == "passed"
+
+        first = asyncio.run(core.rerun_verification(work["code"], actor="reviewer"))
+        assert first["verification"]["state"] == "passed"
+        assert first["verification"]["command"] == verify_command
+        assert first["verification"]["exit_code"] == 0
+
+        fail_script = tmp_path / "fail_verify.py"
+        fail_script.write_text("import sys\nprint('boom')\nsys.exit(3)\n", encoding="utf-8")
+        driver.verify_command = f'"{sys.executable}" "{fail_script}"'
+        second = asyncio.run(core.rerun_verification(work["code"], actor="reviewer"))
+        assert second["verification"]["state"] == "failed"
+        assert second["verification"]["exit_code"] == 3
+        assert "boom" in second["verification"]["log_tail"]
+        stored = store.pending_submission_for_work(work["id"])
+        assert stored["verification"]["rerun"]["state"] == "failed"
+        assert stored["verification"]["rerun"]["by"] == "reviewer"
+    finally:
+        core.close()
 
 
 def test_worker_runs_in_background_and_the_router_stays_responsive(tmp_path):

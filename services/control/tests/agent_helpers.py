@@ -56,6 +56,7 @@ class PlanFirstWorker(WorkerDriver):
         self.started = []
         self.resumed = []
         self.steered = []
+        self.verified = []
         self.released = []
 
     async def start(self, session, work):
@@ -105,6 +106,15 @@ class PlanFirstWorker(WorkerDriver):
             summary="Implemented the approved plan",
         )
 
+    async def verify(self, session, work):
+        self.verified.append((session.id, work.code))
+        return {
+            "state": "passed",
+            "command": "pytest -q",
+            "exit_code": 0,
+            "log_tail": "3 passed",
+        }
+
     async def steer(self, session, work, text):
         self.steered.append((session.id, text))
         if not self.revise_on_steer:
@@ -134,6 +144,33 @@ class GatedWorker(PlanFirstWorker):
         self.entered.set()
         await self.gate.wait()
         await super().start(session, work)
+
+
+class DirectWorker(WorkerDriver):
+    """Offline worker that submits at once and has no verification rerun method."""
+
+    def __init__(self):
+        self.core: SuperAgent | None = None
+        self.released = []
+
+    async def start(self, session, work):
+        await self.core.worker_submit(  # type: ignore[union-attr]
+            session.id,
+            branch=f"fix/{work.code}",
+            head_sha="sha-direct",
+            changed_files=["src/app.py"],
+            verification={"state": "passed", "command": "pytest -q", "exit_code": 0},
+            summary="Submitted directly",
+        )
+
+    async def resume(self, session, work, report, decision, note):
+        return None
+
+    async def steer(self, session, work, text):
+        return None
+
+    async def release(self, session, work, reason):
+        self.released.append((session.id, reason))
 
 
 class CrashingWorker(PlanFirstWorker):

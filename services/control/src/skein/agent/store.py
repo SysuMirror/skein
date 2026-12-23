@@ -1147,6 +1147,32 @@ class AgentStore:
         ).fetchone()
         return self._submission(row) if row is not None else None
 
+    def record_submission_rerun(
+        self, submission_id: str, rerun: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Attach a fresh verification run beside the node-reported one, while pending."""
+        now = time.time()
+        with self.tx() as tx:
+            row = tx.execute(
+                "SELECT verification FROM submissions WHERE id = ? AND status = 'pending'",
+                (submission_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            verification = _json_object(row["verification"])
+            verification["rerun"] = rerun
+            cursor = tx.execute(
+                "UPDATE submissions SET verification = ?, updated_at = ?"
+                " WHERE id = ? AND status = 'pending'",
+                (json.dumps(verification, ensure_ascii=False), now, submission_id),
+            )
+            if cursor.rowcount != 1:
+                return None
+            updated = tx.execute(
+                "SELECT * FROM submissions WHERE id = ?", (submission_id,)
+            ).fetchone()
+        return self._submission(updated)
+
     def resolve_submission(
         self,
         submission_id: str,

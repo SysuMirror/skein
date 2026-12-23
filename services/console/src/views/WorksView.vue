@@ -11,6 +11,7 @@ import {
   fetchAgentWork,
   fetchAgentWorks,
   fileAgentWork,
+  rerunAgentVerification,
   reviewAgentWork,
   steerAgentWork,
   type AgentReport,
@@ -196,6 +197,13 @@ const verificationState = computed(() => submission.value?.verification?.state ?
 const verificationCommand = computed(() => submission.value?.verification?.command ?? "");
 const verificationExit = computed(() => submission.value?.verification?.exit_code ?? null);
 const verificationLog = computed(() => submission.value?.verification?.log_tail ?? "");
+const rerunVerification = computed(() => submission.value?.verification?.rerun ?? null);
+const canRerunVerification = computed(
+  () =>
+    canOperate.value &&
+    detail.value?.work.status === "review" &&
+    submission.value?.status === "pending",
+);
 
 function splitList(text: string): string[] {
   return text
@@ -296,6 +304,26 @@ function cancelWork(work: AgentWork) {
       }
     },
   });
+}
+
+async function rerunVerify(work: AgentWork) {
+  if (busy.value) return;
+  busy.value = `verify:${work.code}`;
+  try {
+    const result = await rerunAgentVerification(work.code);
+    message.success(
+      result.verification.state === "passed"
+        ? "重新验证通过"
+        : result.verification.state === "failed"
+          ? "重新验证未通过"
+          : "重新验证未执行检查",
+    );
+    await refreshAll();
+  } catch (err) {
+    message.error(errorText(err));
+  } finally {
+    busy.value = "";
+  }
 }
 
 async function reviewWork(decision: "approve" | "reject" | "request_changes") {
@@ -587,11 +615,39 @@ onBeforeUnmount(() => {
               <StatusTag :status="verificationState" :label="verificationLabel(verificationState)" />
               <span v-if="verificationCommand" class="mono muted">{{ verificationCommand }}</span>
               <span v-if="verificationExit !== null" class="chip mono">exit {{ verificationExit }}</span>
+              <button
+                v-if="canRerunVerification"
+                type="button"
+                class="btn btn--sm verify__rerun"
+                :disabled="busy === `verify:${workCode}`"
+                @click="rerunVerify(detail.work)"
+              >
+                {{ busy === `verify:${workCode}` ? "验证中" : "重新验证" }}
+              </button>
             </p>
             <details v-if="verificationLog" class="fold">
               <summary>验证日志</summary>
               <pre>{{ verificationLog }}</pre>
             </details>
+            <template v-if="rerunVerification">
+              <p class="verify verify--rerun">
+                <span class="muted">最近一次重新验证</span>
+                <StatusTag
+                  :status="rerunVerification.state ?? 'missing'"
+                  :label="verificationLabel(rerunVerification.state ?? '')"
+                />
+                <span v-if="rerunVerification.command" class="mono muted">{{ rerunVerification.command }}</span>
+                <span v-if="rerunVerification.exit_code !== null && rerunVerification.exit_code !== undefined" class="chip mono">
+                  exit {{ rerunVerification.exit_code }}
+                </span>
+                <span v-if="rerunVerification.by" class="muted">{{ rerunVerification.by }}</span>
+                <span v-if="rerunVerification.at" class="muted">{{ formatShort(rerunVerification.at) }}</span>
+              </p>
+              <details v-if="rerunVerification.log_tail" class="fold">
+                <summary>重新验证日志</summary>
+                <pre>{{ rerunVerification.log_tail }}</pre>
+              </details>
+            </template>
             <details v-if="submission.summary" class="fold">
               <summary>员工的实现说明</summary>
               <pre class="pre--text">{{ submission.summary }}</pre>
@@ -942,6 +998,16 @@ onBeforeUnmount(() => {
   margin: 0 0 8px;
   font-size: 12px;
   word-break: break-word;
+}
+
+.verify__rerun {
+  margin-left: auto;
+}
+
+.verify--rerun {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
 }
 
 .fold {

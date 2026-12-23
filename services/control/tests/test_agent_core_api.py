@@ -8,6 +8,7 @@ import time
 
 import pytest
 from agent_helpers import (
+    DirectWorker,
     FunctionModel,
     GatedWorker,
     PlanFirstWorker,
@@ -68,6 +69,7 @@ def test_agent_routes_declare_their_permissions(rigs, agent):
         ("post", f"/works/{code}/dispatch", None),
         ("post", f"/works/{code}/steer", {"text": "x"}),
         ("post", f"/works/{code}/cancel", None),
+        ("post", f"/works/{code}/verify", None),
         ("post", f"/works/{code}/review", {"decision": "approve"}),
         ("post", "/reports/rp_none/decision", {"decision": "approve"}),
         ("post", "/memories", {"content": "x"}),
@@ -401,6 +403,67 @@ def test_startup_recovers_the_core_and_shutdown_stops_its_workers(rigs, tmp_path
         assert reopened.get_work(filed["id"])["status"] == "open"
     finally:
         reopened.close()
+
+
+def test_verification_can_be_rerun_on_a_pending_submission_over_http(rigs, agent):
+    with rigs(agent=agent).client as client:
+        filed = client.post(
+            f"{BASE}/works", json={"title": "复验", "plan_first": False}, headers=MEMBER
+        ).json()
+        code = filed["code"]
+        assert client.post(f"{BASE}/works/W-NONE/verify", headers=ADMIN).status_code == 404
+        assert client.post(f"{BASE}/works/W-NONE/verify", headers=machine()).status_code == 404
+        not_reviewing = client.post(f"{BASE}/works/{code}/verify", headers=ADMIN)
+        assert not_reviewing.status_code == 409
+        assert not_reviewing.json()["detail"] == "work_not_in_review:open"
+
+        assert client.post(f"{BASE}/works/{code}/dispatch", headers=machine()).status_code == 200
+        detail = eventually(
+            lambda: client.get(f"{BASE}/works/{code}", headers=MEMBER).json(),
+            lambda item: item["work"]["status"] == "review",
+        )
+        assert "rerun" not in detail["latest_submission"]["verification"]
+
+        rerun = client.post(f"{BASE}/works/{code}/verify", headers=ADMIN)
+        assert rerun.status_code == 200
+        body = rerun.json()
+        assert body["verification"]["state"] == "passed"
+        assert body["verification"]["command"] == "pytest -q"
+        assert body["verification"]["exit_code"] == 0
+        assert body["verification"]["by"] == "u1"
+        assert body["submission"]["verification"]["rerun"] == body["verification"]
+        assert agent.driver.verified == [(body["submission"]["session_id"], code)]
+
+        refreshed = client.get(f"{BASE}/works/{code}", headers=MEMBER).json()
+        assert refreshed["latest_submission"]["verification"]["rerun"]["state"] == "passed"
+        assert refreshed["decisions"][-1]["action"] == "verify"
+        assert refreshed["decisions"][-1]["actor"] == "u1"
+
+        # The machine token may re-verify a pending submission too.
+        by_machine = client.post(f"{BASE}/works/{code}/verify", headers=machine())
+        assert by_machine.status_code == 200
+        assert by_machine.json()["verification"]["by"] == "machine"
+        approved = client.post(
+            f"{BASE}/works/{code}/review", json={"decision": "approve"}, headers=ADMIN
+        )
+        assert approved.status_code == 200
+        assert client.post(f"{BASE}/works/{code}/verify", headers=ADMIN).status_code == 409
+
+
+def test_verification_rerun_reports_unsupported_driver_over_http(rigs):
+    with rigs(driver=DirectWorker(), model_client=ScriptedModel([])).client as client:
+        filed = client.post(
+            f"{BASE}/works", json={"title": "不支持复验", "plan_first": False}, headers=ADMIN
+        ).json()
+        code = filed["code"]
+        assert client.post(f"{BASE}/works/{code}/dispatch", headers=machine()).status_code == 200
+        eventually(
+            lambda: client.get(f"{BASE}/works/{code}", headers=ADMIN).json(),
+            lambda item: item["work"]["status"] == "review",
+        )
+        refused = client.post(f"{BASE}/works/{code}/verify", headers=ADMIN)
+        assert refused.status_code == 503
+        assert refused.json()["detail"] == "worker_verify_not_supported"
 
 
 def test_review_request_changes_over_http_resumes_the_worker(rigs, agent):

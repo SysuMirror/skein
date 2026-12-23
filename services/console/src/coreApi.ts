@@ -68,6 +68,14 @@ export interface AgentVerification {
   command?: string;
   exit_code?: number | null;
   log_tail?: string;
+  rerun?: {
+    state?: string;
+    command?: string;
+    exit_code?: number | null;
+    log_tail?: string;
+    by?: string;
+    at?: number;
+  };
 }
 
 export interface AgentSubmission {
@@ -225,6 +233,19 @@ export function cancelAgentWork(ref: string, note = ""): Promise<AgentActionAck>
   return request<AgentActionAck>(`/internal/agent/works/${encodeURIComponent(ref)}/cancel`, {
     method: "POST",
     body: JSON.stringify({ note }),
+  });
+}
+
+export function rerunAgentVerification(ref: string): Promise<{
+  ok: boolean;
+  work_id: string;
+  work_code: string;
+  work_status: string;
+  submission: AgentSubmission;
+  verification: NonNullable<AgentVerification["rerun"]>;
+}> {
+  return request(`/internal/agent/works/${encodeURIComponent(ref)}/verify`, {
+    method: "POST",
   });
 }
 

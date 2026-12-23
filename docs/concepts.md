@@ -78,8 +78,10 @@ marks it `revising` and steers the same worker to build a new revision on the sa
 
 The repository's check command run in the worktree before a submission is offered for
 review. Its state (`passed` / `failed` / `skipped`), command, exit code and log tail travel
-with the submission — evidence the reviewer sees, not a claim by the agent. Verification is
-not a shared test environment.
+with the submission — evidence the reviewer sees, not a claim by the agent. While the
+submission is pending, a reviewer can re-run the same command in the same worktree; that
+fresh run is kept beside the original report (`verification.rerun`) with who ran it and
+when. Verification is not a shared test environment.
 
 ## Decision ledger
 
@@ -109,8 +111,10 @@ product boundary, not a temporary limitation.
 ## WorkerDriver
 
 The boundary between the core and the execution plane: `start`, `resume`, `steer`,
-`release`, with callbacks `worker_report` and `worker_submit`. The core owns state and
-decisions; a driver owns processes, worktrees and cleanup. Only `local` ships today.
+`release`, with callbacks `worker_report` and `worker_submit`; a driver may also implement
+`verify` to re-run its verification command on a submitted session's workspace. The core
+owns state and decisions; a driver owns processes, worktrees and cleanup. Only `local`
+ships today.
 
 ## What is deliberately not a concept
 

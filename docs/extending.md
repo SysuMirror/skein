@@ -55,9 +55,18 @@ The driver receives plain snapshots and calls back into the core it was bound to
   "log_tail": …}, summary=…)` — a reviewable change.
 
 The core turns those callbacks into `report` / `submission` events and owns every status
-transition; a driver never writes the database. A container or remote-node backend would
-implement the same four methods and give each session a worktree and a scoped workspace.
-`LocalWorktreeWorkerDriver` (`agent/local_driver.py`) is the reference implementation.
+transition; a driver never writes the database. A driver may also implement
+
+- `async verify(session, work) -> {"state": "passed"|"failed"|"skipped", "command": …,
+  "exit_code": …, "log_tail": …}` — re-run the verification command on a submitted
+  session's existing workspace while its submission is pending. Without this method a
+  `POST /internal/agent/works/{ref}/verify` call is refused with
+  `worker_verify_not_supported` (HTTP 503).
+
+A container or remote-node backend would implement the same methods and give each session
+a worktree and a scoped workspace. `LocalWorktreeWorkerDriver` (`agent/local_driver.py`)
+is the reference implementation; it re-runs its configured `SKEIN_AGENT_VERIFY` command in
+the same worktree and returns its state, exit code and log tail.
 
 ## Coding agent behind the local driver
 
