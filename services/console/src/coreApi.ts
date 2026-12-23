@@ -159,8 +159,17 @@ export interface AgentMessage {
   created_at: number;
 }
 
+export interface AgentThreadSubscription {
+  id: string;
+  session_id: string;
+  work_id: string;
+  work_code: string;
+  session_status: string;
+}
+
 export interface AgentThreadDetail extends AgentThread {
   messages: AgentMessage[];
+  subscriptions?: AgentThreadSubscription[];
 }
 
 export interface AgentProjectSession {

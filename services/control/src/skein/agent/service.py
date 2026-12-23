@@ -377,6 +377,16 @@ class SuperAgent:
             raise ValueError("thread_not_found")
         data = self.thread_summary(thread)
         data["messages"] = self.store.thread_messages(thread_id, limit=200)
+        data["subscriptions"] = [
+            {
+                "id": str(row["subscription_id"]),
+                "session_id": str(row["session_id"]),
+                "work_id": str(row["work_id"]),
+                "work_code": str(row.get("work_code") or ""),
+                "session_status": str(row["session_status"]),
+            }
+            for row in self.store.active_subscriptions_for_thread(thread_id)
+        ]
         return data
 
     def update_thread(

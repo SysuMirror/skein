@@ -450,6 +450,16 @@ def test_direct_through_requires_subscription_and_to_router_bypasses(tmp_path):
         run(core, core.dispatch_work(work["code"], actor="u1"))
         worker_session = store.live_session_for_work(work["id"])
         # Subscribed thread (dispatch subscribes the origin thread).
+        detail = core.get_thread_detail(thread["id"])
+        assert detail["subscriptions"] == [
+            {
+                "id": detail["subscriptions"][0]["id"],
+                "session_id": worker_session["id"],
+                "work_id": work["id"],
+                "work_code": work["code"],
+                "session_status": worker_session["status"],
+            }
+        ]
         event, _ = core.post_message(thread["id"], "change direction please", actor="u1")
         stored = store.get_event(event["id"])
         assert stored["status"] == "done"

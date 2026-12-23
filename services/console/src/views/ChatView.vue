@@ -93,7 +93,20 @@ const visibleThreads = computed(() => {
     return haystack.includes(needle);
   });
 });
+const activeSessions = computed(() => availableSessions.value.filter((item) => item.status === "active"));
 const todoCount = computed(() => todos.value?.counts?.total ?? 0);
+const attachableSessions = computed(() => {
+  const attached = new Set((activeThread.value?.sessions ?? []).map((item) => item.code));
+  return activeSessions.value.filter((item) => !attached.has(item.code));
+});
+const activeSubscriptions = computed(() => activeThread.value?.subscriptions ?? []);
+const hasActiveSubscription = computed(() => activeSubscriptions.value.length > 0);
+const activeSubscriptionCodes = computed(() =>
+  activeSubscriptions.value
+    .map((item) => item.work_code)
+    .filter(Boolean)
+    .join("、"),
+);
 
 function todoCountForThread(threadId: string): number {
   return (todos.value?.todos ?? []).filter((item) => item.thread_id === threadId).length;
@@ -362,8 +375,13 @@ async function send(text?: string) {
       await refreshThreads();
     }
     const result = await postAgentMessage(threadId, body, toRouter.value);
+    const directThrough = !toRouter.value && hasActiveSubscription.value;
     draft.value = "";
-    pending.value = true;
+    if (directThrough) {
+      const codes = activeSubscriptionCodes.value ? `（${activeSubscriptionCodes.value}）` : "";
+      notice.value = `消息已直通给员工${codes}，不会触发 Router 回复；如需经理处理，请开启「强制交给 Router」后重新发送。`;
+    }
+    pending.value = !directThrough;
     const optimistic: AgentMessage = {
       id: result.message_id,
       thread_id: threadId,
@@ -381,7 +399,7 @@ async function send(text?: string) {
     await scrollBottom();
     await refreshThreads();
     await loadThreadMessages(threadId);
-    void pollForReply(threadId);
+    if (!directThrough) void pollForReply(threadId);
     void loadRail();
   } catch (err) {
     error.value = errorText(err);
@@ -431,6 +449,10 @@ watch(routeThreadId, (value) => {
 
 watch(showArchived, () => {
   void refreshThreads();
+});
+
+watch(hasActiveSubscription, (active) => {
+  if (!active) toRouter.value = false;
 });
 
 onMounted(() => {
@@ -551,13 +573,14 @@ onBeforeUnmount(() => {
               <span class="session-chip__title">{{ s.title }}</span>
             </button>
             <select
-              v-if="canOperate && activeThread"
+              v-if="canOperate && activeThread && attachableSessions.length"
               class="select session-attach"
-              aria-label="挂接项目会话"
+              aria-label="关联已有项目"
+              title="可选：把当前对话关联到已有项目会话。关联后 Router 默认归到该项目，并在上下文里展开项目摘要、工作项与会话记忆；Router 自己也能自动关联。"
               @change="onAttachSelect"
             >
-              <option value="">＋ 挂接项目会话</option>
-              <option v-for="s in availableSessions" :key="s.code" :value="s.code">
+              <option value="">＋ 关联已有项目</option>
+              <option v-for="s in attachableSessions" :key="s.code" :value="s.code">
                 {{ s.code }} · {{ s.title }}
               </option>
             </select>
@@ -672,12 +695,21 @@ onBeforeUnmount(() => {
             @keydown.enter.exact.prevent="send()"
           ></textarea>
           <div class="composer__bar">
-            <label class="toggle">
+            <label
+              v-if="hasActiveSubscription"
+              class="toggle"
+              :title="`当前对话已直通活跃员工${activeSubscriptionCodes ? `（${activeSubscriptionCodes}）` : ''}：默认消息进入员工收件箱；开启后跳过直通，强制交给 Router。`"
+            >
               <input v-model="toRouter" type="checkbox" />
               <span class="toggle__track" aria-hidden="true"><span class="toggle__thumb"></span></span>
-              <span>对 Router 说</span>
+              <span>强制交给 Router</span>
             </label>
-            <span class="composer__hint">Enter 发送 · Shift+Enter 换行 · 方案与提交始终由你验收</span>
+            <span class="composer__hint">
+              <template v-if="hasActiveSubscription">
+                消息默认直通 {{ activeSubscriptionCodes || "活跃员工" }}；开启「强制交给 Router」改为经理处理
+              </template>
+              <template v-else>Enter 发送 · Shift+Enter 换行 · 方案与提交始终由你验收</template>
+            </span>
             <button class="btn btn--primary composer__send" type="submit" :disabled="sending || !draft.trim()">
               <span>{{ sending ? "发送中" : "发送" }}</span>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -852,7 +884,7 @@ onBeforeUnmount(() => {
             class="btn btn--sm btn--danger"
             @click="detachSession(drawerDetail!.session.code)"
           >
-            从当前对话解除挂接
+            从当前对话解除关联
           </button>
           <span class="muted drawer-foot__kind">{{ scopeLabel("session") }}记忆与工作共享边界</span>
         </footer>
