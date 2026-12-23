@@ -106,7 +106,7 @@
       <span class="chip"><b>更新</b> 2026-12-23</span>
       <span class="chip"><b>阶段</b> 2.0 重建实现 · rebuild/</span>
       <span class="chip"><b>Agent schema</b> v1（fresh-only）</span>
-      <span class="chip"><b>测试</b> control 107 passed · ruff clean</span>
+      <span class="chip"><b>测试</b> control 110 passed · ruff clean</span>
       <span class="chip"><b>依据</b> Super Agent 原文 + 历史需求</span>
     </div>
   </div>
@@ -160,7 +160,7 @@
     human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 214, h: 54,
       mod: 'access.py', desc: '甲方与审批人：在控制台对话里发出需求、审批方案、验收或退回修改提交、复验、派工/指示/取消、维护记忆。机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
     console: {label: 'Console 控制台', sub: '会话侧栏 · 对话 · 工作项 · 记忆 · 流水', x: 38, y: 156, w: 214, h: 78,
-      mod: 'services/console/src/ · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（重建）：左侧对话列表（新建/重命名/归档、待办角标），主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部显示挂接的多个项目会话标签 S-…（可多个，点击看摘要/Works/会话记忆，可添加/解除）；工作项（按项目会话筛选、验收/复验/退回修改），记忆（全局/会话/工作项作用域），流水（失败事件重试、Watchdog findings），关于。按权限隐藏按钮，服务端仍再判；亮/暗主题。'},
+      mod: 'services/console/src/ · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（v2.0 视觉重构）：左侧对话列表（搜索/新建/重命名/归档、待办角标），主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部项目会话标签打开逐层抽屉（目标/摘要/工作项/关联对话/会话记忆，工作项直达执行轨迹）；工作项页含概览/执行轨迹/决策账本三标签、路径 对话→项目会话→工作项→Worker Session→时间线、范围重叠提醒、验收/复验/门禁 override；记忆（global/session/work 作用域、置顶/编辑），流水（失败重试、Watchdog findings），关于。亮/暗主题与响应式。'},
     extr: {label: '外部信道（Phase 3）', sub: 'IM 话题 · GitHub 评论 · CI · webhook', x: 38, y: 252, w: 214, h: 70, kind: 'dashed',
       mod: '适配器（控制面外的独立小程序）', desc: '环境事件来源：群聊消息、PR 评论、CI 结果、监控告警等。适配器负责验签与归一化，用机器令牌调用 /internal/agent/events；核心不内置任何厂商域名、字段或 SDK，回复可通过拉取会话消息或可选回调实现。'},
     intake: {label: '事件接入 · 程序层过滤', sub: '幂等入流 · ignore / candidate / process · 限流', x: 38, y: 346, w: 214, h: 66,

@@ -13,33 +13,33 @@ const text = computed(() => props.label ?? statusLabel(props.status));
 </script>
 
 <template>
-  <span class="status-tag" :class="`status-tag--${tone}`">{{ text }}</span>
+  <span class="status-tag" :class="`status-tag--${tone}`">
+    <span class="status-tag__dot" aria-hidden="true"></span>{{ text }}
+  </span>
 </template>
 
 <style scoped>
 .status-tag {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   max-width: 100%;
-  padding: 1px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--bg-sunken);
   color: var(--muted);
   font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.6;
+  font-weight: 620;
+  line-height: 1.55;
   white-space: nowrap;
 }
 
-.status-tag::before {
-  content: "";
-  width: 5px;
-  height: 5px;
+.status-tag__dot {
+  width: 6px;
+  height: 6px;
   flex: 0 0 auto;
   border-radius: 50%;
   background: currentColor;
-  opacity: 0.9;
 }
 
 .status-tag--ok {

@@ -62,6 +62,7 @@ const scopeNames = computed(() => {
 });
 
 const activeSessions = computed(() => sessions.value.filter((item) => item.status === "active"));
+const pinnedCount = computed(() => memories.value.filter((item) => item.pinned).length);
 
 function scopeTarget(memory: AgentMemory): string {
   if (memory.scope === "global") return "";
@@ -223,6 +224,7 @@ onMounted(() => {
   <section class="page memories-page">
     <header class="page-head">
       <div>
+        <p class="eyebrow">Memory</p>
         <h1>记忆</h1>
         <p class="page-sub">
           超级代理的长期记忆，按可见域分为全局、项目会话与工作项。置顶的记忆会优先进入 Router 上下文；
@@ -230,20 +232,30 @@ onMounted(() => {
         </p>
       </div>
       <div class="page-head__side">
+        <span class="mem-stat"><b>{{ memories.length }}</b> 条记忆</span>
+        <span class="mem-stat"><b>{{ pinnedCount }}</b> 条置顶</span>
         <button type="button" class="btn" :disabled="loading" @click="load">刷新</button>
       </div>
     </header>
 
     <form v-if="canManage" class="card add" @submit.prevent="remember">
-      <label class="field">
-        新记忆
-        <textarea
-          v-model="content"
-          class="textarea"
-          rows="2"
-          placeholder="例如：客户要求接口默认使用 v2；合并前必须跑后端全量测试"
-        ></textarea>
-      </label>
+      <div class="add__head">
+        <span class="add__mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 2.2 9.4 5.9l3.8 1.4-3.8 1.4L8 12.4 6.6 8.7 2.8 7.3l3.8-1.4L8 2.2z" />
+          </svg>
+        </span>
+        <div>
+          <h3>记一条新记忆</h3>
+          <p>写长期有效的偏好、约束或已确认的事实；不要写临时进度或凭据。</p>
+        </div>
+      </div>
+      <textarea
+        v-model="content"
+        class="textarea add__content"
+        rows="2"
+        placeholder="例如：客户要求接口默认使用 v2；合并前必须跑后端全量测试"
+      ></textarea>
       <div class="add__row">
         <label class="field add__scope">
           可见域
@@ -275,11 +287,16 @@ onMounted(() => {
           标签（逗号分隔，可空）
           <input v-model="newTags" class="input" type="text" placeholder="preference, testing" />
         </label>
-        <label class="add__pin">
+        <label class="pin-toggle">
           <input v-model="newPinned" type="checkbox" />
+          <span class="pin-toggle__box" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 8.4 6.3 11.5 13 4.5" />
+            </svg>
+          </span>
           <span>置顶</span>
         </label>
-        <button type="submit" class="btn btn--primary" :disabled="saving || !content.trim()">
+        <button type="submit" class="btn btn--primary add__submit" :disabled="saving || !content.trim()">
           {{ saving ? "保存中" : "记住" }}
         </button>
       </div>
@@ -287,6 +304,10 @@ onMounted(() => {
 
     <div class="toolbar">
       <form class="search" @submit.prevent="load">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.2" />
+          <path d="m10.4 10.4 3 3" />
+        </svg>
         <input v-model="query" class="input" type="text" placeholder="按关键词回忆…" />
         <button type="submit" class="btn" :disabled="loading">搜索</button>
       </form>
@@ -322,12 +343,22 @@ onMounted(() => {
         "
       />
     </div>
-    <ul v-else class="list">
-      <li v-for="memory in memories" :key="memory.id" class="card memory" :class="{ 'memory--pinned': memory.pinned }">
+    <ul v-else class="memory-list">
+      <li
+        v-for="memory in memories"
+        :key="memory.id"
+        class="card memory"
+        :class="[`memory--${memory.scope}`, { 'memory--pinned': memory.pinned }]"
+      >
         <div class="memory__head">
-          <span v-if="memory.pinned" class="chip chip--accent">置顶</span>
-          <span class="chip" :class="memory.scope === 'global' ? '' : 'chip--accent'">{{ scopeLabel(memory.scope) }}</span>
-          <span v-if="memory.scope !== 'global'" class="mono muted">{{ scopeTarget(memory) }}</span>
+          <span v-if="memory.pinned" class="memory__pin" title="已置顶">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M9.5 1.8 14.2 6.5l-1.8 1.8-1.1-.4-2.5 2.5.4 2.3-1.4 1.4-2.3-3.2-3-2.7 1.4-1.4 2.3.4L8.7 4.7l-.4-1.1z" />
+            </svg>
+            置顶
+          </span>
+          <span class="memory__scope">{{ scopeLabel(memory.scope) }}</span>
+          <span v-if="memory.scope !== 'global'" class="mono memory__target">{{ scopeTarget(memory) }}</span>
           <span v-if="memory.source" class="chip">{{ memory.source }}</span>
           <span class="memory__time mono">{{ formatShort(memory.updated_at) }}</span>
           <template v-if="canManage">
@@ -351,7 +382,7 @@ onMounted(() => {
           </template>
         </div>
         <template v-if="editingId === memory.id">
-          <textarea v-model="editContent" class="textarea" rows="2"></textarea>
+          <textarea v-model="editContent" class="textarea" rows="3"></textarea>
           <input v-model="editTags" class="input" type="text" placeholder="标签（逗号分隔）" />
           <div class="memory__edit-actions">
             <button type="button" class="btn btn--sm" @click="cancelEdit">取消</button>
@@ -361,7 +392,7 @@ onMounted(() => {
               :disabled="busy === `edit:${memory.id}` || !editContent.trim()"
               @click="saveEdit(memory)"
             >
-              保存
+              保存修改
             </button>
           </div>
         </template>
@@ -378,14 +409,63 @@ onMounted(() => {
 
 <style scoped>
 .memories-page {
-  max-width: 920px;
+  max-width: 1040px;
+}
+
+.mem-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.mem-stat b {
+  color: var(--text);
+  font: 700 14px/1 var(--mono);
 }
 
 .add {
   display: flex;
   flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--line));
+}
+
+.add__head {
+  display: flex;
+  align-items: center;
   gap: 10px;
-  padding: 14px 16px;
+}
+
+.add__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.add__head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 680;
+}
+
+.add__head p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.add__content {
+  min-height: 64px;
 }
 
 .add__row {
@@ -396,7 +476,7 @@ onMounted(() => {
 }
 
 .add__scope {
-  flex: 0 0 160px;
+  flex: 0 0 170px;
 }
 
 .add__id {
@@ -404,17 +484,52 @@ onMounted(() => {
 }
 
 .add__tags {
-  flex: 1 1 180px;
+  flex: 1 1 170px;
 }
 
-.add__pin {
+.pin-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding-bottom: 8px;
+  gap: 6px;
+  height: 38px;
+  padding: 0 4px;
   color: var(--muted);
   font-size: 12.5px;
   cursor: pointer;
+  user-select: none;
+}
+
+.pin-toggle input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pin-toggle__box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 6px;
+  color: transparent;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.pin-toggle input:checked + .pin-toggle__box {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.pin-toggle input:focus-visible + .pin-toggle__box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.add__submit {
+  min-height: 38px;
 }
 
 .toolbar {
@@ -431,60 +546,121 @@ onMounted(() => {
   gap: 8px;
   flex: 1 1 260px;
   max-width: 440px;
+  color: var(--faint);
+}
+
+.search .input {
+  flex: 1 1 auto;
 }
 
 .pinned-only {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   color: var(--muted);
   font-size: 12.5px;
   cursor: pointer;
 }
 
-.list {
+.memory-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .memory {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 13px 15px;
+  gap: 7px;
+  padding: 13px 15px 13px 17px;
+  overflow: hidden;
+}
+
+.memory::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--muted);
+}
+
+.memory--session::before {
+  background: var(--accent);
+}
+
+.memory--work::before {
+  background: var(--accent-2);
 }
 
 .memory--pinned {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 4%, var(--bg-elevated)), var(--bg-elevated));
 }
 
 .memory__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 11.5px;
+}
+
+.memory__pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.memory__scope {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.memory--session .memory__scope {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.memory--work .memory__scope {
+  background: var(--accent-2-soft);
+  color: var(--accent-2);
+}
+
+.memory__target {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .memory__head .btn--link {
-  margin-left: 4px;
+  margin-left: 2px;
 }
 
 .memory__time {
   margin-left: auto;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .memory__content {
   margin: 0;
   color: var(--text);
   font-size: 13.5px;
-  line-height: 1.68;
+  line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -492,7 +668,7 @@ onMounted(() => {
 .memory__tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .memory__edit-actions {

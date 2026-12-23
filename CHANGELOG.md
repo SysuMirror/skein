@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Layered execution tracking.** `GET /internal/agent/works/{ref}` now returns every
+  submission, the chronological work event list and scope-overlapping sibling works
+  (`overlaps`). The console work detail gained 概览 / 执行轨迹 / 决策账本 tabs with a
+  conversation → project session → work → worker session → event/report/submission timeline,
+  and the conversation page opens a project-session drawer whose works deep-link into that
+  trace.
+- **Failed Router action notice.** A failed side-effect action (other than the already
+  noticed budget refusal) queues one system notice + conversation message so the Router
+  corrects or explains it instead of leaving a false success reply.
+- **Console visual refresh.** New warm-paper/ink design tokens, refined sidebar and landing,
+  conversation search and drawer, redesigned works, memory, activity, about and report cards,
+  light/dark themes and mobile layout.
+
+### Changed
+
+- Router prompt now warns about overlapping branch scopes, asks Pulse reminders about
+  already-mentioned items to stay to one line, and reports action failures from notices.
+
 ## [2.0.0] - 2026-12-23
 
 Full rebuild of the Super Agent control plane around the conversation layer.

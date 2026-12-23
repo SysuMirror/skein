@@ -26,6 +26,7 @@ const needsDecision = computed(() => open.value && !informational.value);
 const kindTone = computed<StatusTone>(() => {
   if (props.report.kind === "blocker") return "bad";
   if (props.report.kind === "plan") return "info";
+  if (props.report.kind === "progress") return "neutral";
   return "warn";
 });
 
@@ -157,47 +158,48 @@ function decide(decision: "approve" | "reject" | "request_changes") {
   gap: 8px;
   padding: 13px 15px;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-1);
+  border-radius: 13px;
+  background: var(--bg-hover);
 }
 
 .report--open {
-  border-color: color-mix(in srgb, var(--warn) 32%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
 }
 
 .report__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .report__work {
   color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 650;
 }
 
 .report__flag {
-  padding: 1px 7px;
-  border-radius: 4px;
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 11.5px;
-  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-2-soft);
+  color: var(--accent-2);
+  font-size: 11px;
+  font-weight: 650;
 }
 
 .report__time {
   margin-left: auto;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .report__summary {
   margin: 0;
   color: var(--text);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
@@ -205,30 +207,33 @@ function decide(decision: "approve" | "reject" | "request_changes") {
 
 .report__proposal summary {
   color: var(--accent);
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .report__proposal dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 14px;
+  gap: 7px 14px;
   margin: 8px 0 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--bg-sunken);
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.65;
 }
 
 .report__proposal dt {
   color: var(--muted);
   white-space: nowrap;
+  font-weight: 600;
 }
 
 .report__proposal dd {
   margin: 0;
-  color: var(--text);
+  color: var(--text-soft);
   word-break: break-word;
 }
 
@@ -245,18 +250,19 @@ function decide(decision: "approve" | "reject" | "request_changes") {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding-top: 4px;
 }
 
 .report__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .report__hint,
 .report__resolved {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.55;
 }
 </style>

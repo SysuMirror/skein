@@ -231,14 +231,25 @@ export interface AgentFinding {
   resolved_at: number | null;
 }
 
+export interface AgentWorkOverlap {
+  id: string;
+  code: string;
+  title: string;
+  status: string;
+  updated_at: number;
+}
+
 export interface AgentWorkDetail {
   work: AgentWork;
   project_session: AgentProjectSession | null;
   thread: AgentThread | null;
   sessions: AgentSession[];
   reports: AgentReport[];
+  submissions?: AgentSubmission[];
+  events?: AgentEvent[];
   latest_submission: AgentSubmission | null;
   decisions: AgentDecision[];
+  overlaps?: AgentWorkOverlap[];
 }
 
 export interface AgentChatResult {

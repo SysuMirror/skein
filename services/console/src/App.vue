@@ -19,94 +19,94 @@ const router = useRouter();
 
 const lightOverrides: GlobalThemeOverrides = {
   common: {
-    primaryColor: "#4f46e5",
-    primaryColorHover: "#4338ca",
-    primaryColorPressed: "#3730a3",
-    primaryColorSuppl: "#4f46e5",
-    infoColor: "#4f46e5",
-    infoColorHover: "#4338ca",
-    infoColorPressed: "#3730a3",
-    infoColorSuppl: "#4f46e5",
-    successColor: "#15803d",
-    successColorHover: "#166534",
-    successColorPressed: "#14532d",
-    successColorSuppl: "#15803d",
-    warningColor: "#b45309",
-    warningColorHover: "#92400e",
-    warningColorPressed: "#78350f",
-    warningColorSuppl: "#b45309",
-    errorColor: "#d92d20",
-    errorColorHover: "#b42318",
-    errorColorPressed: "#912018",
-    errorColorSuppl: "#d92d20",
-    bodyColor: "#f5f5f3",
-    cardColor: "#ffffff",
-    modalColor: "#ffffff",
-    popoverColor: "#ffffff",
-    borderColor: "#d0d0c9",
-    dividerColor: "#e6e6e1",
-    borderRadius: "8px",
-    borderRadiusSmall: "6px",
-    textColorBase: "#16171a",
-    textColor1: "#16171a",
-    textColor2: "#3d4047",
-    textColor3: "#696d76",
-    placeholderColor: "#9a9da6",
+    primaryColor: "#4051d6",
+    primaryColorHover: "#3343b7",
+    primaryColorPressed: "#2b399f",
+    primaryColorSuppl: "#4051d6",
+    infoColor: "#4051d6",
+    infoColorHover: "#3343b7",
+    infoColorPressed: "#2b399f",
+    infoColorSuppl: "#4051d6",
+    successColor: "#137a4d",
+    successColorHover: "#0f6a43",
+    successColorPressed: "#0b5736",
+    successColorSuppl: "#137a4d",
+    warningColor: "#ad5a09",
+    warningColorHover: "#934b06",
+    warningColorPressed: "#793c04",
+    warningColorSuppl: "#ad5a09",
+    errorColor: "#c43a2f",
+    errorColorHover: "#a83027",
+    errorColorPressed: "#8d271f",
+    errorColorSuppl: "#c43a2f",
+    bodyColor: "#f5f3ee",
+    cardColor: "#fffdf9",
+    modalColor: "#fffdf9",
+    popoverColor: "#fffdf9",
+    borderColor: "rgba(41, 37, 36, 0.17)",
+    dividerColor: "rgba(41, 37, 36, 0.09)",
+    borderRadius: "10px",
+    borderRadiusSmall: "8px",
+    textColorBase: "#1c1917",
+    textColor1: "#1c1917",
+    textColor2: "#44403c",
+    textColor3: "#736c65",
+    placeholderColor: "#a59d94",
     fontFamily:
       '"Noto Sans SC", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif',
     fontFamilyMono: '"JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Consolas, monospace',
     fontSize: "14px",
     fontSizeSmall: "12px",
   },
-  Button: { borderRadiusTiny: "4px", borderRadiusSmall: "6px", borderRadiusMedium: "6px", fontWeight: "500" },
-  Dialog: { borderRadius: "14px" },
-  Modal: { borderRadius: "14px" },
+  Button: { borderRadiusTiny: "7px", borderRadiusSmall: "10px", borderRadiusMedium: "10px", fontWeight: "550" },
+  Dialog: { borderRadius: "18px" },
+  Modal: { borderRadius: "18px" },
 };
 
 const darkOverrides: GlobalThemeOverrides = {
   common: {
-    primaryColor: "#a5b4fc",
-    primaryColorHover: "#c7d2fe",
-    primaryColorPressed: "#818cf8",
-    primaryColorSuppl: "#a5b4fc",
-    infoColor: "#a5b4fc",
-    infoColorHover: "#c7d2fe",
-    infoColorPressed: "#818cf8",
-    infoColorSuppl: "#a5b4fc",
-    successColor: "#4ade80",
-    successColorHover: "#6ee7a0",
-    successColorPressed: "#22c55e",
-    successColorSuppl: "#4ade80",
-    warningColor: "#fbbf24",
-    warningColorHover: "#fcd34d",
-    warningColorPressed: "#f59e0b",
-    warningColorSuppl: "#fbbf24",
-    errorColor: "#fb7185",
-    errorColorHover: "#fda4af",
-    errorColorPressed: "#f43f5e",
-    errorColorSuppl: "#fb7185",
-    bodyColor: "#0e0f12",
-    cardColor: "#16181e",
-    modalColor: "#16181e",
-    popoverColor: "#1d2028",
-    borderColor: "#373c49",
-    dividerColor: "#262a33",
-    borderRadius: "8px",
-    borderRadiusSmall: "6px",
-    textColorBase: "#eceef4",
-    textColor1: "#eceef4",
-    textColor2: "#c7cbd6",
-    textColor3: "#9aa0ae",
-    placeholderColor: "#6d7382",
+    primaryColor: "#96a6ff",
+    primaryColorHover: "#b4c0ff",
+    primaryColorPressed: "#7e91ff",
+    primaryColorSuppl: "#96a6ff",
+    infoColor: "#96a6ff",
+    infoColorHover: "#b4c0ff",
+    infoColorPressed: "#7e91ff",
+    infoColorSuppl: "#96a6ff",
+    successColor: "#5fd394",
+    successColorHover: "#7be0a7",
+    successColorPressed: "#46bd7f",
+    successColorSuppl: "#5fd394",
+    warningColor: "#f2b756",
+    warningColorHover: "#f6c77a",
+    warningColorPressed: "#e0a43f",
+    warningColorSuppl: "#f2b756",
+    errorColor: "#fb8580",
+    errorColorHover: "#fca5a1",
+    errorColorPressed: "#f0706b",
+    errorColorSuppl: "#fb8580",
+    bodyColor: "#0b0d11",
+    cardColor: "#14171d",
+    modalColor: "#14171d",
+    popoverColor: "#1b1f28",
+    borderColor: "rgba(255, 255, 255, 0.17)",
+    dividerColor: "rgba(255, 255, 255, 0.08)",
+    borderRadius: "10px",
+    borderRadiusSmall: "8px",
+    textColorBase: "#f2f4fa",
+    textColor1: "#f2f4fa",
+    textColor2: "#d2d7e2",
+    textColor3: "#969faf",
+    placeholderColor: "#677082",
     fontFamily:
       '"Noto Sans SC", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif',
     fontFamilyMono: '"JetBrains Mono", "Cascadia Code", "SF Mono", ui-monospace, Consolas, monospace',
     fontSize: "14px",
     fontSizeSmall: "12px",
   },
-  Button: { borderRadiusTiny: "4px", borderRadiusSmall: "6px", borderRadiusMedium: "6px", fontWeight: "500" },
-  Dialog: { borderRadius: "14px" },
-  Modal: { borderRadius: "14px" },
+  Button: { borderRadiusTiny: "7px", borderRadiusSmall: "10px", borderRadiusMedium: "10px", fontWeight: "550" },
+  Dialog: { borderRadius: "18px" },
+  Modal: { borderRadius: "18px" },
 };
 
 const NAV = [
@@ -175,37 +175,56 @@ onMounted(() => {
     <n-message-provider>
       <n-dialog-provider>
         <div v-if="booting" class="boot" role="status" aria-live="polite">
-          <span class="boot__dot" aria-hidden="true"></span>
-          <span>正在连接控制面…</span>
+          <span class="brand-mark brand-mark--pulse" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3.5 15.5 8.2 10.6l4.8 5" />
+              <path d="M10.6 9.2 15 5.2l5 4" />
+              <path d="M5 19.5h14" />
+            </svg>
+          </span>
+          <span class="boot__text">正在连接控制面…</span>
         </div>
 
         <div v-else-if="landing" class="landing">
+          <div class="landing__mesh" aria-hidden="true"></div>
+          <button type="button" class="icon-btn landing__theme" :title="isDark ? '切换到浅色' : '切换到深色'" @click="toggleTheme">
+            <svg v-if="isDark" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <circle cx="8" cy="8" r="3.2" />
+              <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+            </svg>
+            <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1z" />
+            </svg>
+          </button>
           <section class="landing__card">
             <div class="landing__brand">
-              <span class="brand-mark brand-mark--lg" aria-hidden="true">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <span class="brand-mark brand-mark--xl" aria-hidden="true">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3.5 15.5 8.2 10.6l4.8 5" />
                   <path d="M10.6 9.2 15 5.2l5 4" />
                   <path d="M5 19.5h14" />
                 </svg>
               </span>
               <div>
+                <p class="eyebrow">Skein · Super Agent 控制面</p>
                 <h1 class="landing__name">雁阵</h1>
-                <p class="landing__kicker">Skein · Super Agent 控制面</p>
               </div>
             </div>
             <p class="landing__pitch">把一件事交给经理，方案、实施与验收都留下记录。</p>
             <p class="landing__copy">
-              Router 在对话里接活，路由到项目会话，再让员工在隔离的 worktree 里干活；
+              Router 在对话里接活，路由到项目会话，再让员工在隔离的 worktree、容器或端侧节点里干活；
               方案与提交都停在你的验收前，待办会主动推给你。
             </p>
             <div class="landing__status" :class="{ 'is-down': landingStatusDown }">
               <span class="landing__dot" aria-hidden="true"></span>
               <span>{{ landingStatus }}</span>
-              <span v-if="store.authProvider" class="mono">{{ store.authProvider }}</span>
+              <span v-if="store.authProvider" class="mono landing__provider">{{ store.authProvider }}</span>
             </div>
-            <a v-if="store.authLoginUrl" class="landing__enter" :href="store.authLoginUrl">
+            <a v-if="store.authLoginUrl" class="btn btn--primary btn--lg landing__enter" :href="store.authLoginUrl">
               使用外部账号登录
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" />
+              </svg>
             </a>
             <p v-else-if="store.authProvider" class="landing__hint">
               登录由部署方的 <span class="mono">{{ store.authProvider }}</span> 鉴权处理；完成登录后刷新此页。
@@ -223,7 +242,7 @@ onMounted(() => {
         </div>
 
         <div v-else-if="publicAbout" class="public-page">
-          <main class="main">
+          <main class="main main--public">
             <router-view />
           </main>
         </div>
@@ -238,8 +257,10 @@ onMounted(() => {
                   <path d="M5 19.5h14" />
                 </svg>
               </span>
-              <span class="sidebar__name">雁阵</span>
-              <span class="sidebar__tag">工作台</span>
+              <span class="sidebar__brand-text">
+                <span class="sidebar__name">雁阵</span>
+                <span class="sidebar__tag">Skein</span>
+              </span>
               <button
                 type="button"
                 class="sidebar__icon-btn sidebar__collapse"
@@ -252,6 +273,7 @@ onMounted(() => {
               </button>
             </div>
 
+            <p class="sidebar__section">工作台</p>
             <nav class="sidebar__nav">
               <button
                 v-for="item in NAV"
@@ -263,40 +285,46 @@ onMounted(() => {
                 :title="item.label"
                 @click="openNav(item.key)"
               >
-                <svg v-if="item.icon === 'chat'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 3.5h10a1.25 1.25 0 0 1 1.25 1.25v5.1A1.25 1.25 0 0 1 13 11.1H7.1L4.2 13.4V11.1H3A1.25 1.25 0 0 1 1.75 9.85v-5.1A1.25 1.25 0 0 1 3 3.5z" />
-                </svg>
-                <svg v-else-if="item.icon === 'works'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75" />
-                  <path d="M5.2 6.1h5.6M5.2 8.6h5.6M5.2 11.1h3.2" />
-                </svg>
-                <svg v-else-if="item.icon === 'memory'" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M8 2.2 9.4 5.9l3.8 1.4-3.8 1.4L8 12.4 6.6 8.7 2.8 7.3l3.8-1.4L8 2.2z" />
-                  <path d="M12.6 10.8l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z" />
-                </svg>
-                <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M1.75 8h2.4l1.6-4.4 2.9 8.8 1.7-4.4h3.9" />
-                </svg>
+                <span class="sidebar__icon" aria-hidden="true">
+                  <svg v-if="item.icon === 'chat'" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 3.5h10a1.25 1.25 0 0 1 1.25 1.25v5.1A1.25 1.25 0 0 1 13 11.1H7.1L4.2 13.4V11.1H3A1.25 1.25 0 0 1 1.75 9.85v-5.1A1.25 1.25 0 0 1 3 3.5z" />
+                  </svg>
+                  <svg v-else-if="item.icon === 'works'" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.25" />
+                    <path d="M5.2 6.1h5.6M5.2 8.6h5.6M5.2 11.1h3.2" />
+                  </svg>
+                  <svg v-else-if="item.icon === 'memory'" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 2.2 9.4 5.9l3.8 1.4-3.8 1.4L8 12.4 6.6 8.7 2.8 7.3l3.8-1.4L8 2.2z" />
+                    <path d="M12.6 10.8l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z" />
+                  </svg>
+                  <svg v-else width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1.75 8h2.4l1.6-4.4 2.9 8.8 1.7-4.4h3.9" />
+                  </svg>
+                </span>
                 <span class="sidebar__label">{{ item.label }}</span>
               </button>
             </nav>
 
             <div class="sidebar__foot">
               <button type="button" class="sidebar__item sidebar__about" :class="{ active: route.path === '/about' }" title="这是什么" @click="openNav('/about')">
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.75" />
-                  <path d="M8 7.2v3.6M8 5.1v.1" />
-                </svg>
+                <span class="sidebar__icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="8" cy="8" r="5.75" />
+                    <path d="M8 7.2v3.6M8 5.1v.1" />
+                  </svg>
+                </span>
                 <span class="sidebar__label">这是什么</span>
               </button>
               <button type="button" class="sidebar__item" :title="isDark ? '切换到浅色' : '切换到深色'" @click="toggleTheme">
-                <svg v-if="isDark" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="3.2" />
-                  <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
-                </svg>
-                <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1z" />
-                </svg>
+                <span class="sidebar__icon" aria-hidden="true">
+                  <svg v-if="isDark" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                    <circle cx="8" cy="8" r="3.2" />
+                    <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+                  </svg>
+                  <svg v-else width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1z" />
+                  </svg>
+                </span>
                 <span class="sidebar__label">{{ isDark ? "浅色外观" : "深色外观" }}</span>
               </button>
               <div v-if="store.user" class="sidebar__user" :title="store.user.name || store.user.email">
@@ -306,7 +334,7 @@ onMounted(() => {
                   <span v-if="store.roleLabel" class="sidebar__role">{{ store.roleLabel }}</span>
                 </span>
                 <button type="button" class="sidebar__icon-btn" title="退出" @click="applyLogout">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M6.25 2.75H4a1.25 1.25 0 0 0-1.25 1.25v8A1.25 1.25 0 0 0 4 13.25h2.25M10.25 5.5 12.75 8l-2.5 2.5M12.5 8H6" />
                   </svg>
                 </button>
@@ -314,9 +342,12 @@ onMounted(() => {
             </div>
           </aside>
           <main class="main">
-            <ErrorBar v-if="degraded" message="鉴权服务暂时不可用，已保留上次身份" @retry="store.refresh()" />
-            <ErrorBar v-if="store.error" :message="store.error" @retry="store.refresh()" />
-            <router-view />
+            <div class="main__bg" aria-hidden="true"></div>
+            <div class="main__inner">
+              <ErrorBar v-if="degraded" message="鉴权服务暂时不可用，已保留上次身份" @retry="store.refresh()" />
+              <ErrorBar v-if="store.error" :message="store.error" @retry="store.refresh()" />
+              <router-view />
+            </div>
           </main>
         </div>
       </n-dialog-provider>
@@ -329,110 +360,123 @@ onMounted(() => {
   height: 100%;
 }
 
-.boot {
-  display: flex;
+.brand-mark {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  background: linear-gradient(140deg, #5668f0, #8b6df0 58%, #cf6b45);
+  color: #fff;
+  box-shadow: 0 6px 16px -8px rgba(86, 104, 240, 0.8);
+}
+
+.brand-mark--xl {
+  width: 54px;
+  height: 54px;
+  border-radius: 17px;
+}
+
+.brand-mark--pulse {
+  animation: mark-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes mark-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+/* ---------- Boot ---------- */
+
+.boot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
   height: 100vh;
+  background: var(--glow), var(--bg);
   color: var(--muted);
   font-size: 13px;
 }
 
-.boot__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-/* ---------- 登录落地页 ---------- */
+/* ---------- Landing ---------- */
 
 .landing {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 100vh;
-  padding: 24px;
+  padding: 28px;
+  overflow: hidden;
+  background: var(--glow), var(--bg);
+}
+
+.landing__mesh {
+  position: absolute;
+  inset: -20%;
   background:
-    radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%),
-    var(--bg);
+    radial-gradient(38% 32% at 22% 28%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+    radial-gradient(34% 30% at 78% 24%, color-mix(in srgb, var(--violet) 14%, transparent), transparent 70%),
+    radial-gradient(36% 34% at 66% 78%, color-mix(in srgb, var(--accent-2) 10%, transparent), transparent 70%);
+  filter: blur(10px);
+  pointer-events: none;
+}
+
+.landing__theme {
+  position: absolute;
+  top: 22px;
+  right: 24px;
+  z-index: 2;
 }
 
 .landing__card {
+  position: relative;
   width: 100%;
-  max-width: 440px;
-  padding: 30px 30px 22px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--bg-elevated);
+  max-width: 468px;
+  padding: 34px 36px 24px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  backdrop-filter: blur(18px);
   box-shadow: var(--shadow-2);
 }
 
 .landing__brand {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 auto;
-  border-radius: 9px;
-  background: linear-gradient(135deg, var(--accent), var(--violet));
-  color: #fff;
-}
-
-.brand-mark--lg {
-  width: 46px;
-  height: 46px;
-  border-radius: 14px;
+  gap: 15px;
 }
 
 .landing__name {
   margin: 0;
   color: var(--text);
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: 25px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
 }
 
-.landing__kicker {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 12px;
+.landing__brand .eyebrow {
+  margin-bottom: 2px;
 }
 
 .landing__pitch {
-  margin: 20px 0 0;
+  margin: 24px 0 0;
   color: var(--text);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.55;
+  font-size: 18px;
+  font-weight: 680;
+  line-height: 1.5;
+  letter-spacing: -0.015em;
 }
 
 .landing__copy {
-  margin: 8px 0 0;
+  margin: 10px 0 0;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 13.5px;
+  line-height: 1.75;
 }
 
 .landing__status {
@@ -440,7 +484,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   margin-top: 20px;
-  padding: 4px 12px;
+  padding: 5px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--bg-sunken);
@@ -448,39 +492,36 @@ onMounted(() => {
   font-size: 12px;
 }
 
+.landing__provider {
+  color: var(--text);
+  font-size: 11px;
+}
+
 .landing__dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
 }
 
 .landing__status.is-down .landing__dot {
   background: var(--bad);
+  box-shadow: 0 0 0 3px var(--bad-soft);
 }
 
 .landing__enter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 16px;
-  padding: 9px 20px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 13.5px;
-  font-weight: 600;
-  text-decoration: none;
-  transition: background 0.12s ease;
+  display: flex;
+  width: 100%;
+  margin-top: 18px;
 }
 
 .landing__enter:hover {
-  background: var(--accent-hover);
   text-decoration: none;
 }
 
 .landing__hint {
-  margin: 16px 0 0;
+  margin: 18px 0 0;
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.65;
@@ -488,7 +529,7 @@ onMounted(() => {
 
 .landing__error {
   margin: 12px 0 0;
-  padding: 8px 10px;
+  padding: 9px 12px;
   border-radius: var(--radius-sm);
   background: var(--bad-soft);
   color: var(--bad);
@@ -499,8 +540,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 22px;
-  padding-top: 14px;
+  margin-top: 26px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
   color: var(--faint);
   font-size: 12px;
@@ -508,66 +549,80 @@ onMounted(() => {
 
 .landing__about {
   color: var(--muted);
+  font-weight: 550;
 }
 
-/* ---------- 壳 ---------- */
+/* ---------- Shell ---------- */
 
 .shell {
   display: flex;
   height: 100vh;
   overflow: hidden;
+  background: var(--bg);
 }
 
 .public-page {
   height: 100vh;
   overflow: auto;
+  background: var(--glow), var(--bg);
 }
 
 .sidebar {
-  flex: 0 0 236px;
+  position: relative;
+  z-index: 3;
+  flex: 0 0 246px;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  padding: 14px 12px 12px;
   border-right: 1px solid var(--line);
   background: var(--bg-elevated);
-  transition: flex-basis 0.16s ease;
+  transition: flex-basis 0.18s ease, padding 0.18s ease;
 }
 
 .sidebar__brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 14px 14px 10px;
+  gap: 10px;
+  padding: 4px 6px 14px;
+}
+
+.sidebar__brand-text {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
 }
 
 .sidebar__name {
   color: var(--text);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
 }
 
 .sidebar__tag {
-  padding: 1px 6px;
-  border-radius: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
   background: var(--bg-sunken);
   color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
+  font: 600 10px/1.6 var(--mono);
+  letter-spacing: 0.04em;
 }
 
 .sidebar__icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border: none;
-  border-radius: var(--radius-sm);
-  background: none;
+  border-radius: 9px;
+  background: transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .sidebar__icon-btn:hover {
@@ -579,46 +634,68 @@ onMounted(() => {
   margin-left: auto;
 }
 
+.sidebar__section {
+  margin: 4px 10px 7px;
+  color: var(--faint);
+  font: 650 10.5px/1.4 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
 .sidebar__nav {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 10px;
+  gap: 3px;
+  padding: 0;
   min-height: 0;
   overflow: auto;
 }
 
 .sidebar__item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
-  height: 36px;
-  padding: 0 10px;
+  height: 40px;
+  padding: 0 11px;
   border: none;
-  border-radius: var(--radius-sm);
-  background: none;
+  border-radius: 11px;
+  background: transparent;
   color: var(--muted);
-  font: 500 13px/1.4 var(--sans);
+  font: 550 13.5px/1.4 var(--sans);
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
-.sidebar__item:hover,
-.sidebar__item:focus-visible {
-  background: var(--bg-sunken);
+.sidebar__item:hover {
+  background: var(--bg-hover);
   color: var(--text);
 }
 
 .sidebar__item.active {
   background: var(--accent-soft);
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 650;
 }
 
-.sidebar__item svg {
+.sidebar__item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 11px;
+  bottom: 11px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.sidebar__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
 }
 
@@ -633,30 +710,36 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 8px 10px 12px;
+  padding: 9px 0 0;
   border-top: 1px solid var(--line);
 }
 
 .sidebar__user {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 4px 0;
-  margin-top: 4px;
+  gap: 9px;
+  margin-top: 6px;
+  padding: 9px 8px 4px;
+  border-radius: 12px;
+  background: var(--bg-hover);
 }
 
 .sidebar__avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   flex: 0 0 auto;
-  border-radius: 8px;
-  background: var(--bg-sunken);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--accent), var(--violet));
+  color: var(--accent-contrast);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+[data-theme="dark"] .sidebar__avatar {
+  color: #0c101f;
 }
 
 .sidebar__user-meta {
@@ -670,6 +753,7 @@ onMounted(() => {
   overflow: hidden;
   color: var(--text);
   font-size: 12.5px;
+  font-weight: 600;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -681,21 +765,19 @@ onMounted(() => {
 }
 
 .shell--collapsed .sidebar {
-  flex-basis: 58px;
-}
-
-.shell--collapsed .sidebar__name,
-.shell--collapsed .sidebar__tag,
-.shell--collapsed .sidebar__label,
-.shell--collapsed .sidebar__user-meta {
-  display: none;
+  flex-basis: 68px;
+  padding: 14px 10px 12px;
 }
 
 .shell--collapsed .sidebar__brand {
   justify-content: center;
-  padding: 14px 0 10px;
+  padding: 4px 0 14px;
 }
 
+.shell--collapsed .sidebar__brand-text,
+.shell--collapsed .sidebar__section,
+.shell--collapsed .sidebar__label,
+.shell--collapsed .sidebar__user-meta,
 .shell--collapsed .sidebar__collapse {
   display: none;
 }
@@ -705,8 +787,14 @@ onMounted(() => {
   padding: 0;
 }
 
+.shell--collapsed .sidebar__item.active::before {
+  display: none;
+}
+
 .shell--collapsed .sidebar__user {
   justify-content: center;
+  padding: 6px 0 4px;
+  background: transparent;
 }
 
 .shell--collapsed .sidebar__user .sidebar__icon-btn {
@@ -714,12 +802,35 @@ onMounted(() => {
 }
 
 .main {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 22px 28px 40px;
   background: var(--bg);
+}
+
+.main__bg {
+  position: fixed;
+  inset: 0 0 auto 246px;
+  height: 320px;
+  background: var(--glow);
+  pointer-events: none;
+  transition: left 0.18s ease;
+}
+
+.shell--collapsed .main__bg {
+  left: 68px;
+}
+
+.main__inner {
+  position: relative;
+  z-index: 1;
+  padding: 20px 26px 30px;
+}
+
+.main.main--public {
+  padding: 0;
 }
 
 @media (max-width: 900px) {
@@ -732,52 +843,67 @@ onMounted(() => {
 
   .sidebar {
     flex: 0 0 auto;
+    padding: 10px 12px 8px;
     border-right: none;
     border-bottom: 1px solid var(--line);
   }
 
   .sidebar__brand {
-    padding: 10px 12px 6px;
+    padding: 0 2px 8px;
   }
 
+  .sidebar__section,
   .sidebar__collapse,
-  .sidebar__tag {
+  .sidebar__tag,
+  .sidebar__about {
     display: none;
   }
 
   .sidebar__nav {
     flex-direction: row;
+    gap: 6px;
     overflow-x: auto;
-    padding: 2px 8px 8px;
   }
 
   .sidebar__item {
     width: auto;
-    flex: 0 0 auto;
-    padding: 0 10px;
+    height: 36px;
+    gap: 6px;
+    padding: 0 12px;
+  }
+
+  .sidebar__item.active::before {
+    display: none;
+  }
+
+  .sidebar__label {
+    display: inline;
   }
 
   .sidebar__foot {
     flex-direction: row;
     align-items: center;
-    flex-wrap: wrap;
     gap: 4px;
-    padding: 4px 8px 8px;
+    padding: 8px 0 0;
     border-top: none;
-  }
-
-  .sidebar__about {
-    width: auto;
   }
 
   .sidebar__user {
     margin: 0 0 0 auto;
     padding: 0;
+    background: transparent;
   }
 
   .main {
-    padding: 16px 14px 28px;
     overflow: visible;
+  }
+
+  .main__bg {
+    display: none;
+  }
+
+  .main__inner {
+    padding: 16px 14px 28px;
   }
 }
 </style>
