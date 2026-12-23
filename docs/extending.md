@@ -55,7 +55,7 @@ The driver receives plain snapshots and calls back into the core it was bound to
   "log_tail": …}, summary=…)` — a reviewable change.
 
 The core turns those callbacks into `report` / `submission` events and owns every status
-transition; a driver never writes the database. A container or remote-node backend would
+transition; a driver never writes the database. A container or remote-worker backend would
 implement the same four methods and give each session a worktree and a scoped workspace.
 `LocalWorktreeWorkerDriver` (`agent/local_driver.py`) is the reference implementation.
 

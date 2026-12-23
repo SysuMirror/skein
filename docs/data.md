@@ -52,7 +52,7 @@ migration chain**: if the database file carries another schema version in `agent
 startup refuses it:
 
 ```
-agent database schema 1 is from another release; discard it (this release creates schema 2)
+agent database schema 1 is from another release; discard it (this release creates schema 3)
 ```
 
 Back up the file, discard the old data directory and start fresh. Worker worktrees and

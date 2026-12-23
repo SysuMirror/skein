@@ -72,8 +72,8 @@ Now restart the control plane, then in **工作项**:
 
 1. **新建工作项** — "Fix the off-by-one in the pagination helper", add acceptance lines,
    keep 先出方案 (plan-first) on, and save.
-2. **派单** — a worker session starts and reports a plan; decide it (通过 / 退回修改 /
-   驳回).
+2. **派工** — a worker session starts and reports a plan; decide it (批准方案 / 退回修改 /
+   拒绝).
 3. The worker implements; the submission appears with branch, head, changed files, the
    verification result and the worker's note.
 4. **通过验收** — the work is done and the worktree is released; the branch

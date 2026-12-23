@@ -321,7 +321,7 @@ h1 {
           <span class="identity__name">管理员</span>
           <span class="identity__mail">admin@example.com</span>
         </span>
-        <span class="identity__role">管理员 · 派单与验收</span>
+        <span class="identity__role">管理员 · 派工与验收</span>
         <span class="identity__go" aria-hidden="true">→</span>
       </a>
       <a class="identity" href="/login?as=member">

@@ -15,8 +15,9 @@ body:
     attributes:
       label: What would you like Skein to do?
       description: |
-        If it fits one of the extension points (login provider, code hosting, model
-        gateway, notification channel, intake source), say which — see docs/extending.md.
+        If it fits one of the extension points (login provider, model gateway, worker
+        driver, coding agent, verification or event input), say which — see
+        docs/extending.md.
     validations:
       required: true
   - type: textarea

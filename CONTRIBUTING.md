@@ -41,7 +41,7 @@ For local work against a fake identity provider, see `deploy/dev/README.md`.
 | Path | What lives there |
 | --- | --- |
 | `services/control/` | Control plane (Python/FastAPI): the Super Agent core under `src/skein/agent/`, the HTTP app, authentication, configuration |
-| `services/console/` | Console (Vue 3 + naive-ui): 对话 / 工作项 / 记忆 / 流水 |
+| `services/console/` | Console (Vue 3 + naive-ui): 对话 / 工作项 / 记忆 / 流水 / 这是什么 |
 | `deploy/` | systemd unit, installer, backup/restore, nginx template, docker demo, local dev helpers |
 | `docs/` | Design and operator documentation (English; translations live in `docs/zh-CN/`) |
 
