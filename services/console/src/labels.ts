@@ -113,8 +113,8 @@ export const ACTION_LABEL: Record<string, string> = {
   memory_updated: "更新记忆",
   worker_report: "汇报进展",
   worker_submit: "提交改动",
-  acceptance_repair: "复核发现漏项，原执行者继续修改",
-  acceptance_review: "已复核需求覆盖情况",
+  acceptance_repair: "验收员要求原执行者返工",
+  acceptance_review: "验收员完成复核",
   submission_deferred: "收到补充要求，暂缓提交",
   followups_dispatched: "原执行者继续处理补充要求",
   worker_failed: "执行失败",
@@ -243,6 +243,7 @@ export function decisionResultLabel(decision: { result: Record<string, unknown> 
 
 export function actorLabel(actor: string): string {
   if (actor === "router") return "调度助手";
+  if (actor === "reviewer") return "验收员";
   if (!actor || actor === "system") return "系统";
   if (actor === "worker" || actor.startsWith("ws_")) return "执行端";
   return actor;

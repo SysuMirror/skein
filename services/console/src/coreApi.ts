@@ -69,7 +69,25 @@ export interface VerificationCheck {
   log_tail: string;
 }
 
+export interface CodeReview {
+  state: "passed" | "failed";
+  policies: string[];
+  checks: {
+    area: "standards" | "correctness" | "maintainability" | "tests" | "duplication";
+    verdict: "pass" | "advice" | "block" | "uncertain";
+    reason: string;
+    fix?: string;
+    rule?: string;
+    path?: string;
+    line?: number;
+    removed?: boolean;
+    excerpt?: string;
+  }[];
+}
+
 export interface AcceptanceReport {
+  quality?: CodeReview;
+  reviewer?: string;
   state: "passed" | "failed";
   reason?: string;
   repairs: number;

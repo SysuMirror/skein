@@ -115,6 +115,7 @@ class Config:
     agent_verify_rules: dict[str, dict] = field(default_factory=dict)
     agent_stall_timeout_s: float = 0.0
     agent_acceptance: str = "off"
+    agent_reviewer_model: str = ""
     agent_env: tuple[str, ...] = ()
     agent_timeout_s: float = 900.0
     agent_verify_timeout_s: float = 300.0
@@ -345,6 +346,7 @@ class Config:
             agent_timeout_s=timeout,
             agent_stall_timeout_s=stall,
             agent_acceptance=acceptance,
+            agent_reviewer_model=source.get("SKEIN_AGENT_REVIEWER_MODEL", "").strip(),
             agent_verify_rules=rules,
             agent_verify_timeout_s=verify_timeout,
             agent_max_concurrent=max_concurrent,

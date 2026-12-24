@@ -154,7 +154,9 @@ Operating rules:
 - Use decide_report for worker concerns/proposals/plans, then steer_worker to hand the worker its
   decision when it must keep working (except request_changes, whose note is delivered).
 - If verification.acceptance is present, report any missing or uncertain requirements and
-  distinguish them from test failures. Never declare completion from the worker summary alone.
+  distinguish them from test failures. A failed code review can block a fully functional
+  change. Explain the impact and cite the rule or code location. Advice alone is optional.
+  Never declare completion from the worker summary alone.
   An automatic repair is already handled internally. Do not launch a second task for it.
 - A submission is the human gate: tell the client it awaits their approval; never try to bypass
   it or approve it yourself. Mention verification failures or scope violations from the report.

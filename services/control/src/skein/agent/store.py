@@ -2483,7 +2483,7 @@ class AgentStore:
         rows = self._conn.execute(
             "SELECT d.action, d.args, d.result FROM decisions AS d"
             " JOIN works AS w ON w.id = d.work_id"
-            " WHERE w.thread_id = ? AND d.actor = 'router' AND d.created_at > ?"
+            " WHERE w.thread_id = ? AND d.actor IN ('router', 'reviewer') AND d.created_at > ?"
             " AND d.action IN ('create_work', 'dispatch_work', 'steer_worker', 'decide_report', 'acceptance_repair')"
             " ORDER BY d.created_at ASC, d.rowid ASC",
             (thread_id, since),
