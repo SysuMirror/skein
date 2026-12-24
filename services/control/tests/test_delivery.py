@@ -214,3 +214,82 @@ def test_busy_verdict_excludes_concurrent_mutations(delivery, monkeypatch):
         assert (await approval)["work_status"] == "done"
 
     asyncio.run(scenario())
+
+
+def test_preview_route_requires_human_reviewer_and_bound_revision(delivery, rigs):
+    from helpers import machine, signed_in
+
+    core, wid, _ = delivery
+
+    async def prepare():
+        await core.dispatch_work(wid)
+        await core.wait_workers()
+
+    asyncio.run(prepare())
+    sub = core.store.latest_submission_for_work(wid)
+    client = rigs(agent=core).client
+    path = f"/internal/agent/works/{wid}"
+    member = signed_in("reader", "member")
+    admin = signed_in("person", "admin")
+    assert "preview_url" not in client.get(path, headers=member).json()["delivery"]
+    url = path + f"/preview/{sub['id']}/{FIRST}"
+    assert client.get(url).status_code == 401
+    for headers in [machine(), member]:
+        assert client.get(url, headers=headers).status_code == 403
+        assert client.post(url, headers=headers, json={}).status_code == 403
+    assert client.get(url.replace(FIRST, SECOND), headers=admin).status_code == 409
+    opened = client.get(url, headers=admin, follow_redirects=False)
+    assert opened.status_code == 303
+    assert opened.headers["location"] == "https://preview.invalid/" + FIRST
+    assert opened.headers["cache-control"] == "no-store"
+    assert opened.headers["referrer-policy"] == "no-referrer"
+
+
+def test_embedded_preview_blocks_expired_access_and_reaps_after_restart(delivery, rigs):
+    import time
+
+    from fastapi.responses import Response
+    from helpers import signed_in
+
+    from skein.agent.delivery import Delivery
+
+    core, wid, adapter = delivery
+    adapter.write_text(adapter.read_text().replace('close="closed"', 'expire="expired", close="closed"')
+                       .replace('smoke=True,', 'smoke=True, embedded=True, preview_only=True, '
+                                'expires_at=int(__import__("time").time())+600,'))
+    calls = []
+
+    async def handle(sid, head, user, body):
+        calls.append((sid, head, user, body))
+        return Response("ok")
+
+    async def prepare():
+        core.delivery.preview_handler = handle
+        await core.dispatch_work(wid)
+        await core.wait_workers()
+
+    asyncio.run(prepare())
+    sub = core.store.latest_submission_for_work(wid)
+    url = f"/internal/agent/works/{wid}/preview/{sub['id']}/{FIRST}"
+    client = rigs(agent=core).client
+    admin = signed_in("reviewer", "admin")
+    assert client.get(url, headers=admin).text == "ok"
+    assert client.post(url, headers=admin, content="unsafe").status_code == 415
+    assert client.post(url, headers=admin, json={}).text == "ok"
+    assert calls == [(sub["id"], FIRST, "reviewer", b) for b in (None, b"{}")]
+    record = core.delivery.current(sub)
+    core.store.save_delivery(sub, "system", {**record, "expires_at": int(time.time()) - 1})
+    assert client.get(url, headers=admin).status_code == 409
+    assert client.post(url, headers=admin, json={}).status_code == 409
+    with pytest.raises(ConflictError, match="delivery_gate_blocked"):
+        asyncio.run(core.review(wid, "approve", **version(sub)))
+    fresh = Delivery(core.store, core.delivery.command)
+    asyncio.run(fresh.reap())
+    assert core.store.delivery_state(sub["id"])["state"] == "expired"
+    assert not core.store.due_previews(time.time())
+    assert core.store.pending_submission_for_work(wid)["id"] == sub["id"]
+    asyncio.run(core.deliver(wid, "preview", **version(sub)))
+    assert client.get(url, headers=admin).text == "ok"
+    assert asyncio.run(core.review(wid, "approve", **version(sub)))["work_status"] == "done"
+    assert client.get(url, headers=admin).status_code == 409
+    assert fresh.current(sub)["state"] == "closed"

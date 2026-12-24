@@ -319,7 +319,8 @@ export interface Delivery {
   state: string;
   head_sha: string;
   submission_id: string;
-  preview_url?: string;
+  expires_at?: number;
+  preview_only?: boolean;
   pr_url?: string;
 }
 

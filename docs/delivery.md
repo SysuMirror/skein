@@ -84,7 +84,7 @@ Implement these methods in the private deployment layer. Raise on any failed che
   trusted experiments only. Use isolated compute for untrusted changes.
 - Run preview code with no delivery or production credentials, separate test data,
   per-revision storage and network limits. Require sign-in at the preview gateway.
-  URLs are visible to work readers. Use HTTPS without credentials, query strings,
+  The launch URL is restricted to reviewers. Use HTTPS without credentials, query strings,
   fragments or bearer paths. Plain HTTP is accepted only on loopback for testing.
 - Validate webhook signatures and repository identity, deduplicate events, isolate
   branch namespaces and expire abandoned environments independently. Verify the
@@ -92,3 +92,62 @@ Implement these methods in the private deployment layer. Raise on any failed che
 - The reference helper expects one integration writer and fast-forward branches.
   Enforce branch protection and prevent unreviewed writes at the host. For multiple
   writers or protected merge queues, use the hosting service's own atomic controls.
+
+## Full application previews
+
+The console opens `GET /internal/agent/works/{ref}/preview/{submission_id}/{head_sha}`.
+Access requires a signed-in human with `work.review`, a pending submission, current
+passing checks and a live deployment. Every entry is audited. Read-only clients
+receive deployment status without the target URL. The response is never cached.
+Redirect destinations must enforce their own login on every request.
+
+The command can return an integer `expires_at` in Unix seconds, up to 31 days in
+the future. Access stops at that instant. The control process looks for due
+environments at startup and every 30 seconds. Implement the idempotent `expire`
+action to stop processes, close connections and delete per-preview storage.
+Return `{"state":"expired","head_sha":"..."}`. Keep the pending submission and PR.
+An interrupted cleanup is retried after restart. Set an independent host deadline
+as well so the runtime exits if control is down. A reviewer can start it again.
+The Git provider can return a pair of URL and deadline from `preview` and implement
+`expire(branch, sha)`.
+
+For an existing artifact that requires a human verdict only, the adapter can
+explicitly return `preview_only: true`. The PR URL is optional in this mode.
+Approval calls `close`, records the verdict and leaves both branches untouched.
+A preview-only submission cannot be released.
+
+### Private runtime and console mounting
+
+A trusted host can register an asynchronous `agent.delivery.preview_handler`
+before starting the control service. Return `embedded: true` and a deadline
+instead of a preview URL. The handler receives the submission ID, commit, signed-in
+subject and either `None` for the initial GET or a JSON byte string for a POST.
+It returns a Starlette response. Each request passes the same access and version
+checks. Keep the handler outside the candidate checkout. Serve only a trusted
+shell on the control origin. Run candidate JavaScript on a separate origin or
+in an opaque sandboxed frame. Restrict messages, methods and paths to the
+specific application and bind connections to the user and runtime instance.
+Never forward login cookies, master tokens or arbitrary headers to the guest.
+
+A separate control instance can be mounted under a prefix. For example, compile
+the console with Vite base `/review/console/`, strip `/review` at the private
+gateway and use the existing identity provider. An operator may inject
+`<meta name="skein-review-portal" content="/review/">` into the primary console
+HTML to show a same-origin navigation shortcut for reviewers. The gateway
+must enforce authentication independently. No prefix or shortcut is required
+for the default installation.
+
+### Linux reference runner
+
+[preview_sandbox.py](../deploy/scripts/preview_sandbox.py) starts a process with
+a fresh user, network and PID namespace, an isolated filesystem root, loopback
+networking, dropped capabilities, no privilege escalation and resource limits.
+It requires Linux with user namespaces, util-linux, iproute2 and Python. Supply
+an absolute guest executable. For example, run
+`python3 -I preview_sandbox.py --root "$ROOTFS" /usr/bin/python -I /app/server.py`.
+Use a clean private root per revision with pinned dependencies, a separate
+build workspace and no live keys, host mounts, control sockets or shared home.
+Close inherited descriptors. Use only scoped sockets for required services.
+Manage the entire process group, enforce a deadline and remove the root on exit.
+Per-process resource limits do not cap aggregate usage. Use cgroups, disk
+quotas and stronger VM isolation for untrusted multi-tenant workloads.

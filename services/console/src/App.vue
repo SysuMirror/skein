@@ -22,6 +22,15 @@ const mainPanel = ref<HTMLElement | null>(null);
 const store = useConsoleStore();
 const route = useRoute();
 const router = useRouter();
+const portalPath = document.querySelector<HTMLMetaElement>('meta[name="skein-review-portal"]')?.content;
+const portal = computed(() => {
+  if (!store.can("work.review") || !portalPath || !/^\/[\w/-]+$/.test(portalPath)) return "";
+  const target = new URL(portalPath, location.origin);
+  return target.origin === location.origin ? target.pathname : "";
+});
+function enterPortal() {
+  if (portal.value) location.assign(portal.value);
+}
 
 const lightOverrides: GlobalThemeOverrides = {
   common: {
@@ -238,6 +247,9 @@ onMounted(() => {
               <button v-for="item in NAV" :key="item.key" :aria-current="navActive(item.key) ? 'page' : undefined"
                 @click="openNav(item.key)">
                 <Icon :name="item.icon" :size="24" :weight="navActive(item.key) ? 'fill' : 'duotone'" />{{ item.label }}
+              </button>
+              <button v-if="portal" @click="enterPortal">
+                <Icon name="check" :size="24" weight="duotone" />验收
               </button>
               <button v-if="phone" @click="account = true">
                 <Icon name="account" :size="24" weight="duotone" />我的
@@ -507,7 +519,7 @@ onMounted(() => {
   .main__inner:not(.workspace) { padding: 0 12px 16px; }
   .rail { grid-row: 2; padding: 0 0 env(safe-area-inset-bottom); border: 0; border-top: 1px solid var(--line); }
   .home { display: none; }
-  .rail nav { display: grid; grid-template-columns: repeat(5, 1fr); width: 100%; gap: 0; }
+  .rail nav { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: 100%; gap: 0; }
   .rail button { width: 100%; height: 58px; gap: 2px; font-size: 11px; }
   .rail button[aria-current] { background: transparent; }
 }

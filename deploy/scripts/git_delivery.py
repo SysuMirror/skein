@@ -38,6 +38,9 @@ def deliver(task, mirror, provider, *, integration="develop", production="main",
     def reply(state, **fields):
         return {"head_sha": head, "state": state, **fields}
 
+    if action == "expire":
+        provider.expire(candidate, head)
+        return reply("expired")
     if action == "close":
         provider.close(candidate, head)
         return reply("closed")
@@ -53,7 +56,10 @@ def deliver(task, mirror, provider, *, integration="develop", production="main",
         pr_url = provider.pull_request(candidate, integration, head)
         url = provider.preview(candidate, head)
         provider.check(candidate, head)
-        return reply("ready", pr_url=pr_url, preview_url=url, smoke=True)
+        ttl = {}
+        if isinstance(url, tuple):
+            url, ttl["expires_at"] = url
+        return reply("ready", pr_url=pr_url, preview_url=url, smoke=True, **ttl)
     if action not in ("integrate", "release"):
         raise ValueError("unknown action")
 

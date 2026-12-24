@@ -14,7 +14,8 @@ import functools
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
 from pydantic import Field
 
 from skein import access
@@ -424,7 +425,7 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             "reports": core.store.list_reports_for_work(work_id, limit=50),
             "submissions": core.store.list_submissions_for_work(work_id, limit=50),
             "latest_submission": latest,
-            "delivery": core.delivery.current(latest) if core.delivery and latest else None,
+            "delivery": core.delivery.public(latest) if core.delivery and latest else None,
             "events": core.store.events_for_work(work_id, limit=200),
             "decisions": core.store.list_decisions(work_id=work_id, limit=100),
             "overlaps": core.work_overlaps(work_id),
@@ -470,15 +471,44 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             submission_id=body.submission_id,
         )
 
+    @router.get("/works/{ref}/preview/{sid}/{head}")
+    @router.post("/works/{ref}/preview/{sid}/{head}")
+    @guarded
+    async def open_preview(
+        ref: str, sid: str, head: str, request: Request, principal: Any = review,
+    ) -> Response:
+        if not core.delivery:
+            raise ConflictError("delivery_disabled")
+        entry = request.method == "GET"
+        current = core.delivery.open_preview(ref, sid, head, principal.label, audit=entry)
+        if current.get("embedded") and core.delivery.preview_handler:
+            if not entry and request.headers.get("content-type", "").split(";")[0] != "application/json":
+                raise HTTPException(415, "json_required")
+            # Never forward control-plane cookies, authorization headers or a raw Request.
+            body = None if entry else await request.body()
+            try:
+                response = await core.delivery.preview_handler(sid, head, principal.sub, body)
+            except Exception:  # noqa: BLE001 - keep adapter diagnostics private
+                raise HTTPException(502, "preview_unavailable") from None
+        elif entry and current.get("preview_url"):
+            response = RedirectResponse(current["preview_url"], status_code=303)
+        else:
+            raise ConflictError("delivery_gate_blocked")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
     @router.post("/works/{ref}/delivery/{action}")
     @guarded
     async def delivery(
         ref: str, action: Literal["preview", "release"], body: DeliveryIn, principal: Any = review,
     ) -> dict:
-        return await core.deliver(
+        result = await core.deliver(
             ref, action, actor=principal.label, head_sha=body.head_sha,
             submission_id=body.submission_id,
         )
+        result.pop("preview_url", None)
+        return result
 
     # ---------------- reports ----------------
 
