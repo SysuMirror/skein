@@ -5,6 +5,7 @@ import {
   logoutRequest,
   probeSession,
   type SessionInfo,
+  type ProjectInfo,
   type SessionUser,
 } from "./api";
 
@@ -20,6 +21,7 @@ export const useConsoleStore = defineStore("console", {
     authLoginUrl: "",
     user: null as SessionUser | null,
     permissions: [] as string[],
+    projects: [] as ProjectInfo[],
     authDown: false,
   }),
   getters: {
@@ -45,6 +47,7 @@ export const useConsoleStore = defineStore("console", {
       this.connected = false;
       this.user = null;
       this.permissions = [];
+      this.projects = [];
       this.error = null;
     },
     async refresh() {
@@ -68,6 +71,7 @@ export const useConsoleStore = defineStore("console", {
       this.authLoginUrl = session.login_url ?? "";
       this.user = session.user ?? null;
       this.permissions = session.permissions ?? [];
+      this.projects = session.projects ?? [];
       this.connected = this.user != null;
       this.authDown = false;
     },

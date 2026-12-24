@@ -21,6 +21,7 @@ from skein.api import create_app
 from skein.auth_providers import build as build_authenticator
 from skein.config import Config
 from skein.llm import OpenAICompatModel
+from skein.projects import load_projects
 
 USAGE = """usage: python -m skein [COMMAND]
 
@@ -113,7 +114,14 @@ def build(cfg: Config | None = None) -> tuple:
     try:
         cfg = cfg if cfg is not None else Config.from_env()
         authenticator = build_authenticator(cfg)
-        agent = build_agent(cfg)
+        default, profiles = load_projects(cfg)
+        projects = {}
+        for key, profile in profiles.items():
+            project = build_agent(profile.config)
+            if project.delivery:
+                project.delivery.preview_handler = profile.handler
+            projects[key] = (profile.title, project)
+        agent = projects[default][1] if default else build_agent(cfg)
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc
 
@@ -124,6 +132,7 @@ def build(cfg: Config | None = None) -> tuple:
         authenticator=authenticator,
         docs=cfg.api_docs,
         console_dir=cfg.console_dir or None,
+        projects=projects,
     )
     return app, cfg
 
@@ -149,7 +158,7 @@ def serve() -> None:
             "model gateway is not configured: set SKEIN_LLM_BASE, SKEIN_LLM_KEY and"
             " SKEIN_AGENT_MODEL, otherwise Router turns report errors"
         )
-    if cfg.agent_worker == "off":
+    if cfg.agent_worker == "off" and not cfg.projects_file:
         log.warning(
             "no worker driver configured (SKEIN_AGENT_WORKER=off): work can be filed and"
             " planned but not executed"

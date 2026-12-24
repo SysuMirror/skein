@@ -24,6 +24,7 @@ const route = useRoute();
 const router = useRouter();
 const portalPath = document.querySelector<HTMLMetaElement>('meta[name="skein-review-portal"]')?.content;
 const portal = computed(() => {
+  if (store.projects.length && store.can("work.review")) return "#/works?status=review";
   if (!store.can("work.review") || !portalPath || !/^\/[\w/-]+$/.test(portalPath)) return "";
   const target = new URL(portalPath, location.origin);
   return target.origin === location.origin ? target.pathname : "";

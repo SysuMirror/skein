@@ -39,6 +39,7 @@ same decision ledger.
 | Module | Responsibility |
 | --- | --- |
 | `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, runs uvicorn |
+| `projects.py` | Trusted project catalog, separate databases, workers and delivery providers behind shared authorization |
 | `config.py` | Every environment key, read in one place (validation for auth, drivers, containers, daemon, intake limits, watchdog) |
 | `api.py` | `create_app`: health, metrics, session, `/internal/logs`, the mounted agent router, static console; lifespan runs `recover()` and starts Router/Pulse/Watchdog loops, shutdown calls `aclose()` |
 | `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person |

@@ -169,8 +169,12 @@ def test_git_delivery_uses_immutable_candidates_and_fresh_base(tmp_path):
         return deliver({"action": action, "submission_id": "sub_" + head,
                         "head_sha": head, "base_sha": base}, mirror, host)
 
-    for head in [first, second]:
-        assert run("preview", head)["smoke"]
+    host.preview.return_value = "https://preview.example.invalid"
+    assert run("preview", first)["smoke"]
+    host.preview.return_value = (None, 1234567890)
+    preview = run("preview", second)
+    assert preview["embedded"] and preview["smoke"] and preview["expires_at"] == 1234567890
+    assert "preview_url" not in preview
     host.check.side_effect = TimeoutError
     assert run("integrate", first)["state"] == "preview_failed"
     assert git("rev-parse", "develop", cwd=server) == base
