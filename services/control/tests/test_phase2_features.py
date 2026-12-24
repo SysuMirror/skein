@@ -321,7 +321,7 @@ def test_failed_router_action_queues_a_notice_and_can_be_corrected(tmp_path):
         assert notice["status"] == models.EVENT_PENDING
         assert notice["payload"]["failures"][0]["action"] == "create_work"
         messages = store.thread_messages(thread["id"], limit=20)
-        assert any(m["role"] == "system" and "did not succeed" in m["content"] for m in messages)
+        assert any(m["role"] == "system" and "部分操作未能执行" in m["content"] for m in messages)
         second = asyncio.run(core.run_once())
         assert second["ok"] is True
         works = store.list_works(limit=10)

@@ -316,8 +316,9 @@ const effectiveVerificationState = computed(
 );
 const scopeState = computed(() => submission.value?.scope_check?.state ?? "skipped");
 const scopeViolations = computed(() => submission.value?.scope_check?.violations ?? []);
+const pendingFollowups = computed(() => detail.value?.followups?.pending ?? 0);
 const gateBlocked = computed(
-  () => effectiveVerificationState.value === "failed" || scopeState.value === "violated",
+  () => pendingFollowups.value > 0 || effectiveVerificationState.value === "failed" || scopeState.value === "violated",
 );
 const canRerunVerification = computed(
   () =>
@@ -409,7 +410,9 @@ async function steerWork(work: AgentWork) {
     const result = await steerAgentWork(work.code, text);
     steerText.value = "";
     message.success(
-      result.queued ? "已排队，下次执行时生效" : "已发送补充说明",
+      result.session_status === "submitted"
+        ? "补充要求已排队，请退回修改以继续处理"
+        : result.queued ? "已排队，等待执行者接收" : "已发送补充说明",
     );
     await refreshAll();
   } catch (err) {
@@ -477,7 +480,7 @@ async function reviewWork(decision: "approve" | "reject" | "request_changes") {
   }
   const override = decision === "approve" && gateBlocked.value && reviewOverride.value;
   if (decision === "approve" && gateBlocked.value && !override) {
-    message.warning("验证失败或超出范围：需勾选越过门禁并填写说明");
+    message.warning("还有未解决的验收问题，请退回修改或填写例外说明");
     return;
   }
   if (override && !note) {
@@ -855,6 +858,15 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div v-if="detail.followups?.total" class="block followups" role="status">
+            <h4>
+              最近补充 ·
+              <template v-if="pendingFollowups">{{ pendingFollowups }} 条等待送达</template>
+              <template v-else>已送达，请核对实现结果</template>
+            </h4>
+            <div>{{ detail.followups.latest }}</div>
+          </div>
+
           <div v-if="canOperate" class="detail__actions">
             <button
               v-if="detail.work.status === 'open'"
@@ -966,7 +978,8 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <p v-if="gateBlocked && submission.status === 'pending'" class="gate-warning" role="status">
-              验证未通过或改动超出范围：直接通过会被门禁拦截；确需通过请勾选越过门禁并写明理由。
+              <template v-if="pendingFollowups">还有 {{ pendingFollowups }} 条补充未送达。请退回修改，让原执行者一并处理。</template>
+              <template v-else>验证未通过或改动超出范围，请核对后再决定是否通过。</template>
             </p>
             <details v-if="verificationLog" class="fold">
               <summary>{{ rerunVerification ? "首次验证日志" : "验证日志" }}</summary>
@@ -1010,7 +1023,7 @@ onBeforeUnmount(() => {
               ></textarea>
               <label v-if="gateBlocked" class="decide__override">
                 <input v-model="reviewOverride" type="checkbox" :disabled="busy === `review:${workCode}`" />
-                <span>越过门禁通过（验证失败/范围越界仍批准，会记入调度记录）</span>
+                <span>仍然通过验收（需说明理由，将记入调度记录）</span>
               </label>
               <div class="decide__actions">
                 <button
@@ -1503,6 +1516,11 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.followups {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .detail__actions {

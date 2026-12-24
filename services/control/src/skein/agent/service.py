@@ -751,6 +751,27 @@ class SuperAgent:
             except Exception:
                 log.warning("pulse failed", exc_info=True)
 
+    def _announced_submissions(self, thread_id: str) -> set[str]:
+        """Avoid repeating a review request while it is still at the end of the chat."""
+        announced: set[str] = set()
+        for message in reversed(self.store.recent_thread_messages(thread_id, limit=6)):
+            if message["role"] != "assistant":
+                break
+            event = self.store.get_event(str(message["event_id"]))
+            if not event:
+                break
+            payload = event["payload"]
+            if event["type"] == models.EVENT_SUBMISSION:
+                announced.add(str(payload.get("submission_id") or ""))
+            elif event["type"] == models.EVENT_TICK:
+                announced.update(
+                    str(item["submission_id"]) for item in payload.get("items", [])
+                    if isinstance(item, dict) and item.get("submission_id")
+                )
+            else:
+                break
+        return announced
+
     def pulse_once(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """Deterministically enqueue at most one tick per thread with overdue items."""
         current = time.time() if now is None else float(now)
@@ -810,7 +831,9 @@ class SuperAgent:
                 float(session["updated_at"]),
                 self.store.last_worker_activity(session_id, str(work["id"])),
             )
-            if current - last < threshold:
+            # The local driver can still be editing without emitting a report.
+            stall_window = float(getattr(self.driver, "stall_timeout_s", 0.0) or 0.0)
+            if current - last < max(threshold, stall_window):
                 continue
             items.append(
                 {
@@ -852,6 +875,12 @@ class SuperAgent:
         created: list[dict[str, Any]] = []
         for thread_id, thread_items in by_thread.items():
             if self.store.pending_tick_count(thread_id) > 0:
+                continue
+            announced = self._announced_submissions(thread_id)
+            thread_items = [
+                item for item in thread_items if item.get("submission_id") not in announced
+            ]
+            if not thread_items:
                 continue
             text = "Pulse reminder: {count} item(s) need attention: {kinds}".format(
                 count=len(thread_items),
@@ -1107,6 +1136,22 @@ class SuperAgent:
             attached = self.store.list_project_sessions_for_thread(thread_id)
             if attached:
                 session = attached[0]
+        # Exact file sets can identify an accidental second assignment. Broad globs
+        # and intentionally parallel experiments still use the normal overlap advisory.
+        files = set(models.clean_scope(action.get("scope")).get("allow", []))
+        if (
+            session and action.get("parallel") is not True and files
+            and not any(char in path for path in files for char in "*?[")
+        ):
+            for sub in self.store.active_subscriptions_for_thread(thread_id):
+                if sub["session_status"] == models.SESSION_SUBMITTED:
+                    continue
+                other = self.store.get_work(sub["work_id"])
+                if (
+                    other and other["session_id"] == session["id"]
+                    and set(other["scope"].get("allow", [])) == files
+                ):
+                    raise ConflictError(f"same_files_in_progress: {other['code']}")
         if session is None:
             title = str(action.get("title") or "").strip() or "未命名项目"
             session = self.create_project_session(
@@ -1530,7 +1575,7 @@ class SuperAgent:
                     "head_sha": s["head_sha"],
                     "base_sha": s["base_sha"],
                     "changed_files": s["changed_files"],
-                    "verification": s["verification"],
+                    "verification": models.effective_verification(s),
                     "scope_check": s["scope_check"],
                     "summary": s["summary"][:500],
                 }
@@ -1558,6 +1603,7 @@ class SuperAgent:
                     for r in reports
                 ],
                 "latest_submission": submissions[0] if submissions else None,
+                "followups": self.store.followups_for_work(str(work["id"])),
                 "recent_decisions": [
                     {"actor": d["actor"], "action": d["action"], "created_at": d["created_at"]}
                     for d in self.store.list_decisions(work_id=str(work["id"]), limit=10)
@@ -1685,6 +1731,14 @@ class SuperAgent:
                 if work_row is None or self.driver is None:
                     break
                 work = self._brief(work_row)
+                self.store.record_decision(
+                    actor="system",
+                    action="followups_dispatched",
+                    args={"count": len(items)},
+                    result={"ok": True, "count": len(items)},
+                    work_id=work.id,
+                    session_id=session_id,
+                )
                 snap = session_snapshot(session)
                 driver = self.driver
                 current_run = lambda snap=snap, work=work, text=text, driver=driver: driver.steer(
@@ -1973,6 +2027,22 @@ class SuperAgent:
         work = self.store.get_work(str(session["work_id"]))
         if work is None:
             raise ValueError("work_not_found")
+        # A submission normally moves the session out of active. Leave it active if a
+        # follow-up arrived mid-run so _watch_worker can drain the inbox on this branch.
+        # No await separates the inbox check from create_submission.
+        if session["status"] == models.SESSION_ACTIVE and self._running_for(str(session_id)):
+            pending = self.store.pending_inbox(str(session_id))
+            if pending:
+                result = {"status": "deferred", "pending": len(pending)}
+                self.store.record_decision(
+                    actor=str(session_id),
+                    action="submission_deferred",
+                    args={"head_sha": head_sha},
+                    result={"ok": True, **result},
+                    work_id=str(work["id"]),
+                    session_id=str(session_id),
+                )
+                return result
         scope_check = models.check_scope(changed_files or [], work.get("scope") or {})
         submission = self.store.create_submission(
             work_id=str(session["work_id"]),
@@ -2268,6 +2338,8 @@ class SuperAgent:
                 blocked_reasons.append("verification_failed")
             if str(scope.get("state") or "skipped") == "violated":
                 blocked_reasons.append("scope_violated")
+            if self.store.pending_inbox(str(submission["session_id"])):
+                blocked_reasons.append("pending_followups")
             if blocked_reasons and not override:
                 raise ConflictError("gate_blocked")
             if blocked_reasons and override and not clean_note:
@@ -2627,8 +2699,10 @@ class SuperAgent:
                 continue
             verification = models.effective_verification(submission)
             scope = models.effective_scope(submission)
+            pending = self.store.followups_for_work(str(work["id"])).get("pending", 0)
             blocked = (
-                str(verification.get("state") or "skipped") == "failed"
+                pending > 0
+                or str(verification.get("state") or "skipped") == "failed"
                 or str(scope.get("state") or "skipped") == "violated"
             )
             items.append(
@@ -2643,6 +2717,7 @@ class SuperAgent:
                     "verification_state": str(verification.get("state") or "skipped"),
                     "scope_state": str(scope.get("state") or "skipped"),
                     "blocked": blocked,
+                    "pending_followups": pending,
                     "created_at": submission["created_at"],
                     "age_seconds": max(0.0, time.time() - float(submission["created_at"])),
                 }

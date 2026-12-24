@@ -102,12 +102,21 @@ correct or explain the failure instead of leaving a false success reply.
 notices each turn and surfaces only what needs the client; `GET /internal/agent/todos`
 aggregates cross-conversation todos. Pulse is a deterministic loop (no model call) that
 checks overdue items every `SKEIN_PULSE_INTERVAL` with `SKEIN_FEEDBACK_COOLDOWN`
-deduplication and enqueues one `tick` event per conversation.
+deduplication and enqueues one `tick` event per conversation. Pulse skips submissions
+already announced in the trailing run of review notifications (up to six messages). Other submissions and the review queue stay visible.
 
 **Full-duplex steer and concurrency.** `steer_worker` and direct-through follow-ups never
 fail with `worker_busy`: they are accepted `202` and appended to `session_inbox`. After a
 run ends, if the session is still active and has queued input, the core consumes and merges
-it into the next `driver.steer` round. Cancellation drops pending inbox rows (`inbox_dropped`).
+it into the next `driver.steer` round. When input is pending at submission time, a tracked
+run defers review and continues in the same worktree. Only the combined submission enters
+review. Work details and Router inspection show the latest follow-up and pending count.
+Delivery means the instruction reached the driver, not that the change passed verification.
+Input arriving during review blocks ordinary approval until a reviewer requests changes
+or explicitly overrides with a reason. Cancellation drops pending inbox rows (`inbox_dropped`).
+Router-created work targeting exactly the same explicit files as a running or waiting
+subscription in this project and conversation is blocked unless explicitly requested as
+`parallel=true`. Glob scopes continue to use overlap warnings.
 `SKEIN_AGENT_MAX_CONCURRENT` (default 2) bounds live runs; extra dispatches become `queued`
 works and are promoted FIFO when a slot frees. Dispatch returns scope `overlap_with` hints
 and submissions carry `base_sha`.

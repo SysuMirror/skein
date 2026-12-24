@@ -519,6 +519,9 @@ changes, and stop. Do not push.
             work,
             f"""IMPLEMENT
 {self._work_brief(work)}
+Continue from the existing edits and commits in this worktree. Apply the following
+updates in order. Later corrections supersede earlier conflicting requirements.
+Keep all unaffected requirements and tests. Verify the combined result.
 New instruction from the manager/client:
 {text}
 Implement it in this worktree, run the verification command, commit all changes, and stop.
