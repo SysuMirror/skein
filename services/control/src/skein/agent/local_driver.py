@@ -453,6 +453,19 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             result[name] = await self._git(path, "cat-file", "blob", oid)
         return result
 
+    async def integration_evidence(self, session_id: str, head: str, target: str, previous: str) -> str:
+        """Check the exact revisions recorded by delivery, including on a later rerun."""
+        info = self._info(session_id)
+        if info["base"] != target:
+            raise RuntimeError("review baseline differs from integration target")
+        path = Path(info["worktree"])
+        for revision in (target, previous):
+            await self._git(path, "--no-replace-objects", "merge-base", "--is-ancestor", revision, head)
+        return (
+            f"GIT verified merge: candidate {head[:12]} includes both the updated target {target[:12]} "
+            f"and prior submission {previous[:12]} as ancestors. Diff is relative to the updated target."
+        )
+
     async def acceptance_diff(self, session_id: str, head: str) -> str:
         info = self._info(session_id)
         path = Path(info["worktree"])

@@ -2603,6 +2603,15 @@ class SuperAgent:
             work_id=str(work["id"]),
             session_id=str(submission["session_id"]),
         )
+        if (
+            self.delivery and self.delivery.current(updated)["state"] == "waiting"
+            and self.delivery.eligible(updated)
+        ):
+            # verify_submission already owns the work lock.
+            try:
+                await self.delivery.preview(updated, "system")
+            except ConflictError:
+                pass  # Same retryable deployment failure as a first submission.
         return updated
 
     @serialized

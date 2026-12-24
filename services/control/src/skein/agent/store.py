@@ -2040,6 +2040,18 @@ class AgentStore:
                     },
                 )
 
+    def integration_request(self, session_id: str) -> tuple[str, str] | None:
+        """Closing a superseded preview replaces its state, but retains the delivery audit."""
+        rows = self._conn.execute(
+            "SELECT result FROM decisions WHERE session_id = ? AND action = 'delivery'"
+            " ORDER BY created_at DESC, rowid DESC", (session_id,),
+        )
+        for row in rows:
+            result = _json_object(row["result"])
+            if result.get("state") in ("stale", "conflict"):
+                return result["target_sha"], result["head_sha"]
+        return None
+
     def acceptance_updates(self, session_id: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT coalesce(nullif(e.text, ''), i.text) AS text, i.created_at AS at FROM session_inbox i"

@@ -27,6 +27,9 @@ Exactly one item per numbered requirement, in order. line is the 1-based number 
 numbered evidence. Cite implementation or assertion lines for code behavior. Cite a numbered
 TEST line for commands or verification, including test-only criteria. Never use 0 for met.
 A passing review must cite at least one substantive added or removed line, not only headers.
+For integration instructions cite the verified GIT line identified by integration_line.
+It establishes ancestry, not functional correctness. Evaluate behavior using the changes
+and tests. Unchanged target code is absent from a diff against the updated target.
 Use 0 if absent for missing or uncertain. Evidence must name the concrete behavior or gap,
 in the client's language (Chinese for Chinese requests). Do not include commands. Keep each explanation under 150 characters."""
 
@@ -64,7 +67,10 @@ def _validate(raw: Any, requirements: list[str], lines: list[str]) -> list[dict]
     return results
 
 
-async def _inspect(reviewer: AcceptanceAgent, requirements: list[str], diff: str, verification: dict) -> dict:
+async def _inspect(
+    reviewer: AcceptanceAgent, requirements: list[str], diff: str, verification: dict,
+    integration: str = "",
+) -> dict:
     if not diff.strip() or len(diff) > 48000 or "GIT binary patch" in diff or "Binary files " in diff:
         return _blocked("改动为空、过大或含二进制内容，请人工核对。")
     if not requirements or len(requirements) > 32 or sum(map(len, requirements)) > 14000:
@@ -75,7 +81,11 @@ async def _inspect(reviewer: AcceptanceAgent, requirements: list[str], diff: str
         lines.append(redact.redact_text(f"TEST {check['name']} {check['state']}"))
     tail = redact.redact_text(verification.get("log_tail", "")[-2000:])
     lines.extend(f"TEST {text}" for text in tail.splitlines() if text.strip())
+    last_test_line = len(lines)
+    if integration:
+        lines.append(integration)
     data = {
+        **({"integration_line": len(lines)} if integration else {}),
         "requirements": [{"id": i, "text": text} for i, text in enumerate(requirements, 1)],
         "evidence": "\n".join(f"{i} {line}" for i, line in enumerate(lines, 1)),
     }
@@ -94,7 +104,7 @@ async def _inspect(reviewer: AcceptanceAgent, requirements: list[str], diff: str
             messages.append({"role": "user", "content": (
                 f"Invalid response ({exc}). Return exactly {len(requirements)} items numbered 1 through "
                 f"{len(requirements)}. Cite evidence lines 1 through {len(lines)} for met. "
-                f"Verification-only requirements can cite TEST line {len(lines)}."
+                f"Verification-only requirements can cite TEST line {last_test_line}."
             )})
     passed = all(i["state"] == "met" for i in items)
     return {"state": "passed" if passed else "failed", "items": items}
@@ -141,7 +151,12 @@ async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: 
             independent = await cases.evaluate(core, driver, session_id, requirements, changed, prior)
             if independent and await driver.acceptance_diff(session_id, head) != diff:
                 raise RuntimeError("case adapter changed the candidate")
-            report = await asyncio.wait_for(_inspect(core.reviewer, requirements, diff, verification), 120)
+            integration = ""
+            if request := store.integration_request(session_id):
+                integration = await driver.integration_evidence(session_id, head, *request)
+            report = await asyncio.wait_for(
+                _inspect(core.reviewer, requirements, diff, verification, integration), 120,
+            )
             if report["items"]:
                 policies = await driver.review_policies(session_id, changed)
                 quality = await asyncio.wait_for(core.reviewer.quality(requirements, diff, policies), 120)
