@@ -1341,7 +1341,10 @@ class AgentStore:
             ).fetchall()
             if not rows:
                 return None
-            event_ids = [str(row["id"]) for row in rows]
+            # An implicit action (e.g. create_session) belongs to one conversation.
+            # Keep the oldest ready thread and leave the others pending for later turns.
+            thread_id = rows[0]["thread_id"]
+            event_ids = [str(row["id"]) for row in rows if row["thread_id"] == thread_id]
             batch_id = _new_id("batch")
             turn_id = _new_id("turn")
             marks = ",".join("?" for _ in event_ids)
