@@ -39,6 +39,7 @@ same decision ledger.
 | Module | Responsibility |
 | --- | --- |
 | `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, runs uvicorn |
+| `frontend_trial.py` | Isolated single-file frontend and a policy-bound, read-only JSON proxy |
 | `project_hub.py` | Optional project registry, repository discovery, isolated trials and scoped resource bindings |
 | `projects.py` | Trusted project catalog, separate databases, workers and delivery providers behind shared authorization |
 | `config.py` | Every environment key, read in one place (validation for auth, drivers, containers, daemon, intake limits, watchdog) |
