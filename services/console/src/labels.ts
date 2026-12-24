@@ -114,6 +114,7 @@ export const ACTION_LABEL: Record<string, string> = {
   worker_report: "汇报进展",
   worker_submit: "提交改动",
   acceptance_repair: "验收员要求原执行者返工",
+  case_plan: "验收员设计独立用例",
   acceptance_review: "验收员完成复核",
   submission_deferred: "收到补充要求，暂缓提交",
   followups_dispatched: "原执行者继续处理补充要求",

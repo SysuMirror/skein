@@ -42,6 +42,34 @@ def _json(source: dict[str, str], key: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def parse_case_runners(raw: str) -> dict[str, dict]:
+    error = "SKEIN_AGENT_CASE_RUNNERS must map names to paths, argv and contract"
+    try:
+        runners = json.loads(raw.strip() or "{}")
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    if not isinstance(runners, dict) or len(runners) > 8:
+        raise ValueError(error)
+    for name, entry in runners.items():
+        if not (
+            name.strip() and name.isprintable() and len(name) <= 64
+            and isinstance(entry, dict) and set(entry) - {"fields"} == {"paths", "argv", "contract"}
+            and ("fields" not in entry or (
+                isinstance(entry["fields"], list) and 0 < len(entry["fields"]) <= 32
+                and all(isinstance(v, str) and v.isidentifier() for v in entry["fields"])
+                and len(set(entry["fields"])) == len(entry["fields"])
+            ))
+            and isinstance(entry["contract"], str) and 0 < len(entry["contract"].strip()) <= 4000
+            and all(
+                isinstance(entry[k], list) and entry[k]
+                and all(isinstance(v, str) and v.strip() and "\x00" not in v for v in entry[k])
+                for k in ("paths", "argv")
+            )
+        ):
+            raise ValueError(error)
+    return runners
+
+
 def parse_verify_rules(raw: str) -> dict[str, dict]:
     """Only the operator can supply commands. Reject typos instead of skipping a check."""
     error = "SKEIN_AGENT_VERIFY_RULES must map names to {paths: [glob, ...], command: string}"
@@ -116,6 +144,7 @@ class Config:
     agent_stall_timeout_s: float = 0.0
     agent_acceptance: str = "off"
     agent_reviewer_model: str = ""
+    agent_case_runners: dict[str, dict] = field(default_factory=dict)
     agent_env: tuple[str, ...] = ()
     agent_timeout_s: float = 900.0
     agent_verify_timeout_s: float = 300.0
@@ -242,6 +271,9 @@ class Config:
             raise ValueError("SKEIN_AGENT_ACCEPTANCE must be off, review or repair")
         if acceptance != "off" and worker not in ("local", "container"):
             raise ValueError("SKEIN_AGENT_ACCEPTANCE requires a local or container worker")
+        runners = parse_case_runners(source.get("SKEIN_AGENT_CASE_RUNNERS", ""))
+        if runners and acceptance == "off":
+            raise ValueError("SKEIN_AGENT_CASE_RUNNERS requires SKEIN_AGENT_ACCEPTANCE")
         rules = parse_verify_rules(source.get("SKEIN_AGENT_VERIFY_RULES", ""))
         if worker == "daemon" and (stall or rules):
             raise ValueError("Set --stall-timeout and --verify-rules on the worker daemon")
@@ -346,6 +378,7 @@ class Config:
             agent_timeout_s=timeout,
             agent_stall_timeout_s=stall,
             agent_acceptance=acceptance,
+            agent_case_runners=runners,
             agent_reviewer_model=source.get("SKEIN_AGENT_REVIEWER_MODEL", "").strip(),
             agent_verify_rules=rules,
             agent_verify_timeout_s=verify_timeout,

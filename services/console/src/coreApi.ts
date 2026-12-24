@@ -86,6 +86,14 @@ export interface CodeReview {
 }
 
 export interface AcceptanceReport {
+  independent?: {
+    name: string;
+    state: "passed" | "failed" | "uncertain";
+    reason?: string;
+    disputed?: string[];
+    invalid?: number;
+    cases: { name: string; state: string; input: unknown; expected: unknown; actual: unknown }[];
+  }[];
   quality?: CodeReview;
   reviewer?: string;
   state: "passed" | "failed";

@@ -142,6 +142,25 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
             stderr=err.decode(errors="replace"),
         )
 
+    async def run_cases(self, session_id: str, argv: list[str], inputs: bytes) -> str:
+        path = Path(self._info(session_id)["worktree"])
+        name = self._container_name(session_id)
+        proc = await asyncio.create_subprocess_exec(
+            *self.runtime, "run", "--rm", "-i", "--name", name, "--network", "none",
+            "-v", f"{path}:{self.workdir}:ro", "-w", self.workdir,
+            "--entrypoint", argv[0], self.image, *argv[1:],
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(inputs), timeout=self.verify_timeout_s)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            await self._kill(proc, name)
+            raise
+        if proc.returncode or len(out) > 65536:
+            raise RuntimeError("case adapter failed")
+        return out.decode("utf-8")
+
     async def _run_agent(self, worktree: Path, prompt: str, home: Path) -> AgentRun:
         command = [part.replace("{prompt}", prompt) for part in self.agent_command]
         if not any("{prompt}" in part for part in self.agent_command):

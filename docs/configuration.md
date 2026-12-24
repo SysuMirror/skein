@@ -115,6 +115,7 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_STALL_TIMEOUT` | `0` | Seconds without edits or commits during implementation before pausing for a recovery plan. Zero disables the pause. Must be below the agent timeout when enabled |
 | `SKEIN_AGENT_ACCEPTANCE` | `off` | Local and container workers only. `review` sends redacted requests, test tails and source diffs and baseline policy files to the acceptance agent for separate coverage and code reviews. `repair` also permits up to two follow-up runs per worker session for identified gaps. Requires executable verification for a passing result. Enable only if the model may receive repository code. |
 | `SKEIN_AGENT_REVIEWER_MODEL` | empty | Optional reviewer model ID on the configured gateway. Empty uses the Router model in fresh conversations. With acceptance enabled the model may receive redacted base-commit `AGENTS.md` files on changed paths, root `CONTRIBUTING.md` and `.skein/review.md`. |
+| `SKEIN_AGENT_CASE_RUNNERS` | `{}` | Trusted JSON adapters for reviewer-designed checks, selected by changed paths. Requires review or repair mode. |
 | `SKEIN_AGENT_VERIFY_RULES` | `{}` | JSON object of named required checks selected by changed paths. Empty keeps the baseline-only policy |
 | `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
 | `SKEIN_AGENT_MAX_CONCURRENT` | `2` | Maximum concurrent live worker runs; extra dispatched works wait as `queued` and are promoted FIFO as slots free. `1` is serial execution |
@@ -126,6 +127,37 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_DAEMON_URL` | empty | Base URL of the edge daemon; required for `daemon` |
 | `SKEIN_AGENT_DAEMON_TOKEN` | empty | Per-node bearer token accepted by the daemon; required for `daemon`. Rotate or clear it to revoke the node |
 | `SKEIN_AGENT_DAEMON_TIMEOUT` | `900` | HTTP client timeout in seconds for daemon calls |
+
+### Independent examples
+
+Enable `review` or `repair` with regular verification and set
+`SKEIN_AGENT_CASE_RUNNERS` to a JSON object of up to eight trusted adapters.
+
+```json
+{"total":{"paths":["src/cart/**"],"fields":["prices"],"argv":["python","-I","/opt/checks/cart.py"],"contract":"Each input is an object with an integer array prices in cents. Observe the integer subtotal in cents."}}
+```
+
+The optional `fields` array lists the exact required top-level input keys (identifiers).
+The adapter still validates types, ranges and nested values before invoking the candidate.
+The contract describes the observable interface. Keep it free of secrets, answers and
+implementation details. Use narrow path globs. Broad scopes can require planning
+for multiple adapters before the changed paths are known. Budget for one design call and up to four independent
+answer calls per plan, one additional planning attempt for invalid or narrow plans and up
+to two runs per matching adapter. Require at least three agreed inputs and two
+different expected outcomes. Choose interfaces with measurable variation.
+On repeatable failure fresh calls must reproduce the disputed expectations from
+the failing inputs alone. Up to two more calls compare anonymous answers with
+the order reversed. A disagreement blocks automatic repair.
+
+Install the adapter outside the worker's writable tree or bake it into the worker image.
+It runs with the candidate as working directory. Validate untrusted JSON and pass data
+to the actual API without evaluating code or building shell commands. For stdin
+`[{"prices":[2,3]},{"prices":[]}]`, write only `[{"actual":5},{"actual":0}]` to stdout
+as UTF-8 JSON in input order. Exit zero on successful observation. Runner failures,
+invalid output, over 64 KiB of stdout or verification timeout require investigation.
+The local driver runs candidate code with host permissions. Use container workers
+for isolation. Their adapter runs offline with a read-only worktree. Inputs, expected
+values and redacted observations can appear in review history. Use synthetic data.
 
 ### Progress and acceptance checks
 

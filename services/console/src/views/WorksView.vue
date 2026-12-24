@@ -942,6 +942,23 @@ onBeforeUnmount(() => {
             <ul v-if="submission.changed_files.length" class="files">
               <li v-for="file in submission.changed_files" :key="file" class="mono">{{ file }}</li>
             </ul>
+            <details v-for="suite in audit?.independent" :key="suite.name" class="fold audit"
+              :open="suite.state !== 'passed'">
+              <summary>
+                独立测试 · {{ suite.state === "uncertain" ? "待核对" : suite.state === "failed" ? "未通过" : "通过" }}
+                <span v-if="suite.cases.length"> {{ suite.cases.filter(c => c.state === "passed").length }}/{{ suite.cases.length }}</span>
+                <span class="muted"> · {{ suite.name }}</span>
+              </summary>
+              <p v-if="suite.reason" class="gate-warning">{{ suite.reason }}</p>
+              <p v-if="suite.invalid" class="muted">已排除 {{ suite.invalid }} 条格式错误或重复的输入</p>
+              <p v-if="suite.disputed?.length" class="muted">预期有分歧，未计入结果 · {{ suite.disputed.join("、") }}</p>
+              <details v-for="(row, i) in suite.cases" :key="i" class="audit__row" :open="row.state === 'failed'">
+                <summary>{{ row.state === "passed" ? "通过" : "不符" }} · {{ row.name }}</summary>
+                <p>输入 <code>{{ JSON.stringify(row.input) }}</code></p>
+                <p>预期 <code>{{ JSON.stringify(row.expected) }}</code></p>
+                <p>实际 <code>{{ JSON.stringify(row.actual) }}</code></p>
+              </details>
+            </details>
             <details v-if="quality" class="fold audit code-review" :open="quality.state === 'failed'">
               <summary>
                 代码审查 · {{ quality.state === "failed" ? "需核对" : "通过" }}
@@ -1037,6 +1054,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="gateBlocked && submission.status === 'pending'" class="gate-warning" role="status">
               <template v-if="pendingFollowups">还有 {{ pendingFollowups }} 条补充未送达。请退回修改，让原执行者一并处理。</template>
+              <template v-else-if="audit?.independent?.some(s => s.state !== 'passed')">独立测试未通过，请核对用例和运行结果。</template>
               <template v-else-if="quality?.state === 'failed'">代码审查有未解决的问题，请核对依据或退回修改。</template>
               <template v-else-if="audit?.state === 'failed'">需求复核未通过，请核对证据或退回修改。</template>
               <template v-else>验证未通过或改动超出范围，请核对后再决定是否通过。</template>
@@ -1670,6 +1688,7 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 .audit__row p {
+  overflow-wrap: anywhere;
   margin: 5px 0;
 }
 .audit__row .chip {
