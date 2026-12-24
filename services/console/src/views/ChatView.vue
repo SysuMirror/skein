@@ -17,7 +17,6 @@ import {
   type AgentMessage,
   type AgentProjectSession,
   type AgentProjectSessionDetail,
-  type AgentThread,
   type AgentThreadDetail,
   type AgentTodoList,
 } from "../coreApi";
@@ -29,6 +28,7 @@ import TraceRail from "../components/TraceRail.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { workStatusLabel, workTone } from "../labels";
 import { useConsoleStore } from "../store";
+import { chatDestination, chatProjects, collectHistory, filterHistory, type HistoryThread } from "../chatHistory";
 import { formatShort } from "../time";
 
 const phone = usePhone();
@@ -62,7 +62,7 @@ const canChat = computed(() => store.can("agent.chat"));
 const canOperate = computed(() => store.can("work.operate"));
 
 const unavailable = ref(false);
-const threads = ref<AgentThread[]>([]);
+const threads = ref<HistoryThread[]>([]);
 const activeThread = ref<AgentThreadDetail | null>(null);
 const messages = ref<AgentMessage[]>([]);
 const todos = ref<AgentTodoList | null>(null);
@@ -92,21 +92,17 @@ let sequence = 0;
 const drafts = new Map<string, string>();
 
 const routeThreadId = computed(() => (typeof route.params.threadId === "string" ? route.params.threadId : ""));
-const archiveVisible = computed(() => threads.value.filter((t) => showArchived.value || !t.archived_at));
-const visibleThreads = computed(() => {
-  const needle = search.value.trim().toLowerCase();
-  if (!needle) return archiveVisible.value;
-  return archiveVisible.value.filter((thread) => {
-    const haystack = [
-      thread.title || "",
-      thread.summary || "",
-      ...(thread.sessions ?? []).map((item) => `${item.code} ${item.title}`),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(needle);
-  });
-});
+const projects = computed(() => chatProjects(store.projects));
+const currentProject = computed(() => new URLSearchParams(location.search).get("project")
+  || projects.value.find(p => p.default)?.id || "");
+const projectTitle = computed(() => projects.value.find(p => p.id === currentProject.value)?.title);
+const scope = ref("*");
+const filteredProject = computed(() => projects.value.find(p => p.id === scope.value));
+const choosingProject = ref(false);
+const creating = ref(false);
+const missingProjects = ref<string[]>([]);
+let historySequence = 0;
+const visibleThreads = computed(() => filterHistory(threads.value, search.value, scope.value, showArchived.value));
 const activeSessions = computed(() => availableSessions.value.filter((item) => item.status === "active"));
 const todoCount = computed(() => todos.value?.counts?.total ?? 0);
 const attachableSessions = computed(() => {
@@ -148,17 +144,22 @@ async function loadRail() {
 }
 
 async function refreshThreads() {
+  const seq = ++historySequence;
   try {
-    const body = await fetchAgentThreads(60, showArchived.value);
-    if (!alive) return;
-    threads.value = body.threads;
-    if (!phone.value && !routeThreadId.value && body.threads.length && !activeThread.value) {
-      await router.replace("/chat/" + encodeURIComponent(body.threads[0].id));
+    const archived = showArchived.value;
+    const history = await collectHistory(projects.value, id => fetchAgentThreads(60, archived, id));
+    if (!alive || seq !== historySequence) return;
+    threads.value = history.threads;
+    missingProjects.value = history.missing.map(p => p.title);
+    const first = history.threads.find(t => t.project.id === currentProject.value);
+    if (!phone.value && !routeThreadId.value && first && !activeThread.value && !draft.value && !creating.value) {
+      await router.replace("/chat/" + encodeURIComponent(first.id));
     } else if (!routeThreadId.value && !activeThread.value) {
       loading.value = false;
     }
   } catch (err) {
-    if (!alive) return;
+    if (!alive || seq !== historySequence) return;
+    threads.value = [];
     if (isNotFound(err)) unavailable.value = true;
     else error.value = errorText(err);
     if (!routeThreadId.value) loading.value = false;
@@ -198,25 +199,48 @@ async function selectThread(threadId: string, push = true) {
   }
 }
 
-const selectedProject = computed(() => new URLSearchParams(location.search).get("project")
-  || store.projects.find(item => item.default)?.id || "");
-
-function switchProject(event: Event) {
-  const destination = new URL(location.href);
-  destination.searchParams.set("project", (event.target as HTMLSelectElement).value);
-  destination.hash = "/chat";
-  location.assign(destination.href);
+function canLeaveProject(project: string) {
+  if (project === currentProject.value) return true;
+  if (sending.value) return false;
+  return (!draft.value.trim() && !drafts.size) ||
+    window.confirm("切换项目会清除当前页面未发送的草稿。仍要继续吗？");
 }
 
-async function newThread() {
-  if (!canChat.value) return;
+function navigateThread(project: string, id: string) {
+  // The rest of the console, including tasks and the trace rail, uses the URL's project.
+  if (project !== currentProject.value) {
+    location.assign(chatDestination(location.href, project, id));
+    return;
+  }
+  return selectThread(id);
+}
+
+function openHistoryThread(thread: HistoryThread) {
+  if (canLeaveProject(thread.project.id)) void navigateThread(thread.project.id, thread.id);
+}
+
+function beginThread() {
+  if (projects.value.length > 1) choosingProject.value = true;
+  else void newThread(projects.value[0].id);
+}
+
+async function newThread(project: string) {
+  if (!canChat.value || creating.value || !canLeaveProject(project)) return;
+  creating.value = true;
   try {
-    const { thread } = await createAgentThread("");
-    await selectThread(thread.id);
-    await refreshThreads();
+    const { thread } = await createAgentThread("", project);
+    if (!alive) return;
+    choosingProject.value = false;
+    scope.value = "*";
+    search.value = "";
+    await navigateThread(project, thread.id);
+    if (project === currentProject.value) await refreshThreads();
     notice.value = null;
   } catch (err) {
+    choosingProject.value = false;
     error.value = errorText(err);
+  } finally {
+    creating.value = false;
   }
 }
 
@@ -240,7 +264,7 @@ async function archiveThread() {
   const archiving = !thread.archived_at;
   dialog.warning({
     title: archiving ? "归档这个对话？" : "恢复这个对话？",
-    content: archiving ? "归档后不再出现在默认列表里，消息与关联的项目仍保留。" : "恢复后重新出现在对话列表里。",
+    content: archiving ? "归档后不再出现在默认列表里，消息与关联的任务组仍保留。" : "恢复后重新出现在对话列表里。",
     positiveText: archiving ? "归档" : "恢复",
     negativeText: "取消",
     onPositiveClick: async () => {
@@ -301,7 +325,7 @@ async function attachSession(sessionCode: string) {
     await attachSessionThread(sessionCode, thread.id);
     await loadThreadMessages(thread.id);
     await refreshThreads();
-    message.success("已关联项目");
+    message.success("已关联任务组");
   } catch (err) {
     message.error(errorText(err));
   }
@@ -395,7 +419,7 @@ function refresh() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
-  if (more.value || recipientOpen.value) return;
+  if (more.value || recipientOpen.value || choosingProject.value) return;
   if (drawerOpen.value) closeSessionDrawer();
   else closePanels();
 }
@@ -416,6 +440,10 @@ watch(routeThreadId, (value, old) => {
   else loading.value = false;
 });
 
+watch(() => projects.value.map(p => [p.id, p.title]).flat().join("\0"), () => {
+  if (!filteredProject.value) scope.value = "*";
+  void refreshThreads();
+});
 watch(showArchived, () => void refreshThreads());
 watch(hasActiveSubscription, (active) => { if (!active) toRouter.value = true; });
 
@@ -455,6 +483,11 @@ onBeforeUnmount(() => {
 <template>
   <ErrorBar v-if="unavailable" message="暂时无法连接服务" @retry="refresh" />
   <section v-else class="desk" :inert="drawerOpen">
+    <MobileSheet v-if="choosingProject" title="为新对话选择项目" @close="choosingProject = false">
+      <button v-for="p in projects" :key="p.id" class="choose-project" :disabled="creating" @click="newThread(p.id)">
+        <Icon :name="p.id ? 'folder' : 'chat'" /><span>{{ p.title }}</span><Icon name="right" :size="16" />
+      </button>
+    </MobileSheet>
     <button v-if="isNarrow && ((!phone && historyOpen) || traceOpen)" class="shade" aria-label="关闭侧栏" @click="closePanels" />
     <aside v-if="phone ? !routeThreadId : historyOpen" class="history" :inert="phone && traceOpen" aria-label="对话列表">
       <header>
@@ -462,28 +495,40 @@ onBeforeUnmount(() => {
         <button v-if="phone" class="icon-btn" title="全部待办" @click="traceOpen = true; $nextTick(() => rail?.showInbox())">
           <Icon name="inbox" :size="22" /><b v-if="todoCount">{{ todoCount }}</b>
         </button>
-        <button v-if="canChat" class="btn btn--primary btn--sm" @click="newThread">
+        <button v-if="canChat" class="btn btn--primary btn--sm" @click="beginThread" :disabled="creating || sending">
           <Icon name="compose" :size="16" weight="bold" />新对话
         </button>
         <button v-if="isNarrow && !phone" class="icon-btn" title="关闭" @click="closePanels"><Icon name="close" /></button>
       </header>
-      <label v-if="store.projects.length" class="project-picker">
-        <span>代码项目</span>
-        <select :value="selectedProject" @change="switchProject" :disabled="sending || !!draft.trim()">
-          <option v-for="project in store.projects" :key="project.id" :value="project.id">{{ project.title }}</option>
-        </select>
-      </label>
-      <label class="search"><Icon name="search" :size="16" /><input v-model="search" type="search" placeholder="搜索对话或项目" /></label>
+      <div class="search">
+        <Icon name="search" :size="16" />
+        <input v-model="search" type="search" aria-label="搜索对话或项目" placeholder="搜索对话或项目" />
+        <label v-if="projects.length > 1" class="history-filter" title="按项目筛选对话">
+          <Icon name="filter" :size="17" :weight="filteredProject ? 'fill' : 'regular'" />
+          <select v-model="scope" aria-label="按项目筛选对话">
+            <option value="*">全部项目</option>
+            <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.title }}</option>
+          </select>
+        </label>
+      </div>
+      <button v-if="filteredProject" class="scope-chip" aria-label="清除项目筛选" @click="scope = '*'">
+        <span>{{ filteredProject.title }}</span><Icon name="close" :size="14" />
+      </button>
+      <button v-if="missingProjects.length" class="history-retry" @click="refreshThreads">
+        {{ missingProjects.join("、") }} 加载失败，点击重试
+      </button>
       <ErrorBar v-if="phone && error" :message="error" @retry="refresh" />
       <div class="list">
-        <button v-for="thread in visibleThreads" :key="thread.id" class="thread"
-          :aria-current="thread.id === routeThreadId ? 'page' : undefined" @click="selectThread(thread.id)">
+        <button v-for="thread in visibleThreads" :key="thread.project.id + ':' + thread.id" class="thread"
+          :disabled="creating || (sending && thread.project.id !== currentProject)"
+          :aria-current="thread.project.id === currentProject && thread.id === routeThreadId ? 'page' : undefined"
+          @click="openHistoryThread(thread)">
           <span class="subject">{{ thread.title || "新对话" }}</span>
-          <b v-if="todoCountForThread(thread.id)">{{ todoCountForThread(thread.id) }}</b>
-          <small>{{ thread.archived_at ? "已归档" : thread.sessions?.map(s => s.title).join("、") || "未关联项目" }}</small>
+          <b v-if="thread.project.id === currentProject && todoCountForThread(thread.id)">{{ todoCountForThread(thread.id) }}</b>
+          <small>{{ thread.archived_at ? "已归档 · " : "" }}{{ thread.project.title }}</small>
           <time>{{ formatShort(thread.last_message_at, "刚刚", { blankZero: true }) }}</time>
         </button>
-        <p v-if="!visibleThreads.length && !loading" class="muted">{{ search ? "未找到相关对话" : "还没有对话" }}</p>
+        <p v-if="!visibleThreads.length && !loading && !missingProjects.length" class="muted">{{ search || filteredProject ? "未找到相关对话" : "还没有对话" }}</p>
       </div>
       <label class="archive"><input v-model="showArchived" type="checkbox" />显示已归档</label>
     </aside>
@@ -494,6 +539,8 @@ onBeforeUnmount(() => {
           <Icon name="panel" />
         </button>
         <h1 :title="activeThread?.title">{{ activeThread?.title || "新对话" }}</h1>
+        <span v-if="projectTitle && (phone || !historyOpen || projects.length > 1)" class="target-project"
+          :title="projectTitle">{{ projectTitle }}</span>
         <template v-if="!phone">
           <button v-if="activeThread && canChat" class="icon-btn" title="重命名" @click="renameThread"><Icon name="edit" /></button>
           <button v-if="activeThread && canChat" class="icon-btn" :title="activeThread.archived_at ? '恢复对话' : '归档对话'" @click="archiveThread">
@@ -565,9 +612,9 @@ onBeforeUnmount(() => {
                 <Icon v-if="!toRouter" name="check" />
               </button>
               <label v-if="canOperate && attachableSessions.length">
-                <Icon name="folder" />关联项目
-                <select class="select" aria-label="关联已有项目" @change="onAttachSelect">
-                  <option value="">选择项目</option>
+                <Icon name="folder" />关联任务组
+                <select class="select" aria-label="关联已有任务组" @change="onAttachSelect">
+                  <option value="">选择任务组</option>
                   <option v-for="s in attachableSessions" :key="s.code" :value="s.code">{{ s.title }}</option>
                 </select>
               </label>
@@ -590,9 +637,9 @@ onBeforeUnmount(() => {
                 </select>
                 <span v-else>调度助手</span>
                 <label v-if="canOperate && activeThread && attachableSessions.length" class="attach">
-                  <Icon name="add" :size="14" />关联项目
-                  <select aria-label="关联已有项目" @change="onAttachSelect">
-                    <option value="">选择项目</option>
+                  <Icon name="add" :size="14" />关联任务组
+                  <select aria-label="关联已有任务组" @change="onAttachSelect">
+                    <option value="">选择任务组</option>
                     <option v-for="s in attachableSessions" :key="s.code" :value="s.code">{{ s.title }} · {{ s.code }}</option>
                   </select>
                 </label>
@@ -609,10 +656,10 @@ onBeforeUnmount(() => {
       :thread="activeThread" :todos="todos" @project="openSessionDrawer" @close="traceOpen = false" />
   </section>
   <div v-if="drawerOpen" class="drawer-overlay" @click.self="closeSessionDrawer">
-    <aside class="session-drawer" role="dialog" aria-modal="true" aria-label="项目详情">
+    <aside class="session-drawer" role="dialog" aria-modal="true" aria-label="任务组详情">
       <header class="drawer-head">
         <div>
-          <p class="eyebrow">对话 → 项目</p>
+          <p class="eyebrow">对话 → 任务组</p>
           <div class="drawer-title">
             <span class="mono drawer-code">{{ drawerDetail?.session.code ?? drawerCode }}</span>
             <StatusTag
@@ -622,12 +669,12 @@ onBeforeUnmount(() => {
               :tone="drawerDetail.session.status === 'active' ? 'ok' : 'neutral'"
             />
           </div>
-          <h2>{{ drawerDetail?.session.title || "项目" }}</h2>
+          <h2>{{ drawerDetail?.session.title || "任务组" }}</h2>
         </div>
         <button type="button" class="icon-btn" title="关闭" @click="closeSessionDrawer">×</button>
       </header>
 
-      <div v-if="drawerLoading" class="callout drawer-loading" aria-busy="true">正在读取项目…</div>
+      <div v-if="drawerLoading" class="callout drawer-loading" aria-busy="true">正在读取任务组…</div>
       <ErrorBar v-else-if="drawerError" :message="drawerError" @retry="refreshDrawer" />
 
       <div v-else-if="drawerDetail" class="drawer-body">
@@ -668,7 +715,7 @@ onBeforeUnmount(() => {
               </button>
             </li>
           </ul>
-          <p v-else class="rail-empty">这个项目还没有任务。</p>
+          <p v-else class="rail-empty">这个任务组还没有任务。</p>
         </section>
 
         <section class="drawer-section">
@@ -689,7 +736,7 @@ onBeforeUnmount(() => {
 
         <section class="drawer-section">
           <h3>
-            项目记忆
+            任务组记忆
             <span class="chip">{{ drawerDetail.memories.length }}</span>
           </h3>
           <ul v-if="drawerDetail.memories.length" class="drawer-memories">
@@ -703,7 +750,7 @@ onBeforeUnmount(() => {
 
         <footer class="drawer-foot">
           <router-link :to="`/works?session=${encodeURIComponent(drawerDetail.session.code)}`" class="btn btn--sm" @click="closeSessionDrawer">
-            查看项目任务
+            查看组内任务
           </router-link>
           <button
             v-if="canOperate && activeThread && (activeThread.sessions ?? []).some((s) => s.code === drawerDetail!.session.code)"
@@ -720,9 +767,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.project-picker { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
-.project-picker select { min-width: 0; flex: 1; border: 1px solid var(--line); background: var(--panel); color: inherit; padding: 7px; border-radius: 8px; }
-.project-picker option { color: CanvasText; background: Canvas; }
+.history-filter { position: relative; display: grid; place-items: center; flex: none; width: 34px; height: 34px; margin: -8px -8px -8px 0; border-radius: 6px; }
+.history-filter select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.history-filter:hover, .history-filter:focus-within { color: var(--text); background: var(--bg-hover); }
+.scope-chip, .history-retry { display: flex; align-items: center; gap: 5px; align-self: flex-start; max-width: calc(100% - 28px); margin: 0 14px 10px; padding: 5px 9px; border: 0; background: var(--bg-hover); color: var(--text); cursor: pointer; border-radius: 8px; font-size: 12px; }
+.scope-chip span, .target-project { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-retry { color: var(--warn); }
+.target-project { max-width: 30%; margin-right: 6px; font-size: 12px; color: var(--muted); }
+.choose-project { width: 100%; display: flex; align-items: center; gap: 10px; padding: 13px 10px; background: transparent; color: var(--text); border: none; cursor: pointer; border-radius: 9px; }
+.choose-project:hover, .choose-project:focus-visible { background: var(--bg-hover); }
+.choose-project span { margin-right: auto; overflow-wrap: anywhere; text-align: left; }
 .desk, .history, .conversation, header, .search, .archive, .bar, .attach, .byline, .linked, .pending {
   display: flex;
   align-items: center;

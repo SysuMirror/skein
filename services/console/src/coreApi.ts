@@ -524,17 +524,19 @@ export function fetchAgentDecisions(params?: {
 export function fetchAgentThreads(
   limit = 50,
   includeArchived = false,
+  project?: string,
 ): Promise<{ threads: AgentThread[] }> {
   return request<{ threads: AgentThread[] }>(
     withQuery("/internal/agent/threads", { limit, include_archived: includeArchived || undefined }),
+    {}, project,
   );
 }
 
-export function createAgentThread(title = ""): Promise<{ thread: AgentThread }> {
+export function createAgentThread(title = "", project?: string): Promise<{ thread: AgentThread }> {
   return request<{ thread: AgentThread }>("/internal/agent/threads", {
     method: "POST",
     body: JSON.stringify({ title }),
-  });
+  }, project);
 }
 
 export function fetchAgentThread(threadId: string): Promise<AgentThreadDetail> {

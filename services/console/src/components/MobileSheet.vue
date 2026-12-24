@@ -32,6 +32,9 @@ dialog > div { display: flex; flex-direction: column; max-height: 88dvh; }
 header { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px 6px 18px; font-size: 17px; border-bottom: 1px solid var(--line); }
 header button { width: 44px; height: 44px; }
 section { padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); overflow: auto; overscroll-behavior: contain; }
+@media (min-width: 801px) {
+  dialog { inset: 0; margin: auto; max-width: 390px; border-radius: 16px; box-shadow: 0 12px 48px #0002; }
+}
 @media (prefers-reduced-motion: no-preference) {
   dialog[open] { animation: slide .18s ease-out; }
   @keyframes slide { from { transform: translateY(40px); opacity: .6; } }
