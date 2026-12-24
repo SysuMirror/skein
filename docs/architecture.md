@@ -56,6 +56,7 @@ same decision ledger.
 | `agent/prompts.py` | The single Router prompt: three session layers, routing precedence, one JSON envelope (`replies` + `actions`), action vocabulary including subscribe/unsubscribe/ignore, read-only tools, proactive-feedback and memory rules |
 | `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
+| `agent/acceptance.py` | Reviews the submitted diff and test evidence against the original request, criteria and delivered corrections. Records gaps and limits repairs on the same branch. |
 | `agent/verification.py` | Runs baseline and path-selected suites, reporting uncovered files and per-check evidence to the same approval gate on submission and rerun |
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
 | `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards only configured env names |
@@ -137,6 +138,24 @@ When configured, the worker driver pauses an implementation that stops making Gi
 progress. It stops the process tree and reports a recovery plan. The existing waiting state
 keeps the worktree across restarts and frees capacity. A plan decision resumes the same
 session with queued instructions. The Watchdog retains its read-only role.
+
+### Optional requirements review
+
+Before local or container submission, the driver can ask the control plane to review
+the committed diff against the original message, acceptance criteria, delivered
+follow-ups and human revision notes. The reviewer uses a separate, tool-free call
+to the configured model. It sees numbered diff and test evidence but no worker
+self-assessment. Skein validates one verdict per requirement and resolves citations
+against the supplied lines. Missing or uncertain coverage blocks ordinary approval.
+An oversized diff, unavailable reviewer, invalid response, unverified candidate or
+scope violation goes to human review. A model judgment remains fallible.
+
+In repair mode, a concrete omission returns to the same worktree before submission.
+The ledger records the previous head, gaps and verdicts. At most two repairs are
+allowed per worker session. Each consumes the shared autonomy budget. An unchanged
+revision stops retries, and new inbox messages take precedence. Only the final
+candidate enters human review. Test reruns can retry inconclusive reviews but never
+trigger edits or clear a confirmed gap on the same revision. Approval remains human.
 
 ### Worker runs are background tasks
 

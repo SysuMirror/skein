@@ -114,6 +114,7 @@ class Config:
     agent_verify: str = ""
     agent_verify_rules: dict[str, dict] = field(default_factory=dict)
     agent_stall_timeout_s: float = 0.0
+    agent_acceptance: str = "off"
     agent_env: tuple[str, ...] = ()
     agent_timeout_s: float = 900.0
     agent_verify_timeout_s: float = 300.0
@@ -235,6 +236,11 @@ class Config:
         stall = _number(source, "SKEIN_AGENT_STALL_TIMEOUT", base.agent_stall_timeout_s)
         if not math.isfinite(stall) or stall < 0 or (stall and stall >= timeout):
             raise ValueError("SKEIN_AGENT_STALL_TIMEOUT must be zero or below SKEIN_AGENT_TIMEOUT")
+        acceptance = (source.get("SKEIN_AGENT_ACCEPTANCE") or "off").strip().lower()
+        if acceptance not in ("off", "review", "repair"):
+            raise ValueError("SKEIN_AGENT_ACCEPTANCE must be off, review or repair")
+        if acceptance != "off" and worker not in ("local", "container"):
+            raise ValueError("SKEIN_AGENT_ACCEPTANCE requires a local or container worker")
         rules = parse_verify_rules(source.get("SKEIN_AGENT_VERIFY_RULES", ""))
         if worker == "daemon" and (stall or rules):
             raise ValueError("Set --stall-timeout and --verify-rules on the worker daemon")
@@ -338,6 +344,7 @@ class Config:
             agent_env=_csv(source.get("SKEIN_AGENT_ENV", "")),
             agent_timeout_s=timeout,
             agent_stall_timeout_s=stall,
+            agent_acceptance=acceptance,
             agent_verify_rules=rules,
             agent_verify_timeout_s=verify_timeout,
             agent_max_concurrent=max_concurrent,

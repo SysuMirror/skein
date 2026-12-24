@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from skein.agent import acceptance
 from skein.agent.models import ReportSnapshot, SessionSnapshot, WorkSnapshot
 from skein.agent.verification import verify_changes
 
@@ -401,6 +402,16 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+    async def acceptance_diff(self, session_id: str, head: str) -> str:
+        info = self._info(session_id)
+        path = Path(info["worktree"])
+        if await self._git(path, "rev-parse", "HEAD") != head or await self._git(path, "status", "--porcelain"):
+            raise RuntimeError("verified worktree changed")
+        return await self._git(
+            path, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=4",
+            info["base"], head, "--",
+        )
+
     async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
         info = self._info(session.id)
         worktree = Path(info["worktree"])
@@ -440,6 +451,12 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
         head = await self._git(worktree, "rev-parse", "HEAD")
         changed = await self._changed_files(worktree, info["base"])
         verification = await self._run_verify(worktree, home, changed)
+        if getattr(self.core, "acceptance_mode", "off") != "off":
+            feedback = await acceptance.assess(self.core, self, work, session.id, head, changed, verification)
+            if feedback:
+                # The durable per-session limit and shared autonomy budget bound recursion.
+                await self.steer(session, work, feedback)
+                return
         await self.core.worker_submit(
             session.id,
             branch=info["branch"],
@@ -501,7 +518,7 @@ changes, and stop. Do not push.
         worktree = Path(info["worktree"])
         if not worktree.is_dir():
             raise RuntimeError("worker session worktree is unavailable")
-        if self.verify_rules and session.head_sha:
+        if (self.verify_rules or getattr(self.core, "acceptance_mode", "off") != "off") and session.head_sha:
             head = await self._git(worktree, "rev-parse", "HEAD")
             if head != session.head_sha or await self._git(worktree, "status", "--porcelain"):
                 return {

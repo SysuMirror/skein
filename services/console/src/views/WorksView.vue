@@ -311,6 +311,8 @@ const verificationExit = computed(() => submission.value?.verification?.exit_cod
 const verificationLog = computed(() => submission.value?.verification?.log_tail ?? "");
 const rerunVerification = computed(() => submission.value?.verification?.rerun ?? null);
 const latestCheck = computed(() => rerunVerification.value ?? submission.value?.verification);
+const audit = computed(() => latestCheck.value?.acceptance);
+const gaps = computed(() => audit.value?.items.filter((i) => i.state !== "met") ?? []);
 const effectiveVerificationState = computed(
   () => rerunVerification.value?.state ?? verificationState.value,
 );
@@ -930,6 +932,23 @@ onBeforeUnmount(() => {
             <ul v-if="submission.changed_files.length" class="files">
               <li v-for="file in submission.changed_files" :key="file" class="mono">{{ file }}</li>
             </ul>
+            <details v-if="audit" class="fold audit" :open="audit.state === 'failed'">
+              <summary>
+                需求复核 · {{ audit.state === "passed" ? "已覆盖" : gaps.length ? gaps.length + " 项待核对" : "待核对" }}
+                <span v-if="audit.repairs" class="muted"> · 自动返工 {{ audit.repairs }} 次</span>
+              </summary>
+              <p v-if="audit.reason" class="gate-warning">{{ audit.reason }}</p>
+              <details v-for="item in audit.items" :key="item.id" class="audit__row" :open="item.state !== 'met'">
+                <summary>
+                  <span :class="['chip', item.state === 'met' ? 'chip--ok' : 'chip--bad']">
+                    {{ item.state === "met" ? "已覆盖" : item.state === "missing" ? "有遗漏" : "待确认" }}
+                  </span>
+                  {{ item.criterion }}
+                </summary>
+                <p>{{ item.evidence }}</p>
+                <pre v-if="item.excerpt">{{ item.excerpt }}</pre>
+              </details>
+            </details>
             <div class="check-grid">
               <div class="check-card">
                 <div class="check-card__head">
@@ -979,6 +998,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="gateBlocked && submission.status === 'pending'" class="gate-warning" role="status">
               <template v-if="pendingFollowups">还有 {{ pendingFollowups }} 条补充未送达。请退回修改，让原执行者一并处理。</template>
+              <template v-else-if="audit?.state === 'failed'">需求复核未通过，请核对证据或退回修改。</template>
               <template v-else>验证未通过或改动超出范围，请核对后再决定是否通过。</template>
             </p>
             <details v-if="verificationLog" class="fold">
@@ -1600,6 +1620,21 @@ onBeforeUnmount(() => {
   gap: 9px;
 }
 
+.audit {
+  overflow-wrap: anywhere;
+}
+.audit__row {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 8px;
+  line-height: 1.6;
+}
+.audit__row p {
+  margin: 5px 0;
+}
+.audit__row .chip {
+  margin-right: 5px;
+}
 .check-card {
   padding: 10px 11px;
   border: 1px solid var(--line);

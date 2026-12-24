@@ -57,6 +57,24 @@ class RouterLoop:
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(
                 messages
             )
+            # A silent turn must not swallow a client's correction. Retry before any
+            # side effects, then let the ordinary event retry/failed queue handle it.
+            if (
+                len(events) == 1 and events[0]["type"] == models.EVENT_MESSAGE
+                and getattr(self._core, "acceptance_mode", "off") != "off"
+                and not any(parsed.get(k) for k in ("reply", "replies", "actions"))
+            ):
+                parsed, content, used_prompt, used_completion = await self._complete_json([
+                    *messages,
+                    {"role": "user", "content": (
+                        "A client message needs a response. For a correction to an assigned "
+                        "task, include steer_worker for the original worker and a short reply."
+                    )},
+                ])
+                prompt_tokens += used_prompt
+                completion_tokens += used_completion
+                if not any(parsed.get(k) for k in ("reply", "replies", "actions")):
+                    raise ValueError("unanswered_client_message")
             read_rounds = 0
             while read_rounds < 2:
                 read_actions = self._read_actions(parsed)
