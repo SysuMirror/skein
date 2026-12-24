@@ -57,6 +57,7 @@ same decision ledger.
 | `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
 | `agent/reviewer.py` | Dedicated read-only acceptance agent, changed-line citations and policy checks |
+| `agent/cases.py` | Designs, cross-checks and freezes independent examples. Repeats observed failures before repair. |
 | `agent/acceptance.py` | Reviews the submitted diff and test evidence against the original request, criteria and delivered corrections. Records gaps and limits repairs on the same branch. |
 | `agent/verification.py` | Runs baseline and path-selected suites, reporting uncovered files and per-check evidence to the same approval gate on submission and rerun |
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
@@ -141,6 +142,23 @@ keeps the worktree across restarts and frees capacity. A plan decision resumes t
 session with queued instructions. The Watchdog retains its read-only role.
 
 ### Optional requirements review
+
+With [case runners](configuration.md#independent-examples) enabled, the acceptance
+agent designs test data from the request, criteria, corrections and adapter contract
+before implementation. A separate conversation derives the expected values without
+seeing the first answers. These calls can share a model and its blind spots. The store
+freezes the plan in `agent_meta` per session, brief and runner configuration. Neither
+the candidate nor its test assertions inform the plan. Only matching changed paths
+trigger execution. A repair reuses the plan. A revised brief needs a new plan.
+
+The operator's adapter receives only inputs. The control plane compares observations
+and repeats failures. Identical failures trigger one more independent derivation of the expected values
+for that subset without exposing observed or original answers. Only confirmed
+expectations advance to a comparison of the anonymous alternatives in both
+orders. Only consistent support for the original expectation can trigger repair. Disputed
+examples stay out of the verdict. An insufficient plan, non-repeatable result, missing
+adapter or execution error blocks ordinary approval and automatic repair. These checks
+supplement the existing suites and both reviews.
 
 Before local or container submission, the driver can ask the control plane to review
 the committed diff against the original message, acceptance criteria, delivered

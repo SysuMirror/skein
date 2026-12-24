@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from skein.agent import acceptance
+from skein.agent import acceptance, cases
 from skein.agent.models import ReportSnapshot, SessionSnapshot, WorkSnapshot
 from skein.agent.verification import verify_changes
 
@@ -402,6 +402,23 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+    async def run_cases(self, session_id: str, argv: list[str], inputs: bytes) -> str:
+        """Only the operator chooses argv. No agent credentials, shell or expected outputs."""
+        path = Path(self._info(session_id)["worktree"])
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=str(path), env={k: os.environ[k] for k in _OS_ENV if k in os.environ},
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(inputs), timeout=self.verify_timeout_s)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            await self._terminate(proc)
+            raise
+        if proc.returncode or len(out) > 65536:
+            raise RuntimeError("case adapter failed")
+        return out.decode("utf-8")
+
     async def review_policies(self, session_id: str, changed: list[str]) -> dict[str, str]:
         """Use committed standards from before the worker ran, never candidate edits."""
         info = self._info(session_id)
@@ -453,6 +470,9 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
                 "\nUse bounded test runs. Include regression tests and give evidence for each "
                 "acceptance criterion. The driver runs required suites after your edits.\n"
             )
+        if getattr(self.core, "case_runners", None):
+            requirements = acceptance.requirements_for(self.core.store, work, session.id)
+            await cases.prepare(self.core, work, session.id, requirements)
         run = await self._implement(worktree, prompt, home)
         if run is None:
             # A waiting plan survives restart, retains the workspace and frees the run slot.

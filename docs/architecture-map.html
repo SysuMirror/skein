@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Skein 2.0 重建架构 · Super Agent 控制面</title>
+<title>Skein 系统架构 · 任务流程与模块全图</title>
 <style>
   :root {
     --bg: #16181d;
@@ -95,21 +95,117 @@
     .top, .legend, .inspector, .hint, footer { display: none; }
     .stage-wrap, .stage { overflow: visible; padding: 0; background: #fff; }
   }
+  [hidden] {display:none!important}
+  .mast, .mast h1, .journey-title, .board-caption, .stepbar {display:flex; align-items:center; justify-content:space-between; gap:12px}
+  .mast {padding:18px max(4vw,20px); background:#102729; border-bottom:1px solid #395051}
+  .mast h1 {font-size:22px; margin:0; letter-spacing:-.5px}
+  .mast svg {color:#97d7ba}
+  .mast h1 span {border-left:1px solid #53706c; padding-left:14px; color:#bdd2cd; font-weight:500; font-size:15px}
+  nav {display:inline-flex; padding:3px; gap:2px; border:1px solid #46605e; border-radius:9px}
+  nav button, .stepbar button {font:inherit; font-size:14px; cursor:pointer; background:transparent; border:0; color:#bed3ce; padding:7px 15px; border-radius:6px}
+  button:focus-visible, .node:focus-visible {outline:3px solid #e1963a; outline-offset:3px}
+  .mast [aria-pressed=true] {background:#d2efde; color:#13352d}
+  body:not(.detailed) {background:#f6f6f1; color:#163a36; color-scheme:light}
+  body:not(.detailed) .mast {color:white}
+  #journey {width:min(1400px,92vw); margin:0 auto; padding:clamp(22px,4vw,56px) 0}
+  .journey-title {margin-bottom:24px; flex-wrap:wrap}
+  .journey-title h2,.title h2 {margin:0; font-size:clamp(24px,2.6vw,38px); font-weight:650; letter-spacing:-.035em}
+  .title h2 {font-size:20px}
+  .journey-title p {font-size:14px; color:#57716d; margin:9px 0 0}
+  #scenarios {border-color:#cfdbd4; background:#ebeee7}
+  #scenarios button {color:#3b5a53}
+  #scenarios button[aria-pressed=true] {background:#fff; box-shadow:0 1px 4px #14362d22; font-weight:650}
+  .journey-layout {display:grid; grid-template-columns:minmax(0,1fr) minmax(290px,26%); gap:18px}
+  .board,.explain {border-radius:16px; border:1px solid #d1dad3; padding:clamp(16px,2vw,30px); min-width:0}
+  .board {background:radial-gradient(#244d411a .9px,transparent .9px) 0 0/16px 16px,#fdfefa; display:flex;flex-direction:column;justify-content:space-between}
+  .board-caption {font-size:12px;color:#59716d}
+  .board-caption span:first-child:before {display:inline-block;content:'';background:#25846c;width:8px;height:8px;border-radius:50%;margin-right:8px}
+  .route {position:relative; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:88px 4%; margin:45px 0}
+  .wires {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+  .stop {position:relative;cursor:pointer;background:#fff; border:1px solid #b6c9bf; border-radius:11px; padding:15px 8px; font:inherit; text-align:center; color:#1d3934; box-shadow:0 3px 6px #2a433407;min-height:117px}
+  .stop strong,.stop small {display:block}
+  .stop strong {font-size:clamp(14px,1.1vw,17px); font-weight:650}
+  .stop small {font-size:12px; color:#526e65;margin-top:6px}
+  .stop .n {font:12px var(--mono); color:#51756a; display:block; margin-bottom:9px}
+  .stop[data-team=review] {background:#e9f4ee;border-color:#85b6a1}
+  .stop[data-team=person] {background:#fff4df;border-color:#d9bd89}
+  .stop:hover {border-color:#23594a}
+  .stop[aria-current=step] {outline:2px solid #206653;outline-offset:3px}
+  .route[data-mode=repair] .stop[data-id=6],.route[data-mode=hold] .stop[data-id=6] {background:#fcece3;border-color:#c6794d}
+  .outcome {background:#edf4ee;border-left:3px solid #377664;padding:13px 16px;line-height:1.6;font-size:14px}
+  .route:not([data-mode=ok]) + .outcome {background:#fdf0e6;border-color:#bc6737}
+  .explain {background:#123531;color:#edf7f3;display:flex;flex-direction:column}
+  #by,.explain dt {color:#9bceba;font-size:12px;letter-spacing:.04em}
+  .explain h3 {font-size:24px;margin:10px 0 12px}
+  .explain p,.explain dd {margin:0; font-size:14px;line-height:1.75;color:#d9e7df}
+  .explain dt {margin:11px 0 5px}
+  .explain dl {margin:12px 0 24px}
+  #file {margin-top:auto; font:12px/1.7 var(--mono);color:#b8d7cd; overflow-wrap:anywhere}
+  .stepbar {padding-top:15px;border-top:1px solid #40605a;margin-top:14px;font:12px var(--mono)}
+  .stepbar button {color:white;border:1px solid #69847d;font-size:18px;padding:3px 13px}
+  .map-note {font-size:13px;line-height:1.7;color:#60726b;margin-top:17px}
+  body:not(.detailed) footer {background:none; border-color:#dae0da; color:#5d746c; padding-inline:4vw}
+  body:not(.detailed) footer a {color:#185c49}
+  @media(max-width:990px){
+    .journey-layout {grid-template-columns:1fr}
+    .route {margin:32px 0;row-gap:64px}
+    .explain {display:grid;grid-template-columns:1fr 1fr;gap:8px 20px}
+    .explain dl {grid-column:2;grid-row:1/4;margin:0}
+    .explain dt:first-child {margin-top:0}
+    .explain h3,.stepbar {margin:0}
+    .stepbar {border:0;padding:0}
+  }
+  @media(max-width:660px){
+    .mast {padding:11px 14px;gap:5px}.mast h1 {font-size:18px;gap:6px}.mast h1 span{display:none}
+    nav button {font-size:13px;padding:7px 10px}
+    .journey-title {margin-bottom:13px}.journey-title p{font-size:13px}
+    .route {grid-template-columns:repeat(2,minmax(0,1fr));gap:21px 13%;margin:22px 0}
+    .stop {min-height:60px;padding:8px 5px}
+    .stop .n,.stop strong{display:inline}.stop .n{font-size:10px;margin-right:5px}.stop small{margin-top:3px;font-size:11px}
+    .explain {display:block}.explain h3 {font-size:20px;margin:6px 0}.explain dl{margin:10px 0}
+    .explain dd,.explain p,.outcome {font-size:13px}.stepbar{margin-top:10px}
+    .top {flex-wrap:wrap;padding:12px}.title p{display:none}.title h2{font-size:15px}
+    .journey-layout{gap:12px}.outcome{padding:9px 10px}
+    .inspector {max-height:50vh;overflow:auto}
+  }
+
+  .stepbar button:disabled {opacity:.35; cursor:default}
+  .hint {display:none}
 </style>
 </head>
 <body>
-<div class="top">
-  <div class="title">
-    <h1>Skein 2.0 重建架构 · Super Agent 控制面（双层架构 · 事件驱动 · 会话层 · 人审硬闸）</h1>
-    <p>一个控制面 · 一个 Router 循环 · 对话 ↔ 项目会话多对多 · 排队 steer · 范围/验证硬门禁 · Pulse 主动反馈 · 全局/会话记忆（v2.0 已实现）</p>
-    <div class="chips">
-      <span class="chip"><b>更新</b> 2026-12-23</span>
-      <span class="chip"><b>阶段</b> 2.0 重建实现 · rebuild/</span>
-      <span class="chip"><b>Agent schema</b> v1（fresh-only）</span>
-      <span class="chip"><b>测试</b> control 110 passed · ruff clean</span>
-      <span class="chip"><b>依据</b> Super Agent 原文 + 历史需求</span>
-    </div>
+<header class="mast">
+  <h1><svg viewBox="0 0 36 36" width="34" height="34" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M4 9h6c8 0 8 18 16 18h6M4 18h28M4 27h6c8 0 8-18 16-18h6"/></svg>Skein <span>系统架构</span></h1>
+  <nav aria-label="图示视图"><button id="overview" aria-pressed="true">任务流程</button><button id="full" aria-pressed="false">模块全图</button></nav>
+</header>
+<main id="journey">
+  <div class="journey-title"><div><h2>从一句需求到人工验收</h2><p>选择一条路径，查看任务由谁处理、留下哪些证据。</p></div>
+  <nav id="scenarios" aria-label="切换场景">
+    <button data-scenario="ok" aria-pressed="true">顺利通过</button>
+    <button data-scenario="repair" aria-pressed="false">发现缺陷</button>
+    <button data-scenario="hold" aria-pressed="false">证据不足</button>
+  </nav></div>
+  <div class="journey-layout">
+    <section class="board" aria-label="已启用独立测试的工作流">
+      <div class="board-caption"><span>独立测试已启用</span><span>点选节点了解职责</span></div>
+      <div class="route" id="route">
+        <svg class="wires" id="wires" aria-hidden="true"></svg>
+      </div>
+      <div class="outcome" id="outcome" aria-live="polite"></div>
+    </section>
+    <aside class="explain" aria-live="polite">
+      <div id="by"></div><h3 id="stageTitle"></h3><p id="purpose"></p>
+      <dl><dt>依据</dt><dd id="incoming"></dd><dt>产出</dt><dd id="leaving"></dd></dl>
+      <div id="file"></div>
+      <div class="stepbar"><button id="back" aria-label="上一步">←</button><span id="place"></span><button id="forward" aria-label="下一步">→</button></div>
+    </aside>
   </div>
+  <div class="map-note">自动返工每个执行会话最多两轮，共享调度预算。最终验收由人决定，Skein 不自动合并代码。</div>
+</main>
+<div id="allModules" hidden>
+<div class="top">
+  <div class="title"><h2>模块与依赖</h2><p>选中节点可查看对应源文件、职责与相邻连接。</p></div>
+
   <div class="controls">
     <button id="zoom-out" title="缩小">−</button>
     <span class="zoom" id="zoom-label">100%</span>
@@ -138,9 +234,10 @@
   <div class="mod" id="ins-mod"></div>
   <p id="ins-desc"></p>
 </div>
+</div>
 <footer>
   设计文档：<a href="../DESIGN.md">../DESIGN.md</a> · 架构说明：<a href="architecture.md">architecture.md</a>
-  · 本页自包含、离线可用；点击节点查看模块与职责，节点虚线=外部信道适配器示例。
+  · 可离线查看
 </footer>
 <script>
 (function () {
@@ -152,7 +249,7 @@
     {label: 'Router 层 · 单常驻循环', x: 610, y: 40, w: 320, h: 470},
     {label: '项目会话 · Work · Workers', x: 950, y: 40, w: 300, h: 560},
     {label: '执行面 · WorkerDriver（可替换）', x: 1280, y: 40, w: 290, h: 560},
-    {label: '外部系统', x: 1590, y: 40, w: 340, h: 560},
+    {label: '独立复核与外部系统', x: 1590, y: 40, w: 340, h: 560},
     {label: '状态、账本与不变量', x: 20, y: 620, w: 1900, h: 330}
   ];
 
@@ -215,6 +312,11 @@
     watchdog: {label: 'Watchdog 外部控制回路', sub: 'brief · findings · 可选模型研判 · 默认关', x: 1615, y: 264, w: 290, h: 92,
       mod: 'agent/service.py watchdog · watchdog_findings', desc: '独立定时任务：读取脱敏 brief（状态、pending/failed 事件、卡住的会话、连续失败、queued 无驱动、WAL 异常），确定性检查写 open/resolved findings（key 去重、自动恢复）；可选模型研判只生成 finding，不能审批/取消/改权限；默认关闭，配置 SKEIN_WATCHDOG=on 开启；控制台流水页展示并可标记解决。'},
 
+    cases: {label: '独立用例与执行器', sub: '盲测 · 核对预期 · 失败复跑', x: 1615, y: 389, w: 290, h: 72,
+      mod: 'agent/cases.py', desc: '根据原始需求和预设接口设计输入。另一次调用独立推导预期结果。控制面保存用例，运行时仅传输入。'},
+    reviewer: {label: '验收员', sub: '需求覆盖 · 代码质量 · 自动返工', x: 1615, y: 491, w: 290, h: 72,
+      mod: 'agent/reviewer.py · agent/acceptance.py', desc: '分别审查需求和代码质量，引用候选改动行与原有仓库规范。记录复跑失败和审查阻断项，由控制面检查预算并决定是否返工。'},
+
     store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · fresh-only schema v1', x: 40, y: 656, w: 270, h: 84, kind: 'db',
       mod: 'agent/store.py · agent/models.py', desc: '唯一状态存储（单写者）：project_sessions、threads（对话/线索）、thread_sessions（多对多挂接）、messages（对话投影）、events（队列/事实流，message/notice 与消息同事务写）、works（含 queued）、worker_sessions、session_inbox（排队 steer/direct）、subscriptions、reports、submissions（base_sha/scope_check/override）、memories（pinned）、decisions、turns、watchdog_findings、agent_meta。重建从 SCHEMA_VERSION=1 重新开始（fresh-only，异版本库直接拒绝，不做原地迁移）；短 BEGIN IMMEDIATE 事务，不在等待模型/Worker 时持事务；启动显式 PRAGMA journal_mode=WAL。'},
     ledger: {label: '决策账本 · Turn 账本', sub: 'decisions · turns（只增不改）', x: 340, y: 656, w: 230, h: 84,
@@ -263,6 +365,9 @@
   };
 
   var EDGES = [
+    {from: 'cases', to: 'reviewer', fromSide: 'bottom', toSide: 'top'},
+    {from: 'repo', to: 'cases', fromSide: 'right', toSide: 'left'},
+    {from: 'reviewer', to: 'submissions', fromSide: 'left', toSide: 'right', via: [[1260,527],[1260,486]], color: 'state'},
     {from: 'human', to: 'console', fromSide: 'bottom', toSide: 'top', color: 'human', label: '对话 · 审批 · 验收', labelAt: [150, 150, 'start']},
     {from: 'console', to: 'thread', fromSide: 'right', toSide: 'left', label: '对话 / 消息', labelAt: [256, 186, 'start']},
     {from: 'extr', to: 'intake', fromSide: 'bottom', toSide: 'top', label: 'Trigger 归一化', labelAt: [150, 340, 'start']},
@@ -526,6 +631,15 @@
 
   function wireInteractions(svg, edges) {
     svg.querySelectorAll('.node').forEach(function (g) {
+      g.setAttribute('tabindex','0');
+      g.setAttribute('role','button');
+      g.setAttribute('aria-label', NODES[g.getAttribute('data-node')].label);
+      g.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          g.dispatchEvent(new MouseEvent('click', {bubbles:true}));
+        }
+      });
       g.addEventListener('click', function (ev) {
         ev.stopPropagation();
         var id = g.getAttribute('data-node');
@@ -577,7 +691,115 @@
     fit();
   }
 
+  function journey() {
+    const get = id => document.getElementById(id);
+    const steps = [
+      ['提出需求','目标与约束','person','用户','在对话中说明希望观察到的行为。后续更正会一并进入验收依据。','用户消息','原文与事件记录','agent/service.py'],
+      ['分派任务','界定范围','core','路由助手','将请求拆成工作项，明确允许修改的路径、验收标准和执行会话。','原始事件、项目上下文','工作项与执行范围','agent/router.py'],
+      ['独立出题','交叉核对预期','review','验收员','在执行前设计黑盒用例。第二次调用只看到需求、接口约定和输入。预期有分歧的用例单独记录。','原始需求、补充说明、接口约定','按会话保存的用例和预期','agent/cases.py'],
+      ['实现与修复','隔离工作区','worker','执行助手','在专属工作树实现需求并补回归测试。返工时只收到失败样例和具体问题，继续使用同一分支。','工作项、范围、已确认的问题','候选提交与改动文件','agent/local_driver.py'],
+      ['运行测试','复现失败样例','review','验证程序','运行仓库测试。按改动路径选择预设程序，输入用例数据，在控制面比对结果。失败后复跑，再独立复算预期并交换顺序匿名比较两份答案。','候选版本、已保存的用例','测试记录、预期与实际值','agent/verification.py · agent/cases.py'],
+      ['独立审查','需求与代码','review','验收员','分别核查需求遗漏和代码质量。读取修改前的仓库规范，并引用具体改动行。','需求、差异、测试证据、原始规范','覆盖情况、阻断问题和建议','agent/acceptance.py · agent/reviewer.py'],
+      ['决定去向','通过或退回','core','控制面','根据测试、审查、执行范围和剩余预算决定返工或送审。每轮结论都写入决策记录。','复核证据与返工历史','返工说明或待审提交','agent/acceptance.py'],
+      ['人工验收','最终决定','person','维护者','核对候选提交与证据，决定接受、退回或拒绝。绕过失败检查需要明确说明原因。','候选版本、证据与审查意见','人工决定与审计记录','agent/service.py · access.py']
+    ];
+    const outcomes = {
+      ok: '测试和审查均通过，提交进入人工验收。维护者可以继续查看每条证据。',
+      repair: '开启自动返工后，可复现的失败会连同输入、预期和实际结果发回第 04 步。修复后复用同一组用例。',
+      hold: '用例不足、复跑结果不一致或审查证据缺失时，暂停自动返工，交由维护者核对。'
+    };
+    const route = get('route');
+    let index = 2;
+    const stops = steps.map(([title, subtitle, team], i) => {
+      const el = document.createElement('button');
+      el.className = 'stop';
+      el.dataset.id = i;
+      el.dataset.team = team;
+      el.innerHTML = '<span class="n">0' + (i+1) + '</span><strong>'+title+'</strong><small>'+subtitle+'</small>';
+      el.onclick = () => select(i);
+      route.appendChild(el);
+      return el;
+    });
+    function select(i) {
+      index = i;
+      stops.forEach((el,n) => el.setAttribute('aria-current', n === i ? 'step' : 'false'));
+      const [title,,,by,purpose,incoming,leaving,file] = steps[i];
+      const fields = {by, stageTitle:title, purpose, incoming, leaving, file, place:(i+1)+' / '+steps.length};
+      Object.entries(fields).forEach(([id,value]) => get(id).textContent = value);
+      get('back').disabled = i === 0;
+      get('forward').disabled = i === steps.length-1 || (i === 6 && route.dataset.mode === 'repair');
+    }
+    function draw() {
+      if (get('journey').hidden) return;
+      const cols = matchMedia('(max-width:660px)').matches ? 2 : 4;
+      stops.forEach((el,i) => {
+        const row = Math.floor(i/cols);
+        el.style.gridRow = row+1;
+        el.style.gridColumn = row%2 ? cols-i%cols : i%cols+1;
+      });
+      const wires = get('wires');
+      const box = route.getBoundingClientRect();
+      const rects = stops.map(el => {
+        const b = el.getBoundingClientRect();
+        return {l:b.left-box.left, r:b.right-box.left, t:b.top-box.top, b:b.bottom-box.top,
+                x:b.left-box.left+b.width/2, y:b.top-box.top+b.height/2};
+      });
+      wires.replaceChildren();
+      function line(d, highlighted=false) {
+        const path = document.createElementNS(SVGNS,'path');
+        path.setAttribute('d',d);
+        path.setAttribute('stroke', highlighted ? '#b25729' : '#608b7e');
+        path.setAttribute('stroke-width',highlighted ? 2.4 : 1.6);
+        path.setAttribute('fill','none');
+        path.setAttribute('stroke-linejoin','round');
+        wires.appendChild(path);
+      }
+      rects.slice(1).forEach((b,i) => {
+        const a = rects[i];
+        if (i===6 && route.dataset.mode==='repair') {
+          const t = rects[3];
+          const x = cols===2 ? box.width/2 : t.x-28;
+          const y = (a.t+rects[2].b)/2;
+          const d = cols===2
+            ? 'M'+a.l+' '+a.y+' H'+x+' V'+t.y+' H'+(t.r+6)+' m5 -4 l-5 4 5 4'
+            : 'M'+a.x+' '+a.t+' V'+y+' H'+x+' V'+(t.b+6)+' m-4 5 l4 -5 4 5';
+          line(d,true);
+        } else if ((i+1)%cols===0) {
+          line('M'+a.x+' '+a.b+' V'+(b.t-6)+' m-4 -5 l4 5 4 -5');
+        } else {
+          const right = b.x > a.x;
+          line('M'+(right?a.r:a.l)+' '+a.y+' H'+(right?b.l-6:b.r+6)+(right?' m-5 -4 l5 4 -5 4':' m5 -4 l-5 4 5 4'), i===6 && route.dataset.mode==='hold');
+        }
+      });
+    }
+    function scenario(mode) {
+      route.dataset.mode = mode;
+      document.querySelectorAll('[data-scenario]').forEach(el => el.setAttribute('aria-pressed',el.dataset.scenario===mode));
+      stops[6].querySelector('small').textContent = {ok:'提交待审',repair:'退回执行助手',hold:'需人工核对'}[mode];
+      get('outcome').textContent = outcomes[mode];
+      select(mode==='ok'?2:6);
+      draw();
+    }
+    get('back').onclick = () => select(index-1);
+    get('forward').onclick = () => select(index+1);
+    document.querySelectorAll('[data-scenario]').forEach(el => el.onclick = () => scenario(el.dataset.scenario));
+    function switchView(full) {
+      document.body.classList.toggle('detailed',full);
+      get('journey').hidden = full;
+      get('allModules').hidden = !full;
+      get('full').setAttribute('aria-pressed',full);
+      get('overview').setAttribute('aria-pressed',!full);
+      if (full) get('zoom-fit').click();
+      else draw();
+    }
+    get('full').onclick = () => switchView(true);
+    get('overview').onclick = () => switchView(false);
+    new ResizeObserver(draw).observe(route);
+    window.addEventListener('resize',draw);
+    scenario('ok');
+  }
   render();
+  journey();
 })();
 </script>
 </body>

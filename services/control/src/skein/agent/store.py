@@ -1988,6 +1988,26 @@ class AgentStore:
             "delivered_at": row["delivered_at"],
         }
 
+    def case_plan(self, key: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT value FROM agent_meta WHERE key = ?", (key,)).fetchone()
+        return _json_object(row["value"]) if row else None
+
+    def freeze_case_plan(self, key: str, plan: dict, work: str, session: str, name: str) -> None:
+        # Keep the input/expected pairs out of the worker brief and Router context.
+        with self.tx() as tx:
+            inserted = tx.execute(
+                "INSERT OR IGNORE INTO agent_meta(key, value) VALUES (?, ?)",
+                (key, json.dumps(plan, ensure_ascii=False)),
+            )
+            if inserted.rowcount:
+                self._decision_tx(
+                    tx, actor="reviewer", action="case_plan", work_id=work, session_id=session,
+                    args={"name": name}, result={
+                        "ok": "error" not in plan and len(plan["cases"]) >= 3, "count": len(plan["cases"]),
+                        "disputed": len(plan["disputed"]),
+                    },
+                )
+
     def acceptance_updates(self, session_id: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT coalesce(nullif(e.text, ''), i.text) AS text, i.created_at AS at FROM session_inbox i"

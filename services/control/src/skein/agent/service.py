@@ -64,6 +64,7 @@ class SuperAgent:
         driver: WorkerDriver | None = None,
         acceptance_mode: str = "off",
         reviewer_model: str = "",
+        case_runners: dict[str, dict] | None = None,
         chat_wait_s: float = 30.0,
         thread_messages: int = 12,
         thread_summary_after: int = 30,
@@ -83,6 +84,7 @@ class SuperAgent:
         self.model = model
         self.driver = driver
         self.acceptance_mode = acceptance_mode
+        self.case_runners = case_runners or {}
         self.reviewer = AcceptanceAgent(model_client, reviewer_model.strip() or model)
         self.chat_wait_s = max(0.0, float(chat_wait_s))
         self.thread_messages = max(1, int(thread_messages))
@@ -2077,6 +2079,9 @@ class SuperAgent:
                 c["reason"] for c in review.get("quality", {}).get("checks", [])
                 if c["verdict"] in ("block", "uncertain")
             )
+            for suite in review.get("independent", []):
+                if suite["state"] != "passed":
+                    gaps.append(suite.get("reason") or f"Independent examples failed: {suite['name']}")
             detail = " / ".join(gaps) or review.get("reason", "")
             notice = (
                 f". Requirements review {review.get('state')} after {review.get('repairs', 0)} repairs. "
@@ -2519,6 +2524,9 @@ class SuperAgent:
         previous = models.effective_verification(submission).get("acceptance") or original.get("acceptance")
         if previous:
             rerun["acceptance"] = previous
+            if previous.get("independent") and self.acceptance_mode == "off":
+                rerun["state"] = "failed"
+                rerun["log_tail"] = "Independent checks are disabled. Restore the original settings."
             if (
                 self.acceptance_mode != "off"
                 and not any(i["state"] == "missing" for i in previous["items"])
