@@ -106,10 +106,10 @@ watch(() => props.thread, () => {
       <div v-if="!groups.length" class="empty">
         <Icon name="trace" :size="28" />
         <strong>暂无关联任务</strong>
-        <span>分配任务后，可在这里查看项目和每次执行的进展。</span>
+        <span>分配任务后，可在这里查看任务组和每次执行的进展。</span>
       </div>
       <section v-for="project in groups" :key="project.code">
-        <button class="project" title="查看项目详情" @click="$emit('project', project.code)">
+        <button class="project" title="查看任务组详情" @click="$emit('project', project.code)">
           <Icon name="folder" weight="duotone" :size="21" />{{ project.title }}<Icon name="right" :size="14" />
         </button>
         <p v-if="!project.tasks.length">当前对话还没有相关任务</p>

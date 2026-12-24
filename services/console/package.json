@@ -4,7 +4,7 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test tests/trace.test.mjs",
+    "test": "node --experimental-strip-types --test tests/trace.test.mjs tests/chatHistory.test.mjs",
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview"

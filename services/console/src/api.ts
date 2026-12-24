@@ -29,8 +29,7 @@ async function detailOf(response: Response): Promise<string> {
 }
 
 // A reverse proxy may serve a separate control plane under a path prefix.
-export function controlPath(path: string): string {
-  const project = new URLSearchParams(location.search).get("project");
+export function controlPath(path: string, project = new URLSearchParams(location.search).get("project")): string {
   if (project && /^\/internal\/agent\//.test(path)) {
     if (!/^[a-z][a-z0-9_-]{0,47}$/.test(project)) throw new Error("项目标识无效");
     path = path.replace("/internal/agent/", `/internal/projects/${project}/agent/`);
@@ -38,13 +37,13 @@ export function controlPath(path: string): string {
   return import.meta.env.BASE_URL.replace(/\/console\/$/, "") + path;
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}, project?: string): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
 
   let response: Response;
   try {
-    response = await fetch(controlPath(path), {
+    response = await fetch(controlPath(path, project), {
       ...init,
       headers,
       cache: "no-store",
