@@ -64,6 +64,24 @@ def version(sub):
     return {"head_sha": sub["head_sha"], "submission_id": sub["id"], "actor": "person"}
 
 
+def test_first_successful_rerun_starts_waiting_preview_once(delivery, monkeypatch):
+    core, wid, _ = delivery
+
+    async def scenario():
+        with monkeypatch.context() as patch:
+            patch.setattr(core.delivery, "eligible", lambda _: False)
+            await core.dispatch_work(wid)
+            await core.wait_workers()
+        sub = core.store.latest_submission_for_work(wid)
+        assert core.delivery.current(sub)["state"] == "waiting"
+        await core.verify_submission(wid)
+        assert core.delivery.current(sub)["state"] == "ready"
+        await core.verify_submission(wid)
+        assert len([d for d in core.store.list_decisions() if d["action"] == "delivery"]) == 2
+
+    asyncio.run(scenario())
+
+
 def test_repair_requires_new_preview_and_verdict(delivery):
     core, wid, _ = delivery
 
@@ -83,6 +101,7 @@ def test_repair_requires_new_preview_and_verdict(delivery):
         new = core.store.latest_submission_for_work(wid)
         assert new["base_sha"] == TARGET and new["head_sha"] == SECOND
         assert core.delivery.current(old)["state"] == "closed"
+        assert core.store.integration_request(old["session_id"]) == (TARGET, FIRST)
         assert core.delivery.current(new)["preview_url"] != before["preview_url"]
         with pytest.raises(ConflictError, match="delivery_stale"):
             await core.review(wid, "approve", **version(old))

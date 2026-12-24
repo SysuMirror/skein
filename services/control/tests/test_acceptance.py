@@ -79,6 +79,49 @@ def test_green_suites_missing_user_requirement_repair_once_same_branch(tmp_path)
         assert [d["action"] for d in store.list_decisions()].count("worker_submit") == 1
 
 
+def test_review_requires_verified_integration_history(tmp_path):
+    repo, cmd, verify, git = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo, worktree_root=tmp_path / "trees", agent_command=cmd, verify_command=verify,
+    )
+
+    def run_git(*args):
+        return subprocess.check_output([*git, *args], text=True).strip()
+
+    start = run_git("rev-parse", "HEAD")
+    (repo / "feature").write_text("new")
+    run_git("add", "feature")
+    run_git("commit", "-qm", "feature")
+    old = run_git("rev-parse", "HEAD")
+    run_git("switch", "--detach", start)
+    (repo / "target").write_text("another change")
+    run_git("add", "target")
+    run_git("commit", "-qm", "target")
+    target = run_git("rev-parse", "HEAD")
+    driver._sessions["sid"] = {"base": target, "worktree": str(repo)}
+    with pytest.raises(RuntimeError):
+        asyncio.run(driver.integration_evidence("sid", old, target, old))
+    run_git("merge", "--no-edit", old)
+    head = run_git("rev-parse", "HEAD")
+    proof = asyncio.run(driver.integration_evidence("sid", head, target, old))
+    with pytest.raises(RuntimeError, match="baseline"):
+        asyncio.run(driver.integration_evidence("sid", head, start, old))
+
+    class Reviewer:
+        async def complete(self, messages):
+            payload = json.loads(messages[1]["content"])
+            line = payload["integration_line"]
+            assert payload["evidence"].splitlines()[line - 1] == f"{line} {proof}"
+            assert all(sha[:12] in proof for sha in (target, old, head))
+            return json.dumps({"items": [item(1), item(2, line=line)]})
+
+    report = asyncio.run(acceptance._inspect(
+        Reviewer(), ["feature", "merge"], "+feature", {"state": "passed"}, proof,
+    ))
+    assert report["state"] == "passed"
+    assert report["items"][1]["excerpt"].startswith("GIT verified merge")
+
+
 class Evidence:
     async def acceptance_diff(self, session_id, head):
         return "--- a/src/a\n+++ b/src/a\n@@ -1 +1 @@\n-old\n+code token=verysecret"
