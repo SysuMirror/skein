@@ -419,6 +419,7 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             "events": core.store.events_for_work(work_id, limit=200),
             "decisions": core.store.list_decisions(work_id=work_id, limit=100),
             "overlaps": core.work_overlaps(work_id),
+            "followups": core.store.followups_for_work(work_id),
         }
 
     @router.post("/works/{ref}/dispatch")

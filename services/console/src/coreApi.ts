@@ -238,6 +238,7 @@ export interface AgentTodoItem {
   verification_state?: string;
   scope_state?: string;
   blocked?: boolean;
+  pending_followups?: number;
   severity?: string;
   age_seconds?: number;
   created_at?: number;
@@ -269,6 +270,13 @@ export interface AgentWorkOverlap {
 }
 
 export interface AgentWorkDetail {
+  followups?: {
+    total?: number;
+    pending?: number;
+    latest?: string;
+    delivered_at?: number | null;
+    created_at?: number;
+  };
   work: AgentWork;
   project_session: AgentProjectSession | null;
   thread: AgentThread | null;

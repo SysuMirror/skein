@@ -416,6 +416,70 @@ def test_concurrency_limit_queues_and_promotes_fifo(tmp_path):
         assert any(d["action"] == "work_promoted" for d in store.list_decisions())
 
 
+def test_mid_run_corrections_defer_review_and_reach_same_worker_in_order(tmp_path):
+    driver = GatedWorker()
+    driver.revise_on_steer = True
+    driver.stall_timeout_s = 180
+
+    async def scenario(core, store):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread)
+        await core.dispatch_work(work["code"], actor="u1")
+        await asyncio.wait_for(driver.entered.wait(), timeout=1)
+        assert core.pulse_once(now=time.time() + 25) == []
+        await core.steer_worker(work["code"], "sort by votes", actor="u1")
+        core.post_message(thread["id"], "show abstentions", actor="u1")
+        inspect = {"type": "inspect", "id": work["code"]}
+        receipt = core.read_tool(inspect)["followups"]
+        assert receipt["pending"] == 2 and receipt["latest"] == "show abstentions"
+        driver.gate.set()
+        await core.wait_workers()
+        submission, = store.list_submissions_for_work(work["id"])
+        assert submission["head_sha"] == "sha-revised"
+        (sid, updates), = driver.steered
+        assert sid == submission["session_id"] == driver.started[0][0]
+        assert updates.index("sort by votes") < updates.index("show abstentions")
+        receipt = core.read_tool(inspect)["followups"]
+        assert receipt["pending"] == 0 and receipt["total"] == 2 and receipt["delivered_at"]
+        actions = [d["action"] for d in store.list_decisions(work_id=work["id"])]
+        assert "submission_deferred" in actions and "followups_dispatched" in actions
+        assert actions.count("worker_submit") == 1
+
+    with make_core(tmp_path, driver=driver, waiting_remind_after_s=15) as (core, store, _):
+        asyncio.run(scenario(core, store))
+
+
+def test_correction_during_review_blocks_approval_until_revision(tmp_path):
+    driver = SteeringWorker()
+    with make_core(tmp_path, driver=driver) as (core, store, _):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread)
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        run(core, core.steer_worker(work["code"], "keep details", actor="u1"))
+        todo, = core.todos()["todos"]
+        assert todo["blocked"] and todo["pending_followups"] == 1
+        with pytest.raises(ConflictError, match="gate_blocked"):
+            run(core, core.review(work["code"], "approve", actor="u1"))
+        run(core, core.review(work["code"], "request_changes", actor="u1", note="revise"))
+        assert "keep details" in driver.steered[0][1]
+        assert store.followups_for_work(work["id"])["pending"] == 0
+        run(core, core.review(work["code"], "approve", actor="u1"))
+
+
+def test_router_prevents_duplicate_assignment_to_exact_files(tmp_path):
+    with make_core(tmp_path) as (core, store, _):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread, plan_first=True, scope={"allow": ["a", "b"]})
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        event, _ = core.post_message(thread["id"], "amend task", actor="u1", to_router=True)
+        action = {"type": "create_work", "title": "Duplicate", "scope": {"allow": ["b", "a"]}}
+        result = run(core, core.apply_router_action(action, [event], turn_id="turn"))
+        assert "same_files_in_progress" in result["error"] and work["code"] in result["error"]
+        assert len(store.list_works()) == 1
+        action["parallel"] = True
+        assert run(core, core.apply_router_action(action, [event], turn_id="turn"))["ok"]
+
+
 def test_steer_queues_in_inbox_and_is_delivered_at_next_run(tmp_path):
     driver = GatedWorker()
 
@@ -682,6 +746,29 @@ def test_pulse_creates_single_tick_and_todos_track_pending_items(tmp_path):
         turn = asyncio.run(core.run_once())
         assert turn["ok"] is True
         assert "reminder" in [d["action"] for d in store.list_decisions()]
+
+
+def test_pulse_skips_last_visible_review_notice_but_keeps_new_submissions(tmp_path):
+    with make_core(tmp_path, waiting_remind_after_s=5) as (core, store, _):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread)
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        event = next(e for e in store.recent_events() if e["type"] == "submission")
+        store.append_message(thread["id"], "assistant", "Review ready", event_id=event["id"])
+        future = time.time() + 600
+        assert core.pulse_once(now=future) == []
+        assert core.todos()["counts"]["submissions"] == 1
+        other = make_work(core, session, thread, title="Second change")
+        run(core, core.dispatch_work(other["code"], actor="u1"))
+        # A response about the first submission must not hide the second one.
+        store.append_message(thread["id"], "assistant", "Review ready", event_id=event["id"])
+        tick, = core.pulse_once(now=future)
+        item, = tick["payload"]["items"]
+        assert item["work_code"] == other["code"]
+        store.append_message(thread["id"], "assistant", "Next review", event_id=tick["id"])
+        assert item["submission_id"] in core._announced_submissions(thread["id"])
+        store.append_message(thread["id"], "user", "Another issue")
+        assert not core._announced_submissions(thread["id"])
 
 
 def test_todos_include_submission_failed_event_and_finding(tmp_path):

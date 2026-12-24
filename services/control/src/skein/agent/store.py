@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from skein import redact
 from skein.agent import models
 
 SCHEMA_VERSION = 1
@@ -1234,7 +1235,11 @@ class AgentStore:
                 tx,
                 thread_id=thread_id,
                 role="system",
-                content=text,
+                content=(
+                    "这些文件已有任务在处理，已拦下重复派工。"
+                    if any("same_files_in_progress" in str(f.get("error")) for f in failures)
+                    else "部分操作未能执行，详情可在调度记录中查看。"
+                ),
                 author="system",
                 channel="system",
                 event_id=notice_id,
@@ -1962,6 +1967,26 @@ class AgentStore:
             )
             row = tx.execute("SELECT * FROM session_inbox WHERE id = ?", (inbox_id,)).fetchone()
         return dict(row)
+
+    def followups_for_work(self, work_id: str) -> dict[str, Any]:
+        """Bounded delivery receipt for the current worker, never a completion claim."""
+        row = self._conn.execute(
+            "SELECT i.text, i.created_at, i.delivered_at,"
+            " count(*) OVER () AS total, count(*) OVER () - count(i.delivered_at) OVER () AS pending"
+            " FROM session_inbox i JOIN worker_sessions s ON s.id = i.session_id"
+            " WHERE s.work_id = ? AND s.status IN ('active', 'waiting', 'submitted')"
+            " ORDER BY i.created_at DESC, i.rowid DESC LIMIT 1",
+            (work_id,),
+        ).fetchone()
+        if row is None:
+            return {}
+        return {
+            "total": row["total"],
+            "pending": row["pending"],
+            "latest": redact.redact_text(row["text"])[:240],
+            "created_at": row["created_at"],
+            "delivered_at": row["delivered_at"],
+        }
 
     def pending_inbox(self, session_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(

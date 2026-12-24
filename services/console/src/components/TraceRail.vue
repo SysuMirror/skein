@@ -97,7 +97,7 @@ watch(() => props.thread, () => {
     <div v-else-if="inbox" key="inbox" class="content">
       <router-link v-for="item in todos?.todos" :key="item.kind+item.id" class="todo"
         :to="item.work_code ? '/works/'+encodeURIComponent(item.work_code) : '/activity'">
-        <small>{{ item.kind === 'submission' ? '待验收' : item.kind === 'report' ? '待确认' : '异常' }}{{ item.blocked ? ' · 检查未通过' : '' }}</small>
+        <small>{{ item.kind === 'submission' ? '待验收' : item.kind === 'report' ? '待确认' : '异常' }}{{ item.pending_followups ? ' · 有补充待处理' : item.blocked ? ' · 检查未通过' : '' }}</small>
         {{ item.title }}
       </router-link>
       <p v-if="!todos?.todos.length" class="empty">{{ todos ? "暂无待办" : "待办暂不可用" }}</p>

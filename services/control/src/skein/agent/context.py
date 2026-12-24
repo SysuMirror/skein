@@ -239,6 +239,10 @@ def build_router_context(
                 "title": _clip(thread["title"], 120),
                 "summary": _clip(thread["summary"], 600),
                 "session_codes": [s["code"] for s in sessions],
+                "assigned_workers": [
+                    {"work": sub["work_code"], "status": sub["session_status"]}
+                    for sub in store.active_subscriptions_for_thread(thread_id)[:12]
+                ],
                 "archived": bool(thread.get("archived_at")),
                 "pending_events": store.thread_pending_count(thread_id),
             }
@@ -296,6 +300,7 @@ def build_router_context(
             "summary": _clip(work["summary"], MAX_WORK_SUMMARY),
             "acceptance": work["acceptance"][:6],
             "scope": work["scope"],
+            **({"followups": receipt} if (receipt := store.followups_for_work(work["id"])) else {}),
         }
         for work in store.list_works(limit=max_works)
     ]
