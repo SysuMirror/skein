@@ -26,6 +26,16 @@ WORK_REVIEW = "work.review"
 AGENT_CHAT = "agent.chat"
 MEMORY_MANAGE = "memory.manage"
 
+PROJECT_MANAGE = "project.manage"
+PROJECT_LOGS = "project.logs"
+
+
+def project_visible(principal, owner: str) -> bool:
+    return principal.allows(PROJECT_MANAGE) and (
+        principal.sub == owner or at_least(principal.role, OWNER)
+    )
+
+
 ROLE_GRANTS: dict[str, str] = {
     READ: MEMBER,
     WORK_FILE: MEMBER,
@@ -33,12 +43,16 @@ ROLE_GRANTS: dict[str, str] = {
     WORK_REVIEW: ADMIN,
     AGENT_CHAT: ADMIN,
     MEMORY_MANAGE: ADMIN,
+    PROJECT_MANAGE: ADMIN,
+    PROJECT_LOGS: ADMIN,
 }
 
 # Actions a machine token may never perform on a person's behalf.
-HUMAN_ONLY = frozenset({WORK_REVIEW, AGENT_CHAT})
+HUMAN_ONLY = frozenset({WORK_REVIEW, AGENT_CHAT, PROJECT_MANAGE, PROJECT_LOGS})
 
 DESCRIPTIONS = {
+    PROJECT_MANAGE: "Import repositories and manage permitted project connections",
+    PROJECT_LOGS: "Read filtered project log summaries",
     READ: "Read everything the console shows: work items, reports, submissions, events, ledger, memory",
     WORK_FILE: "File a work item from the console or raise an event for the Router",
     WORK_OPERATE: "Dispatch, steer or cancel a work item",

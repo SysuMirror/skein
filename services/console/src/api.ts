@@ -77,6 +77,7 @@ export interface ProjectInfo { id: string; title: string; default: boolean }
 
 export interface SessionInfo {
   projects?: ProjectInfo[];
+  project_hub?: boolean;
   provider: string;
   login_url: string;
   user?: SessionUser;

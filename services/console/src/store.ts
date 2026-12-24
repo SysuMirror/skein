@@ -22,6 +22,7 @@ export const useConsoleStore = defineStore("console", {
     user: null as SessionUser | null,
     permissions: [] as string[],
     projects: [] as ProjectInfo[],
+    hub: false,
     authDown: false,
   }),
   getters: {
@@ -48,6 +49,7 @@ export const useConsoleStore = defineStore("console", {
       this.user = null;
       this.permissions = [];
       this.projects = [];
+      this.hub = false;
       this.error = null;
     },
     async refresh() {
@@ -72,6 +74,7 @@ export const useConsoleStore = defineStore("console", {
       this.user = session.user ?? null;
       this.permissions = session.permissions ?? [];
       this.projects = session.projects ?? [];
+      this.hub = !!session.project_hub;
       this.connected = this.user != null;
       this.authDown = false;
     },

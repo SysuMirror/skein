@@ -38,6 +38,10 @@ def load_projects(host: Config) -> tuple[str, dict[str, Project]]:
     entries, default = data["projects"], data["default"]
     if not isinstance(entries, dict) or not isinstance(default, str) or default not in entries:
         raise ValueError("unknown default project")
+    return default, parse_profiles(host, entries)
+
+
+def parse_profiles(host: Config, entries: dict) -> dict[str, Project]:
     projects = {}
     repos: set[Path] = set()
     for key, spec in entries.items():
@@ -86,4 +90,4 @@ def load_projects(host: Config) -> tuple[str, dict[str, Project]]:
             if not callable(handler):
                 raise ValueError(f"invalid preview handler for {key}")
         projects[key] = Project(title.strip(), config, handler)
-    return default, projects
+    return projects

@@ -50,7 +50,9 @@ def test_machine_cannot_review_or_chat():
     for permission in ALL_GRANTS:
         expected = permission not in access.HUMAN_ONLY
         assert access.allows(access.MACHINE, None, permission) is expected
-    assert access.HUMAN_ONLY == {access.WORK_REVIEW, access.AGENT_CHAT}
+    assert access.HUMAN_ONLY == {
+        access.WORK_REVIEW, access.AGENT_CHAT, access.PROJECT_MANAGE, access.PROJECT_LOGS,
+    }
 
 
 def test_unknown_kind_or_permission_is_denied():

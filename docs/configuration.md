@@ -113,6 +113,7 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
 | `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree/container) and reported as a failed worker |
 | `SKEIN_AGENT_STALL_TIMEOUT` | `0` | Seconds without edits or commits during implementation before pausing for a recovery plan. Zero disables the pause. Must be below the agent timeout when enabled |
+| `SKEIN_PROJECT_HUB` | empty | Private [project management policy](project-hub.md) path. Empty disables onboarding and connection operations. |
 | `SKEIN_PROJECTS_FILE` | empty | Private [project catalog](delivery.md#project-catalog) path. Empty keeps the original single agent. |
 | `SKEIN_AGENT_DELIVERY` | `[]` | Optional JSON command array for a trusted [delivery adapter](delivery.md). Requires local or container workers and independent acceptance. |
 | `SKEIN_AGENT_ACCEPTANCE` | `off` | Local and container workers only. `review` sends redacted requests, test tails and source diffs and baseline policy files to the acceptance agent for separate coverage and code reviews. `repair` also permits up to two follow-up runs per worker session for identified gaps. Requires executable verification for a passing result. Enable only if the model may receive repository code. |
