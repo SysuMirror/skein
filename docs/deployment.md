@@ -6,6 +6,15 @@ host with OCI isolation (mount the repository and make the runtime socket availa
 service user), or `daemon` pointing at an edge daemon (`python -m skein.agent.daemon`) on a
 worker machine. People sign in through your own identity system.
 
+## Deploy script
+
+The repository root includes a foreground `deploy.sh` for platforms that pull a checkout
+and run a deploy script: it builds the console when `npm` is available and starts
+`python -m skein serve`. Deployments that need extra processes, a private login gateway or
+other site-specific logic set `SKEIN_DEPLOY_ENTRYPOINT` to an executable kept outside the
+repository; `deploy.sh` runs it with the checkout path and leaves the open-source tree
+untouched. See [configuration.md](configuration.md#core).
+
 ## Docker compose
 
 `docker-compose.yml` in the repository root is a working demo of that shape: `control` (the

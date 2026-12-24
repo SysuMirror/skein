@@ -22,6 +22,7 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_DOCS` | `0` | `1` serves `/docs` and `/openapi.json` |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
+| `SKEIN_DEPLOY_ENTRYPOINT` | empty | Optional executable invoked by root `deploy.sh` with the checkout path; overrides its default build-and-serve path. Not read by the control plane itself |
 
 ## Authentication
 
