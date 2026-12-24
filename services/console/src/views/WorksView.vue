@@ -23,6 +23,7 @@ import {
   type AgentSubmission,
   type AgentWork,
   type AgentWorkDetail,
+  type AcceptanceReport,
   type CodeReview,
 } from "../coreApi";
 import WorkTrace from "../components/WorkTrace.vue";
@@ -317,6 +318,12 @@ const gaps = computed(() => audit.value?.items.filter((i) => i.state !== "met") 
 const quality = computed(() => audit.value?.quality);
 const reviewAreas = { standards: "仓库规范", correctness: "正确性", maintainability: "可维护性", tests: "测试质量", duplication: "重复代码" };
 const verdicts = { pass: "通过", block: "需修改", advice: "建议", uncertain: "待确认" };
+const priorFailures = computed(() =>
+  (detail.value?.decisions ?? [])
+    .filter((d) => d.action === "acceptance_repair" && d.session_id === submission.value?.session_id)
+    .flatMap((d) => (d.result.independent as AcceptanceReport["independent"]) ?? [])
+    .flatMap((suite) => suite.cases.filter((row) => row.state === "failed").map((row) => ({ suite: suite.name, row }))),
+);
 const previousIssues = computed(() =>
   (detail.value?.decisions ?? [])
     .filter((d) => d.action === "acceptance_repair" && d.session_id === submission.value?.session_id)
@@ -949,6 +956,12 @@ onBeforeUnmount(() => {
                 <span v-if="suite.cases.length"> {{ suite.cases.filter(c => c.state === "passed").length }}/{{ suite.cases.length }}</span>
                 <span class="muted"> · {{ suite.name }}</span>
               </summary>
+              <p v-if="suite.source === 'reference'" class="muted">
+                预期由独立参考程序计算
+                <span v-if="suite.additional"> · 新增 {{ suite.additional }} 条扩展输入</span>
+                <span v-if="suite.corrected?.length"> · 已纠正 {{ suite.corrected.length }} 条模型预期</span>
+                <span v-if="suite.skipped"> · 跳过 {{ suite.skipped }} 条不适用的输入</span>
+              </p>
               <p v-if="suite.reason" class="gate-warning">{{ suite.reason }}</p>
               <p v-if="suite.invalid" class="muted">已排除 {{ suite.invalid }} 条格式错误或重复的输入</p>
               <p v-if="suite.disputed?.length" class="muted">预期有分歧，未计入结果 · {{ suite.disputed.join("、") }}</p>
@@ -957,6 +970,15 @@ onBeforeUnmount(() => {
                 <p>输入 <code>{{ JSON.stringify(row.input) }}</code></p>
                 <p>预期 <code>{{ JSON.stringify(row.expected) }}</code></p>
                 <p>实际 <code>{{ JSON.stringify(row.actual) }}</code></p>
+              </details>
+            </details>
+            <details v-if="priorFailures.length" class="fold audit">
+              <summary>此前退回的独立测试 · {{ priorFailures.length }} 条</summary>
+              <details v-for="({ suite, row }, i) in priorFailures" :key="i" class="audit__row">
+                <summary>{{ suite }} · {{ row.name }}</summary>
+                <p>输入 <code>{{ JSON.stringify(row.input) }}</code></p>
+                <p>预期 <code>{{ JSON.stringify(row.expected) }}</code></p>
+                <p>当时结果 <code>{{ JSON.stringify(row.actual) }}</code></p>
               </details>
             </details>
             <details v-if="quality" class="fold audit code-review" :open="quality.state === 'failed'">

@@ -151,7 +151,20 @@ freezes the plan in `agent_meta` per session, brief and runner configuration. Ne
 the candidate nor its test assertions inform the plan. Only matching changed paths
 trigger execution. A repair reuses the plan. A revised brief needs a new plan.
 
-The operator's adapter receives only inputs. The control plane compares observations
+When a [trusted reference](configuration.md#deterministic-expectations) is configured,
+its deterministic results replace model judgments of expected values. Optional corpus
+expansion and single-field variations run before freezing. The reference cannot see
+the candidate through the runner interface. Forward and reverse evaluations must
+agree, and all supported results must still match at verification. A reproducible
+candidate mismatch then supplies direct evidence for the existing repair loop.
+If code quality review is unavailable after successful scope, integrity and
+requirements checks, a repeatable reference failure may still trigger a bounded
+repair. An uncertain verdict blocks that path. Approval still requires both reviews.
+A repair cannot omit a previous suite by dropping a file from the diff.
+If it stalls, resuming the approved recovery plan restores the failed
+examples from the latest unresolved repair without exposing passing examples.
+
+In the default model-based path, the operator's adapter receives only inputs. The control plane compares observations
 and repeats failures. Identical failures trigger one more independent derivation of the expected values
 for that subset without exposing observed or original answers. Only confirmed
 expectations advance to a comparison of the anonymous alternatives in both

@@ -69,6 +69,8 @@ async def _ask(reviewer, prompt: str, requirements: list[str], rule: dict, **dat
             instruction += " 注意核对所有输出字段，少算一项或多算一项均为错误。无法确定时选择 uncertain。"
         else:
             instruction += " 对每个输入独立核算，先排除所有无效操作，逐条应用原始需求，以约定格式给出结果。"
+    if prompt == DESIGN and rule.get("vary"):
+        instruction += " Include diverse valid values for these input fields: " + _json(rule["vary"])
     if rule.get("fields") and prompt == DESIGN:
         instruction += " Each input must have EXACTLY these keys: " + _json(rule["fields"])
     text = await reviewer.complete([
@@ -116,7 +118,93 @@ async def _challenge(reviewer, requirements, rule, failed):
     return True
 
 
-async def design(reviewer, requirements: list[str], rule: dict) -> dict:
+class ReferenceFailure(Exception):
+    """The trusted reference cannot establish a stable expectation."""
+
+
+def _expand(examples, fields):
+    """Vary one field at a time using values proposed in other examples."""
+    expanded = list(examples)
+    if len(expanded) >= 24:
+        return expanded
+    seen = {_json(case["input"]) for case in examples}
+    for other in examples:
+        for field in fields:
+            for base in examples:
+                item = {**base["input"], field: other["input"][field]}
+                key = _json(item)
+                if key in seen or len(key) > 2400:
+                    continue
+                seen.add(key)
+                expanded.append({"name": f"组合 {len(expanded)+1} · {field}", "input": item})
+                if len(expanded) == 24:
+                    return expanded
+    return expanded
+
+
+async def _reference(driver, session, rule, proposed):
+    inputs = [case["input"] for case in proposed]
+    try:
+        raw = await driver.run_reference(session, rule["reference_argv"], _json(inputs).encode())
+        values = json.loads(raw)
+        if not isinstance(values, list) or len(values) != len(inputs):
+            raise ValueError
+        for result in values:
+            if isinstance(result, dict) and set(result) == {"skip"} and result["skip"] is True:
+                continue
+            _actual(result)
+        return values
+    except Exception as exc:
+        raise ReferenceFailure("参考程序未返回有效结果，已暂停判定。") from exc
+
+
+async def _supplement(driver, session, rule, accepted):
+    """A trusted corpus or generator supplies inputs only, never verdicts."""
+    seeds = [case["input"] for case in accepted]
+    seen = set(map(_json, seeds))
+    extra = []
+    try:
+        raw = await driver.run_reference(session, rule["expand_argv"], _json(seeds).encode())
+        inputs = json.loads(raw)
+        if not isinstance(inputs, list) or len(inputs) > 16:
+            raise ValueError
+        for item in inputs:
+            if (not isinstance(item, dict) or len(_json(item)) > 2400
+                    or ("fields" in rule and set(item) != set(rule["fields"]))
+                    or redact.redact_value(item) != item):
+                raise ValueError
+            key = _json(item)
+            if key not in seen:
+                seen.add(key)
+                extra.append({"name": f"扩展用例 {len(extra)+1}", "input": item})
+    except Exception as exc:
+        raise ReferenceFailure("扩展样本生成失败，请检查输入契约。") from exc
+    return extra
+
+
+async def _reference_plan(driver, session, rule, accepted):
+    extra = await _supplement(driver, session, rule, accepted) if "expand_argv" in rule else []
+    proposed = _expand(accepted + extra, rule.get("vary", []))
+    values = await _reference(driver, session, rule, proposed)
+    reverse = await _reference(driver, session, rule, proposed[::-1])
+    if _json(values) != _json(reverse[::-1]):
+        raise ReferenceFailure("参考程序前后结果不一致，已暂停判定。")
+    cases, corrected = [], []
+    for case, result in zip(proposed, values, strict=True):
+        if "skip" in result:
+            continue
+        if "expected" in case and _json(case["expected"]) != _json(result["actual"]):
+            corrected.append(case["name"])
+            # The generated label may itself assert the wrong outcome.
+            case = {**case, "name": f"参考用例 {len(cases)+1}"}
+        cases.append({**case, "expected": result["actual"]})
+    return {
+        "source": "reference", "cases": cases, "disputed": [], "corrected": corrected,
+        "skipped": len(proposed) - len(cases), "additional": len(extra),
+    }
+
+
+async def design(reviewer, requirements: list[str], rule: dict, *, driver=None, session="") -> dict:
     if not requirements or sum(map(len, requirements)) > 14000:
         raise ValueError("insufficient or oversized brief")
 
@@ -140,8 +228,13 @@ async def design(reviewer, requirements: list[str], rule: dict) -> dict:
             accepted.append(c)
     if len(accepted) < 3:
         raise ValueError("too few valid cases")
-    cases, disputed = await _check_answers(reviewer, requirements, rule, accepted)
-    plan = {"cases": cases, "disputed": disputed, "invalid": len(proposed) - len(accepted)}
+    if "reference_argv" in rule:
+        plan = await _reference_plan(driver, session, rule, accepted)
+        cases = plan["cases"]
+    else:
+        cases, disputed = await _check_answers(reviewer, requirements, rule, accepted)
+        plan = {"cases": cases, "disputed": disputed}
+    plan["invalid"] = len(proposed) - len(accepted)
     if len(cases) < 3:
         plan["error"] = "交叉核对通过的用例少于三条。"
     elif len({_json(c["expected"]) for c in cases}) < 2:
@@ -172,9 +265,14 @@ async def prepare(core, work, session: str, requirements: list[str]) -> None:
             continue
         for attempt in range(2):
             try:
-                plan = await asyncio.wait_for(design(core.reviewer, requirements, rule), 120)
+                plan = await asyncio.wait_for(
+                    design(core.reviewer, requirements, rule, driver=core.driver, session=session), 120,
+                )
                 if "error" not in plan or attempt:
                     break
+            except ReferenceFailure as exc:
+                plan = {"cases": [], "disputed": [], "source": "reference", "error": str(exc)}
+                break
             except ValueError:
                 if attempt:
                     plan = {"cases": [], "disputed": [], "error": "用例或预期格式异常，未获得足够的有效输入。"}
@@ -182,6 +280,15 @@ async def prepare(core, work, session: str, requirements: list[str]) -> None:
                 plan = {"cases": [], "disputed": [], "error": "独立用例设计失败，请人工检查。"}
                 break
         core.store.freeze_case_plan(key, plan, work.id, session, name)
+
+
+def _actual(result):
+    if not isinstance(result, dict) or set(result) != {"actual"} or len(_json(result)) > 4000:
+        raise ValueError("invalid result")
+    actual = result["actual"]
+    if redact.redact_value(actual) != actual:
+        raise ValueError("sensitive observation")
+    return actual
 
 
 async def _observe(driver, session, rule, cases):
@@ -192,11 +299,7 @@ async def _observe(driver, session, rule, cases):
         raise ValueError("wrong number of observations")
     rows = []
     for case, result in zip(cases, values, strict=True):
-        if not isinstance(result, dict) or set(result) != {"actual"} or len(_json(result)) > 4000:
-            raise ValueError("invalid result")
-        actual = result["actual"]
-        if redact.redact_value(actual) != actual:
-            raise ValueError("sensitive observation")
+        actual = _actual(result)
         passed = _json(actual) == _json(case["expected"])
         rows.append({**case, "actual": actual, "state": "passed" if passed else "failed"})
     return rows
@@ -205,8 +308,9 @@ async def _observe(driver, session, rule, cases):
 async def evaluate(core, driver, session, requirements, changed, prior=None) -> list[dict]:
     """Run only matching trusted adapters. Repeat failures before asking for repairs."""
     results = []
+    previous = {r["name"] for r in prior or []}
     for name, rule in core.case_runners.items():
-        if not _matches(changed, rule["paths"]):
+        if name not in previous and not _matches(changed, rule["paths"]):
             continue
         plan = core.store.case_plan(_key(session, requirements, name, rule))
         result = {"name": name, "state": "uncertain", "cases": []}
@@ -214,16 +318,28 @@ async def evaluate(core, driver, session, requirements, changed, prior=None) -> 
         if plan:
             result["disputed"] = plan["disputed"]
             result["invalid"] = plan.get("invalid", 0)
+            if "reference_argv" in rule:
+                result.update(
+                    source="reference", corrected=plan.get("corrected", []),
+                    skipped=plan.get("skipped", 0), additional=plan.get("additional", 0),
+                )
         if not plan or plan.get("error") or len(plan["cases"]) < 3:
             result["reason"] = (plan or {}).get("error", "缺少至少三条交叉核对通过的用例。")
             continue
         try:
+            if "reference_argv" in rule:
+                values = await _reference(driver, session, rule, plan["cases"])
+                expected = [{"actual": c["expected"]} for c in plan["cases"]]
+                if plan.get("source") != "reference" or _json(values) != _json(expected):
+                    raise ReferenceFailure("参考结果已变化，无法复用原用例，请人工核对。")
             rows = await _observe(driver, session, rule, plan["cases"])
             result["cases"] = rows
             if all(row["state"] == "passed" for row in rows):
                 result["state"] = "passed"
-            elif rows != await _observe(driver, session, rule, plan["cases"]):
+            elif _json(rows) != _json(await _observe(driver, session, rule, plan["cases"])):
                 result["reason"] = "重复运行结果不一致，暂不自动返工。"
+            elif "reference_argv" in rule:
+                result["state"] = "failed"
             else:
                 # Recalculate only the failing subset in isolation, with no observed values.
                 failed = [row for row in rows if row["state"] == "failed"]
@@ -239,9 +355,10 @@ async def evaluate(core, driver, session, requirements, changed, prior=None) -> 
                     result["reason"] = "交换两份匿名结果后未能一致确认预期，请人工核对。"
                 else:
                     result["state"] = "failed"
+        except ReferenceFailure as exc:
+            result["reason"] = str(exc)
         except Exception:  # noqa: BLE001 - infrastructure failure is not a code defect
             result["reason"] = "独立测试执行或复核异常，请检查输入、超时及返回格式。"
-    previous = {r["name"] for r in prior or []}
     for name in sorted(previous - {r["name"] for r in results}):
         results.append({"name": name, "state": "uncertain", "cases": [], "reason": "原用例执行器未启用。"})
     return results

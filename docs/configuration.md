@@ -158,6 +158,41 @@ The local driver runs candidate code with host permissions. Use container worker
 for isolation. Their adapter runs offline with a read-only worktree. Inputs, expected
 values and redacted observations can appear in review history. Use synthetic data.
 
+#### Deterministic expectations
+
+For an independent specification, known-good library or legacy implementation,
+add `reference_argv` to the same rule. This optional trusted command computes
+the expectations instead of relying on agreement between model calls. It must
+implement the same contract and serve the current requirements. Update the rule
+when the contract changes. Determinism alone does not prove correctness.
+
+```json
+{"cart":{"paths":["src/cart/**"],"fields":["prices","discount"],"contract":"prices is a list of integer cents. discount is an integer percentage. Observe the final amount in cents.","argv":["python","-I","/opt/checks/observe.py"],"reference_argv":["python","-I","/opt/checks/reference.py"],"vary":["discount"],"expand_argv":["python","-I","/opt/checks/corpus.py"]}}
+```
+
+- `reference_argv` receives an array of input objects and returns one
+  `{"actual": value}` per input in order. It may explicitly return
+  `{"skip": true}` for inputs outside the supported domain. Exceptions,
+  missing outputs and malformed replies block the suite. There is no model fallback.
+- Optional `expand_argv` receives the model's valid input objects and returns
+  an array of up to 16 additional input objects. It can sample a project's
+  regression corpus or apply property-based transformations. It supplies no verdicts.
+- Optional `vary` names up to eight keys from `fields`. Skein varies one key
+  at a time using values from other examples. The total is capped at 24 distinct
+  inputs. Both expansion options require a reference. Validate generated values
+  in the reference before passing supported cases to the candidate.
+- Both commands use a fresh empty temporary directory on local workers or an offline
+  container without the worktree mounted. Use absolute paths for scripts and data.
+  Keep trusted code outside the candidate tree. Local workers still share host
+  permissions. Commands are operator-supplied argument arrays, never model output.
+
+Before implementation Skein compares reference responses in forward and reverse
+order, then freezes the supported inputs and their results. Each verification first
+rechecks the reference against the frozen plan. Drift, insufficient diversity and
+inconsistent results require manual review. Only repeatable candidate failures
+can initiate repair, subject to the existing review and budget checks. The console
+shows corrected expectations, excluded inputs and failures from earlier attempts.
+
 ### Progress and acceptance checks
 
 Set `SKEIN_AGENT_STALL_TIMEOUT` above the longest expected read-only investigation or

@@ -2005,6 +2005,9 @@ class AgentStore:
                     args={"name": name}, result={
                         "ok": "error" not in plan and len(plan["cases"]) >= 3, "count": len(plan["cases"]),
                         "disputed": len(plan["disputed"]),
+                        "source": plan.get("source", "model"),
+                        "corrected": len(plan.get("corrected", [])),
+                        "skipped": plan.get("skipped", 0),
                     },
                 )
 
@@ -2018,6 +2021,21 @@ class AgentStore:
             (session_id, session_id),
         )
         return [row["text"] for row in rows]
+
+    def repair_suites(self, session_id: str, *, pending_only: bool = False) -> list[dict]:
+        """A repair that removes a changed path must still face its original tests."""
+        row = self._conn.execute(
+            "SELECT action, result FROM decisions WHERE session_id = ?"
+            " AND (action = 'acceptance_repair' OR (? AND action = 'acceptance_review'))"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1", (session_id, pending_only),
+        ).fetchone()
+        if not row or row["action"] != "acceptance_repair":
+            return []
+        result = _json_object(row["result"])
+        suites = result.get("independent", [])
+        if pending_only and "quality" not in result:
+            return [suite for suite in suites if suite.get("source") == "reference"]
+        return suites
 
     def repair_heads(self, session_id: str) -> list[str]:
         rows = self._conn.execute(

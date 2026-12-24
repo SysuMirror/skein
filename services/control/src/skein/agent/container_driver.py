@@ -144,10 +144,16 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
 
     async def run_cases(self, session_id: str, argv: list[str], inputs: bytes) -> str:
         path = Path(self._info(session_id)["worktree"])
+        mount = ["-v", f"{path}:{self.workdir}:ro", "-w", self.workdir]
+        return await self._case_container(session_id, argv, inputs, mount)
+
+    async def run_reference(self, session_id: str, argv: list[str], inputs: bytes) -> str:
+        return await self._case_container(session_id, argv, inputs, [])
+
+    async def _case_container(self, session_id, argv, inputs, mount):
         name = self._container_name(session_id)
         proc = await asyncio.create_subprocess_exec(
-            *self.runtime, "run", "--rm", "-i", "--name", name, "--network", "none",
-            "-v", f"{path}:{self.workdir}:ro", "-w", self.workdir,
+            *self.runtime, "run", "--rm", "-i", "--name", name, "--network", "none", *mount,
             "--entrypoint", argv[0], self.image, *argv[1:],
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
