@@ -69,7 +69,22 @@ export interface VerificationCheck {
   log_tail: string;
 }
 
+export interface AcceptanceReport {
+  state: "passed" | "failed";
+  reason?: string;
+  repairs: number;
+  tests_state: string;
+  items: {
+    id: number;
+    criterion: string;
+    state: "met" | "missing" | "uncertain";
+    evidence: string;
+    excerpt: string;
+  }[];
+}
+
 export interface AgentVerification {
+  acceptance?: AcceptanceReport;
   checks?: VerificationCheck[];
   uncovered?: string[];
   state?: string;
@@ -77,6 +92,7 @@ export interface AgentVerification {
   exit_code?: number | null;
   log_tail?: string;
   rerun?: {
+    acceptance?: AcceptanceReport;
     checks?: VerificationCheck[];
     uncovered?: string[];
     state?: string;

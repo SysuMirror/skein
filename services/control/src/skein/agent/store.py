@@ -1988,6 +1988,24 @@ class AgentStore:
             "delivered_at": row["delivered_at"],
         }
 
+    def acceptance_updates(self, session_id: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT coalesce(nullif(e.text, ''), i.text) AS text, i.created_at AS at FROM session_inbox i"
+            " LEFT JOIN events e ON e.id = i.source_event_id AND e.type = 'message'"
+            " WHERE i.session_id = ? AND i.delivered_at IS NOT NULL"
+            " UNION ALL SELECT review_note, reviewed_at AS at FROM submissions"
+            " WHERE session_id = ? AND status = 'revising' ORDER BY at LIMIT 33",
+            (session_id, session_id),
+        )
+        return [row["text"] for row in rows]
+
+    def repair_heads(self, session_id: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT args FROM decisions WHERE session_id = ? AND action = 'acceptance_repair'",
+            (session_id,),
+        )
+        return [str(_json_object(row["args"]).get("head_sha", "")) for row in rows]
+
     def pending_inbox(self, session_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM session_inbox WHERE session_id = ? AND delivered_at IS NULL"
@@ -2466,7 +2484,7 @@ class AgentStore:
             "SELECT d.action, d.args, d.result FROM decisions AS d"
             " JOIN works AS w ON w.id = d.work_id"
             " WHERE w.thread_id = ? AND d.actor = 'router' AND d.created_at > ?"
-            " AND d.action IN ('create_work', 'dispatch_work', 'steer_worker', 'decide_report')"
+            " AND d.action IN ('create_work', 'dispatch_work', 'steer_worker', 'decide_report', 'acceptance_repair')"
             " ORDER BY d.created_at ASC, d.rowid ASC",
             (thread_id, since),
         ).fetchall()

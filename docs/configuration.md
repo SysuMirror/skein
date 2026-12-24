@@ -112,6 +112,7 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
 | `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree/container) and reported as a failed worker |
 | `SKEIN_AGENT_STALL_TIMEOUT` | `0` | Seconds without edits or commits during implementation before pausing for a recovery plan. Zero disables the pause. Must be below the agent timeout when enabled |
+| `SKEIN_AGENT_ACCEPTANCE` | `off` | Local and container workers only. `review` sends redacted requests, test tails and source diffs to the configured Router model for a separate review. `repair` also permits up to two follow-up runs per worker session for identified gaps. Requires executable verification for a passing result. Enable only if the model may receive repository code. |
 | `SKEIN_AGENT_VERIFY_RULES` | `{}` | JSON object of named required checks selected by changed paths. Empty keeps the baseline-only policy |
 | `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
 | `SKEIN_AGENT_MAX_CONCURRENT` | `2` | Maximum concurrent live worker runs; extra dispatched works wait as `queued` and are promoted FIFO as slots free. `1` is serial execution |

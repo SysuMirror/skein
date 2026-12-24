@@ -88,6 +88,7 @@ def build_agent(cfg: Config) -> SuperAgent:
         ),
         model=cfg.agent_model or "router",
         driver=driver,
+        acceptance_mode=cfg.agent_acceptance,
         chat_wait_s=cfg.chat_wait_s,
         thread_messages=cfg.thread_messages,
         thread_summary_after=cfg.thread_summary_after,

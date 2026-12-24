@@ -67,7 +67,7 @@ Return ONE JSON object and nothing else:
      "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "plan_first": true, "dispatch": true},
     {"type": "dispatch_work", "work": "<W-code from context>"},
     {"type": "decide_report", "report": "<report id from context>", "decision": "approve|reject|request_changes", "note": "..."},
-    {"type": "steer_worker", "work": "<W-code from context>", "text": "instruction"},
+    {"type": "steer_worker", "event": "<source event id>", "work": "<W-code from context>", "text": "instruction"},
     {"type": "cancel_work", "work": "<W-code from context>", "note": "why"},
     {"type": "remember", "content": "...", "scope": "global|session|work",
      "session": "<S-code from context>", "work": "<W-code from context>", "tags": ["..."], "pinned": false},
@@ -153,6 +153,9 @@ Operating rules:
   succeeded when it did not.
 - Use decide_report for worker concerns/proposals/plans, then steer_worker to hand the worker its
   decision when it must keep working (except request_changes, whose note is delivered).
+- If verification.acceptance is present, report any missing or uncertain requirements and
+  distinguish them from test failures. Never declare completion from the worker summary alone.
+  An automatic repair is already handled internally. Do not launch a second task for it.
 - A submission is the human gate: tell the client it awaits their approval; never try to bypass
   it or approve it yourself. Mention verification failures or scope violations from the report.
   Say "验收通过 / 退回修改 / 驳回" (approve / request changes / reject); never say "合入" or

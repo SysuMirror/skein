@@ -113,6 +113,8 @@ export const ACTION_LABEL: Record<string, string> = {
   memory_updated: "更新记忆",
   worker_report: "汇报进展",
   worker_submit: "提交改动",
+  acceptance_repair: "复核发现漏项，原执行者继续修改",
+  acceptance_review: "已复核需求覆盖情况",
   submission_deferred: "收到补充要求，暂缓提交",
   followups_dispatched: "原执行者继续处理补充要求",
   worker_failed: "执行失败",

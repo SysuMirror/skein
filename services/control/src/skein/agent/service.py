@@ -21,7 +21,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from skein import redact
-from skein.agent import context, models
+from skein.agent import acceptance, context, models
 from skein.agent.models import (
     WorkSnapshot,
     report_snapshot,
@@ -61,6 +61,7 @@ class SuperAgent:
         model_client: ChatModel | None = None,
         model: str = "router",
         driver: WorkerDriver | None = None,
+        acceptance_mode: str = "off",
         chat_wait_s: float = 30.0,
         thread_messages: int = 12,
         thread_summary_after: int = 30,
@@ -79,6 +80,7 @@ class SuperAgent:
         self.model_client = model_client
         self.model = model
         self.driver = driver
+        self.acceptance_mode = acceptance_mode
         self.chat_wait_s = max(0.0, float(chat_wait_s))
         self.thread_messages = max(1, int(thread_messages))
         self.thread_summary_after = max(0, int(thread_summary_after))
@@ -975,7 +977,11 @@ class SuperAgent:
             elif kind == "decide_report":
                 result, ids = await self._action_decide_report(action)
             elif kind == "steer_worker":
-                result, ids = await self._action_steer_worker(action)
+                source = by_id.get(str(action.get("event") or ""))
+                if not source and len(events) == 1:
+                    source = events[0]
+                source_id = source["id"] if source and source["type"] == models.EVENT_MESSAGE else ""
+                result, ids = await self._action_steer_worker(action, source_id)
             elif kind == "cancel_work":
                 result, ids = await self._action_cancel_work(action)
             elif kind == "remember":
@@ -1229,16 +1235,16 @@ class SuperAgent:
         }
 
     async def _action_steer_worker(
-        self, action: dict[str, Any]
+        self, action: dict[str, Any], source_id: str
     ) -> tuple[dict[str, Any], dict[str, str]]:
         work_ref = str(action.get("work") or "").strip()
         if not work_ref:
             raise ValueError("work is required")
         result = await self._steer_worker(
-            work_ref, str(action.get("text") or ""), autonomous=True
+            work_ref, str(action.get("text") or ""), autonomous=True, source_id=source_id
         )
         return result, {
-            "event_id": "",
+            "event_id": source_id,
             "work_id": result["work_id"],
             "session_id": result["session_id"],
             "report_id": "",
@@ -2060,13 +2066,22 @@ class SuperAgent:
             if isinstance(verification, dict)
             else ""
         )
+        review = verification.get("acceptance") if isinstance(verification, dict) else None
+        notice = ":"
+        if self.acceptance_mode != "off" and isinstance(review, dict):
+            gaps = [i["evidence"] for i in review.get("items", []) if i["state"] != "met"]
+            detail = " / ".join(gaps) or review.get("reason", "")
+            notice = (
+                f". Requirements review {review.get('state')} after {review.get('repairs', 0)} repairs. "
+                f"{detail[:400]}"
+            )
         event, _ = self.store.enqueue_event(
             source="worker",
             external_id=f"submission:{submission['id']}",
             event_type=models.EVENT_SUBMISSION,
             thread_id=str(work.get("thread_id") or ""),
             actor=str(session_id),
-            text=f"{work['code']} is ready for review ({state or 'verification not reported'}):"
+            text=f"{work['code']} is ready for review ({state or 'verification not reported'}){notice}"
             f" {' '.join(str(summary or '').split())[:300]}",
             payload={
                 "submission_id": submission["id"],
@@ -2251,7 +2266,7 @@ class SuperAgent:
         return result
 
     async def _steer_worker(
-        self, work_ref: str, text: str, *, autonomous: bool = False
+        self, work_ref: str, text: str, *, autonomous: bool = False, source_id: str = ""
     ) -> dict[str, Any]:
         clean = str(text or "").strip()[:4000]
         if not clean:
@@ -2267,7 +2282,7 @@ class SuperAgent:
             raise WorkerUnavailable("worker_driver_not_configured")
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "steer_worker")
-        self.store.enqueue_inbox(str(session["id"]), clean, kind="steer")
+        self.store.enqueue_inbox(str(session["id"]), clean, kind="steer", source_event_id=source_id)
         queued = True
         if session["status"] == models.SESSION_ACTIVE and not self._running_for(str(session["id"])):
             items = self.store.consume_inbox(str(session["id"]))
@@ -2493,6 +2508,21 @@ class SuperAgent:
         for key in ("checks", "uncovered"):
             if isinstance(data.get(key), list):
                 rerun[key] = data[key]
+        # Test reruns cannot erase a semantic failure on the submitted revision.
+        previous = models.effective_verification(submission).get("acceptance") or original.get("acceptance")
+        if previous:
+            rerun["acceptance"] = previous
+            if (
+                self.acceptance_mode != "off" and previous.get("state") != "passed"
+                and not any(i["state"] == "missing" for i in previous["items"])
+                and rerun["state"] == "passed" and not self.store.pending_inbox(session["id"])
+            ):
+                await acceptance.assess(
+                    self, self.driver, self._brief(work), session["id"], submission["head_sha"],
+                    submission["changed_files"], rerun, rerun=True,
+                )
+            if rerun["acceptance"]["state"] != "passed" or rerun["state"] != "passed":
+                rerun["state"] = "failed"
         updated = self.store.set_verification_rerun(str(submission["id"]), rerun) or submission
         self.store.record_decision(
             actor=actor,
