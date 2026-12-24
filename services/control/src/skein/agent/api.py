@@ -170,8 +170,8 @@ def guarded(
     return wrapper
 
 
-def create_agent_router(core: Any, require: Any) -> APIRouter:
-    router = APIRouter(prefix="/internal/agent")
+def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/agent") -> APIRouter:
+    router = APIRouter(prefix=prefix)
     read = require(access.READ)
     file_event = require(access.WORK_FILE)
     operate = require(access.WORK_OPERATE)

@@ -198,6 +198,16 @@ async function selectThread(threadId: string, push = true) {
   }
 }
 
+const selectedProject = computed(() => new URLSearchParams(location.search).get("project")
+  || store.projects.find(item => item.default)?.id || "");
+
+function switchProject(event: Event) {
+  const destination = new URL(location.href);
+  destination.searchParams.set("project", (event.target as HTMLSelectElement).value);
+  destination.hash = "/chat";
+  location.assign(destination.href);
+}
+
 async function newThread() {
   if (!canChat.value) return;
   try {
@@ -457,6 +467,12 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="isNarrow && !phone" class="icon-btn" title="关闭" @click="closePanels"><Icon name="close" /></button>
       </header>
+      <label v-if="store.projects.length" class="project-picker">
+        <span>代码项目</span>
+        <select :value="selectedProject" @change="switchProject" :disabled="sending || !!draft.trim()">
+          <option v-for="project in store.projects" :key="project.id" :value="project.id">{{ project.title }}</option>
+        </select>
+      </label>
       <label class="search"><Icon name="search" :size="16" /><input v-model="search" type="search" placeholder="搜索对话或项目" /></label>
       <ErrorBar v-if="phone && error" :message="error" @retry="refresh" />
       <div class="list">
@@ -527,7 +543,8 @@ onBeforeUnmount(() => {
                 <time>{{ formatShort(item.created_at) }}</time>
               </div>
               <div class="body">{{ item.content }}</div>
-              <button v-for="work in byMessage.get(item.event_id || '')" :key="work.id" class="linked" @click="traceTask(work.code)">
+              <button v-for="work in byMessage.get(item.event_id || '')" :key="work.id" class="linked"
+                      @click="work.status === 'review' ? router.push('/works/' + encodeURIComponent(work.code)) : traceTask(work.code)">
                 <Icon name="trace" :size="15" /><span>{{ work.title }}</span>{{ workStatusLabel(work.status) }}<Icon name="right" :size="13" />
               </button>
             </article>
@@ -703,6 +720,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.project-picker { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.project-picker select { min-width: 0; flex: 1; border: 1px solid var(--line); background: var(--panel); color: inherit; padding: 7px; border-radius: 8px; }
+.project-picker option { color: CanvasText; background: Canvas; }
 .desk, .history, .conversation, header, .search, .archive, .bar, .attach, .byline, .linked, .pending {
   display: flex;
   align-items: center;

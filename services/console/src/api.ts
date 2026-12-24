@@ -30,6 +30,11 @@ async function detailOf(response: Response): Promise<string> {
 
 // A reverse proxy may serve a separate control plane under a path prefix.
 export function controlPath(path: string): string {
+  const project = new URLSearchParams(location.search).get("project");
+  if (project && /^\/internal\/agent\//.test(path)) {
+    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(project)) throw new Error("项目标识无效");
+    path = path.replace("/internal/agent/", `/internal/projects/${project}/agent/`);
+  }
   return import.meta.env.BASE_URL.replace(/\/console\/$/, "") + path;
 }
 
@@ -68,7 +73,10 @@ export interface SessionUser {
   role?: string | null;
 }
 
+export interface ProjectInfo { id: string; title: string; default: boolean }
+
 export interface SessionInfo {
+  projects?: ProjectInfo[];
   provider: string;
   login_url: string;
   user?: SessionUser;

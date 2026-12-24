@@ -59,6 +59,10 @@ def deliver(task, mirror, provider, *, integration="develop", production="main",
         ttl = {}
         if isinstance(url, tuple):
             url, ttl["expires_at"] = url
+        if url is None:
+            if "expires_at" not in ttl:
+                raise ValueError("embedded preview needs a deadline")
+            return reply("ready", pr_url=pr_url, embedded=True, smoke=True, **ttl)
         return reply("ready", pr_url=pr_url, preview_url=url, smoke=True, **ttl)
     if action not in ("integrate", "release"):
         raise ValueError("unknown action")

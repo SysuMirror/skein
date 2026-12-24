@@ -151,3 +151,51 @@ Close inherited descriptors. Use only scoped sockets for required services.
 Manage the entire process group, enforce a deadline and remove the root on exit.
 Per-process resource limits do not cap aggregate usage. Use cgroups, disk
 quotas and stronger VM isolation for untrusted multi-tenant workloads.
+
+## Project catalog
+
+Set `SKEIN_PROJECTS_FILE` to an operator-owned JSON file outside worker checkouts
+and restart the control plane. An example with one entry follows. Add another key and
+a separate checkout and provider for each additional project.
+
+```json
+{
+  "default": "sample",
+  "projects": {
+    "sample": {
+      "title": "Sample",
+      "agent": {
+        "worker": "local",
+        "repo": "/srv/sample/source",
+        "command": ["/srv/sample/run-isolated", "{prompt}"],
+        "verify": "/srv/sample/check-isolated",
+        "acceptance": "repair",
+        "delivery": ["/srv/sample/deliver"]
+      }
+    }
+  }
+}
+```
+
+The operator supplies those executables. Agent keys use lower-case names without
+the `SKEIN_AGENT_` prefix and accept native JSON arrays and objects. Use local or
+container execution, independent acceptance, verification and delivery. Project settings
+replace host worker settings. The Router model, authentication and permissions are shared.
+Use separate instances for different trust or access boundaries. Restrict access to the
+catalog as tightly as to executable code. Keep delivery credentials out of workers,
+tests and preview guests.
+
+Each key owns a database and worktrees under `projects/<key>/` beside `SKEIN_DB`.
+Back up these databases separately. Enabling the catalog leaves the old database
+untouched. Keep keys stable. Select the project in Chat before starting a thread.
+The API uses `/internal/projects/<key>/agent`. The original `/internal/agent` routes
+address the default project. A passed submission launches its configured adapter.
+Approving the matching preview invokes integration against the adapter's configured
+target. A changed target requires a new check and human decision.
+
+For embedded previews only, add `"preview_handler": "trusted_module:serve"` alongside
+`agent`. Install that module on the control process import path. Its async callable
+receives submission ID, head SHA, authenticated subject and request body bytes
+(`None` for GET) and returns a Starlette response. Never serve untrusted scripts in
+the control origin. Isolate guests and validate all messages. The Git adapter accepts
+`(None, expires_at)` from the provider for this mode.

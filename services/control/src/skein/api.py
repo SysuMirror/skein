@@ -32,6 +32,7 @@ def create_app(
     body_limit: int = 256 * 1024,
     docs: bool = False,
     console_dir: str | None = None,
+    projects: dict[str, tuple[str, SuperAgent]] | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -41,6 +42,12 @@ def create_app(
         openapi_url="/openapi.json" if docs else None,
     )
     app.state.agent = agent
+    projects = projects or {}
+    instances = [agent, *(other for _, other in projects.values() if other is not agent)]
+    catalog = [
+        {"id": key, "title": title, "default": other is agent}
+        for key, (title, other) in projects.items()
+    ]
     app.state.authenticator = authenticator
     supervisor = TaskSupervisor("skein-control")
     app.state.background_tasks = supervisor.tasks
@@ -72,6 +79,7 @@ def create_app(
             **provider_fields(),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
+            **({"projects": catalog} if catalog else {}),
         }
 
     @app.get("/health/live")
@@ -126,7 +134,7 @@ def create_app(
     )
     app.add_middleware(BodyLimit, limit=body_limit, under="/internal/")
 
-    async def startup() -> None:
+    async def start_agent(agent: SuperAgent) -> None:
         await agent.recover()
         supervisor.spawn(agent.run_forever(), name="agent-loop")
         if getattr(agent, "delivery", None):
@@ -142,12 +150,14 @@ def create_app(
         close = getattr(authenticator, "aclose", None)
         if callable(close):
             await close()
-        await agent.aclose()
+        for instance in instances:
+            await instance.aclose()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        await startup()
         try:
+            for instance in instances:
+                await start_agent(instance)
             yield
         finally:
             await shutdown()
@@ -155,6 +165,8 @@ def create_app(
     app.router.lifespan_context = lifespan
 
     app.include_router(create_agent_router(agent, require))
+    for key, (_, instance) in projects.items():
+        app.include_router(create_agent_router(instance, require, prefix=f"/internal/projects/{key}/agent"))
 
     @app.get("/internal/logs", dependencies=[require(access.READ)])
     def internal_logs(limit: int = 200, level: str = "", component: str = "") -> dict:
