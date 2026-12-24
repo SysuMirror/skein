@@ -130,6 +130,34 @@ def test_ingress_redacts_obvious_secrets(tmp_path):
 # ---------------- router turn, tools, actions ----------------
 
 
+def test_concurrent_conversations_get_distinct_router_turns(tmp_path):
+    def handler(messages):
+        events = context_of(messages)["events"]
+        title = events[0]["text"]
+        return {
+            "replies": [{"event": e["id"], "text": "OK"} for e in events],
+            "actions": [
+                {"type": "create_session", "title": title},
+                {"type": "create_work", "event": events[0]["id"], "title": title,
+                 "summary": title, "dispatch": False},
+            ],
+        }
+
+    with make_core(tmp_path, model=FunctionModel(handler)) as (core, store, _):
+        threads = [core.create_thread(actor="owner")["id"] for _ in range(3)]
+        for index, thread in enumerate(threads):
+            core.post_message(thread, f"feature {index}", actor="owner")
+        core.post_message(threads[0], "more detail", actor="owner")
+        for _ in threads:
+            assert asyncio.run(core.run_once())["ok"]
+        assert store.pending_event_count() == 0
+        for index, thread in enumerate(threads):
+            session, = store.list_project_sessions_for_thread(thread)
+            assert session["title"] == f"feature {index}"
+            work, = core.project_session_detail(session["id"])["works"]
+            assert work["thread_id"] == thread
+
+
 def test_router_replies_and_tool_round_create_session_and_work(tmp_path):
     calls = {"n": 0}
 

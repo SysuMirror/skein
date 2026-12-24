@@ -60,7 +60,7 @@ Return ONE JSON object and nothing else:
 {
   "replies": [{"event": "<event id>", "text": "short reply for that event's thread"}],
   "actions": [
-    {"type": "create_session", "title": "Project X", "goal": "what this project is about"},
+    {"type": "create_session", "event": "<event id>", "title": "Project X", "goal": "what this project is about"},
     {"type": "use_session", "session": "<S-code from context>"},
     {"type": "create_work", "event": "<event id>", "session": "<optional S-code from context>",
      "title": "...", "summary": "...", "acceptance": ["checkable criterion"],
