@@ -1,0 +1,104 @@
+# Project onboarding
+
+The optional Projects page registers a GitHub repository and a test branch from the console.
+An administrator or owner imports a repository, describes the desired environment, checks
+the proposed connection, runs a trial and explicitly saves it. New drafts leave the saved
+connection in place. Restoring a previous configuration creates a fresh draft against the
+current branch. A trial is never an approval to merge.
+
+## Operator setup
+
+Set `SKEIN_PROJECT_HUB` to an absolute private JSON file path. Keep this file, the read-only
+repository token, runner code and credentials outside all checkouts and build contexts.
+Use the HTTPS REST API base of your GitHub installation for `api_base`. Set `web_host`
+to its exact web host to also accept pasted HTTPS clone URLs. The optional `token_file`
+contains a read-only token scoped to permitted repositories. Directory scans never execute
+repository code. Start suggestions are inferred from filenames and require verification.
+
+```json
+{
+  "api_base": "https://example.com/api/v3",
+  "web_host": "example.com",
+  "connections": {
+    "integration": {
+      "title": "UI with read-only test API",
+      "repositories": ["team/*"],
+      "branches": ["develop"],
+      "modes": ["frontend"],
+      "command": ["/opt/private/integration"],
+      "checkout_root": "/srv/checkouts",
+      "profile": {
+        "agent": {
+          "worker": "local",
+          "command": ["/opt/private/isolated-worker", "{prompt}"],
+          "verify": "/opt/private/isolated-verify",
+          "acceptance": "repair",
+          "delivery": ["/opt/private/delivery"]
+        }
+      }
+    },
+    "observe": {
+      "title": "Test node status",
+      "repositories": ["team/app"],
+      "branches": ["develop"],
+      "modes": ["inspect"],
+      "command": ["/opt/private/observe"],
+      "logs": true,
+      "credential": true
+    }
+  }
+}
+```
+
+This is a contract for trusted adapters. Replace the examples with real, isolated providers.
+The administrator selects existing capabilities and cannot supply an executable, server,
+port, environment variable or worker command. Repository patterns are case insensitive.
+Only grant a pattern to a connection if every authorized project administrator can use it.
+For stronger isolation use separate credentials per connection and narrowly scoped runners.
+Unknown intent may be classified by the configured model. Never enter credentials in chat.
+
+## Runner contract
+
+A trusted program receives one JSON object on stdin. Standard output must be a single
+JSON object up to 32 KiB. Return nonzero on failure. The parent times out after 150 seconds.
+The program receives `operation`, `repository`, `branch`, `project`, `sha`, `trial`,
+`mode` and `connection`. Never pass input through a shell. Validate the approved mapping
+again in the runner. Enforce resource quotas, network restrictions and expiry in the
+provider even if the control plane disconnects.
+
+- `trial` returns the full requested `sha` and a `checks` object. Required keys must be
+  literal true. Inspect requires `revision` and a separate top-level `actual_sha` from the
+  running service matching the branch exactly. It can never provision a worker.
+- Frontend requires `frontend`, `backend` and `readonly`. Build the exact commit in a
+  temporary sandbox. Connect it through a read-only test proxy that denies mutations and
+  disallows arbitrary hosts. Verify the deployed UI and a known API response through that
+  proxy. Never tear down the shared service with the UI.
+- Stack requires `frontend`, `backend` and `isolated`. Start a full environment with
+  independent data and check service connectivity. For either preview mode return an
+  authenticated HTTPS `url` without credentials, query or fragment, or use `embedded: true`
+  with a Unix `expires_at` within 24 hours and a static runtime preview handler.
+  That handler receives the identifier `sub_` followed by the trial ID, the commit,
+  the actor ID and an optional JSON body. Serve untrusted UI only inside an isolated origin
+  or an opaque sandboxed frame. Never return untrusted HTML directly on the control origin.
+- `logs` receives an additional one-use `credential` only when configured. Pin host keys
+  and use a read-only account or a forced command. Return bounded integer counts
+  for `lines`, optionally `errors`, `warnings`, `healthy` and `unavailable`. Raw log lines
+  are not supported. Disable request body logging at all proxies.
+- `provision` applies to new profiles. Prepare an independent Git clone under
+  `checkout_root/<project>`, verify its origin and branch, and return the full `sha`.
+  Skein checks HEAD before starting the agent. Make this operation idempotent.
+
+A connection without a profile or runtime stores a verified configuration only.
+For automatic work and review use a profile compatible with the
+[project catalog](configuration.md) or bind a single preconfigured catalog ID using
+`runtime` instead. Execution connections require one branch and one mode. Static runtime
+bindings also require one exact repository. Existing catalog access and default agent
+routes retain their original permissions. New dynamic runtimes are scoped to the importing
+administrator and site owners. They have independent stores and worktrees.
+
+The registry and audit history live in `project-hub.db` next to the control database.
+Use one control process. Approved profiles mount without a process restart. Operator policy
+changes require a restart. Never reassign a connection ID to a different trust boundary.
+Changing a live execution binding requires operator intervention. The model cannot migrate
+active work. Project configuration, trial results and actor IDs persist, credentials and
+chat messages do not. A trial must still be valid and less than 30 minutes old when saved.

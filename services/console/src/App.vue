@@ -128,6 +128,7 @@ const darkOverrides: GlobalThemeOverrides = {
 const NAV = [
   { label: "对话", key: "/chat", icon: "chat" },
   { label: "任务", key: "/works", icon: "works" },
+  { label: "项目", key: "/projects", icon: "folder" },
   { label: "记忆", key: "/memories", icon: "memory" },
   { label: "动态", key: "/activity", icon: "activity" },
 ] as const;
@@ -245,7 +246,7 @@ onMounted(() => {
           <aside class="rail" aria-label="主导航">
             <router-link class="home" to="/chat" title="雁阵"><Icon name="flock" :size="32" />雁阵</router-link>
             <nav>
-              <button v-for="item in NAV" :key="item.key" :aria-current="navActive(item.key) ? 'page' : undefined"
+              <button v-for="item in NAV.filter(n => (n.key !== '/projects' || store.hub) && (!phone || !store.hub || n.key !== '/activity'))" :key="item.key" :aria-current="navActive(item.key) ? 'page' : undefined"
                 @click="openNav(item.key)">
                 <Icon :name="item.icon" :size="24" :weight="navActive(item.key) ? 'fill' : 'duotone'" />{{ item.label }}
               </button>
@@ -260,6 +261,7 @@ onMounted(() => {
               <div class="sheet-actions">
                 <strong><Icon name="flock" :size="28" />{{ store.user?.name || store.user?.email }}</strong>
                 <button @click="toggleTheme"><Icon :name="isDark ? 'sun' : 'moon'" />{{ isDark ? '浅色外观' : '深色外观' }}</button>
+                <button v-if="store.hub" @click="openNav('/activity')"><Icon name="activity" />动态</button>
                 <button @click="openNav('/about')"><Icon name="info" />使用说明</button>
                 <button @click="applyLogout"><Icon name="logout" />退出登录</button>
               </div>

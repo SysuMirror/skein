@@ -22,6 +22,7 @@ from skein.auth import Authenticator, AuthUnavailable, Principal
 from skein.auth_middleware import AuthMiddleware
 from skein.background import TaskSupervisor
 from skein.middlewares import BodyLimit, SameSiteOnly
+from skein.project_hub import Hub
 
 
 def create_app(
@@ -33,6 +34,8 @@ def create_app(
     docs: bool = False,
     console_dir: str | None = None,
     projects: dict[str, tuple[str, SuperAgent]] | None = None,
+    hub: Hub | None = None,
+    build_agent: Any = None,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -48,11 +51,12 @@ def create_app(
         {"id": key, "title": title, "default": other is agent}
         for key, (title, other) in projects.items()
     ]
+    owners = {p["id"]: p["owner"] for p in hub.all() if p["runtime"] == p["id"]} if hub else {}
     app.state.authenticator = authenticator
     supervisor = TaskSupervisor("skein-control")
     app.state.background_tasks = supervisor.tasks
 
-    def require(*permissions: str) -> Any:
+    def require(*permissions: str, project: str = "") -> Any:
         async def dependency(request: Request) -> Principal:
             principal = getattr(request.state, "principal", None)
             if principal is None:
@@ -63,6 +67,8 @@ def create_app(
                 )
                 detail = "sign_in_required" if human_only else "forbidden"
                 raise HTTPException(status_code=403, detail=detail)
+            if project in owners and not access.project_visible(principal, owners[project]):
+                raise HTTPException(status_code=403, detail="forbidden")
             return principal
 
         return Depends(dependency)
@@ -79,7 +85,11 @@ def create_app(
             **provider_fields(),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
-            **({"projects": catalog} if catalog else {}),
+            **({"projects": [
+                row for row in catalog if row["id"] not in owners
+                or access.project_visible(principal, owners[row["id"]])
+            ]} if catalog else {}),
+            **({"project_hub": True} if hub and principal.allows(access.PROJECT_MANAGE) else {}),
         }
 
     @app.get("/health/live")
@@ -152,6 +162,8 @@ def create_app(
             await close()
         for instance in instances:
             await instance.aclose()
+        if hub:
+            hub.db.close()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -165,8 +177,28 @@ def create_app(
     app.router.lifespan_context = lifespan
 
     app.include_router(create_agent_router(agent, require))
+
+    def mount_project(key, instance):
+        def scoped(*permissions):
+            return require(*permissions, project=key)
+
+        app.include_router(create_agent_router(instance, scoped, prefix=f"/internal/projects/{key}/agent"))
+
     for key, (_, instance) in projects.items():
-        app.include_router(create_agent_router(instance, require, prefix=f"/internal/projects/{key}/agent"))
+        mount_project(key, instance)
+
+    async def activate(key, profile, owner):
+        instance = build_agent(profile.config)
+        instance.delivery.preview_handler = profile.handler
+        await start_agent(instance)
+        owners[key] = owner
+        instances.append(instance)
+        projects[key] = (profile.title, instance)
+        mount_project(key, instance)
+        catalog.append({"id": key, "title": profile.title, "default": False})
+
+    if hub:
+        app.include_router(hub.routes(require, agent, projects, activate))
 
     @app.get("/internal/logs", dependencies=[require(access.READ)])
     def internal_logs(limit: int = 200, level: str = "", component: str = "") -> dict:

@@ -21,6 +21,7 @@ from skein.api import create_app
 from skein.auth_providers import build as build_authenticator
 from skein.config import Config
 from skein.llm import OpenAICompatModel
+from skein.project_hub import Hub
 from skein.projects import load_projects
 
 USAGE = """usage: python -m skein [COMMAND]
@@ -115,6 +116,11 @@ def build(cfg: Config | None = None) -> tuple:
         cfg = cfg if cfg is not None else Config.from_env()
         authenticator = build_authenticator(cfg)
         default, profiles = load_projects(cfg)
+        hub = Hub(cfg) if cfg.project_hub else None
+        if hub:
+            for item in hub.all():
+                if item["runtime"] == item["id"]:
+                    profiles[item["id"]] = hub.profile(item)
         projects = {}
         for key, profile in profiles.items():
             project = build_agent(profile.config)
@@ -133,6 +139,8 @@ def build(cfg: Config | None = None) -> tuple:
         docs=cfg.api_docs,
         console_dir=cfg.console_dir or None,
         projects=projects,
+        hub=hub,
+        build_agent=build_agent,
     )
     return app, cfg
 
