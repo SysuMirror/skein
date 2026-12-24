@@ -112,7 +112,7 @@ def test_dynamic_frontend_provision_survives_restart(hub, tmp_path):
         path, ver = onboard(c, "只跑前端，接测试后端")
         state["result"] = {"checks": {"frontend": True, "backend": True, "readonly": 1}}
         assert not c.post(path + "/trial", json=ver).json()["draft"]["result"]["ok"]
-        state["result"] = {}
+        state["result"] = {"url": "https://example.com/preview"}
         assert c.post(path + "/trial", json=ver).json()["draft"]["result"]["ok"]
         key = c.post(path + "/apply", json=ver).json()["runtime"]
         assert key.startswith("p-")
@@ -155,3 +155,38 @@ async def test_private_adapter_contract():
     result = await mod.invoke({"command": [sys.executable, "-c",
         "import json,sys;print(json.dumps({'lines':len(json.load(sys.stdin)['credential'])}))"]}, {}, "abc")
     assert result == {"lines": 3}
+
+
+def test_read_only_ui_bridge(hub, tmp_path, monkeypatch):
+    import httpx
+
+    state, config = hub
+    calls = []
+
+    async def send(client, request, **kwargs):
+        calls.append((request.method, str(request.url), request.headers.get("cookie")))
+        return httpx.Response(200, json={"ok": True}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    route = "https://example.com/status"
+    cfg = config(modes=["frontend"], bundle_root=str(tmp_path), probe="/api/status",
+                 read_api={"/api/status": route})
+    with TestClient(build(cfg)[0], headers=ADMIN) as c:
+        path, ver = onboard(c, "只改前端")
+        state["result"] = {"expires_at": int(time.time()) + 300}
+        assert c.post(path + "/trial", json=ver).status_code == 502
+        out = tmp_path / path.split("/")[-1] / ver["draft"] / "index.html"
+        out.parent.mkdir(parents=True)
+        out.write_text("<script>fetch('/api/status')</script>")
+        result = c.post(path + "/trial", json=ver).json()["draft"]["result"]
+        assert result["ok"] and result["checks"]["readonly"]
+        url = result["url"]
+        r = c.get(url)
+        assert 'sandbox="allow-scripts"' in r.text and "fetch('/api/status')" not in r.text
+        assert c.post(url, json={"method": "GET", "path": "/api/status"}).json() == {"ok": True}
+        for method, dest in [("PUT", "/api/status"), ("GET", "/api/status?x=1"), ("GET", "/admin")]:
+            assert c.post(url, json={"method": method, "path": dest}).status_code == 403
+        assert calls == [("GET", route, None)] * 2
+        out.write_text("changed")
+        assert c.get(url).status_code == 409
+        assert c.post(path + "/apply", json=ver).status_code == 409

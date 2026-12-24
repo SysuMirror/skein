@@ -19,7 +19,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field, SecretStr
 
-from skein import access
+from skein import access, frontend_trial
 from skein.agent.delivery import _link
 from skein.config import Config
 from skein.llm import ModelError, parse_json_object
@@ -154,10 +154,12 @@ async def intention(body: Proposal, agent) -> str:
         raise HTTPException(422, "请描述联调目标，勿输入地址、凭据或生产操作")
     if re.search("只读检查|只查|只看|仅检查|不部署|只读探测|核对版本", text):
         return "inspect"
-    if re.search("整套|全栈|隔离|独立库|前后端一起|开局|独立数据", text):
+    if re.search("整套|全栈|独立库|前后端一起|独立数据", text):
         return "stack"
-    if re.search("只跑前端|只改前端|测试后端|前端联调", text):
+    if re.search("只跑前端|只改前端|测试后端|前端联调|共享接口", text):
         return "frontend"
+    if "隔离" in text:
+        return "stack"
     try:
         result = await agent.model_client.complete(agent.model, [
             {"role": "system", "content": (
@@ -202,6 +204,8 @@ class Hub:
                       and isinstance(res.get("branches"), list) and len(res["branches"]) == 1))
             ):
                 raise ValueError("invalid project resource")
+            if "read_api" in res:
+                frontend_trial.validate(res)
         path = Path(cfg.db_path).parent / "project-hub.db"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -353,6 +357,10 @@ class Hub:
                     self.save(p, actor.sub, "drift")
                     raise HTTPException(409, "分支已更新，请刷新并重新生成方案")
                 data = await invoke(resource, payload(p, draft, "trial"))
+                digest = None
+                if resource.get("read_api") and data.get("sha") == draft["sha"]:
+                    digest = await frontend_trial.verify(resource, key, draft["id"])
+                    data.update(embedded=True, checks={"frontend": True, "backend": True, "readonly": True})
                 checks = data.get("checks", {})
                 required = CHECKS[draft["mode"]]
                 verified = {k: checks.get(k) is True for k in sorted(required)} if isinstance(checks, dict) else {}
@@ -367,8 +375,11 @@ class Hub:
                     end = data.get("expires_at")
                     runtime = runtimes.get(resource.get("runtime"))
                     if (type(end) is not int or not time.time() < end <= time.time() + 86400
-                            or not runtime or not runtime[1].delivery or not runtime[1].delivery.preview_handler):
+                            or (not digest and (not runtime or not runtime[1].delivery
+                                                or not runtime[1].delivery.preview_handler))):
                         raise HTTPException(502, "请核对预览连接及有效期")
+                    if digest:
+                        result["bundle_sha"] = digest
                     result["expires_at"] = end
                     result["url"] = f"/internal/hub/{key}/preview/{draft['id']}"
                 elif result["ok"] and data.get("url"):
@@ -376,6 +387,8 @@ class Hub:
                         result["url"] = _link(data["url"])
                     except ValueError:
                         raise HTTPException(502, "试跑地址无效") from None
+                if draft["mode"] != "inspect" and not result.get("url"):
+                    result["ok"] = False
                 draft["result"] = result
                 self.save(p, actor.sub, "checked" if result["ok"] else "failed")
                 return self.view(p)
@@ -390,9 +403,10 @@ class Hub:
             result = (plan or {}).get("result", {})
             if not result.get("ok") or result.get("expires_at", 0) <= time.time():
                 raise HTTPException(410, "试跑已结束，请重新试跑")
-            runtime = runtimes.get(self.resource(p, plan).get("runtime"))
+            resource = self.resource(p, plan)
+            runtime = runtimes.get(resource.get("runtime"))
             handler = runtime and runtime[1].delivery and runtime[1].delivery.preview_handler
-            if not handler:
+            if not handler and not resource.get("read_api"):
                 raise HTTPException(409, "连接未提供预览入口")
             body = None
             if request.method == "POST":
@@ -400,7 +414,12 @@ class Hub:
                     raise HTTPException(415, "json_required")
                 body = await request.body()
             try:
-                response = await handler("sub_" + trial_id, plan["sha"], actor.sub, body)
+                if resource.get("read_api"):
+                    response = await frontend_trial.serve(resource, key, trial_id, body, result["bundle_sha"])
+                else:
+                    response = await handler("sub_" + trial_id, plan["sha"], actor.sub, body)
+            except HTTPException:
+                raise
             except Exception:  # noqa: BLE001 - adapter details stay private
                 raise HTTPException(502, "preview_unavailable") from None
             response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -421,6 +440,10 @@ class Hub:
                 scan = await discover(p["repository"], p["branch"], self.policy)
                 if scan["sha"] != draft["sha"]:
                     raise HTTPException(409, "分支已更新，请重新试跑")
+                if result.get("bundle_sha"):
+                    digest = await frontend_trial.verify(resource, key, draft["id"])
+                    if digest != result["bundle_sha"]:
+                        raise HTTPException(409, "构建产物已更新，请重新试跑")
                 runtime = resource.get("runtime", "")
                 if resource.get("profile"):
                     runtime = key

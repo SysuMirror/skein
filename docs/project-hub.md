@@ -88,6 +88,32 @@ provider even if the control plane disconnects.
   `checkout_root/<project>`, verify its origin and branch, and return the full `sha`.
   Skein checks HEAD before starting the agent. Make this operation idempotent.
 
+## Built-in read-only frontend bridge
+
+For a single-file UI, add the following to a frontend connection. This option restricts
+the preview to named JSON endpoints even if the runner reports broader connectivity.
+
+```json
+{
+  "bundle_root": "/srv/sealed-builds",
+  "probe": "/api/status",
+  "read_api": {"/api/status": "https://example.com/test/status"}
+}
+```
+
+The trusted builder stages `<bundle_root>/<project>/<trial>/index.html` (UTF-8, up to
+8 MiB, inline JS and CSS) outside the checkout, makes it immutable for the trial, and
+returns `sha` and `expires_at`. Reap it at expiry. Skein hashes that artifact, checks
+the probe, and serves it in an opaque iframe. The UI uses `fetch('/api/status')`.
+Only exact paths can reach the upstream. Calls use GET with no caller headers, cookies,
+body, redirects, query parameters or arbitrary destinations. JSON replies are limited
+to 512 KiB. Use non-sensitive test data and a network policy restricted to the test API.
+This bridge does not support asset chunks, XHR, WebSockets or authenticated upstream APIs.
+For those use a trusted external preview provider with equivalent isolation. Both stack
+and frontend trials need a usable preview entry to pass.
+
+## Runtime lifecycle
+
 A connection without a profile or runtime stores a verified configuration only.
 For automatic work and review use a profile compatible with the
 [project catalog](configuration.md) or bind a single preconfigured catalog ID using

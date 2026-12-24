@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { request } from "../api";
+import { controlPath, request } from "../api";
 import { useConsoleStore } from "../store";
 import Icon from "../components/Icon.vue";
 
@@ -40,6 +40,7 @@ const facts: Record<string, string> = {
   revision: "运行版本", readonly: "只读限制", isolated: "隔离环境", frontend: "前端", backend: "接口",
   lines: "采样行数", errors: "错误", warnings: "警告", healthy: "运行中", unavailable: "不可用",
 };
+const previewPath = (path: string) => path.startsWith("/") ? controlPath(path) : path;
 const endpoint = () => "/internal/hub/" + current.value!.id;
 const post = <T,>(url: string, args: object) => request<T>(url, { method: "POST", body: JSON.stringify(args) });
 async function run(title: string, fn: () => Promise<void>) {
@@ -170,15 +171,18 @@ function jump(path: string) {
               <div v-if="plan.result" class="result">
                 <strong :class="plan.result.ok ? 'good' : 'bad'">{{ plan.result.ok?'检查通过':'检查未通过，不能应用' }}</strong>
                 <div v-for="(value,key) in plan.result.checks" :key="key">{{ value?'✓':'×' }} {{ facts[key] }}</div>
-                <p v-if="plan.result.actual_sha">运行版本 {{ plan.result.actual_sha.slice(0,8) }}</p>
+                <p v-if="plan.result.actual_sha">运行版本 {{ plan.result.actual_sha.slice(0,8) }}
+                  <template v-if="plan.result.actual_sha!==plan.sha"> 与 {{ current.branch }} 的 {{ plan.sha.slice(0,8) }} 不一致。可查日志，部署同步后再核对。</template></p>
+                <p v-else-if="plan.mode==='inspect' && !plan.result.ok">未能确认运行版本，已保留草稿。</p>
                 <small v-if="plan.result.expires_at">有效至 {{ new Date(plan.result.expires_at*1000).toLocaleString() }} </small>
-                <a v-if="plan.result.url && plan.result.ok && (!plan.result.expires_at || plan.result.expires_at*1000>Date.now())" :href="plan.result.url" target="_blank" rel="noreferrer">打开试跑环境 ↗</a>
+                <a v-if="plan.result.url && plan.result.ok && (!plan.result.expires_at || plan.result.expires_at*1000>Date.now())" :href="previewPath(plan.result.url)" target="_blank" rel="noreferrer">打开试跑环境 ↗</a>
               </div>
               <div v-if="draft" class="line wrap">
                 <button class="btn" @click="change('trial',{draft:draft.id})">{{draft.mode==='inspect'?'核对运行版本':'隔离试跑'}}</button>
-                <button v-if="draft.result?.ok" class="btn btn--primary" @click="change('apply',{draft:draft.id})">保存为项目默认</button>
+                <button v-if="draft.result?.ok && Date.now()/1000 < Math.min(draft.result.at+1800,draft.result.expires_at || Infinity)" class="btn btn--primary" @click="change('apply',{draft:draft.id})">保存为项目默认</button>
               </div>
-              <small v-if="draft">试跑只用于本次检查。保存前不会改变已有默认方案。</small>
+              <small v-if="draft">保存前不会改变已有默认方案。试跑结果最多保留 30 分钟供确认。</small>
+              <button v-else-if="saved" class="btn" @click="change('plan',{restore:saved.revision})">按当前配置重新检查</button>
             </template>
             <div class="line wrap"><button v-for="m in selected?.modes" :key="m" class="chip" @click="propose(examples[m])">{{ labels[m] }}</button>
               <button v-if="logConnection?.logs" class="chip" @click="show(2)">查日志</button></div>
