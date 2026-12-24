@@ -200,7 +200,7 @@
       <div class="stepbar"><button id="back" aria-label="上一步">←</button><span id="place"></span><button id="forward" aria-label="下一步">→</button></div>
     </aside>
   </div>
-  <div class="map-note">自动返工每个执行会话最多两轮，共享调度预算。最终验收由人决定，Skein 不自动合并代码。</div>
+  <div class="map-note">自动返工每个执行会话最多两轮，共享调度预算。最终验收由人决定，默认只记录结论。启用交付后按版本预览、合入，发布单独确认。</div>
 </main>
 <div id="allModules" hidden>
 <div class="top">
@@ -286,7 +286,7 @@
     work: {label: 'Work 工作项', sub: 'W-XXXXXX · 属于项目会话 · queued/active/waiting/review', x: 970, y: 154, w: 260, h: 56,
       mod: 'works（session_id 必填 · thread_id 来源对话）', desc: '人追踪的交付单元：标题、摘要、验收标准（≤20 条）、scope（allow/deny glob）、plan_first、所属项目会话 session_id、来源 thread_id 与 origin_event_id。状态 open → queued（并发槽满等待，FIFO 提升）→ active → waiting → review → done / cancelled；Worker 失败回 open；派工返回 scope 重叠提示 overlap_with。'},
     gates: {label: '方案闸门 · 提交闸门', sub: 'approve / request_changes / reject（人审）· scope/验证门禁', x: 970, y: 226, w: 260, h: 68,
-      mod: 'agent/service.py decide_report / review', desc: '方案闸门：批准→实施；request_changes（note 必填）→同 Worker 重出方案；reject→取消。提交闸门：approve→done 并释放 worktree（不合入）；reject→取消；request_changes（note 必填）→同一 session 同分支重交。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
+      mod: 'agent/service.py decide_report / review · agent/delivery.py', desc: '方案闸门：批准→实施；request_changes（note 必填）→同 Worker 重出方案；reject→取消。提交闸门：默认 approve→done 并释放 worktree。启用交付后独立验收→预览→按提交批准→串行合入→单独确认发布。基线变化退回同一执行者重验，禁止越过门禁；reject→取消；request_changes（note 必填）→同一 session 同分支重交。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
     session: {label: 'Worker Session', sub: '每 Work 一个 live · session_inbox 排队 · 独立上下文', x: 970, y: 310, w: 260, h: 58,
       mod: 'worker_sessions · session_inbox · subscriptions', desc: 'Worker 对一项工作的持续投入：同一 Work 同时最多一个 active/waiting/submitted 会话；同一项目会话里的多个 Work 由多个 Worker 并行（全局并发上限 SKEIN_AGENT_MAX_CONCURRENT 默认 2）。steer 与直通 follow-up 一律 202 写入 session_inbox（不再 409 worker_busy），当前 run 结束后合并为下一轮输入；waiting/submitted 时保留，取消清空。后台任务不阻塞 Router；异常关闭 open 上报、session failed、工作回 open、worker_failed 带连续失败次数。'},
     reports: {label: 'Report / Plan · 及时上报', sub: 'plan · progress · concern · proposal · blocker', x: 970, y: 384, w: 260, h: 54,

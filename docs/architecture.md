@@ -63,6 +63,7 @@ same decision ledger.
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
 | `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards only configured env names |
 | `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
+| `agent/delivery.py` | Optional [delivery gate](delivery.md) for revision-bound previews, serialized integration, conflict repair and a separate human release decision. |
 | `agent/service.py` | `SuperAgent` facade: ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
 | `agent/api.py` | HTTP router under `/internal/agent`: state, todos, events/retry, decisions, chat, threads/messages, sessions/merge/split/attach/detach, works (file, list, detail, dispatch, steer, cancel, verify, review), reports and decisions, memories CRUD, watchdog brief/findings; every route declares `require(...)` |
 | `services/console/src/` | Vue 3 + naive-ui console: 对话 (`/chat/:threadId?`), 任务 (`/works/:ref?`), 记忆 (`/memories`), 动态 (`/activity`), 使用说明 (`/about`) |
@@ -130,7 +131,7 @@ worker implement and submit. A rejected plan cancels the work; `request_changes`
 required) asks the same worker for a new plan. Submitted changes go to a person: `approve`
 marks the work `done` and releases the session, `reject` cancels, `request_changes` (note
 required) steers the same worker on the same branch. Approval only records a verdict —
-Skein never merges. Effective verification (latest `verification.rerun` wins) and
+By default approval records a verdict only. Effective verification (latest `verification.rerun` wins) and
 `scope_check` (`changed_files` vs the work's allow/deny globs) gate approval: a failed
 verification or violated scope needs `override: true` plus a note, otherwise the API answers
 409 `gate_blocked`; the override lands in the ledger as `gate_overrides`. `POST
@@ -311,6 +312,6 @@ apart and pausing on hidden tabs; see [console.md](console.md).
   (`SKEIN_INTAKE_RULES`, `SKEIN_INTAKE_RATE_LIMIT`); Router output can only request
   validated actions and can never bypass human gates, approval overrides or the budget.
 - **Human gates.** Plan/report decisions, submission approve/reject/request_changes and
-  conversation control are signed-in only; approval never merges.
+  conversation control are signed-in only; opt-in delivery requires a separate production decision.
 - **Watchdog is read-only except findings.** Deterministic checks and optional model
   analysis only write `watchdog_findings`; they cannot approve, cancel or change permissions.

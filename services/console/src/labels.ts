@@ -112,6 +112,7 @@ export const ACTION_LABEL: Record<string, string> = {
   forget: "忘记",
   memory_updated: "更新记忆",
   worker_report: "汇报进展",
+  delivery: "交付进度",
   worker_submit: "提交改动",
   acceptance_repair: "验收员要求原执行者返工",
   case_plan: "验收员设计独立用例",
@@ -225,6 +226,14 @@ export function statusLabel(status: string, fallback = "未知状态"): string {
   return fallback;
 }
 
+export const deliveryLabels: Record<string, string> = {
+  waiting: "等待自动验收通过", preparing: "部署预览中", ready: "可体验",
+  preview_failed: "预览未就绪", integrating: "合入中", integrate_failed: "待核对合入结果",
+  integrated: "已合入集成分支", releasing: "发布中", release_failed: "发布未确认，请核对最新版本",
+  released: "已发布", closing: "回收中", close_failed: "回收失败，请重试原操作",
+  closed: "预览已回收", conflict: "合并冲突", stale: "基线已更新",
+};
+
 export function decisionResultLabel(decision: { result: Record<string, unknown> }): string {
   const result = decision.result ?? {};
   if (result.ok === false) return String(result.error ?? "失败");
@@ -234,7 +243,7 @@ export function decisionResultLabel(decision: { result: Record<string, unknown> 
   else if (typeof result.session_status === "string" && result.session_status) parts.push(sessionStatusLabel(result.session_status));
   if (result.resumed === true) parts.push("恢复执行");
   if (result.queued === true) parts.push("已排队");
-  if (typeof result.state === "string" && result.state) parts.push(verificationLabel(result.state));
+  if (typeof result.state === "string" && result.state) parts.push(deliveryLabels[result.state] ?? verificationLabel(result.state));
   if (result.memory_id) parts.push("记忆");
   if (Array.isArray(result.results)) parts.push(`${result.results.length} 条结果`);
   if (Array.isArray(result.memories)) parts.push(`${result.memories.length} 条记忆`);

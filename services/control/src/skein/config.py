@@ -148,6 +148,7 @@ class Config:
     agent_verify: str = ""
     agent_verify_rules: dict[str, dict] = field(default_factory=dict)
     agent_stall_timeout_s: float = 0.0
+    agent_delivery: list[str] = field(default_factory=list)
     agent_acceptance: str = "off"
     agent_reviewer_model: str = ""
     agent_case_runners: dict[str, dict] = field(default_factory=dict)
@@ -277,6 +278,16 @@ class Config:
             raise ValueError("SKEIN_AGENT_ACCEPTANCE must be off, review or repair")
         if acceptance != "off" and worker not in ("local", "container"):
             raise ValueError("SKEIN_AGENT_ACCEPTANCE requires a local or container worker")
+        try:
+            delivery = json.loads(source.get("SKEIN_AGENT_DELIVERY", "") or "[]")
+        except ValueError:
+            delivery = None
+        if not isinstance(delivery, list) or not all(
+            isinstance(arg, str) and arg.strip() and "\x00" not in arg for arg in delivery
+        ):
+            raise ValueError("SKEIN_AGENT_DELIVERY must be a JSON command array")
+        if delivery and acceptance == "off":
+            raise ValueError("SKEIN_AGENT_DELIVERY requires SKEIN_AGENT_ACCEPTANCE")
         runners = parse_case_runners(source.get("SKEIN_AGENT_CASE_RUNNERS", ""))
         if runners and acceptance == "off":
             raise ValueError("SKEIN_AGENT_CASE_RUNNERS requires SKEIN_AGENT_ACCEPTANCE")
@@ -383,6 +394,7 @@ class Config:
             agent_env=_csv(source.get("SKEIN_AGENT_ENV", "")),
             agent_timeout_s=timeout,
             agent_stall_timeout_s=stall,
+            agent_delivery=delivery,
             agent_acceptance=acceptance,
             agent_case_runners=runners,
             agent_reviewer_model=source.get("SKEIN_AGENT_REVIEWER_MODEL", "").strip(),
