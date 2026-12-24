@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Foreground deploy script.** Root `deploy.sh` builds the console when npm is available and
+  starts `python -m skein serve`; `SKEIN_DEPLOY_ENTRYPOINT` lets a deployment run a private
+  wrapper kept outside the checkout.
 - **Layered execution tracking.** `GET /internal/agent/works/{ref}` now returns every
   submission, the chronological work event list and scope-overlapping sibling works
   (`overlaps`). The console work detail gained 概览 / 执行轨迹 / 决策账本 tabs with a
