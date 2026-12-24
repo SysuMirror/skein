@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import signal
+import time
 from functools import wraps
 from urllib.parse import urlsplit
 
@@ -16,7 +18,7 @@ from skein.agent.store import AgentStore, ConflictError
 
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _WAITING = {"preview": "preparing", "integrate": "integrating", "release": "releasing",
-            "close": "closing"}
+            "close": "closing", "expire": "expiring"}
 
 
 def serialized(method):
@@ -57,11 +59,68 @@ class Delivery:
         self.command = command
         self.busy: set[str] = set()
         self.queue = asyncio.Lock()
+        # Set only by a trusted host embedding the control plane. No arbitrary upstream URLs.
+        self.preview_handler = None
 
     def current(self, sub: dict) -> dict:
-        return self.store.delivery_state(sub["id"]) or {
+        data = self.store.delivery_state(sub["id"]) or {
             "state": "waiting", "head_sha": sub["head_sha"], "submission_id": sub["id"],
         }
+
+        if data["state"] == "ready" and self.expired(data):
+            data.pop("preview_url", None)
+            data["state"] = "expired"
+        return data
+
+    @staticmethod
+    def expired(data: dict) -> bool:
+        return "expires_at" in data and data["expires_at"] <= time.time()
+
+    def public(self, sub: dict) -> dict:
+        data = self.current(sub)
+        data.pop("preview_url", None)
+        return data
+
+    def open_preview(self, work_ref: str, sid: str, head: str, actor: str, *, audit: bool) -> dict:
+        work = self.store.get_work(work_ref)
+        if not work:
+            raise ValueError("work_not_found")
+        sub = self.store.pending_submission_for_work(work["id"])
+        if not sub or work["status"] != models.WORK_REVIEW:
+            raise ConflictError("no_pending_submission")
+        self.check(sub, head, sid)
+        current = self.current(sub)
+        if current["state"] != "ready" or not self.eligible(sub):
+            raise ConflictError("delivery_gate_blocked")
+        if audit:
+            self.store.record_decision(
+                actor=actor, action="preview_open", work_id=work["id"], session_id=sub["session_id"],
+                args={"submission_id": sid, "head_sha": head}, result={"ok": True},
+            )
+        return current
+
+    async def reap(self) -> None:
+        for sid in self.store.due_previews(time.time()):
+            sub = self.store.get_submission(sid)
+            if not sub or sub["work_id"] in self.busy:
+                continue
+            if self.current(sub)["state"] not in ("expired", "expiring", "expire_failed"):
+                continue
+            self.busy.add(sub["work_id"])
+            try:
+                await self.execute("expire", sub, "system")
+            except ConflictError:
+                logging.getLogger(__name__).warning("Preview cleanup failed for %s", sid)
+            finally:
+                self.busy.remove(sub["work_id"])
+
+    async def run_reaper(self) -> None:
+        while True:
+            try:
+                await self.reap()
+            except Exception:
+                logging.getLogger(__name__).exception("Preview cleanup failed")
+            await asyncio.sleep(30)
 
     def check(self, sub: dict, head: str, sid: str) -> None:
         if not sid or sid != sub["id"] or not head or head != sub["head_sha"]:
@@ -103,8 +162,23 @@ class Delivery:
             raise ValueError
         state = result.get("state")
         if action == "preview" and state == "ready" and result.get("smoke") is True:
-            return {"state": state, "preview_url": _link(result["preview_url"]),
-                    "pr_url": _link(result["pr_url"])}
+            ready = {"state": state}
+            if result.get("embedded") is True:
+                if not self.preview_handler or "expires_at" not in result:
+                    raise ValueError
+                ready["embedded"] = True
+            else:
+                ready["preview_url"] = _link(result["preview_url"])
+            if result.get("preview_only") is True:
+                ready["preview_only"] = True
+            if "pr_url" in result or not ready.get("preview_only"):
+                ready["pr_url"] = _link(result["pr_url"])
+            if "expires_at" in result:
+                expiry = result["expires_at"]
+                if type(expiry) is not int or not time.time() < expiry <= time.time() + 31 * 86400:
+                    raise ValueError
+                ready["expires_at"] = expiry
+            return ready
         if action == "integrate" and state == "preview_failed":
             # Explicit confirmation that the provider has not attempted a push.
             return {"state": state}
@@ -113,13 +187,15 @@ class Delivery:
             if _SHA.fullmatch(target) and target not in (sub["base_sha"], sub["head_sha"]):
                 return {"state": state, "target_sha": target}
         if (action, state) in (("close", "closed"), ("integrate", "integrated"),
-                               ("release", "released")):
+                               ("release", "released"), ("expire", "expired")):
             return {"state": state}
         raise ValueError
 
     async def execute(self, action: str, sub: dict, actor: str) -> dict:
         old = self.current(sub)
-        data = {k: old[k] for k in ("submission_id", "head_sha", "pr_url") if k in old}
+        data = {k: old[k] for k in ("submission_id", "head_sha", "pr_url", "preview_only") if k in old}
+        if action == "expire":
+            data["expires_at"] = old["expires_at"]
         self.store.save_delivery(sub, actor, {**data, "state": _WAITING[action]})
         try:
             result = await self._call(action, sub)
@@ -133,7 +209,9 @@ class Delivery:
     async def preview(self, sub: dict, actor: str) -> dict:
         if not self.eligible(sub):
             raise ConflictError("delivery_gate_blocked")
-        if self.current(sub)["state"] not in ("waiting", "preparing", "preview_failed", "ready"):
+        if self.current(sub)["state"] not in (
+            "waiting", "preparing", "preview_failed", "ready", "expired", "expiring", "expire_failed",
+        ):
             raise ConflictError("delivery_busy")
         return await self.execute("preview", sub, actor)
 
@@ -144,6 +222,8 @@ class Delivery:
                 return self.current(sub)
             if state not in ("ready", "integrate_failed", "integrating") or not self.eligible(sub):
                 raise ConflictError("delivery_gate_blocked")
+            if self.current(sub).get("preview_only"):
+                return await self.execute("close", sub, actor)
             return await self.execute("integrate", sub, actor)
 
     async def close(self, sub: dict, actor: str) -> None:

@@ -28,13 +28,18 @@ async function detailOf(response: Response): Promise<string> {
   return fallback;
 }
 
+// A reverse proxy may serve a separate control plane under a path prefix.
+export function controlPath(path: string): string {
+  return import.meta.env.BASE_URL.replace(/\/console\/$/, "") + path;
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(controlPath(path), {
       ...init,
       headers,
       cache: "no-store",

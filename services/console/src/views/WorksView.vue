@@ -5,7 +5,7 @@ import Icon from "../components/Icon.vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
-import { errorText, isNotFound } from "../api";
+import { controlPath, errorText, isNotFound } from "../api";
 import {
   cancelAgentWork,
   decideAgentReport,
@@ -492,6 +492,12 @@ async function rerunVerify(work: AgentWork) {
 }
 
 const delivery = computed(() => detail.value?.delivery);
+const previewLink = computed(() => {
+  const d = delivery.value;
+  if (!canReview.value || gateBlocked.value || d?.state !== "ready") return "";
+  const parts = [workCode.value, "preview", d.submission_id, d.head_sha].map(encodeURIComponent);
+  return controlPath("/internal/agent/works/" + parts.join("/"));
+});
 const opened = ref("");
 const canIntegrate = computed(() => {
   const d = delivery.value;
@@ -549,7 +555,7 @@ async function reviewWork(decision: "approve" | "reject" | "request_changes") {
     const version = delivery.value;
     const result = await reviewAgentWork(work.code, decision, note, override, version);
     if (version && decision === "approve") {
-      message.success(result.resumed ? "基线已变化，原执行者将合并修改并重新提交验收" : "已合入集成分支");
+      message.success(result.resumed ? "基线已变化，原执行者将合并修改并重新提交验收" : version.preview_only ? "已记录验收并回收环境" : "已合入集成分支");
     } else {
       message.success(
         decision === "approve"
@@ -852,6 +858,23 @@ onBeforeUnmount(() => {
             </div>
           </header>
 
+          <div v-if="delivery && submission && ['pending', 'approved'].includes(submission.status)" class="delivery">
+            <strong>{{ deliveryLabels[delivery.state] }} · {{ delivery.head_sha.slice(0, 8) }}</strong>
+            <span v-if="delivery.state === 'ready' && delivery.expires_at" class="muted">
+              {{ formatShort(delivery.expires_at) }} 回收
+            </span>
+            <a v-if="previewLink" class="btn btn--primary" :href="previewLink"
+               target="_blank" rel="noopener noreferrer" @click="opened = delivery.submission_id">进入验收 ↗</a>
+            <a v-if="delivery.pr_url" class="btn" :href="delivery.pr_url"
+               target="_blank" rel="noopener noreferrer">查看改动 ↗</a>
+            <button v-if="canReview && !gateBlocked && ['waiting', 'preparing', 'preview_failed', 'expired', 'expire_failed'].includes(delivery.state)"
+                    class="btn" :disabled="!!busy" @click="deliver('preview')">
+              {{ busy === "preview" ? "启动中…" : "启动验收环境" }}
+            </button>
+            <button v-if="canReview && submission.status === 'approved' &&
+                      ['integrated', 'release_failed', 'releasing'].includes(delivery.state)"
+                    class="btn" :disabled="!!busy" @click="deliver('release')">发布到生产环境</button>
+          </div>
           <p v-if="detail.work.summary && (!phone || detailTab === 'overview')" class="detail__summary">{{ detail.work.summary }}</p>
 
           <div v-if="detail.overlaps?.length && (!phone || detailTab === 'overview')" class="overlap-alert" role="note">
@@ -1155,18 +1178,6 @@ onBeforeUnmount(() => {
               <pre class="pre--text">{{ submission.summary }}</pre>
             </details>
 
-            <div v-if="delivery && ['pending', 'approved'].includes(submission.status)" class="delivery">
-              <strong>{{ deliveryLabels[delivery.state] }} · {{ delivery.head_sha.slice(0, 8) }}</strong>
-              <a v-if="delivery.preview_url" class="btn" :href="delivery.preview_url"
-                 target="_blank" rel="noopener noreferrer" @click="opened = delivery.submission_id">打开验收环境 ↗</a>
-              <a v-if="delivery.pr_url" class="btn" :href="delivery.pr_url"
-                 target="_blank" rel="noopener noreferrer">查看改动 ↗</a>
-              <button v-if="canReview && !gateBlocked && ['waiting', 'preparing', 'preview_failed', 'ready'].includes(delivery.state)"
-                      class="btn" :disabled="!!busy" @click="deliver('preview')">重新部署预览</button>
-              <button v-if="canReview && submission.status === 'approved' &&
-                        ['integrated', 'release_failed', 'releasing'].includes(delivery.state)"
-                      class="btn" :disabled="!!busy" @click="deliver('release')">发布到生产环境</button>
-            </div>
             <div v-if="submission.status === 'pending' && canReview" class="decide">
               <textarea
                 v-model="reviewNote"
@@ -1190,7 +1201,7 @@ onBeforeUnmount(() => {
                   :disabled="!!busy || !canIntegrate"
                   @click="reviewWork('approve')"
                 >
-                  {{ delivery ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}
+                  {{ delivery && !delivery.preview_only ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}
                 </button>
                 <button
                   type="button"
@@ -1209,7 +1220,8 @@ onBeforeUnmount(() => {
                   驳回
                 </button>
               </div>
-              <p v-if="delivery" class="muted hint-inline">
+              <p v-if="delivery?.preview_only" class="muted hint-inline">本次只记录验收结论。通过后将回收环境，结束当前体验。</p>
+              <p v-else-if="delivery" class="muted hint-inline">
                 打开当前版本体验后再合入。基线变化会自动退回原执行者，修改后需重新验收。发布需单独确认。
               </p>
               <p v-else class="muted hint-inline">
@@ -1873,7 +1885,8 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   font-size: 13px;
-  padding-block: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .delivery strong {

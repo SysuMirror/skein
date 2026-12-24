@@ -113,6 +113,7 @@ export const ACTION_LABEL: Record<string, string> = {
   memory_updated: "更新记忆",
   worker_report: "汇报进展",
   delivery: "交付进度",
+  preview_open: "进入验收",
   worker_submit: "提交改动",
   acceptance_repair: "验收员要求原执行者返工",
   case_plan: "验收员设计独立用例",
@@ -230,6 +231,7 @@ export const deliveryLabels: Record<string, string> = {
   waiting: "等待自动验收通过", preparing: "部署预览中", ready: "可体验",
   preview_failed: "预览未就绪", integrating: "合入中", integrate_failed: "待核对合入结果",
   integrated: "已合入集成分支", releasing: "发布中", release_failed: "发布未确认，请核对最新版本",
+  expired: "预览已回收", expiring: "预览回收中", expire_failed: "回收待重试",
   released: "已发布", closing: "回收中", close_failed: "回收失败，请重试原操作",
   closed: "预览已回收", conflict: "合并冲突", stale: "基线已更新",
 };

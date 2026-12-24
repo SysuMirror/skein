@@ -1988,6 +1988,14 @@ class AgentStore:
             "delivered_at": row["delivered_at"],
         }
 
+    def due_previews(self, now: float) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT substr(key, 10) FROM agent_meta WHERE key LIKE 'delivery:%'"
+            " AND json_extract(value, '$.state') IN ('ready', 'expiring', 'expire_failed')"
+            " AND json_extract(value, '$.expires_at') <= ?", (now,),
+        )
+        return [row[0] for row in rows]
+
     def delivery_state(self, sid: str) -> dict | None:
         row = self._conn.execute(
             "SELECT value FROM agent_meta WHERE key = ?", ("delivery:" + sid,)

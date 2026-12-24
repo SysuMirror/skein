@@ -129,6 +129,8 @@ def create_app(
     async def startup() -> None:
         await agent.recover()
         supervisor.spawn(agent.run_forever(), name="agent-loop")
+        if getattr(agent, "delivery", None):
+            supervisor.spawn(agent.delivery.run_reaper(), name="preview-cleanup")
         if getattr(agent, "pulse_interval_s", 0) > 0:
             supervisor.spawn(agent.run_pulse(), name="pulse")
         run_watchdog = getattr(agent, "run_watchdog_forever", None)
