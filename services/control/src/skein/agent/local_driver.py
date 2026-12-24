@@ -463,10 +463,22 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             info["base"], head, "--",
         )
 
+    def require_base(self, session_id: str, target: str) -> None:
+        """The trusted delivery adapter has fetched this commit into the shared object store."""
+        info = self._info(session_id)
+        info["required_base"] = target
+        self._state_path(session_id).write_text(json.dumps(info), encoding="utf-8")
+
     async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
         info = self._info(session.id)
         worktree = Path(info["worktree"])
         home = self._home(session.id, info)
+        if target := info.get("required_base"):
+            prompt += (
+                f"\nMerge commit {target} into this branch with git merge --no-edit {target}. "
+                "Resolve any conflicts, preserve both sets of requirements and tests, "
+                "commit the merge and verify the combined result. Do not reset or push.\n"
+            )
         if self.stall_timeout_s:
             prompt += (
                 f"\nAfter {self.stall_timeout_s:g}s without visible edits or commits the run "
@@ -503,6 +515,15 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             raise RuntimeError(f"implementation agent failed: {run.text[-500:]}")
         await self._checkpoint(worktree, f"{work.code}: implement approved work")
         head = await self._git(worktree, "rev-parse", "HEAD")
+        if target:
+            if await self._git(worktree, "merge-base", target, head) != target:
+                await self.core.worker_report(
+                    session.id, kind="plan", summary="未合入最新基线，请继续解决冲突。",
+                    proposal={"reason": "missing_base", "target_sha": target},
+                )
+                return
+            info["base"] = info.pop("required_base")
+            self._state_path(session.id).write_text(json.dumps(info), encoding="utf-8")
         changed = await self._changed_files(worktree, info["base"])
         verification = await self._run_verify(worktree, home, changed)
         if getattr(self.core, "acceptance_mode", "off") != "off":

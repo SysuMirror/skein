@@ -10,6 +10,7 @@ import {
   cancelAgentWork,
   decideAgentReport,
   dispatchAgentWork,
+  deliverAgentWork,
   fetchAgentReports,
   fetchAgentSessions,
   fetchAgentWork,
@@ -36,6 +37,7 @@ import {
   actionLabel,
   actorLabel,
   decisionResultLabel,
+  deliveryLabels,
   submissionStatusLabel,
   verificationLabel,
   workStatusLabel,
@@ -489,6 +491,42 @@ async function rerunVerify(work: AgentWork) {
   }
 }
 
+const delivery = computed(() => detail.value?.delivery);
+const opened = ref("");
+const canIntegrate = computed(() => {
+  const d = delivery.value;
+  if (!d) return true;
+  if (gateBlocked.value) return false;
+  if (d.state === "ready") return opened.value === d.submission_id;
+  return ["integrating", "integrate_failed", "integrated", "conflict", "stale"].includes(d.state);
+});
+
+function deliver(action: "preview" | "release") {
+  const d = delivery.value;
+  const code = workCode.value;
+  if (!d || busy.value) return;
+  async function submit() {
+    if (!d || busy.value) return;
+    opened.value = "";
+    busy.value = action;
+    try {
+      await deliverAgentWork(code, action, d);
+      message.success(action === "preview" ? "预览已就绪" : "已发布");
+    } catch {
+      message.error(action === "preview" ? "请核对验收结果和预览部署状态" : "请核对集成分支最新版本和发布状态");
+    } finally {
+      busy.value = "";
+      await refreshAll();
+    }
+  }
+  if (action === "preview") return submit();
+  dialog.warning({
+    title: "确认发布到生产环境？",
+    content: `将发布集成分支截至 ${d.head_sha.slice(0, 10)} 的全部改动。请确认本次发布范围。`,
+    positiveText: "确认发布", negativeText: "取消", onPositiveClick: submit,
+  });
+}
+
 async function reviewWork(decision: "approve" | "reject" | "request_changes") {
   const work = detail.value?.work;
   if (!work || busy.value) return;
@@ -508,21 +546,29 @@ async function reviewWork(decision: "approve" | "reject" | "request_changes") {
   }
   busy.value = `review:${work.code}`;
   try {
-    await reviewAgentWork(work.code, decision, note, override);
-    message.success(
-      decision === "approve"
-        ? override
-          ? "已越过门禁通过验收（已记入调度记录；分支仍由你合并）"
-          : "已通过验收（分支仍由你合并）"
-        : decision === "request_changes"
-          ? "已退回修改，将按意见重新提交"
-          : "已驳回提交",
-    );
+    const version = delivery.value;
+    const result = await reviewAgentWork(work.code, decision, note, override, version);
+    if (version && decision === "approve") {
+      message.success(result.resumed ? "基线已变化，原执行者将合并修改并重新提交验收" : "已合入集成分支");
+    } else {
+      message.success(
+        decision === "approve"
+          ? override
+            ? "已记录例外验收，分支仍需手动合并"
+            : "已通过验收（分支仍由你合并）"
+          : decision === "request_changes"
+            ? "已退回修改，将按意见重新提交"
+            : "已驳回提交",
+      );
+    }
     reviewNote.value = "";
     reviewOverride.value = false;
     await refreshAll();
   } catch (err) {
-    message.error(errorText(err));
+    if (delivery.value) {
+      message.error("验收未完成，请核对最新版本和交付状态");
+      await refreshAll();
+    } else message.error(errorText(err));
   } finally {
     busy.value = "";
   }
@@ -813,7 +859,7 @@ onBeforeUnmount(() => {
             <div>
               <strong>范围与同项目的其他任务重叠</strong>
               <p>
-                这些任务各自在独立分支上提交，Skein 不会自动合并；合并时可能需要手动解决冲突。
+                这些任务使用独立分支。启用交付后，基线变化会触发返工和重新验收。
                 <router-link
                   v-for="item in detail.overlaps"
                   :key="item.id"
@@ -1109,19 +1155,31 @@ onBeforeUnmount(() => {
               <pre class="pre--text">{{ submission.summary }}</pre>
             </details>
 
+            <div v-if="delivery && ['pending', 'approved'].includes(submission.status)" class="delivery">
+              <strong>{{ deliveryLabels[delivery.state] }} · {{ delivery.head_sha.slice(0, 8) }}</strong>
+              <a v-if="delivery.preview_url" class="btn" :href="delivery.preview_url"
+                 target="_blank" rel="noopener noreferrer" @click="opened = delivery.submission_id">打开验收环境 ↗</a>
+              <a v-if="delivery.pr_url" class="btn" :href="delivery.pr_url"
+                 target="_blank" rel="noopener noreferrer">查看改动 ↗</a>
+              <button v-if="canReview && !gateBlocked && ['waiting', 'preparing', 'preview_failed', 'ready'].includes(delivery.state)"
+                      class="btn" :disabled="!!busy" @click="deliver('preview')">重新部署预览</button>
+              <button v-if="canReview && submission.status === 'approved' &&
+                        ['integrated', 'release_failed', 'releasing'].includes(delivery.state)"
+                      class="btn" :disabled="!!busy" @click="deliver('release')">发布到生产环境</button>
+            </div>
             <div v-if="submission.status === 'pending' && canReview" class="decide">
               <textarea
                 v-model="reviewNote"
                 class="textarea"
                 rows="2"
                 :placeholder="
-                  gateBlocked
-                    ? '验收意见（退回修改必填；越过门禁时说明理由必填）'
-                    : '验收意见（退回修改必填：写清楚要改什么；驳回时说明原因）'
+                  gateBlocked && !delivery
+                    ? '退回修改或越过门禁时请说明原因'
+                    : '退回修改时请写清楚要改什么'
                 "
                 :disabled="busy === `review:${workCode}`"
               ></textarea>
-              <label v-if="gateBlocked" class="decide__override">
+              <label v-if="gateBlocked && !delivery" class="decide__override">
                 <input v-model="reviewOverride" type="checkbox" :disabled="busy === `review:${workCode}`" />
                 <span>仍然通过验收（需说明理由，将记入调度记录）</span>
               </label>
@@ -1129,10 +1187,10 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="btn btn--primary"
-                  :disabled="busy === `review:${workCode}`"
+                  :disabled="!!busy || !canIntegrate"
                   @click="reviewWork('approve')"
                 >
-                  通过验收
+                  {{ delivery ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}
                 </button>
                 <button
                   type="button"
@@ -1151,8 +1209,11 @@ onBeforeUnmount(() => {
                   驳回
                 </button>
               </div>
-              <p class="muted hint-inline">
-                通过验收只记录结论，不会自动合并分支；退回修改会在原执行会话中按你的意见重新提交。
+              <p v-if="delivery" class="muted hint-inline">
+                打开当前版本体验后再合入。基线变化会自动退回原执行者，修改后需重新验收。发布需单独确认。
+              </p>
+              <p v-else class="muted hint-inline">
+                通过验收只记录结论。退回修改后，原执行者会按你的意见重新提交。
               </p>
             </div>
             <p v-else-if="submission.status !== 'pending'" class="muted resolved-line">
@@ -1804,6 +1865,19 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   font-family: var(--sans) !important;
   font-size: 12px !important;
+}
+
+.delivery {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+  padding-block: 8px;
+}
+
+.delivery strong {
+  margin-right: auto;
 }
 
 .decide {

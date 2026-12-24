@@ -34,7 +34,7 @@ person ◀── chat / decisions / review ──▶ Console
                                             │
                       plan report (wait) ──▶ implement ──▶ submission (verification)
                                             │
-                     person: approve / request_changes / reject  (Skein never merges)
+                     person: approve / request_changes / reject  (optional preview and delivery)
 ```
 
 The human gate is hard. The Router may plan, assign, answer and escalate; the system does

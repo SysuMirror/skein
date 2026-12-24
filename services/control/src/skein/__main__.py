@@ -88,6 +88,7 @@ def build_agent(cfg: Config) -> SuperAgent:
         ),
         model=cfg.agent_model or "router",
         driver=driver,
+        delivery_command=cfg.agent_delivery,
         acceptance_mode=cfg.agent_acceptance,
         reviewer_model=cfg.agent_reviewer_model,
         case_runners=cfg.agent_case_runners,

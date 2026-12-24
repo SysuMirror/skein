@@ -78,6 +78,8 @@ def test_permission_matrix_over_http(rigs, agent):
     for path, body in (
         ("/chat", {"message": "hello"}),
         (f"/works/{code}/review", {"decision": "approve"}),
+        (f"/works/{code}/delivery/preview", {"submission_id": "id", "head_sha": "a" * 40}),
+        (f"/works/{code}/delivery/release", {"submission_id": "id", "head_sha": "a" * 40}),
         ("/reports/rp_none/decision", {"decision": "approve"}),
     ):
         response = client.post(f"{BASE}{path}", json=body, headers=machine())

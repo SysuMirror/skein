@@ -315,7 +315,16 @@ export interface AgentWorkOverlap {
   updated_at: number;
 }
 
+export interface Delivery {
+  state: string;
+  head_sha: string;
+  submission_id: string;
+  preview_url?: string;
+  pr_url?: string;
+}
+
 export interface AgentWorkDetail {
+  delivery?: Delivery | null;
   followups?: {
     total?: number;
     pending?: number;
@@ -432,11 +441,20 @@ export function rerunAgentVerification(ref: string): Promise<{ submission: Agent
   );
 }
 
+export function deliverAgentWork(ref: string, action: "preview" | "release", version: Delivery) {
+  const { submission_id, head_sha } = version;
+  return request<Delivery>(`/internal/agent/works/${encodeURIComponent(ref)}/delivery/${action}`, {
+    method: "POST",
+    body: JSON.stringify({ submission_id, head_sha }),
+  });
+}
+
 export function reviewAgentWork(
   ref: string,
   decision: "approve" | "reject" | "request_changes",
   note = "",
   override = false,
+  version?: Delivery | null,
 ): Promise<{
   ok: boolean;
   work_id: string;
@@ -447,7 +465,9 @@ export function reviewAgentWork(
 }> {
   return request(`/internal/agent/works/${encodeURIComponent(ref)}/review`, {
     method: "POST",
-    body: JSON.stringify({ decision, note, override }),
+    body: JSON.stringify({
+      decision, note, override, submission_id: version?.submission_id, head_sha: version?.head_sha,
+    }),
   });
 }
 

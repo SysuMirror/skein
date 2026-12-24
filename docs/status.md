@@ -45,4 +45,4 @@ faked. If you find a claim here that the code does not satisfy, that is a bug in
 | Documentation and packaging tests | Implemented | Config/docs/env-example consistency, installer key coverage, version alignment, map module references, Markdown link check (`tests/test_config_docs.py`, `tests/test_installer_env.py`, `tests/test_versions.py`, `tests/test_architecture_map.py`, `deploy/scripts/check-links.py`) |
 | Console i18n (English-first) | Roadmap | Console copy is Chinese today |
 | Router evaluation harness | Roadmap | Scripted Router scenarios exist as unit tests; a standalone evaluation runner is future work |
-| Automatic merge or deploy | Not planned | A person reviews and merges; Skein never merges |
+| [Preview and delivery](delivery.md) | Opt-in MVP | A human approves the tested commit and separately confirms release |

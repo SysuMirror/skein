@@ -1,0 +1,94 @@
+# Preview and delivery
+
+By default approval records a verdict and leaves Git to the operator. To opt in, use
+a local or container driver with independent acceptance and executable verification.
+Point `SKEIN_AGENT_DELIVERY` at a trusted launcher outside the repository, for example
+`["/opt/control/bin/deliver"]`. Restart the control process. Use one control writer
+per repository. Configure protected branches, allowed reviewers and deployment policies
+in the hosting service as well.
+
+## Reviewer workflow
+
+1. A passing submission starts a candidate deployment. Failed tests, scope violations,
+   unresolved acceptance checks and pending instructions block approval. There is no
+   override in this mode. A person can retry a failed preview from the work detail.
+2. Open the preview and review the change. Approve to integrate that exact commit,
+   return it with feedback or reject it. A changed integration tip sends the work back
+   to the same worker even when Git could merge cleanly. The worker must include the new
+   tip as an ancestor. Verification runs against the new base and a fresh human verdict
+   is required. Old previews are retired.
+3. Release is a separate signed-in decision covering the **whole current integration
+   tip**. Confirm the range first. Older work items cannot release a superseded tip.
+   Check the production deployment before reporting success.
+
+Read `delivery` on `GET /internal/agent/works/{ref}`. Send its `submission_id` and
+`head_sha` with every review decision and as the JSON body of
+`POST /internal/agent/works/{ref}/delivery/preview` or `.../delivery/release`.
+Both operations require `work.review`. HTTP 409 indicates a blocked or conflicting
+operation. Refresh before retrying. Never retry an approval against a different
+submission automatically.
+
+## Private adapter contract
+
+The control process starts the configured argv directly, with only PATH, SYSTEMROOT
+and LANG when available. It sends one JSON object on stdin with `action`, `work_id`,
+`submission_id`, `base_sha` and `head_sha`. Return one JSON object on stdout
+within 180 seconds and 8 KiB. Every success must echo `head_sha`. Other output is
+discarded. Use a nonzero exit for failures. Persist diagnostics privately.
+
+| Action | Required response and work |
+| --- | --- |
+| `preview` | Create an immutable branch and draft PR, deploy the exact revision, verify the deployed SHA and smoke tests. Return `state=ready`, `smoke=true`, `preview_url` and `pr_url`. |
+| `integrate` | Verify candidate, integration tip and preview health again. Advance only from the expected base to the approved SHA. Confirm integration deployment and record the PR merge. Return `state=integrated`. If a preview expired before any push attempt, return `state=preview_failed`. On base drift return `state=conflict` or `state=stale` with `target_sha` available to the worker. |
+| `close` | Close the unmerged PR if present and retire only this preview. Return `state=closed`. |
+| `release` | Require the current integration tip, advance the production branch safely, then verify the deployed SHA and health. Return `state=released`. |
+
+Make all actions idempotent by submission and SHA. An interrupted push can succeed
+before the health check or response fails. Retry the same action to reconcile the
+remote state. Skein blocks rejection during uncertain integration. Use the host's
+incident and rollback procedures if a deployment remains unhealthy.
+
+### Optional Git helper
+
+[git_delivery.py](../deploy/scripts/git_delivery.py) implements one fast-forward
+policy with Git 2.38 or newer and a trusted bare mirror. Set the mirror's `origin`
+to the protected repository and `worker` to a read-only source of candidate objects.
+Keep the worker base synchronized with the integration branch. Use a dedicated
+credential helper scoped to origin. The adapter can instead use a hosting service's
+native merge queue when branch policy requires it.
+
+```python
+import json
+import sys
+from git_delivery import deliver
+from private_settings import mirror, provider
+
+task = json.load(sys.stdin)
+print(json.dumps(deliver(task, mirror, provider, integration="develop", production="main")))
+```
+
+Implement these methods in the private deployment layer. Raise on any failed check.
+
+- `pull_request(branch, target, sha)` creates or finds the draft and returns its URL.
+- `preview(branch, sha)` waits for the signed push webhook or redeploys an expired
+  environment and returns its URL. `check(branch, sha)` verifies identity and smoke tests.
+- `sync_base(sha)` imports the trusted tip into the worker Git object store before repair and updates the starting branch after integration.
+- `merged(branch, sha)` verifies or records the host's merge and removes the preview.
+  `close(branch, sha)` handles unmerged candidates, including partial deployments.
+
+## Trust boundary
+
+- Keep repository addresses, credentials, webhook validation, IAM, manifests and
+  smoke checks outside the open-source tree and worker mounts. Use a separate
+  identity for deployment. A local driver running under the same OS user is for
+  trusted experiments only. Use isolated compute for untrusted changes.
+- Run preview code with no delivery or production credentials, separate test data,
+  per-revision storage and network limits. Require sign-in at the preview gateway.
+  URLs are visible to work readers. Use HTTPS without credentials, query strings,
+  fragments or bearer paths. Plain HTTP is accepted only on loopback for testing.
+- Validate webhook signatures and repository identity, deduplicate events, isolate
+  branch namespaces and expire abandoned environments independently. Verify the
+  deployed SHA at each gate. The generic core never requests adapter URLs directly.
+- The reference helper expects one integration writer and fast-forward branches.
+  Enforce branch protection and prevent unreviewed writes at the host. For multiple
+  writers or protected merge queues, use the hosting service's own atomic controls.

@@ -106,7 +106,7 @@ globs: `passed` / `violated` / `skipped`). At most one pending submission per wo
 
 A signed-in person reviews it: `approve` marks the work `done` and releases the session;
 `reject` cancels; `request_changes` (note required) marks it `revising` and steers the same
-worker to build a new revision on the same branch. Approval never merges. Effective
+worker to build a new revision on the same branch. By default approval records the verdict only. Effective
 verification is the latest `verification.rerun` when present, otherwise the original result.
 If effective verification is `failed` or scope is `violated`, approval requires
 `override: true` plus a note (`gate_overrides` in the ledger); otherwise the API answers
@@ -161,7 +161,7 @@ is never capped.
 ## Human
 
 The client and the only gate that matters. People review every submission and decide plans;
-Skein never merges and never approves a submission on its own. The human gate is the product
+Only a person can approve a submission. The human gate is the product
 boundary, not a temporary limitation.
 
 ## WorkerDriver

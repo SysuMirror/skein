@@ -49,7 +49,7 @@ person ◀── conversations / todos / review ──▶ Console
                                                  │
                     submission + verification + scope_check ──▶ person gate
                                                  │
-                     approve / request_changes / reject  (Skein never merges)
+                     approve / request_changes / reject  (optional preview and delivery)
 ```
 
 - **Conversations** — the person ↔ Router chat; multiple conversations, each attachable to
@@ -69,7 +69,7 @@ person ◀── conversations / todos / review ──▶ Console
   cooldown and ledger deduplication.
 - **Gates** — verification (with rerun), file `scope_check`, and an explicit override path
   (`override: true` + note, recorded as `gate_overrides`) when verification failed or scope
-  was violated. Approval never merges.
+  was violated. By default approval records the verdict only.
 - **Memory** — durable notes scoped `global` / `session` / `work`, pinned-first, exact
   deduplication, soft caps, session-only worker briefs.
 - **Execution drivers** — `local` worktree, `container` (ephemeral OCI container, network
@@ -118,7 +118,7 @@ Full walkthrough: [docs/quickstart.md](docs/quickstart.md).
 | **Submission** | A branch with verification and scope check waiting for a human. |
 | **Decision ledger** | Append-only record of everything the Router and people did. |
 | **Memory** | Durable notes scoped global / project session / work. |
-| **Human gate** | People decide plans and review every submission. Skein never merges. |
+| **Human gate** | People decide plans and review every submission. See [optional delivery](docs/delivery.md) for previews, integration and release. |
 
 ## Architecture
 

@@ -1988,6 +1988,24 @@ class AgentStore:
             "delivered_at": row["delivered_at"],
         }
 
+    def delivery_state(self, sid: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT value FROM agent_meta WHERE key = ?", ("delivery:" + sid,)
+        ).fetchone()
+        return _json_object(row["value"]) if row else None
+
+    def save_delivery(self, sub: dict, actor: str, data: dict) -> None:
+        with self.tx() as tx:
+            tx.execute(
+                "INSERT OR REPLACE INTO agent_meta(key, value) VALUES (?, ?)",
+                ("delivery:" + sub["id"], json.dumps(data)),
+            )
+            self._decision_tx(
+                tx, actor=actor, action="delivery", work_id=sub["work_id"],
+                session_id=sub["session_id"], args={"submission_id": sub["id"]},
+                result={k: data[k] for k in ("state", "head_sha", "target_sha") if k in data},
+            )
+
     def case_plan(self, key: str) -> dict[str, Any] | None:
         row = self._conn.execute("SELECT value FROM agent_meta WHERE key = ?", (key,)).fetchone()
         return _json_object(row["value"]) if row else None

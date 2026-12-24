@@ -32,7 +32,7 @@
   timeline is newest first. Records without a matching worker session stay in 全部记录.
 - **Gates are visible.** Approving a submission whose effective verification failed or whose
   changed files violate scope requires checking 「越过门禁通过」 and writing a note; the
-  ledger records `gate_overrides`. Approval never merges.
+  ledger records `gate_overrides`. By default approval records the verdict only.
 - **Async replies.** The console reloads the conversation after a send, polls more
   frequently for up to 30 seconds while waiting for the Router, and pauses background
   polling in hidden tabs. Reading older messages keeps the current scroll position.

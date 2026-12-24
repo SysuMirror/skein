@@ -115,6 +115,13 @@ class ReviewIn(StrictModel):
     decision: Literal["approve", "reject", "request_changes"]
     note: str = Field(default="", max_length=2000)
     override: bool = False
+    head_sha: str = Field(default="", max_length=64)
+    submission_id: str = Field(default="", max_length=100)
+
+
+class DeliveryIn(StrictModel):
+    head_sha: str = Field(min_length=40, max_length=64)
+    submission_id: str = Field(min_length=1, max_length=100)
 
 
 class MemoryIn(StrictModel):
@@ -408,6 +415,7 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
         work_id = str(work["id"])
         session = core.store.get_project_session(str(work["session_id"]))
         thread = core.store.get_thread(str(work["thread_id"])) if work.get("thread_id") else None
+        latest = core.store.latest_submission_for_work(work_id)
         return {
             "work": work,
             "project_session": session,
@@ -415,7 +423,8 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             "sessions": core.store.list_sessions(work_id=work_id, limit=None),
             "reports": core.store.list_reports_for_work(work_id, limit=50),
             "submissions": core.store.list_submissions_for_work(work_id, limit=50),
-            "latest_submission": core.store.latest_submission_for_work(work_id),
+            "latest_submission": latest,
+            "delivery": core.delivery.current(latest) if core.delivery and latest else None,
             "events": core.store.events_for_work(work_id, limit=200),
             "decisions": core.store.list_decisions(work_id=work_id, limit=100),
             "overlaps": core.work_overlaps(work_id),
@@ -457,6 +466,18 @@ def create_agent_router(core: Any, require: Any) -> APIRouter:
             actor=principal.label,
             note=body.note,
             override=body.override,
+            head_sha=body.head_sha,
+            submission_id=body.submission_id,
+        )
+
+    @router.post("/works/{ref}/delivery/{action}")
+    @guarded
+    async def delivery(
+        ref: str, action: Literal["preview", "release"], body: DeliveryIn, principal: Any = review,
+    ) -> dict:
+        return await core.deliver(
+            ref, action, actor=principal.label, head_sha=body.head_sha,
+            submission_id=body.submission_id,
         )
 
     # ---------------- reports ----------------

@@ -22,6 +22,7 @@ from typing import Any
 
 from skein import redact
 from skein.agent import acceptance, context, models
+from skein.agent.delivery import Delivery, serialized
 from skein.agent.models import (
     WorkSnapshot,
     report_snapshot,
@@ -62,6 +63,7 @@ class SuperAgent:
         model_client: ChatModel | None = None,
         model: str = "router",
         driver: WorkerDriver | None = None,
+        delivery_command: list[str] | None = None,
         acceptance_mode: str = "off",
         reviewer_model: str = "",
         case_runners: dict[str, dict] | None = None,
@@ -83,6 +85,7 @@ class SuperAgent:
         self.model_client = model_client
         self.model = model
         self.driver = driver
+        self.delivery = Delivery(store, delivery_command) if delivery_command else None
         self.acceptance_mode = acceptance_mode
         self.case_runners = case_runners or {}
         self.reviewer = AcceptanceAgent(model_client, reviewer_model.strip() or model)
@@ -246,6 +249,8 @@ class SuperAgent:
         delivered: list[str] = []
         for sub in subs:
             session_id = str(sub["session_id"])
+            if self.delivery and sub["work_id"] in self.delivery.busy:
+                continue
             try:
                 self.store.enqueue_inbox(
                     session_id,
@@ -2129,6 +2134,13 @@ class SuperAgent:
         )
         self.store.touch_project_session(str(work["session_id"]))
         self.wake()
+        if self.delivery and self.delivery.eligible(submission):
+            try:
+                await self.deliver(work["code"], "preview", actor="system",
+                                   head_sha=head_sha, submission_id=submission["id"])
+            except ConflictError:
+                # A failed deployment remains reviewable and retryable on the same SHA.
+                pass
         return submission
 
     async def _decide_report(
@@ -2277,6 +2289,7 @@ class SuperAgent:
         )
         return result
 
+    @serialized
     async def _steer_worker(
         self, work_ref: str, text: str, *, autonomous: bool = False, source_id: str = ""
     ) -> dict[str, Any]:
@@ -2327,6 +2340,26 @@ class SuperAgent:
         )
         return result
 
+    @serialized
+    async def deliver(
+        self, work_ref: str, action: str, *, actor: str, head_sha: str, submission_id: str,
+    ) -> dict:
+        if not self.delivery:
+            raise ConflictError("delivery_disabled")
+        work = self.store.get_work(work_ref)
+        if not work:
+            raise ValueError("work_not_found")
+        sub = self.store.latest_submission_for_work(work["id"])
+        if not sub:
+            raise ConflictError("no_pending_submission")
+        self.delivery.check(sub, head_sha, submission_id)
+        if action == "preview" and work["status"] == models.WORK_REVIEW:
+            return await self.delivery.preview(sub, actor)
+        if action == "release" and work["status"] == models.WORK_DONE:
+            return await self.delivery.release(sub, actor)
+        raise ConflictError("delivery_invalid_state")
+
+    @serialized
     async def review(
         self,
         work_ref: str,
@@ -2335,6 +2368,8 @@ class SuperAgent:
         actor: str,
         note: str = "",
         override: bool = False,
+        head_sha: str = "",
+        submission_id: str = "",
     ) -> dict[str, Any]:
         """A person's verdict on a submitted change: approve, reject, or send it back."""
         clean_actor = str(actor or "").strip()
@@ -2357,6 +2392,12 @@ class SuperAgent:
         driver = self.driver
         if value == "request_changes" and driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
+        if self.delivery:
+            self.delivery.check(submission, head_sha, submission_id)
+            if override:
+                raise ConflictError("gate_blocked")
+            if self._running_for(submission["session_id"]):
+                raise ConflictError("worker_busy")
         blocked_reasons: list[str] = []
         if value == "approve":
             verification = models.effective_verification(submission)
@@ -2372,6 +2413,19 @@ class SuperAgent:
             if blocked_reasons and override and not clean_note:
                 raise ValueError("note is required for override")
         session = self.store.get_session(str(submission["session_id"]))
+        if self.delivery:
+            if value == "approve":
+                result = await self.delivery.integrate(submission, clean_actor)
+                if result["state"] in ("conflict", "stale"):
+                    require_base = getattr(driver, "require_base", None)
+                    if not callable(require_base):
+                        raise WorkerUnavailable("worker_update_not_supported")
+                    require_base(submission["session_id"], result["target_sha"])
+                    value = "request_changes"
+                    reason = "合并冲突" if result["state"] == "conflict" else "目标分支已更新"
+                    clean_note = f"{reason}，请合入最新基线，保留双方改动并重新提交验收。"
+            if value != "approve":
+                await self.delivery.close(submission, clean_actor)
         status = {
             "approve": models.SUBMISSION_APPROVED,
             "reject": models.SUBMISSION_REJECTED,
@@ -2482,6 +2536,7 @@ class SuperAgent:
             )
         return result
 
+    @serialized
     async def verify_submission(self, work_ref: str, *, actor: str = "operator") -> dict[str, Any]:
         work = self.store.get_work(work_ref)
         if work is None:
@@ -2550,6 +2605,7 @@ class SuperAgent:
         )
         return updated
 
+    @serialized
     async def _cancel_work(self, work_ref: str, *, actor: str, note: str = "") -> dict[str, Any]:
         clean_actor = str(actor or "").strip()
         if not clean_actor:
@@ -2573,6 +2629,8 @@ class SuperAgent:
                 )
         submission = self.store.pending_submission_for_work(work_id)
         if submission is not None:
+            if self.delivery:
+                await self.delivery.close(submission, clean_actor)
             self.store.resolve_submission(
                 str(submission["id"]),
                 status=models.SUBMISSION_REJECTED,
