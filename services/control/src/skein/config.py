@@ -7,6 +7,7 @@ compatibility aliases for old keys: a key that is not listed here is ignored.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -39,6 +40,28 @@ def _json(source: dict[str, str], key: str) -> dict:
     except json.JSONDecodeError:
         parsed = {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def parse_verify_rules(raw: str) -> dict[str, dict]:
+    """Only the operator can supply commands. Reject typos instead of skipping a check."""
+    error = "SKEIN_AGENT_VERIFY_RULES must map names to {paths: [glob, ...], command: string}"
+    try:
+        rules = json.loads(raw.strip() or "{}")
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    if not isinstance(rules, dict) or len(rules) > 32:
+        raise ValueError(error)
+    for name, rule in rules.items():
+        if not (
+            0 < len(name) <= 64 and name.isprintable() and name.strip() == name
+            and name != "baseline"
+            and isinstance(rule, dict) and set(rule) == {"paths", "command"}
+            and isinstance(rule["command"], str) and rule["command"].strip()
+            and isinstance(rule["paths"], list) and rule["paths"]
+            and all(isinstance(p, str) and p.strip() for p in rule["paths"])
+        ):
+            raise ValueError(error)
+    return rules
 
 
 def _csv(value: str) -> tuple[str, ...]:
@@ -89,6 +112,8 @@ class Config:
     agent_worktrees: str = ""
     agent_command: list[str] = field(default_factory=list)
     agent_verify: str = ""
+    agent_verify_rules: dict[str, dict] = field(default_factory=dict)
+    agent_stall_timeout_s: float = 0.0
     agent_env: tuple[str, ...] = ()
     agent_timeout_s: float = 900.0
     agent_verify_timeout_s: float = 300.0
@@ -207,6 +232,12 @@ class Config:
         timeout = _number(source, "SKEIN_AGENT_TIMEOUT", base.agent_timeout_s)
         if timeout <= 0:
             raise ValueError("SKEIN_AGENT_TIMEOUT must be greater than zero")
+        stall = _number(source, "SKEIN_AGENT_STALL_TIMEOUT", base.agent_stall_timeout_s)
+        if not math.isfinite(stall) or stall < 0 or (stall and stall >= timeout):
+            raise ValueError("SKEIN_AGENT_STALL_TIMEOUT must be zero or below SKEIN_AGENT_TIMEOUT")
+        rules = parse_verify_rules(source.get("SKEIN_AGENT_VERIFY_RULES", ""))
+        if worker == "daemon" and (stall or rules):
+            raise ValueError("Set --stall-timeout and --verify-rules on the worker daemon")
         verify_timeout = _number(source, "SKEIN_AGENT_VERIFY_TIMEOUT", base.agent_verify_timeout_s)
         if verify_timeout <= 0:
             raise ValueError("SKEIN_AGENT_VERIFY_TIMEOUT must be greater than zero")
@@ -306,6 +337,8 @@ class Config:
             agent_verify=(source.get("SKEIN_AGENT_VERIFY", "") or "").strip(),
             agent_env=_csv(source.get("SKEIN_AGENT_ENV", "")),
             agent_timeout_s=timeout,
+            agent_stall_timeout_s=stall,
+            agent_verify_rules=rules,
             agent_verify_timeout_s=verify_timeout,
             agent_max_concurrent=max_concurrent,
             agent_container_image=container_image,

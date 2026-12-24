@@ -2411,6 +2411,16 @@ class SuperAgent:
             "actor": actor,
             "at": time.time(),
         }
+        original = submission.get("verification") or {}
+        if original.get("checks") is not None:
+            required = {c["name"] for c in original["checks"]}
+            completed = {c["name"] for c in data.get("checks", [])}
+            if required - completed or data.get("checks") is None:
+                rerun["state"] = "failed"
+                rerun["log_tail"] = "Rerun omitted required checks. Restore the verification rules."
+        for key in ("checks", "uncovered"):
+            if isinstance(data.get(key), list):
+                rerun[key] = data[key]
         updated = self.store.set_verification_rerun(str(submission["id"]), rerun) or submission
         self.store.record_decision(
             actor=actor,

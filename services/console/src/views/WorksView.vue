@@ -310,6 +310,7 @@ const verificationCommand = computed(() => submission.value?.verification?.comma
 const verificationExit = computed(() => submission.value?.verification?.exit_code ?? null);
 const verificationLog = computed(() => submission.value?.verification?.log_tail ?? "");
 const rerunVerification = computed(() => submission.value?.verification?.rerun ?? null);
+const latestCheck = computed(() => rerunVerification.value ?? submission.value?.verification);
 const effectiveVerificationState = computed(
   () => rerunVerification.value?.state ?? verificationState.value,
 );
@@ -920,7 +921,7 @@ onBeforeUnmount(() => {
             <div class="check-grid">
               <div class="check-card">
                 <div class="check-card__head">
-                  <StatusTag :status="verificationState" :label="verificationLabel(verificationState)" />
+                  <StatusTag :status="effectiveVerificationState" :label="verificationLabel(effectiveVerificationState)" />
                   <button
                     v-if="canRerunVerification"
                     type="button"
@@ -931,9 +932,25 @@ onBeforeUnmount(() => {
                     {{ busy === `verify:${workCode}` ? "验证中" : "重新验证" }}
                   </button>
                 </div>
-                <p v-if="verificationCommand" class="mono muted check-card__cmd">{{ verificationCommand }}</p>
-                <p v-if="verificationExit !== null" class="muted check-card__meta">退出码 {{ verificationExit }}</p>
-                <p v-else-if="!verificationCommand" class="muted check-card__meta">没有配置验证命令</p>
+                <template v-if="latestCheck?.checks">
+                  <details v-for="check in latestCheck.checks" :key="check.name" class="fold suite">
+                    <summary>
+                      {{ check.name === "baseline" ? "基础检查" : check.name }}
+                      <StatusTag :status="check.state" :label="verificationLabel(check.state)" />
+                    </summary>
+                    <pre>{{ check.command }}{{ "\n" }}{{ check.log_tail }}</pre>
+                  </details>
+                  <p v-if="latestCheck.uncovered?.length" class="check-card__violations">
+                    未覆盖
+                    <span v-for="file in latestCheck.uncovered" :key="file" class="chip chip--bad mono">{{ file }}</span>
+                  </p>
+                  <p v-else-if="!submission.changed_files?.length" class="check-card__meta">没有可验收的文件改动</p>
+                </template>
+                <template v-else>
+                  <p v-if="verificationCommand" class="mono muted check-card__cmd">{{ verificationCommand }}</p>
+                  <p v-if="verificationExit !== null" class="muted check-card__meta">退出码 {{ verificationExit }}</p>
+                  <p v-else-if="!verificationCommand" class="muted check-card__meta">没有配置验证命令</p>
+                </template>
               </div>
               <div class="check-card">
                 <div class="check-card__head">
@@ -952,7 +969,7 @@ onBeforeUnmount(() => {
               验证未通过或改动超出范围：直接通过会被门禁拦截；确需通过请勾选越过门禁并写明理由。
             </p>
             <details v-if="verificationLog" class="fold">
-              <summary>验证日志</summary>
+              <summary>{{ rerunVerification ? "首次验证日志" : "验证日志" }}</summary>
               <pre>{{ verificationLog }}</pre>
             </details>
             <template v-if="rerunVerification">
@@ -962,7 +979,7 @@ onBeforeUnmount(() => {
                   :status="rerunVerification.state ?? 'missing'"
                   :label="verificationLabel(rerunVerification.state ?? '')"
                 />
-                <span v-if="rerunVerification.command" class="mono muted">{{ rerunVerification.command }}</span>
+                <span v-if="rerunVerification.command && !rerunVerification.checks" class="mono muted">{{ rerunVerification.command }}</span>
                 <span v-if="rerunVerification.exit_code !== null && rerunVerification.exit_code !== undefined" class="chip mono">
                   exit {{ rerunVerification.exit_code }}
                 </span>
@@ -1583,6 +1600,13 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
+.suite summary {
+  overflow-wrap: anywhere;
+  padding: 5px 0;
+}
+.suite summary > :last-child {
+  margin-left: 6px;
+}
 .check-card__cmd {
   margin: 7px 0 0;
   font-size: 11px;

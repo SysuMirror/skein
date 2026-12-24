@@ -29,6 +29,8 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
         worktree_root: str | Path,
         agent_command: list[str],
         verify_command: str = "",
+        verify_rules: dict[str, dict] | None = None,
+        stall_timeout_s: float = 0.0,
         env: dict[str, str] | None = None,
         pass_through: tuple[str, ...] = (),
         agent_timeout_s: float = 900.0,
@@ -45,6 +47,8 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
             worktree_root=worktree_root,
             agent_command=agent_command,
             verify_command=verify_command,
+            verify_rules=verify_rules,
+            stall_timeout_s=stall_timeout_s,
             env=env,
             pass_through=pass_through,
             agent_timeout_s=agent_timeout_s,
@@ -147,29 +151,27 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
             worktree, home, session_id, [self.image, *command], self.agent_timeout_s
         )
 
-    async def _run_verify(self, worktree: Path, home: Path) -> dict[str, Any]:
-        if not self.verify_command:
-            return {"state": "skipped", "command": "", "exit_code": None, "log_tail": ""}
+    async def _verify_command(self, worktree: Path, home: Path, command: str) -> dict[str, Any]:
         session_id = worktree.name
         try:
             run = await self._exec_container(
                 worktree,
                 home,
                 session_id,
-                ["--entrypoint", "/bin/sh", self.image, "-lc", self.verify_command],
+                ["--entrypoint", "/bin/sh", self.image, "-lc", command],
                 self.verify_timeout_s,
             )
         except RuntimeError as exc:
             return {
                 "state": "failed",
-                "command": self.verify_command,
+                "command": command,
                 "exit_code": None,
                 "log_tail": str(exc)[-4000:],
             }
         code = int(run.exit_code)
         return {
             "state": "passed" if code == 0 else "failed",
-            "command": self.verify_command,
+            "command": command,
             "exit_code": code,
             "log_tail": run.text[-4000:],
         }

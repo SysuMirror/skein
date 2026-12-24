@@ -62,12 +62,23 @@ export interface AgentReport {
   work_code?: string;
 }
 
+export interface VerificationCheck {
+  name: string;
+  state: string;
+  command: string;
+  log_tail: string;
+}
+
 export interface AgentVerification {
+  checks?: VerificationCheck[];
+  uncovered?: string[];
   state?: string;
   command?: string;
   exit_code?: number | null;
   log_tail?: string;
   rerun?: {
+    checks?: VerificationCheck[];
+    uncovered?: string[];
     state?: string;
     command?: string;
     exit_code?: number | null;

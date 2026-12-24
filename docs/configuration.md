@@ -108,9 +108,11 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_REPO` | empty | Repository the workers change; required for `local` and `container` |
 | `SKEIN_AGENT_COMMAND` | `[]` | JSON argv of the coding-agent command; required for `local`/`container`. `{prompt}` receives the task, otherwise the task is appended as the last argument |
 | `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded to the agent. Nothing else is: the agent starts from an operating-system-only environment with its own home directory, never inherits the control plane's credentials and never reads the host user's agent-CLI settings |
-| `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree/container before a submission is offered for review; its result is recorded with the submission. Empty skips verification |
+| `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree/container before a submission is offered for review; its result is recorded with the submission. Empty skips the baseline |
 | `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
 | `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree/container) and reported as a failed worker |
+| `SKEIN_AGENT_STALL_TIMEOUT` | `0` | Seconds without edits or commits during implementation before pausing for a recovery plan. Zero disables the pause. Must be below the agent timeout when enabled |
+| `SKEIN_AGENT_VERIFY_RULES` | `{}` | JSON object of named required checks selected by changed paths. Empty keeps the baseline-only policy |
 | `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
 | `SKEIN_AGENT_MAX_CONCURRENT` | `2` | Maximum concurrent live worker runs; extra dispatched works wait as `queued` and are promoted FIFO as slots free. `1` is serial execution |
 | `SKEIN_AGENT_CONTAINER_IMAGE` | empty | OCI image with the agent and verification tools; required for `container` |
@@ -121,6 +123,33 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_DAEMON_URL` | empty | Base URL of the edge daemon; required for `daemon` |
 | `SKEIN_AGENT_DAEMON_TOKEN` | empty | Per-node bearer token accepted by the daemon; required for `daemon`. Rotate or clear it to revoke the node |
 | `SKEIN_AGENT_DAEMON_TIMEOUT` | `900` | HTTP client timeout in seconds for daemon calls |
+
+### Progress and acceptance checks
+
+Set `SKEIN_AGENT_STALL_TIMEOUT` above the longest expected read-only investigation or
+test run. During implementation the driver samples HEAD and Git-visible edits, including
+timestamps and sizes of dirty files. Logs, ignored files and changes outside the worktree
+do not reset the timer. On expiry the process tree stops, the slot is released and a
+recovery plan preserves the workspace. Approve with new instructions to continue. Requesting
+a revised plan checkpoints partial edits locally. Planning and verification retain their own
+timeouts. Read-only work can trigger a pause, and repeated file writes can postpone one.
+The total agent timeout still applies to each run.
+
+For additional suites, configure up to 32 named rules using the same globs as work scopes.
+For example, set `SKEIN_AGENT_VERIFY_RULES` to the following JSON.
+
+```json
+{"regression":{"paths":["*"],"command":"python -m pytest -q"},"flows":{"paths":["src/engine/**","tests/test_flow.py"],"command":"python -m pytest -q tests/test_flow.py"}}
+```
+
+Only operators supply shell commands. The baseline runs first if configured, then each
+matching rule runs once with its own verification timeout, even after a failure.
+With rules enabled, empty changes, any unmatched path or a failed check block ordinary
+approval. Include a catch-all rule if needed. The name `baseline` is reserved.
+Submission and rerun results include individual checks and uncovered paths. Passing suites
+establish execution evidence. Reviewers still assess the acceptance criteria.
+For daemon workers use the node flags `--stall-timeout` and `--verify-rules` instead,
+and size the daemon request timeout for the worker and all matching checks.
 
 `local` is hygiene, not isolation, like the verifier of any CI runner: the coding agent
 runs as the control process's user and can read what that user can read. Point it only at
