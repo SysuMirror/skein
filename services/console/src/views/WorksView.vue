@@ -23,6 +23,7 @@ import {
   type AgentSubmission,
   type AgentWork,
   type AgentWorkDetail,
+  type CodeReview,
 } from "../coreApi";
 import WorkTrace from "../components/WorkTrace.vue";
 import EmptyState from "../components/EmptyState.vue";
@@ -313,6 +314,15 @@ const rerunVerification = computed(() => submission.value?.verification?.rerun ?
 const latestCheck = computed(() => rerunVerification.value ?? submission.value?.verification);
 const audit = computed(() => latestCheck.value?.acceptance);
 const gaps = computed(() => audit.value?.items.filter((i) => i.state !== "met") ?? []);
+const quality = computed(() => audit.value?.quality);
+const reviewAreas = { standards: "仓库规范", correctness: "正确性", maintainability: "可维护性", tests: "测试质量", duplication: "重复代码" };
+const verdicts = { pass: "通过", block: "需修改", advice: "建议", uncertain: "待确认" };
+const previousIssues = computed(() =>
+  (detail.value?.decisions ?? [])
+    .filter((d) => d.action === "acceptance_repair" && d.session_id === submission.value?.session_id)
+    .flatMap((d) => (d.result.quality as CodeReview | undefined)?.checks ?? [])
+    .filter((c) => c.verdict === "block"),
+);
 const effectiveVerificationState = computed(
   () => rerunVerification.value?.state ?? verificationState.value,
 );
@@ -932,9 +942,38 @@ onBeforeUnmount(() => {
             <ul v-if="submission.changed_files.length" class="files">
               <li v-for="file in submission.changed_files" :key="file" class="mono">{{ file }}</li>
             </ul>
-            <details v-if="audit" class="fold audit" :open="audit.state === 'failed'">
+            <details v-if="quality" class="fold audit code-review" :open="quality.state === 'failed'">
               <summary>
-                需求复核 · {{ audit.state === "passed" ? "已覆盖" : gaps.length ? gaps.length + " 项待核对" : "待核对" }}
+                代码审查 · {{ quality.state === "failed" ? "需核对" : "通过" }}
+                <span v-if="quality.checks.some(c => c.verdict === 'advice')" class="muted"> · 有建议</span>
+              </summary>
+              <p class="muted">{{ quality.policies.length ? "规范依据 · " + quality.policies.join("、") : "仓库未提供审查规范，已按通用标准检查" }}</p>
+              <details v-for="check in quality.checks" :key="check.area" class="audit__row" :open="check.verdict !== 'pass'">
+                <summary>
+                  <span :class="['chip', check.verdict === 'pass' ? 'chip--ok' : check.verdict === 'advice' ? '' : 'chip--bad']">
+                    {{ verdicts[check.verdict] }}
+                  </span>
+                  {{ reviewAreas[check.area] }}
+                </summary>
+                <p>{{ check.reason }}</p>
+                <p v-if="check.path" class="mono muted">{{ check.path }} · {{ check.removed ? "原文件" : "" }}第 {{ check.line }} 行</p>
+                <pre v-if="check.excerpt">{{ check.excerpt }}</pre>
+                <p v-if="check.rule" class="muted">依据 · {{ check.rule }}</p>
+                <p v-if="check.fix">建议 · {{ check.fix }}</p>
+              </details>
+              <details v-if="previousIssues.length" class="audit__row history">
+                <summary>此前退回的代码问题 · {{ previousIssues.length }} 项</summary>
+                <div v-for="(issue, i) in previousIssues" :key="i">
+                  <p>{{ issue.reason }}</p>
+                  <p class="mono muted">{{ issue.path }} · 第 {{ issue.line }} 行</p>
+                  <pre>{{ issue.excerpt }}</pre>
+                  <p v-if="issue.rule">{{ issue.rule }}</p>
+                </div>
+              </details>
+            </details>
+            <details v-if="audit" class="fold audit" :open="!!gaps.length || !!audit.reason">
+              <summary>
+                需求复核 · {{ gaps.length ? gaps.length + " 项待核对" : audit.items.length ? "已覆盖" : "待核对" }}
                 <span v-if="audit.repairs" class="muted"> · 自动返工 {{ audit.repairs }} 次</span>
               </summary>
               <p v-if="audit.reason" class="gate-warning">{{ audit.reason }}</p>
@@ -998,6 +1037,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="gateBlocked && submission.status === 'pending'" class="gate-warning" role="status">
               <template v-if="pendingFollowups">还有 {{ pendingFollowups }} 条补充未送达。请退回修改，让原执行者一并处理。</template>
+              <template v-else-if="quality?.state === 'failed'">代码审查有未解决的问题，请核对依据或退回修改。</template>
               <template v-else-if="audit?.state === 'failed'">需求复核未通过，请核对证据或退回修改。</template>
               <template v-else>验证未通过或改动超出范围，请核对后再决定是否通过。</template>
             </p>

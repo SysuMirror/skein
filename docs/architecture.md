@@ -56,6 +56,7 @@ same decision ledger.
 | `agent/prompts.py` | The single Router prompt: three session layers, routing precedence, one JSON envelope (`replies` + `actions`), action vocabulary including subscribe/unsubscribe/ignore, read-only tools, proactive-feedback and memory rules |
 | `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
+| `agent/reviewer.py` | Dedicated read-only acceptance agent, changed-line citations and policy checks |
 | `agent/acceptance.py` | Reviews the submitted diff and test evidence against the original request, criteria and delivered corrections. Records gaps and limits repairs on the same branch. |
 | `agent/verification.py` | Runs baseline and path-selected suites, reporting uncovered files and per-check evidence to the same approval gate on submission and rerun |
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
@@ -143,9 +144,14 @@ session with queued instructions. The Watchdog retains its read-only role.
 
 Before local or container submission, the driver can ask the control plane to review
 the committed diff against the original message, acceptance criteria, delivered
-follow-ups and human revision notes. The reviewer uses a separate, tool-free call
-to the configured model. It sees numbered diff and test evidence but no worker
-self-assessment. Skein validates one verdict per requirement and resolves citations
+follow-ups and human revision notes. The acceptance agent uses two fresh, tool-free
+model conversations on the configured gateway. The first sees numbered diff and test
+evidence. The second independently assesses correctness, maintainability, tests and
+applicable base-commit coding policies. Neither sees the worker self-assessment.
+Findings cite actual changed lines. Policy violations additionally cite a line from
+a baseline document. An advisory suggestion never blocks approval on its own.
+Missing, oversized or unreadable evidence requires human inspection. A repository
+without policy documents still receives the three general checks. Skein validates one verdict per requirement and resolves citations
 against the supplied lines. Missing or uncertain coverage blocks ordinary approval.
 An oversized diff, unavailable reviewer, invalid response, unverified candidate or
 scope violation goes to human review. A model judgment remains fallible.
@@ -154,8 +160,10 @@ In repair mode, a concrete omission returns to the same worktree before submissi
 The ledger records the previous head, gaps and verdicts. At most two repairs are
 allowed per worker session. Each consumes the shared autonomy budget. An unchanged
 revision stops retries, and new inbox messages take precedence. Only the final
-candidate enters human review. Test reruns can retry inconclusive reviews but never
-trigger edits or clear a confirmed gap on the same revision. Approval remains human.
+candidate enters human review. An explicit verification rerun also refreshes the reviews when checks pass.
+It cannot trigger edits or clear a confirmed requirement or code blocker on the same revision.
+A repeated block within newly added lines can generate a deterministic advisory hint.
+This heuristic never determines the verdict. Approval remains human.
 
 ### Worker runs are background tasks
 

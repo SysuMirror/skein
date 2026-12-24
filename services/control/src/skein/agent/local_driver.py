@@ -17,7 +17,7 @@ import shutil
 import signal
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from skein.agent import acceptance
@@ -140,7 +140,7 @@ class LocalWorktreeWorkerDriver:
         if proc.returncode != 0:
             raise RuntimeError(f"git {args[0]} failed: {err.decode(errors='replace')[-500:]}")
         text = out.decode(errors="replace")
-        return text if "-z" in args else text.strip()
+        return text if "-z" in args or args[0] == "cat-file" else text.strip()
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         """Stop the agent and every process it started (a bare kill leaves those behind)."""
@@ -402,13 +402,40 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+    async def review_policies(self, session_id: str, changed: list[str]) -> dict[str, str]:
+        """Use committed standards from before the worker ran, never candidate edits."""
+        info = self._info(session_id)
+        path = Path(info["worktree"])
+        wanted = {"AGENTS.md", "CONTRIBUTING.md", ".skein/review.md"}
+        for name in changed:
+            wanted.update(str(parent / "AGENTS.md") for parent in PurePosixPath(name).parents)
+        if len(wanted) > 256:
+            raise ValueError("too many policy paths")
+        tree = await self._git(
+            path, "--literal-pathspecs", "ls-tree", "-l", "-z", info["base"], "--", *sorted(wanted),
+        )
+        result = {}
+        remaining = 24000
+        for entry in tree.split("\0"):
+            if not entry:
+                continue
+            meta, name = entry.split("\t", 1)
+            mode, kind, oid, size = meta.split()
+            if name not in wanted or kind != "blob" or mode not in ("100644", "100755"):
+                raise ValueError("unsupported policy entry")
+            remaining -= int(size)
+            if remaining < 0:
+                raise ValueError("policy documents exceed review capacity")
+            result[name] = await self._git(path, "cat-file", "blob", oid)
+        return result
+
     async def acceptance_diff(self, session_id: str, head: str) -> str:
         info = self._info(session_id)
         path = Path(info["worktree"])
         if await self._git(path, "rev-parse", "HEAD") != head or await self._git(path, "status", "--porcelain"):
             raise RuntimeError("verified worktree changed")
         return await self._git(
-            path, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=4",
+            path, "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=4",
             info["base"], head, "--",
         )
 

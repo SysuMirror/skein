@@ -28,6 +28,7 @@ from skein.agent.models import (
     session_snapshot,
     work_snapshot,
 )
+from skein.agent.reviewer import AcceptanceAgent
 from skein.agent.router import RouterLoop
 from skein.agent.store import AgentStore, ConflictError
 from skein.agent.worker import WorkerDriver, WorkerUnavailable, WorkerVerifyUnsupported
@@ -62,6 +63,7 @@ class SuperAgent:
         model: str = "router",
         driver: WorkerDriver | None = None,
         acceptance_mode: str = "off",
+        reviewer_model: str = "",
         chat_wait_s: float = 30.0,
         thread_messages: int = 12,
         thread_summary_after: int = 30,
@@ -81,6 +83,7 @@ class SuperAgent:
         self.model = model
         self.driver = driver
         self.acceptance_mode = acceptance_mode
+        self.reviewer = AcceptanceAgent(model_client, reviewer_model.strip() or model)
         self.chat_wait_s = max(0.0, float(chat_wait_s))
         self.thread_messages = max(1, int(thread_messages))
         self.thread_summary_after = max(0, int(thread_summary_after))
@@ -2070,6 +2073,10 @@ class SuperAgent:
         notice = ":"
         if self.acceptance_mode != "off" and isinstance(review, dict):
             gaps = [i["evidence"] for i in review.get("items", []) if i["state"] != "met"]
+            gaps.extend(
+                c["reason"] for c in review.get("quality", {}).get("checks", [])
+                if c["verdict"] in ("block", "uncertain")
+            )
             detail = " / ".join(gaps) or review.get("reason", "")
             notice = (
                 f". Requirements review {review.get('state')} after {review.get('repairs', 0)} repairs. "
@@ -2513,8 +2520,9 @@ class SuperAgent:
         if previous:
             rerun["acceptance"] = previous
             if (
-                self.acceptance_mode != "off" and previous.get("state") != "passed"
+                self.acceptance_mode != "off"
                 and not any(i["state"] == "missing" for i in previous["items"])
+                and not acceptance.quality_blockers(previous)
                 and rerun["state"] == "passed" and not self.store.pending_inbox(session["id"])
             ):
                 await acceptance.assess(
