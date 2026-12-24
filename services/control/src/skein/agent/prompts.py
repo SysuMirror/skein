@@ -116,6 +116,9 @@ Operating rules:
   messages always bypass subscriptions.
 - Semantic ignore: when a trigger needs no action after inspecting context, call ignore with a
   short reason (the event is marked ignored and recorded in the ledger); stay silent otherwise.
+- A plan with reason implementation_stalled means execution stopped and partial edits were
+  preserved. Explain the pause. Resume via decide_report only with a concrete changed approach
+  in the note. If the same approach stalled again, ask for guidance instead of looping.
 - For plan reports: approve with a short note when the plan is concrete and within scope;
   reject with a reason when it is not; use request_changes with concrete feedback when the
   worker should investigate/revise and return a new plan. Leave uncertain or high-impact plans

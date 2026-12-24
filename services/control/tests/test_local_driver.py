@@ -169,3 +169,79 @@ def test_local_worktree_driver_resumes_a_plan_approved_after_a_restart(tmp_path)
         assert rerun["verification"]["state"] == "passed"
     finally:
         second.close()
+
+
+def test_stall_preserves_worktree_and_reruns_all_checks(tmp_path):
+    import pytest
+
+    from skein.agent.store import ConflictError
+
+    repo, argv, baseline, _ = _fake_agent_repo(tmp_path)
+    script = tmp_path / "fake_agent.py"
+    script.write_text(
+        """import pathlib, sys, time
+path = pathlib.Path("src/app.txt")
+if "Approved plan:" in sys.argv[1]:
+    assert path.read_text() == "partial"
+    path.write_text("hello from agent")
+else:
+    path.write_text("partial")
+    while True:
+        print("repeating investigation", flush=True)
+        time.sleep(0.05)
+""",
+        encoding="utf-8",
+    )
+    rules = {"flows": {"paths": ["src/**"], "command": "exit 7"}}
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo, worktree_root=tmp_path / "trees", agent_command=argv,
+        verify_command=baseline, verify_rules=rules, stall_timeout_s=1, agent_timeout_s=20,
+    )
+    store = AgentStore.open(tmp_path / "pause.db")
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver, pulse_interval_s=0)
+
+    async def scenario():
+        work = core.file_work(title="repair", actor="user", plan_first=False)
+        started = await core.dispatch_work(work["code"])
+        await core.wait_workers()
+        report, = store.list_open_reports(limit=5)
+        assert report["proposal"]["reason"] == "implementation_stalled"
+        assert store.get_work(work["id"])["status"] == "waiting"
+        assert not await core.wait_workers()
+        assert not store.pending_submission_for_work(work["id"])
+        await core.decide_report(report["id"], "approve", actor="user", note="Use the partial edit")
+        await core.wait_workers()
+        submission = store.pending_submission_for_work(work["id"])
+        assert submission["session_id"] == started["session_id"]
+        verification = submission["verification"]
+        assert [check["state"] for check in verification["checks"]] == ["passed", "failed"]
+        with pytest.raises(ConflictError, match="gate_blocked"):
+            await core.review(work["code"], "approve", actor="user")
+        driver.verify_rules = {}
+        missing = await core.verify_submission(work["code"])
+        assert missing["verification"]["rerun"]["state"] == "failed"
+        driver.verify_rules = {"flows": {"paths": ["src/**"], "command": "exit 0"}}
+        rerun = (await core.verify_submission(work["code"]))["verification"]["rerun"]
+        assert rerun["state"] == "passed"
+        assert [check["name"] for check in rerun["checks"]] == ["baseline", "flows"]
+        await core.review(work["code"], "approve", actor="user")
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        core.close()
+
+
+def test_progress_includes_repeated_dirty_edits_but_ignores_ignored_files(tmp_path):
+    repo, argv, _, _ = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo, worktree_root=tmp_path / "trees", agent_command=argv,
+    )
+    (repo / ".gitignore").write_text("trace.log\n", encoding="utf-8")
+    target = repo / "src/app.txt"
+    target.write_text("partial", encoding="utf-8")
+    before = asyncio.run(driver._progress(repo))
+    (repo / "trace.log").write_text("noise", encoding="utf-8")
+    assert asyncio.run(driver._progress(repo)) == before
+    target.write_text("more progress", encoding="utf-8")
+    assert asyncio.run(driver._progress(repo)) != before

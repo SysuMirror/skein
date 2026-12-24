@@ -39,7 +39,7 @@ same decision ledger.
 | Module | Responsibility |
 | --- | --- |
 | `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, runs uvicorn |
-| `config.py` | Every environment key, read in one place (66 keys; validation for auth, drivers, containers, daemon, intake limits, watchdog) |
+| `config.py` | Every environment key, read in one place (validation for auth, drivers, containers, daemon, intake limits, watchdog) |
 | `api.py` | `create_app`: health, metrics, session, `/internal/logs`, the mounted agent router, static console; lifespan runs `recover()` and starts Router/Pulse/Watchdog loops, shutdown calls `aclose()` |
 | `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person |
 | `auth.py`, `auth_middleware.py`, `auth_providers/http.py`, `auth_providers/headers.py`, `auth_providers/claims.py` | One request middleware: master token or external authenticator (`http` session API, trusted `headers`, `module:` plugin); role/group mapping |
@@ -56,6 +56,7 @@ same decision ledger.
 | `agent/prompts.py` | The single Router prompt: three session layers, routing precedence, one JSON envelope (`replies` + `actions`), action vocabulary including subscribe/unsubscribe/ignore, read-only tools, proactive-feedback and memory rules |
 | `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
+| `agent/verification.py` | Runs baseline and path-selected suites, reporting uncovered files and per-check evidence to the same approval gate on submission and rerun |
 | `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
 | `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards only configured env names |
 | `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
@@ -122,6 +123,11 @@ Skein never merges. Effective verification (latest `verification.rerun` wins) an
 verification or violated scope needs `override: true` plus a note, otherwise the API answers
 409 `gate_blocked`; the override lands in the ledger as `gate_overrides`. `POST
 /works/{ref}/verify` re-runs verification through the driver (`work.operate`).
+
+When configured, the worker driver pauses an implementation that stops making Git-visible
+progress. It stops the process tree and reports a recovery plan. The existing waiting state
+keeps the worktree across restarts and frees capacity. A plan decision resumes the same
+session with queued instructions. The Watchdog retains its read-only role.
 
 ### Worker runs are background tasks
 

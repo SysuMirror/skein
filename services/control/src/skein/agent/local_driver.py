@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from skein.agent.models import ReportSnapshot, SessionSnapshot, WorkSnapshot
+from skein.agent.verification import verify_changes
 
 _PLAN_MARKER = "SKEIN_PLAN:"
 
@@ -75,6 +76,8 @@ class LocalWorktreeWorkerDriver:
         worktree_root: str | Path,
         agent_command: list[str],
         verify_command: str = "",
+        verify_rules: dict[str, dict] | None = None,
+        stall_timeout_s: float = 0.0,
         env: dict[str, str] | None = None,
         pass_through: tuple[str, ...] = (),
         agent_timeout_s: float = 900.0,
@@ -85,6 +88,8 @@ class LocalWorktreeWorkerDriver:
         self.worktree_root = Path(worktree_root)
         self.agent_command = list(agent_command)
         self.verify_command = verify_command
+        self.verify_rules = verify_rules or {}
+        self.stall_timeout_s = stall_timeout_s
         self.env = dict(env or {})
         self.pass_through = tuple(pass_through)
         self.agent_timeout_s = agent_timeout_s
@@ -123,14 +128,22 @@ class LocalWorktreeWorkerDriver:
             stderr=asyncio.subprocess.PIPE,
             env=self._base_env,
         )
-        out, err = await proc.communicate()
+        try:
+            out, err = await proc.communicate()
+        except asyncio.CancelledError:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            await proc.wait()
+            raise
         if proc.returncode != 0:
-            raise RuntimeError(f"git {' '.join(args)} failed: {err.decode(errors='replace')[-500:]}")
-        return out.decode(errors="replace").strip()
+            raise RuntimeError(f"git {args[0]} failed: {err.decode(errors='replace')[-500:]}")
+        text = out.decode(errors="replace")
+        return text if "-z" in args else text.strip()
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
         """Stop the agent and every process it started (a bare kill leaves those behind)."""
-        if proc.returncode is None:
+        if proc.returncode is None or sys.platform != "win32":
             try:
                 if sys.platform == "win32":
                     killer = await asyncio.create_subprocess_exec(
@@ -144,7 +157,9 @@ class LocalWorktreeWorkerDriver:
                     )
                     await killer.wait()
                 else:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    # start_new_session makes the original PID the process group ID.
+                    # A shell can exit while descendants still hold the output pipes.
+                    os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 with contextlib.suppress(OSError):
                     proc.kill()
@@ -179,11 +194,22 @@ class LocalWorktreeWorkerDriver:
             stderr=err.decode(errors="replace"),
         )
 
-    async def _run_verify(self, worktree: Path, home: Path) -> dict[str, Any]:
-        if not self.verify_command:
-            return {"state": "skipped", "command": "", "exit_code": None, "log_tail": ""}
+    async def _run_verify(
+        self, worktree: Path, home: Path, changed: list[str] | None = None
+    ) -> dict[str, Any]:
+        return await verify_changes(
+            self.verify_command, self.verify_rules, changed or [],
+            lambda command: self._verify_command(worktree, home, command),
+        )
+
+    async def _changed_files(self, worktree: Path, base: str) -> list[str]:
+        # NUL delimiters preserve Unicode and embedded newlines. Check both sides of renames.
+        raw = await self._git(worktree, "diff", "--no-renames", "--name-only", "-z", base, "HEAD")
+        return [path for path in raw.split("\0") if path]
+
+    async def _verify_command(self, worktree: Path, home: Path, command: str) -> dict[str, Any]:
         proc = await asyncio.create_subprocess_shell(
-            self.verify_command,
+            command,
             cwd=str(worktree),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -199,7 +225,7 @@ class LocalWorktreeWorkerDriver:
             await self._terminate(proc)
             return {
                 "state": "failed",
-                "command": self.verify_command,
+                "command": command,
                 "exit_code": None,
                 "log_tail": f"verification timed out after {self.verify_timeout_s}s",
             }
@@ -209,7 +235,7 @@ class LocalWorktreeWorkerDriver:
         code = int(proc.returncode or 0)
         return {
             "state": "passed" if code == 0 else "failed",
-            "command": self.verify_command,
+            "command": command,
             "exit_code": code,
             "log_tail": out.decode(errors="replace")[-4000:],
         }
@@ -309,13 +335,7 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             proposal=plan,
         )
 
-    async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
-        info = self._info(session.id)
-        worktree = Path(info["worktree"])
-        home = self._home(session.id, info)
-        run = await self._run_agent(worktree, prompt, home)
-        if run.exit_code != 0:
-            raise RuntimeError(f"implementation agent failed: {run.text[-500:]}")
+    async def _checkpoint(self, worktree: Path, message: str) -> None:
         status = await self._git(worktree, "status", "--porcelain")
         if status:
             await self._git(worktree, "add", "-A")
@@ -329,17 +349,103 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
                 "--no-verify",
                 "-q",
                 "-m",
-                f"{work.code}: implement approved work",
+                message,
             )
+
+    async def _progress(self, worktree: Path) -> tuple[str, list[tuple[str, int, int]]]:
+        """Observe commits and edits, including repeated writes to a still-dirty file."""
         head = await self._git(worktree, "rev-parse", "HEAD")
-        changed = await self._git(worktree, "diff", "--name-only", f"{info['base']}..{head}")
-        verification = await self._run_verify(worktree, home)
+        status = await self._git(
+            worktree, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "-uall"
+        )
+
+        def snapshot() -> list[tuple[str, int, int]]:
+            files = []
+            for entry in status.split("\0"):
+                if entry:
+                    try:
+                        stat = (worktree / entry[3:]).lstat()
+                    except FileNotFoundError:
+                        files.append((entry, 0, 0))
+                    else:
+                        files.append((entry, stat.st_mtime_ns, stat.st_size))
+            return files
+
+        return head, await asyncio.to_thread(snapshot)
+
+    async def _implement(self, worktree: Path, prompt: str, home: Path) -> AgentRun | None:
+        """Bound lack of workspace progress independently of noisy CLI output."""
+        limit = self.stall_timeout_s
+        if not limit:
+            return await self._run_agent(worktree, prompt, home)
+        previous = await self._progress(worktree)
+        now = asyncio.get_running_loop().time
+        deadline = now() + limit
+        task = asyncio.create_task(self._run_agent(worktree, prompt, home))
+        try:
+            while True:
+                interval = max(0.0, min(10.0, limit / 3, deadline - now()))
+                done, _ = await asyncio.wait({task}, timeout=interval)
+                if done:
+                    return task.result()
+                current = await self._progress(worktree)
+                if task.done():
+                    return task.result()
+                if current != previous:
+                    previous = current
+                    deadline = now() + limit
+                elif now() >= deadline:
+                    return None
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
+        info = self._info(session.id)
+        worktree = Path(info["worktree"])
+        home = self._home(session.id, info)
+        if self.stall_timeout_s:
+            prompt += (
+                f"\nAfter {self.stall_timeout_s:g}s without visible edits or commits the run "
+                "pauses for review. Bound investigations and do not repeat failed commands.\n"
+            )
+        if self.verify_rules:
+            prompt += (
+                "\nUse bounded test runs. Include regression tests and give evidence for each "
+                "acceptance criterion. The driver runs required suites after your edits.\n"
+            )
+        run = await self._implement(worktree, prompt, home)
+        if run is None:
+            # A waiting plan survives restart, retains the workspace and frees the run slot.
+            # Resumption uses normal decision, inbox and autonomous-launch budget checks.
+            await self.core.worker_report(
+                session.id,
+                kind="plan",
+                summary=f"连续 {self.stall_timeout_s:g} 秒未检测到文件改动或提交，已暂停执行并保留工作树。",
+                proposal={
+                    "reason": "implementation_stalled",
+                    "branch": info["branch"],
+                    "steps": [
+                        "Inspect existing edits first. Do not repeat the same investigation.",
+                        "Time-box any reproducer, then make the smallest scoped change.",
+                        "Check each acceptance criterion and report the evidence.",
+                    ],
+                },
+            )
+            return
+        if run.exit_code != 0:
+            raise RuntimeError(f"implementation agent failed: {run.text[-500:]}")
+        await self._checkpoint(worktree, f"{work.code}: implement approved work")
+        head = await self._git(worktree, "rev-parse", "HEAD")
+        changed = await self._changed_files(worktree, info["base"])
+        verification = await self._run_verify(worktree, home, changed)
         await self.core.worker_submit(
             session.id,
             branch=info["branch"],
             head_sha=head,
             base_sha=info.get("base", ""),
-            changed_files=[line for line in changed.splitlines() if line.strip()],
+            changed_files=changed,
             verification=verification,
             summary=run.text[-2000:],
         )
@@ -368,6 +474,10 @@ changes, and stop. Do not push.
         note: str,
     ) -> None:
         if decision == "request_changes":
+            if report.proposal.get("reason") == "implementation_stalled":
+                # Planning resets its worktree. Preserve partial edits before re-planning.
+                info = self._info(session.id)
+                await self._checkpoint(Path(info["worktree"]), f"{work.code}: checkpoint edits")
             await self._plan(session, work, note=note)
             return
         if decision != "approve":
@@ -391,7 +501,15 @@ changes, and stop. Do not push.
         worktree = Path(info["worktree"])
         if not worktree.is_dir():
             raise RuntimeError("worker session worktree is unavailable")
-        return await self._run_verify(worktree, self._home(session.id, info))
+        if self.verify_rules and session.head_sha:
+            head = await self._git(worktree, "rev-parse", "HEAD")
+            if head != session.head_sha or await self._git(worktree, "status", "--porcelain"):
+                return {
+                    "state": "failed", "command": "", "exit_code": None,
+                    "log_tail": "Workspace differs from the submitted revision. Request changes.",
+                }
+        changed = await self._changed_files(worktree, info["base"]) if self.verify_rules else []
+        return await self._run_verify(worktree, self._home(session.id, info), changed)
 
     async def steer(
         self, session: SessionSnapshot, work: WorkSnapshot, text: str

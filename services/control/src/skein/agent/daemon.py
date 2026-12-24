@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import math
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from skein.agent.local_driver import LocalWorktreeWorkerDriver
 from skein.agent.remote_daemon_driver import snapshot_from_dict
+from skein.config import parse_verify_rules
 
 
 class RunBody(BaseModel):
@@ -197,6 +199,8 @@ def build_driver_factory(
     worktrees: str,
     agent_command: list[str],
     verify_command: str = "",
+    verify_rules: dict[str, dict] | None = None,
+    stall_timeout_s: float = 0.0,
     pass_through: tuple[str, ...] = (),
     agent_timeout_s: float = 900.0,
     verify_timeout_s: float = 300.0,
@@ -207,6 +211,8 @@ def build_driver_factory(
             worktree_root=worktrees,
             agent_command=agent_command,
             verify_command=verify_command,
+            verify_rules=verify_rules,
+            stall_timeout_s=stall_timeout_s,
             pass_through=pass_through,
             agent_timeout_s=agent_timeout_s,
             verify_timeout_s=verify_timeout_s,
@@ -224,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worktrees", required=True)
     parser.add_argument("--agent-command", required=True, help="JSON array of strings")
     parser.add_argument("--verify", default="")
+    parser.add_argument("--verify-rules", default="{}")
+    parser.add_argument("--stall-timeout", type=float, default=0.0)
     parser.add_argument("--agent-env", default="", help="comma-separated pass-through env names")
     parser.add_argument("--agent-timeout", type=float, default=900.0)
     parser.add_argument("--verify-timeout", type=float, default=300.0)
@@ -239,11 +247,19 @@ def main(argv: list[str] | None = None) -> int:
     ):
         print("--agent-command must be a JSON array of non-empty strings", file=sys.stderr)
         return 2
+    try:
+        rules = parse_verify_rules(args.verify_rules)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not math.isfinite(args.stall_timeout) or not 0 <= args.stall_timeout < args.agent_timeout:
+        parser.error("--stall-timeout must be zero or below --agent-timeout")
     factory = build_driver_factory(
         repo=args.repo,
         worktrees=args.worktrees,
         agent_command=list(command),
         verify_command=args.verify,
+        verify_rules=rules,
+        stall_timeout_s=args.stall_timeout,
         pass_through=tuple(item.strip() for item in args.agent_env.split(",") if item.strip()),
         agent_timeout_s=args.agent_timeout,
         verify_timeout_s=args.verify_timeout,
