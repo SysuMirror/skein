@@ -112,6 +112,14 @@ def quality_blockers(report: dict) -> list[dict]:
     return [c for c in report.get("quality", {}).get("checks", []) if c["verdict"] == "block"]
 
 
+def failed_examples(suites: list[dict], *, reference_only: bool = False) -> list[dict]:
+    return [
+        row for suite in suites
+        if suite["state"] == "failed" and (not reference_only or suite.get("source") == "reference")
+        for row in suite["cases"] if row["state"] == "failed"
+    ]
+
+
 async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: str,
                  head: str, changed: list[str], verification: dict, *, rerun: bool = False) -> str:
     """Attach the audit and return bounded feedback only when another run is authorized."""
@@ -121,7 +129,7 @@ async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: 
     requirements = requirements_for(store, work, session_id)
     scope = models.check_scope(changed, work.scope)
     independent: list[dict] = []
-    prior = (verification.get("acceptance") or {}).get("independent", [])
+    prior = (verification.get("acceptance") or {}).get("independent") or store.repair_suites(session_id)
     if scope["state"] == "violated" or verification.get("uncovered"):
         report = _blocked("存在越界改动或未覆盖文件，请人工核对。")
     elif verification.get("state") not in ("passed", "failed"):
@@ -148,10 +156,6 @@ async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: 
     if not rerun and store.pending_inbox(session_id):
         return ""
     previous = store.repair_heads(session_id)
-    failures = [
-        row for suite in independent if suite["state"] == "failed"
-        for row in suite["cases"] if row["state"] == "failed"
-    ]
     if independent or prior:
         report["independent"] = independent or prior
         if any(suite["state"] != "passed" for suite in independent):
@@ -168,9 +172,16 @@ async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: 
     uncertain = any(i["state"] == "uncertain" for i in report["items"]) or any(
         c["verdict"] == "uncertain" for c in report.get("quality", {}).get("checks", [])
     )
+    # After scope, integrity and requirements checks, a repeatable reference failure
+    # can authorize a repair during a quality-review outage. Approval still requires
+    # both reviews. Never act on model-only findings during that outage.
+    reviewed = "quality" in report
+    failures = failed_examples(independent, reference_only=not reviewed)
+    if not reviewed:
+        missing = []
     if (
-        not rerun and core.acceptance_mode == "repair" and "quality" in report
-        and not uncertain and (missing or blockers or failures)
+        not rerun and core.acceptance_mode == "repair" and report["items"] and not uncertain
+        and (missing or blockers or failures)
         and not any(suite["state"] == "uncertain" for suite in independent)
     ):
         if len(previous) >= MAX_REPAIRS or head in previous:

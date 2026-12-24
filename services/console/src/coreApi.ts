@@ -90,6 +90,10 @@ export interface AcceptanceReport {
     name: string;
     state: "passed" | "failed" | "uncertain";
     reason?: string;
+    source?: "reference" | "model";
+    corrected?: string[];
+    additional?: number;
+    skipped?: number;
     disputed?: string[];
     invalid?: number;
     cases: { name: string; state: string; input: unknown; expected: unknown; actual: unknown }[];

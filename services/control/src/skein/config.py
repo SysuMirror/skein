@@ -53,17 +53,23 @@ def parse_case_runners(raw: str) -> dict[str, dict]:
     for name, entry in runners.items():
         if not (
             name.strip() and name.isprintable() and len(name) <= 64
-            and isinstance(entry, dict) and set(entry) - {"fields"} == {"paths", "argv", "contract"}
+            and isinstance(entry, dict) and set(entry) - {"fields", "reference_argv", "expand_argv", "vary"} == {"paths", "argv", "contract"}
             and ("fields" not in entry or (
                 isinstance(entry["fields"], list) and 0 < len(entry["fields"]) <= 32
                 and all(isinstance(v, str) and v.isidentifier() for v in entry["fields"])
                 and len(set(entry["fields"])) == len(entry["fields"])
             ))
+            and ("expand_argv" not in entry or "reference_argv" in entry)
+            and ("vary" not in entry or (
+                "reference_argv" in entry and isinstance(entry["vary"], list)
+                and all(isinstance(v, str) and v in entry.get("fields", []) for v in entry["vary"])
+                and 0 < len(entry["vary"]) <= 8 and len(set(entry["vary"])) == len(entry["vary"])
+            ))
             and isinstance(entry["contract"], str) and 0 < len(entry["contract"].strip()) <= 4000
             and all(
                 isinstance(entry[k], list) and entry[k]
                 and all(isinstance(v, str) and v.strip() and "\x00" not in v for v in entry[k])
-                for k in ("paths", "argv")
+                for k in ("paths", "argv", "reference_argv", "expand_argv") if k in entry
             )
         ):
             raise ValueError(error)
