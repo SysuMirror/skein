@@ -252,3 +252,37 @@ def test_collect_git_changes_between_commits(tmp_path):
     same = asyncio.run(arch.collect_git_changes(runner, head, head, modeled=False))
     assert same["diagrams"] == [] and same["changed"] == 0
     assert same["base_revision"] == same["after_revision"] == evidence["after_revision"]
+
+
+def test_annotation_only_change_is_collected_without_body_nodes(tmp_path):
+    repo, base, _ = _git_repo(tmp_path)
+    subprocess.run(["git", "checkout", "-q", base], cwd=repo, check=True)
+    target = repo / ".arch" / "context.mmd"
+    text = target.read_text(encoding="utf-8")
+    updated = text.replace("status=open", "status=resolved", 1)
+    target.write_text(updated, encoding="utf-8")
+    env = {**__import__("os").environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", "resolve annotation"], cwd=repo, check=True, env=env)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    async def runner(*args):
+        proc = await asyncio.create_subprocess_exec(
+            "git", *args, cwd=str(repo), stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate()
+        if proc.returncode:
+            raise RuntimeError(err.decode())
+        text_out = out.decode()
+        return text_out if "-z" in args or args[0] == "cat-file" else text_out.strip()
+
+    evidence = asyncio.run(arch.collect_git_changes(runner, base, head, modeled=True))
+    assert evidence["changed"] == 1
+    diagram = evidence["diagrams"][0]
+    assert diagram["path"] == "context.mmd" and diagram["file_status"] == "modified"
+    assert diagram["nodes"] == [] and diagram["removed_nodes"] == []
+    assert diagram["lines"] == []
+    assert [item["id"] for item in diagram["annotation_changes"]["resolved"]] == ["r1"]
+    assert arch.summarize_changes(evidence)["annotations_resolved"] == 1

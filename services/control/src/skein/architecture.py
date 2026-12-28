@@ -953,14 +953,22 @@ async def collect_git_changes(
         base_text = None if status == "A" else await show(base, path)
         head_text = None if status == "D" else await show(head, path)
         diff = compute_diagram_diff(base_text, head_text, base_ref=base[:12])
-        if diff["file_status"] == "unchanged":
+        annotation_changed = any(
+            diff["annotation_changes"][key] for key in ("added", "resolved", "removed")
+        )
+        if diff["file_status"] == "unchanged" and not annotation_changed:
             continue
+        status = diff["file_status"]
+        if status == "unchanged":
+            # Review annotations are part of the living model too: an annotation-only
+            # edit still counts as a change to this diagram.
+            status = "modified"
         relative = path[len(ARCH_DIR) + 1 :]
         result["diagrams"].append({
             "path": relative,
             "kind": diagram_kind(relative),
             "layer": diagram_layer(relative),
-            **diff,
+            **diff, "file_status": status,
             "after": strip_annotations(head_text) if head_text is not None else "",
         })
         result["changed"] += 1
