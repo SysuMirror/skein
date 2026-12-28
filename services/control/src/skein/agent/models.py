@@ -230,6 +230,7 @@ class WorkSnapshot:
     plan_first: bool = False
     origin_event_id: str = ""
     session_memory: tuple[str, ...] = ()
+    architecture: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -254,7 +255,12 @@ class ReportSnapshot:
     status: str = REPORT_OPEN
 
 
-def work_snapshot(work: dict[str, Any], *, session_memory: list[str] | tuple[str, ...] = ()) -> WorkSnapshot:
+def work_snapshot(
+    work: dict[str, Any],
+    *,
+    session_memory: list[str] | tuple[str, ...] = (),
+    architecture: dict[str, Any] | None = None,
+) -> WorkSnapshot:
     return WorkSnapshot(
         id=str(work["id"]),
         code=str(work["code"]),
@@ -268,6 +274,7 @@ def work_snapshot(work: dict[str, Any], *, session_memory: list[str] | tuple[str
         plan_first=bool(work.get("plan_first")),
         origin_event_id=str(work.get("origin_event_id") or ""),
         session_memory=tuple(session_memory),
+        architecture=dict(architecture or {}),
     )
 
 

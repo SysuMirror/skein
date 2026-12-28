@@ -1,6 +1,6 @@
 """SQLite persistence for the Super Agent core.
 
-Fresh-only schema v1: project sessions, conversations (threads), their many-to-many links,
+Fresh-only schema v2: project sessions, conversations (threads), their many-to-many links,
 messages (chat projection), the single event stream (queue/fact stream), works, worker
 sessions, subscriptions, the per-session inbox, reports, submissions, memories, and the
 append-only decision/turn ledgers. All multi-row writes run in one short BEGIN IMMEDIATE
@@ -21,7 +21,7 @@ from typing import Any
 from skein import redact
 from skein.agent import models
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_meta (
@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     changed_files   TEXT NOT NULL DEFAULT '[]',
     verification    TEXT NOT NULL DEFAULT '{}',
     scope_check     TEXT NOT NULL DEFAULT '{}',
+    architecture    TEXT NOT NULL DEFAULT '{}',
     summary         TEXT NOT NULL DEFAULT '',
     status          TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending', 'revising', 'approved', 'rejected')),
@@ -472,6 +473,7 @@ class AgentStore:
             "changed_files": [str(x) for x in _json_list(row["changed_files"])],
             "verification": _json_object(row["verification"]),
             "scope_check": _json_object(row["scope_check"]),
+            "architecture": _json_object(row["architecture"]),
             "summary": str(row["summary"]),
             "status": str(row["status"]),
             "reviewed_by": str(row["reviewed_by"]),
@@ -2269,6 +2271,7 @@ class AgentStore:
         changed_files: list[str] | None = None,
         verification: dict[str, Any] | None = None,
         scope_check: dict[str, Any] | None = None,
+        architecture: dict[str, Any] | None = None,
         summary: str = "",
     ) -> dict[str, Any]:
         now = time.time()
@@ -2295,8 +2298,8 @@ class AgentStore:
             tx.execute(
                 "INSERT INTO submissions"
                 " (id, work_id, session_id, branch, head_sha, base_sha, changed_files,"
-                "  verification, scope_check, summary, status, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                "  verification, scope_check, architecture, summary, status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (
                     submission_id,
                     work_id,
@@ -2307,6 +2310,7 @@ class AgentStore:
                     json.dumps([str(x) for x in (changed_files or [])][:500], ensure_ascii=False),
                     json.dumps(verification or {}, ensure_ascii=False),
                     json.dumps(scope_check or {}, ensure_ascii=False),
+                    json.dumps(architecture or {}, ensure_ascii=False),
                     str(summary or "")[: models.MAX_SUMMARY_CHARS],
                     now,
                     now,

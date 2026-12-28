@@ -48,6 +48,7 @@ def snapshot_from_dict(kind: str, data: dict[str, Any]) -> Snapshot:
             plan_first=bool(payload.get("plan_first")),
             origin_event_id=str(payload.get("origin_event_id") or ""),
             session_memory=payload["session_memory"],
+            architecture=dict(payload.get("architecture") or {}),
         )
     if kind == "report":
         return ReportSnapshot(
@@ -144,6 +145,7 @@ class RemoteDaemonWorkerDriver:
                     base_sha=str(args.get("base_sha") or ""),
                     changed_files=list(args.get("changed_files") or []),
                     verification=dict(args.get("verification") or {}),
+                    architecture=dict(args.get("architecture") or {}),
                     summary=str(args.get("summary") or ""),
                 )
 

@@ -128,3 +128,51 @@ changes require a restart. Never reassign a connection ID to a different trust b
 Changing a live execution binding requires operator intervention. The model cannot migrate
 active work. Project configuration, trial results and actor IDs persist, credentials and
 chat messages do not. A trial must still be valid and less than 30 minutes old when saved.
+
+### Background architecture modeling
+
+Add an optional top-level `modeling` block to the policy to let the Hub build the living
+architecture model (`.arch/*.mmd`) in the background when a repository is imported:
+
+```json
+{
+  "modeling": {
+    "command": ["/opt/private/arch-modeler"],
+    "repositories": ["team/*"]
+  }
+}
+```
+
+The same runner contract applies (`operation: "model"`), with input fields `repository`,
+`branch`, `project`, `sha`, `trigger` (`import`, `apply` or `manual`) and `checkout` when
+an execution profile was already applied. The runner returns
+`{"sha": "...", "files": {"context.mmd": "...", "impl/seq-x.mmd": "..."}}`; paths are
+relative to `.arch/` and only `.mmd` files are accepted. Skein validates and parses the
+returned sources (Mermaid entities, `%% @review` / `%% @reply` threads, size limits), stores
+a snapshot and run history in `project-hub.db` — it never writes into the checkout. A stale
+`sha`, an empty result or a failing runner marks the run `failed` with a visible message.
+
+A project is modeled only when its repository matches `modeling.repositories`. Statuses are
+`absent`, `modeling`, `ready` and `failed`. While a model is `ready`, workers receive a
+bounded architecture context in their brief and keep the diagrams in sync; in every other
+state they continue from the original code. Repositories whose checkout already contains
+`.arch/*.mmd` still provide that fallback context without a modeling adapter.
+
+- `GET /internal/hub/{key}/architecture` returns the project view plus the parsed diagrams
+  (path, kind, layer, source, annotation threads, entity count), summary and run history.
+- `POST /internal/hub/{key}/architecture/refresh` starts a background modeling run
+  (`trigger: "manual"`); it answers `409` when the policy does not authorize the repository.
+
+### Repository links
+
+Two projects can be related to reflect a shared environment or coupling:
+
+- `POST /internal/hub/{key}/links` with `{"target": "<project id>", "relation":
+  "coupled" | "depends-on" | "shared-environment", "note": "..."}` creates or replaces the
+  link; both projects must be visible to the actor.
+- `DELETE /internal/hub/{key}/links/{target}` removes an outgoing link.
+
+Each project view lists manual links in both directions (`direction: "out" | "in"`) and,
+when two visible projects applied the same connection, an automatic
+`shared-environment` entry (`direction: "derived"`) carrying the connection title. The
+console uses these entries to jump between repositories.

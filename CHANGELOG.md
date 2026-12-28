@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Architecture-driven project management.** Project Hub imports can now schedule
+  operator-authorized background architecture modeling (`.arch/*.mmd`), parsed into a
+  living snapshot (two layers, Mermaid entities, `%% @review`/`%% @reply` threads) with
+  `absent`/`modeling`/`ready`/`failed` status and a manual refresh route. Projects can be
+  linked (`coupled`, `depends-on`, `shared-environment`) with notes; projects applied on
+  the same connection appear as derived shared-environment siblings, and the console jumps
+  between them. Worker briefs embed a bounded architecture context only when modeling is
+  ready and fall back to the original code otherwise (or to a checkout's `.arch/`).
+- **Architecture graph rendering.** Architecture diagrams render as Mermaid graphs in the
+  console (lazy-loaded bundle, light/dark themed): the project workspace is one card with
+  three tabs (架构模型 / 工单架构改动 / 仓库设置, the last grouping 关联仓库 / 联调方案 /
+  验收沙箱 / 节点日志 / 配置历史 as sub-pills), a 图形/源码 toggle, a color-dot annotation
+  summary and a collapsible batch-annotation panel; the work 架构改动 tab can switch between
+  the rendered after-state graph and the line diff (submissions also store the
+  annotation-stripped after-body per changed diagram).
+- **Per-work architecture changes.** Submissions record their `.arch` diff against the
+  base commit (file status, added/modified/removed nodes, line diff, annotation changes,
+  whether modeling was ready). `GET /internal/agent/works/{ref}/architecture` and
+  `GET /internal/agent/architecture/works` expose it; the console adds a 架构改动 work tab
+  and a project-level 工单架构改动 list, plus a 架构模型 project tab with diagram tree,
+  annotations and source.
 - **Layered execution tracking.** `GET /internal/agent/works/{ref}` now returns every
   submission, the chronological work event list and scope-overlapping sibling works
   (`overlaps`). The console work detail gained 概览 / 执行轨迹 / 决策账本 tabs with a
@@ -23,6 +44,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Control-plane database schema is now v2: `submissions` gains an `architecture` column for
+  the per-work architecture evidence (fresh-only; discard an older data directory).
 - Router prompt now warns about overlapping branch scopes, asks Pulse reminders about
   already-mentioned items to stay to one line, and reports action failures from notices.
 

@@ -149,6 +149,7 @@ export interface AgentSubmission {
   changed_files: string[];
   verification: AgentVerification & Record<string, unknown>;
   scope_check?: AgentScopeCheck;
+  architecture?: Record<string, unknown>;
   summary: string;
   status: string;
   reviewed_by: string;
@@ -345,6 +346,97 @@ export interface AgentWorkDetail {
   overlaps?: AgentWorkOverlap[];
 }
 
+export interface ArchitectureAnnotation {
+  id: string;
+  author: string;
+  kind: string;
+  status: string;
+  targets: string[];
+  message: string;
+  replies: { author: string; message: string; line?: number }[];
+  line?: number;
+}
+
+export interface ArchitectureNodeDiff {
+  id: string;
+  status: "added" | "modified";
+  before_label?: string;
+  after_label?: string;
+}
+
+export interface ArchitectureLine {
+  type: "context" | "add" | "del";
+  text: string;
+  old_line?: number;
+  new_line?: number;
+}
+
+export interface ArchitectureAnnotationChange {
+  id: string;
+  author: string;
+  kind: string;
+  status: string;
+  targets: string[];
+  message: string;
+}
+
+export interface ArchitectureDiagramDiff {
+  path: string;
+  kind: string;
+  layer: string;
+  file_status: "added" | "modified" | "deleted" | "unchanged";
+  base_ref?: string;
+  nodes: ArchitectureNodeDiff[];
+  removed_nodes: { id: string; label: string }[];
+  lines: ArchitectureLine[];
+  added_lines: number;
+  removed_lines: number;
+  annotation_changes: {
+    added: ArchitectureAnnotationChange[];
+    resolved: ArchitectureAnnotationChange[];
+    removed: ArchitectureAnnotationChange[];
+  };
+  /** Diagram body after the change (annotations stripped); empty for deletions. */
+  after?: string;
+}
+
+export interface ArchitectureSummary {
+  modeled: boolean;
+  diagrams: number;
+  added_lines: number;
+  removed_lines: number;
+  annotations_added: number;
+  annotations_resolved: number;
+  annotations_removed: number;
+}
+
+export interface WorkArchitecture {
+  work: { id: string; code: string; title: string; status: string };
+  modeled: boolean;
+  architecture_status: string;
+  diagrams: ArchitectureDiagramDiff[];
+  history: {
+    submission_id: string;
+    status: string;
+    head_sha: string;
+    created_at: number;
+    summary: ArchitectureSummary;
+  }[];
+  summary: ArchitectureSummary;
+}
+
+export interface ArchitectureWorkItem {
+  work: { id: string; code: string; title: string; status: string };
+  modeled: boolean;
+  diagrams: number;
+  added_lines: number;
+  removed_lines: number;
+  annotations_added: number;
+  annotations_resolved: number;
+  submissions: number;
+  updated_at: number;
+}
+
 export interface AgentChatResult {
   reply: string;
   thread_id: string;
@@ -516,6 +608,25 @@ export function fetchAgentDecisions(params?: {
       work: params?.work,
       limit: params?.limit ?? 80,
     }),
+  );
+}
+
+// ---------------- architecture model ----------------
+
+export function fetchWorkArchitecture(ref: string): Promise<WorkArchitecture> {
+  return request<WorkArchitecture>(
+    `/internal/agent/works/${encodeURIComponent(ref)}/architecture`,
+  );
+}
+
+export function fetchArchitectureWorks(
+  limit = 100,
+  project?: string,
+): Promise<{ works: ArchitectureWorkItem[] }> {
+  return request<{ works: ArchitectureWorkItem[] }>(
+    withQuery("/internal/agent/architecture/works", { limit }),
+    {},
+    project,
   );
 }
 

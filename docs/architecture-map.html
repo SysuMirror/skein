@@ -200,7 +200,7 @@
       <div class="stepbar"><button id="back" aria-label="上一步">←</button><span id="place"></span><button id="forward" aria-label="下一步">→</button></div>
     </aside>
   </div>
-  <div class="map-note">自动返工每个执行会话最多两轮，共享调度预算。最终验收由人决定，默认只记录结论。启用交付后按版本预览、合入，发布单独确认。</div>
+  <div class="map-note">自动返工每个执行会话最多两轮，共享调度预算。最终验收由人决定，默认只记录结论；启用交付后按提交版本预览、串行合入，发布单独确认。可选的多项目目录为每个项目隔离数据库、工作树、驱动与交付；项目接入页可登记仓库并试跑（只读检查 / 前端联调 / 整套验收），试跑不等于批准合入，应用后才激活独立项目执行器。</div>
 </main>
 <div id="allModules" hidden>
 <div class="top">
@@ -250,14 +250,15 @@
     {label: '项目会话 · Work · Workers', x: 950, y: 40, w: 300, h: 560},
     {label: '执行面 · WorkerDriver（可替换）', x: 1280, y: 40, w: 290, h: 560},
     {label: '独立复核与外部系统', x: 1590, y: 40, w: 340, h: 560},
-    {label: '状态、账本与不变量', x: 20, y: 620, w: 1900, h: 330}
+    {label: '项目接入与交付 · Projects & Delivery（可选）', x: 1950, y: 40, w: 460, h: 560},
+    {label: '状态、账本与不变量', x: 20, y: 620, w: 2390, h: 400}
   ];
 
   var NODES = {
     human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 214, h: 54,
       mod: 'access.py', desc: '甲方与审批人：在控制台对话里发出需求、审批方案、验收或退回修改提交、复验、派工/指示/取消、维护记忆。机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
-    console: {label: 'Console 控制台', sub: '会话侧栏 · 对话 · 工作项 · 记忆 · 流水', x: 38, y: 156, w: 214, h: 78,
-      mod: 'services/console/src/ · App.vue · ChatView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（v2.0 视觉重构）：左侧对话列表（搜索/新建/重命名/归档、待办角标），主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部项目会话标签打开逐层抽屉（目标/摘要/工作项/关联对话/会话记忆，工作项直达执行轨迹）；工作项页含概览/执行轨迹/决策账本三标签、路径 对话→项目会话→工作项→Worker Session→时间线、范围重叠提醒、验收/复验/门禁 override；记忆（global/session/work 作用域、置顶/编辑），流水（失败重试、Watchdog findings），关于。亮/暗主题与响应式。'},
+    console: {label: 'Console 控制台', sub: '会话侧栏 · 对话 · 项目 · 任务 · 记忆 · 动态', x: 38, y: 156, w: 214, h: 78,
+      mod: 'services/console/src/ · App.vue · ChatView.vue · ProjectsView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（v2.0 视觉重构）：左侧对话列表（搜索/新建/重命名/归档、待办角标；搜索与项目筛选分离），主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部项目会话标签打开逐层抽屉（目标/摘要/工作项/关联对话/会话记忆，工作项直达执行轨迹）；项目页（/projects，project.manage）合并为单一工作区卡片 + 三个顶层标签（架构模型/工单架构改动/仓库设置，仓库设置内再分关联仓库/联调方案/验收沙箱/节点日志/配置历史）：后台建模状态与刷新、按层浏览 .arch 图谱目录，选中图谱用 Mermaid 渲染为可视化图形并可在图形/源码间切换、批注与回复同屏展示，工单架构改动列表直达任务架构改动标签，关联仓库支持跳转/增删关联；并导入仓库、生成方案、节点试跑并打开预览、查询脱敏日志与预览沙箱、回退历史版本并应用到执行器；对话/任务选择项目后 API 走 /internal/projects/<key>/agent；工作项页含概览/执行轨迹/架构改动/决策账本四标签（架构改动展示每次提交的图谱文件状态、节点增改删、批注变化，并可在改动后 Mermaid 图形预览与行级对比间切换）、路径 对话→项目会话→工作项→Worker Session→时间线、范围重叠提醒、验收/复验/门禁 override、交付预览/合入/发布；记忆（global/session/work 作用域、置顶/编辑），流水（失败重试、Watchdog findings），关于。亮/暗主题与响应式。'},
     extr: {label: '外部信道（Phase 3）', sub: 'IM 话题 · GitHub 评论 · CI · webhook', x: 38, y: 252, w: 214, h: 70, kind: 'dashed',
       mod: '适配器（控制面外的独立小程序）', desc: '环境事件来源：群聊消息、PR 评论、CI 结果、监控告警等。适配器负责验签与归一化，用机器令牌调用 /internal/agent/events；核心不内置任何厂商域名、字段或 SDK，回复可通过拉取会话消息或可选回调实现。'},
     intake: {label: '事件接入 · 程序层过滤', sub: '幂等入流 · ignore / candidate / process · 限流', x: 38, y: 346, w: 214, h: 66,
@@ -286,18 +287,18 @@
     work: {label: 'Work 工作项', sub: 'W-XXXXXX · 属于项目会话 · queued/active/waiting/review', x: 970, y: 154, w: 260, h: 56,
       mod: 'works（session_id 必填 · thread_id 来源对话）', desc: '人追踪的交付单元：标题、摘要、验收标准（≤20 条）、scope（allow/deny glob）、plan_first、所属项目会话 session_id、来源 thread_id 与 origin_event_id。状态 open → queued（并发槽满等待，FIFO 提升）→ active → waiting → review → done / cancelled；Worker 失败回 open；派工返回 scope 重叠提示 overlap_with。'},
     gates: {label: '方案闸门 · 提交闸门', sub: 'approve / request_changes / reject（人审）· scope/验证门禁', x: 970, y: 226, w: 260, h: 68,
-      mod: 'agent/service.py decide_report / review · agent/delivery.py', desc: '方案闸门：批准→实施；request_changes（note 必填）→同 Worker 重出方案；reject→取消。提交闸门：默认 approve→done 并释放 worktree。启用交付后独立验收→登录并核对提交版本→打开限时预览→按提交批准→串行合入→单独确认发布。过期自动回收，任务保留。基线变化退回同一执行者重验，禁止越过门禁；reject→取消；request_changes（note 必填）→同一 session 同分支重交。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
+      mod: 'agent/service.py decide_report / review · agent/delivery.py', desc: '方案闸门：批准→实施；request_changes（note 必填）→同 Worker 重出方案；reject→取消。提交闸门：默认 approve→done 并释放 worktree（只记结论，不合入）。启用交付后独立验收→登录并核对提交版本→打开限时预览（GET /works/{ref}/preview/{submission_id}/{head_sha}，需 work.review）→按提交批准→串行合入→单独确认发布；过期自动回收，任务保留；preview_only 只记结论不合入。基线变化退回同一执行者重验，禁止越过门禁；reject→取消；request_changes（note 必填）→同一 session 同分支重交。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked；交付模式下无 override。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
     session: {label: 'Worker Session', sub: '每 Work 一个 live · session_inbox 排队 · 独立上下文', x: 970, y: 310, w: 260, h: 58,
       mod: 'worker_sessions · session_inbox · subscriptions', desc: 'Worker 对一项工作的持续投入：同一 Work 同时最多一个 active/waiting/submitted 会话；同一项目会话里的多个 Work 由多个 Worker 并行（全局并发上限 SKEIN_AGENT_MAX_CONCURRENT 默认 2）。steer 与直通 follow-up 一律 202 写入 session_inbox（不再 409 worker_busy），当前 run 结束后合并为下一轮输入；waiting/submitted 时保留，取消清空。后台任务不阻塞 Router；异常关闭 open 上报、session failed、工作回 open、worker_failed 带连续失败次数。'},
     reports: {label: 'Report / Plan · 及时上报', sub: 'plan · progress · concern · proposal · blocker', x: 970, y: 384, w: 260, h: 54,
       mod: 'reports（单 open plan / work）', desc: 'Worker 及时向上的汇报：plan 带结构化 proposal（分析/步骤/文件/风险/验证）并等待决定；progress（进展）、concern（疑虑）、proposal（提议）、blocker（阻塞）在运行中随时上报，写入 reports 与账本并发 report 事件给 Router，用于主动反馈与待办（§4.2.3）。批准/退回/驳回记 decision、note、actor、时间。Router 可在预算内决定方案，人始终可决定。'},
     submissions: {label: 'Submission · Verification · Scope', sub: 'branch · base_sha · files · verify/rerun · scope_check', x: 970, y: 454, w: 260, h: 64,
-      mod: 'submissions · verification.rerun · scope_check', desc: '可验收的提交：分支、head、base_sha（落后 HEAD 时提示旧基线）、改动文件、摘要、验证结果（state/command/exit_code/log_tail）、scope_check（changed_files 对照 Work allow/deny glob：passed/violated/skipped）与审核 override 标记。验收人可重新验证（POST /works/{ref}/verify，work.operate），新结果存 verification.rerun 并记 verify 决策，原报告不覆盖。'},
+      mod: 'submissions · verification.rerun · scope_check · architecture', desc: '可验收的提交：分支、head、base_sha（落后 HEAD 时提示旧基线）、改动文件、摘要、验证结果（state/command/exit_code/log_tail）、scope_check（changed_files 对照 Work allow/deny glob：passed/violated/skipped）、审核 override 标记，以及 architecture 架构改动证据（分支相对基线的 .arch/*.mmd 节点/批注/行级差异与提交时建模是否就绪；GET /works/{ref}/architecture 与 /architecture/works）。验收人可重新验证（POST /works/{ref}/verify，work.operate），新结果存 verification.rerun 并记 verify 决策，原报告不覆盖。'},
 
     driver: {label: 'WorkerDriver 协议', sub: 'start · resume · steer · release · verify（可选）', x: 1295, y: 84, w: 260, h: 70,
       mod: 'agent/worker.py', desc: '核心与执行面的边界：Driver 只接收快照，通过 core.worker_report / core.worker_submit 回调；不直接写数据库，也不做并发调度（上限、queued、session_inbox 与 Pulse 都在核心）。steer 承载一切后续指令（手动 steer 与订阅直通都经核心排队后调用）；verify 可选用于复验。实现可以是本机、容器或远程 daemon，核心无需变化。'},
     local: {label: 'LocalWorktreeWorkerDriver', sub: '每会话 worktree + home · OS-only 环境', x: 1295, y: 176, w: 260, h: 74,
-      mod: 'agent/local_driver.py · agent/verification.py · agent/acceptance.py · agent/reviewer.py', desc: '可按原始需求和后续补充逐项复核代码与测试证据，漏项交给原执行者限次返工。可在实现停滞时保留工作树并等待恢复决策。按改动文件匹配附加验收，记录每项结果和未覆盖文件。本机参考实现：每 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home；agent 与验证命令只拿操作系统环境 + SKEIN_AGENT_ENV 按名透传；PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现提交；进程树终止（taskkill /T、killpg）；sidecar 状态跨重启续跑；release 清理 worktree/home；待验收时可在同一 worktree 复验。卫生隔离，不是安全沙箱。'},
+      mod: 'agent/local_driver.py', desc: '本机参考实现：每 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home；agent 与验证命令只拿操作系统环境 + SKEIN_AGENT_ENV 按名透传；PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现提交；进程树终止（taskkill /T、killpg）；sidecar 状态跨重启续跑；可在实现停滞时保留工作树并等待恢复决策；release 清理 worktree/home；待验收时可在同一 worktree 复验；架构建模就绪时把有界的 .arch 图谱上下文注入 Worker brief，否则保持原代码路径，并在提交时采集 .arch 节点/批注/行级改动作为证据。卫生隔离，不是安全沙箱。'},
     container: {label: 'ContainerWorkerDriver', sub: '文件系统 / 进程 / 网络边界', x: 1295, y: 272, w: 260, h: 56,
       mod: 'agent/container_driver.py', desc: '同一 WorkerDriver 协议：宿主机 git worktree 与独立 home 绑定挂载进一次性容器（默认 --network none），编码 Agent 与验证命令都在容器内运行；只透传 SKEIN_AGENT_ENV 指定的变量，控制面令牌不进入容器；镜像、运行时（docker/podman）、workdir 与额外参数由配置提供。'},
     daemon: {label: 'RemoteDaemonWorkerDriver', sub: '无状态端侧 daemon · 节点令牌 · 环境留在原地', x: 1295, y: 350, w: 260, h: 70,
@@ -315,18 +316,31 @@
     cases: {label: '独立用例与执行器', sub: '盲测 · 核对预期 · 失败复跑', x: 1615, y: 389, w: 290, h: 72,
       mod: 'agent/cases.py', desc: '根据原始需求和预设接口设计输入。由独立会话或预设的参考程序推导预期结果。控制面保存用例，运行时仅传输入。'},
     reviewer: {label: '验收员', sub: '需求覆盖 · 代码质量 · 自动返工', x: 1615, y: 491, w: 290, h: 72,
-      mod: 'agent/reviewer.py · agent/acceptance.py', desc: '分别审查需求和代码质量，引用候选改动行与原有仓库规范。记录复跑失败和审查阻断项，由控制面检查预算并决定是否返工。'},
+      mod: 'agent/reviewer.py · agent/acceptance.py · agent/verification.py', desc: '分别审查需求和代码质量，引用候选改动行与原有仓库规范。acceptance 决定是否返工并记录缺口，每会话最多两轮返工、共享预算，修复复用同一用例与分支；verification 运行基线与按路径选择的套件，报告未覆盖文件与每项证据，提交与复验走同一闸门；缺证据或不确定结论交人工核对。'},
+
+    hub: {label: 'Project Hub · 项目接入', sub: '/internal/hub · 导入 → 方案 → 试跑 → 应用 · 注册表+审计', x: 1985, y: 78, w: 380, h: 80, kind: 'accent',
+      mod: 'project_hub.py · architecture.py · project-hub.db · SKEIN_PROJECT_HUB', desc: '可选的项目接入后端（/internal/hub，project.manage 且 HUMAN_ONLY；试跑预览需再持 work.review，日志需 project.logs）。登记仓库/分支后只读扫描文件树推断技术栈（不执行仓库代码）；按操作者配置的连接策略把意图归类为 inspect（只核对已部署版本）/frontend（单文件 UI + 只读测试接口）/stack（独立前后端与数据）并生成不可变草稿（策略指纹校验，策略更新需重出）；有效试跑 30 分钟内且分支/构建产物未变才可应用，运行中的执行器不能被草稿替换；历史版本可回退重建草稿。注册表与审计存 project-hub.db，项目按导入者 owner 隔离；导入/应用后可按操作者 modeling 策略在后台建模 .arch/*.mmd（状态 absent/modeling/ready/failed，快照与运行历史存注册表），并支持手动关联（coupled/depends-on/shared-environment）与同连接自动派生的共享环境兄弟项目，控制台可一键跳转对应仓库。'},
+    hubrun: {label: '接入适配器 · 试跑与诊断', sub: 'trial · inspect · frontend · stack · logs · provision', x: 1985, y: 170, w: 380, h: 68,
+      mod: 'project_hub.py invoke · 受信任外部程序', desc: '命令与仓库范围全部来自操作者策略（SKEIN_PROJECT_HUB connections），输入一个 JSON（operation/repository/branch/project/sha/mode/trial/connection），输出 ≤32KiB JSON，150 秒超时；不经 shell、不继承宿主环境。inspect 核对运行版本；frontend 校验只读测试代理；stack 校验隔离数据；logs 只返回脱敏计数（可带一次性凭据）；provision 为新 profile 准备独立 clone 并校验 HEAD。资源配额、网络隔离与过期由私有提供方负责，核心不内置任何厂商逻辑。'},
+    ftrial: {label: 'frontend_trial · 单文件 UI 预览', sub: '沙箱 iframe · 只读 JSON 代理（白名单 GET）', x: 1985, y: 252, w: 380, h: 68,
+      mod: 'frontend_trial.py', desc: '内置只读前端桥：读取 sealed-builds/<项目>/<试跑>/index.html（≤8MiB，校验构建摘要）并包进 sandbox="allow-scripts" iframe 的 srcdoc；父页面只转发消息，宿主只允许 read_api 白名单里的精确路径：GET、无凭据/头/查询参数/重定向、响应 ≤512KiB JSON。UI 不能触发写操作或访问任意主机；仅覆盖单文件 UI，栈预览需可信提供方提供等效隔离。'},
+    catalog: {label: 'Projects 目录 · 多项目隔离', sub: '每项目独立 DB · worktree · 驱动 · 验收 · 交付', x: 1985, y: 334, w: 380, h: 78, kind: 'accent',
+      mod: 'projects.py · __main__.py build · api.py mount_project', desc: '可选多项目目录（SKEIN_PROJECTS_FILE）：每个 key 拥有独立的 SuperAgent、SQLite（projects/<key>/control.db）、worktrees、Worker Driver、验证、独立验收与交付适配器，强制 delivery + 可执行验证；Router 模型、认证与权限矩阵共享，项目可见性按 owner。可静态声明 profile 或绑定已预置 runtime ID；Hub 应用后 provision 校验 HEAD 再动态激活，并挂载 /internal/projects/<key>/agent（默认项目仍是 /internal/agent）。不同信任/访问边界应使用独立实例。'},
+    delivery: {label: 'Delivery 交付门禁', sub: '预览 → 按提交合入 → 整条集成分支发布 · 过期回收', x: 1985, y: 426, w: 380, h: 78,
+      mod: 'agent/delivery.py', desc: '可选交付模式（SKEIN_AGENT_DELIVERY 指向可信启动器）：提交通过有效验证与独立验收、无范围违例且无待处理指示时先生成候选预览（不可变分支 + 草案 PR）；批准精确合入该 head_sha，串行执行（asyncio 队列 + work 级互斥），基线漂移/冲突退回同一 Worker 并重验；发布是覆盖当前整条集成 tip 的独立人工决定。确认只认 submission_id + head_sha，过期预览由 reaper 每 30 秒幂等回收。preview_only 只记录人工结论不合入；嵌入预览走 preview_handler。'},
+    hadapter: {label: '可信交付适配器（外部程序）', sub: 'preview · integrate · close · release · expire', x: 1985, y: 516, w: 380, h: 66,
+      mod: 'agent/delivery.py _call · deploy/scripts/git_delivery.py · preview_sandbox.py', desc: '控制面以独立进程调用操作者提供的命令（仅 PATH/SYSTEMROOT/LANG，stdin JSON，stdout ≤8KiB，180 秒超时），每个成功响应必须回显 head_sha；仓库地址、凭据、分支保护、部署与回滚留在私有部署层。参考实现 git_delivery.py 约定 fast-forward 合入与受保护镜像；preview_sandbox.py 在 Linux 用户/网络/PID 命名空间中运行预览。预览入口 /works/{ref}/preview/{submission_id}/{head_sha} 需已登录 work.review，只读客户端只拿到部署状态。'},
 
     store: {label: 'AgentStore · SQLite', sub: 'WAL · BEGIN IMMEDIATE · fresh-only schema v1', x: 40, y: 656, w: 270, h: 84, kind: 'db',
-      mod: 'agent/store.py · agent/models.py', desc: '唯一状态存储（单写者）：project_sessions、threads（对话/线索）、thread_sessions（多对多挂接）、messages（对话投影）、events（队列/事实流，message/notice 与消息同事务写）、works（含 queued）、worker_sessions、session_inbox（排队 steer/direct）、subscriptions、reports、submissions（base_sha/scope_check/override）、memories（pinned）、decisions、turns、watchdog_findings、agent_meta。重建从 SCHEMA_VERSION=1 重新开始（fresh-only，异版本库直接拒绝，不做原地迁移）；短 BEGIN IMMEDIATE 事务，不在等待模型/Worker 时持事务；启动显式 PRAGMA journal_mode=WAL。'},
+      mod: 'agent/store.py · agent/models.py', desc: '唯一状态存储（单写者）：project_sessions、threads（对话/线索）、thread_sessions（多对多挂接）、messages（对话投影）、events（队列/事实流，message/notice 与消息同事务写）、works（含 queued）、worker_sessions、session_inbox（排队 steer/direct）、subscriptions、reports、submissions（base_sha/scope_check/architecture/override/交付状态）、memories（pinned）、decisions、turns、watchdog_findings、agent_meta。多项目目录下每个项目各有 projects/<key>/control.db 与 worktrees；Project Hub 另用 project-hub.db（registry + audit）。重建从 SCHEMA_VERSION=2 重新开始（fresh-only，异版本库直接拒绝，不做原地迁移）；短 BEGIN IMMEDIATE 事务，不在等待模型/Worker 时持事务；启动显式 PRAGMA journal_mode=WAL。'},
     ledger: {label: '决策账本 · Turn 账本', sub: 'decisions · turns（只增不改）', x: 340, y: 656, w: 230, h: 84,
       mod: 'decisions · turns', desc: '所有 Router 回复、动作、工具调用、worker_report/submit/failed、方案决定、验收、复验、取消、remember/forget、direct_through、summarize_thread、event_failed 都写入 decisions（actor/action/args/result/关联 id/时间）；turns 记录每回合模型、token、状态与错误。流水页与工作项时间线都读它。'},
     memory: {label: '记忆 Memory', sub: 'global 全局 / session 项目会话 / work 工作项', x: 600, y: 656, w: 240, h: 84,
       mod: 'memories（scope, scope_id, tags, source, created_by, pinned）', desc: 'Router 的持久笔记，可见域即边界：global（所有对话/项目会话/入口可见）、session（绑定项目会话 S-XXXXXX，仅该会话 Router 上下文与其中 Work 的 Worker brief 可见）、work（可选，绑定 W-XXXXXX）。默认单用户多渠道入口，暂不做权限级划分，保留 source/created_by。精确去重（同域同内容更新）、pinned 必内联、每域软上限 500、上下文内联 ≤12 条（SKEIN_MEMORY_INLINE），Worker brief 只注入所属会话记忆（≤10 条）。HTTP 增删查改（memory.manage）与控制台记忆页；remember/forget 记账。'},
     ops: {label: '运维与可观测', sub: 'health · /metrics · /internal/logs · backup', x: 840, y: 656, w: 260, h: 84,
-      mod: 'api.py · metrics.py · logbuf.py · background.py · middlewares.py · project_hub.py · frontend_trial.py · projects.py · config.py · schemas.py · __main__.py', desc: '/health/live、/health/ready、/metrics（works/sessions/reports/submissions/events/failed_events/queued/turns/uptime）、/internal/logs 日志环与 JSON 行日志；BodyLimit 413、SameSite 防跨站；TaskSupervisor 托管后台循环（Router run_forever、Pulse 定时调度、Watchdog）；config.py 单入口解析全部 SKEIN_* 键并做启动校验，StrictModel 拒绝未知字段，python -m skein [serve|version]；install-control.sh、backup-skein.sh / restore-skein.py、nginx、compose、CI。'},
+      mod: 'api.py · metrics.py · logbuf.py · background.py · middlewares.py · config.py · schemas.py · __main__.py', desc: '/health/live、/health/ready、/metrics（works/sessions/reports/submissions/events/failed_events/queued/turns/uptime）、/internal/logs 日志环与 JSON 行日志；BodyLimit 413、SameSite 防跨站；TaskSupervisor 托管后台循环（Router run_forever、Pulse 定时调度、Preview reaper、Watchdog）；config.py 单入口解析全部 SKEIN_* 键并做启动校验，StrictModel 拒绝未知字段，python -m skein [serve|version]；__main__.build 组装默认内核、多项目内核与 Project Hub，create_app 按 /internal/projects/<key>/agent 挂载并可动态激活；install-control.sh、backup-skein.sh / restore-skein.py、nginx、compose、CI。'},
     auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · HUMAN_ONLY', x: 1130, y: 656, w: 280, h: 84,
-      mod: 'auth.py · auth_middleware.py · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌（仅 /internal/*）或外部认证（http/headers/module 插件）；权限矩阵是唯一判断源（成员：read、work.file；管理员/负责人：work.operate、memory.manage、work.review、agent.chat）；每个路由用 require(...) 声明；work.review 与 agent.chat 仅限已登录人。'},
+      mod: 'auth.py · auth_middleware.py · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌（仅 /internal/*）或外部认证（http/headers/module 插件）；权限矩阵是唯一判断源（成员：read、work.file；管理员/负责人：work.operate、memory.manage、work.review、agent.chat、project.manage、project.logs）；每个路由用 require(...) 声明，项目路由另按 owner 过滤（project_visible：仅导入管理员与站点 owner）；work.review、agent.chat 与项目接入/日志仅限已登录人（HUMAN_ONLY）。'},
 
     inv1: {label: '单 live session · 单 open 方案 · 单 pending 提交', x: 40, y: 772, w: 350, h: 40, kind: 'pill',
       mod: 'partial unique indexes', desc: '每个工作项同时最多一个活跃 Worker 会话、一个 open 的 plan 上报、一个 pending 提交；冲突返回 409 而不是覆盖。'},
@@ -361,7 +375,17 @@
     inv16: {label: '并发上限 · queued · session_inbox 排队', x: 1120, y: 884, w: 360, h: 40, kind: 'pill',
       mod: 'SKEIN_AGENT_MAX_CONCURRENT · queued · session_inbox', desc: '全局并发 Worker 上限（默认 2）；超限的派工置 work=queued，槽释放 FIFO 提升；运行中的 steer/直通消息 202 写入 session_inbox，run 结束后的下一轮合并消费——不漏指令、不互相干扰。'},
     inv17: {label: 'Pulse 定时唤醒 · 跨会话待办 · 投影一致', x: 1500, y: 884, w: 400, h: 40, kind: 'pill',
-      mod: 'pulse · GET /todos · events↔messages 同事务', desc: 'Pulse 不调模型、只入单个 tick 并按冷却去重；GET /todos 聚合待决定/待验收/阻塞/失败；events 是队列/事实流、messages 是对话投影，message/notice 与消息同事务写；状态、事件、账本同事务，外部副作用在提交后。'}
+      mod: 'pulse · GET /todos · events↔messages 同事务', desc: 'Pulse 不调模型、只入单个 tick 并按冷却去重；GET /todos 聚合待决定/待验收/阻塞/失败；events 是队列/事实流、messages 是对话投影，message/notice 与消息同事务写；状态、事件、账本同事务，外部副作用在提交后。'},
+    inv18: {label: '项目隔离 · 每项目独立 DB / worktree / 驱动 / 交付', x: 40, y: 940, w: 380, h: 40, kind: 'pill',
+      mod: 'projects.py · projects/<key>/control.db · project-hub.db', desc: '多项目目录下每个项目是独立的 SuperAgent（独立 SQLite、worktree、Worker Driver、验证、验收与交付适配器），强制 delivery 与可执行验证；共享 Router 模型、认证与权限矩阵；项目按 owner 隔离可见性（project_visible）。'},
+    inv19: {label: '试跑 ≠ 批准合入 · 30 分钟有效期 · 运行中不可替换', x: 440, y: 940, w: 430, h: 40, kind: 'pill',
+      mod: 'project_hub.py plan / trial / apply · 策略指纹', desc: '试跑只验证连接策略与预览是否可用，不批准合入；草稿绑定连接策略指纹，策略变化或分支 HEAD 变化需重出/重跑；有效试跑 30 分钟内才可应用；运行中的执行器不能被草稿替换，绑定唯一执行连接。'},
+    inv20: {label: '预览需登录 work.review · 只读代理仅白名单 GET', x: 890, y: 940, w: 420, h: 40, kind: 'pill',
+      mod: 'frontend_trial.py · delivery.open_preview · preview_handler', desc: '交付预览入口需已登录人且持 work.review，每次打开审计，只读客户端只拿到部署状态；内置前端桥只允许 read_api 白名单精确路径的 GET，无凭据/查询参数/重定向，响应有大小上限，候选 UI 在不透明沙箱中运行。'},
+    inv21: {label: '交付按提交版本绑定 · 串行合入 · 过期自动回收', x: 1330, y: 940, w: 420, h: 40, kind: 'pill',
+      mod: 'agent/delivery.py · serialized · run_reaper', desc: '预览、合入、关闭、发布与过期动作只认 submission_id + head_sha；合入与发布串行执行（work 级互斥 + 全局队列）；基线漂移或冲突退回同一 Worker 重验；过期预览由 reaper 每 30 秒幂等回收，回收不删除待验收提交。'},
+    inv22: {label: '项目接入 HUMAN_ONLY · 策略由操作者拥有', x: 1770, y: 940, w: 400, h: 40, kind: 'pill',
+      mod: 'access.py PROJECT_MANAGE / PROJECT_LOGS · SKEIN_PROJECT_HUB', desc: '项目接入与日志摘要仅限已登录管理员/负责人，机器令牌不可用；可执行命令、仓库范围、连接模式、凭据与预览运行环境全部来自操作者策略，管理员只能选择现有能力，不能提供命令、地址或端口。'}
   };
 
   var EDGES = [
@@ -392,11 +416,18 @@
     {from: 'local', to: 'repo', via: [[1580, 213], [1580, 471]], fromSide: 'right', toSide: 'right', color: 'state', label: 'worktree · commit · 清理', labelAt: [1584, 250, 'start']},
     {from: 'router', to: 'modelgw', via: [[770, 22], [1760, 22]], fromSide: 'top', toSide: 'top', color: 'context', label: '模型调用 · 一个 JSON', labelAt: [1200, 16, 'middle']},
     {from: 'store', to: 'events', via: [[325, 698], [325, 546], [440, 546]], fromSide: 'right', toSide: 'bottom', color: 'state'},
-    {from: 'actions', to: 'store', via: [[770, 562], [175, 562]], fromSide: 'bottom', toSide: 'top', color: 'state', label: '状态读写 · 账本', labelAt: [420, 556, 'middle']}
+    {from: 'actions', to: 'store', via: [[770, 562], [175, 562]], fromSide: 'bottom', toSide: 'top', color: 'state', label: '状态读写 · 账本', labelAt: [420, 556, 'middle']},
+    {from: 'console', to: 'hub', via: [[145, 10], [1940, 10], [1940, 118]], fromSide: 'top', toSide: 'left', label: '项目页 · 导入/试跑/日志/预览', labelAt: [560, 9, 'middle']},
+    {from: 'hub', to: 'hubrun', fromSide: 'bottom', toSide: 'top'},
+    {from: 'hub', to: 'ftrial', via: [[1968, 118], [1968, 286]], fromSide: 'left', toSide: 'left', label: 'read_api 预览', labelAt: [1978, 212, 'end']},
+    {from: 'hub', to: 'catalog', via: [[2384, 118], [2384, 373]], fromSide: 'right', toSide: 'right', label: '应用/激活', labelAt: [2390, 250, 'start']},
+    {from: 'catalog', to: 'delivery', fromSide: 'bottom', toSide: 'top'},
+    {from: 'delivery', to: 'hadapter', fromSide: 'bottom', toSide: 'top'},
+    {from: 'gates', to: 'delivery', via: [[1272, 260], [1272, 612], [1974, 612], [1974, 465]], fromSide: 'right', toSide: 'left', color: 'human', label: '通过 → 预览 / 合入 / 发布', labelAt: [1520, 614, 'middle']}
   ];
   var SVGNS = 'http://www.w3.org/2000/svg';
-  var VIEW_W = 1950;
-  var VIEW_H = 980;
+  var VIEW_W = 2460;
+  var VIEW_H = 1100;
   var COLORS = {
     flow: '#c5ccd6',
     human: '#f0b85a',
@@ -701,7 +732,7 @@
       ['运行测试','复现失败样例','review','验证程序','运行仓库测试。按改动路径选择预设程序，输入用例数据，在控制面比对结果。先核对参考程序的结果是否变化，失败时复跑。模型给出的预期还要经过独立复算和匿名比较。','候选版本、已保存的用例','测试记录、预期与实际值','agent/verification.py · agent/cases.py'],
       ['独立审查','需求与代码','review','验收员','分别核查需求遗漏和代码质量。读取修改前的仓库规范，并引用具体改动行。','需求、差异、测试证据、原始规范','覆盖情况、阻断问题和建议','agent/acceptance.py · agent/reviewer.py'],
       ['决定去向','通过或退回','core','控制面','根据测试、审查、执行范围和剩余预算决定返工或送审。每轮结论都写入决策记录。','复核证据与返工历史','返工说明或待审提交','agent/acceptance.py'],
-      ['人工验收','最终决定','person','维护者','核对候选提交与证据，决定接受、退回或拒绝。绕过失败检查需要明确说明原因。','候选版本、证据与审查意见','人工决定与审计记录','agent/service.py · access.py']
+      ['人工验收','最终决定','person','维护者','核对候选提交与证据，决定接受、退回或拒绝；默认只记录结论。启用交付后先打开按版本限时的预览，批准只合入该提交，发布需对当前集成分支另行确认。绕过失败检查需要明确说明原因。','候选版本、证据、预览与审查意见','人工决定、集成与审计记录','agent/service.py · agent/delivery.py · access.py']
     ];
     const outcomes = {
       ok: '测试和审查均通过，提交进入人工验收。维护者可以继续查看每条证据。',
