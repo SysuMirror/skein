@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Gateway compatibility.** `SKEIN_LLM_BASE` accepts a trailing slash or a full
+  `/chat/completions` endpoint; reasoning models that exhaust the reply budget with empty
+  content are retried once with a larger token budget; gateway HTTP errors keep the status
+  and response detail in `ModelError`.
 - **Architecture-aware prompts and model versions.** Worker briefs now carry ADD working
   rules (two-layer `.arch` model as the structural source of truth, same-commit diagram
   sync, `kind=impl` / `kind=drift` review annotations, Rule of Two, one living model and

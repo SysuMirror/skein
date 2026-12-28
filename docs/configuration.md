@@ -78,7 +78,7 @@ tool rounds, rolling summaries).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key. Without them (or without `SKEIN_AGENT_MODEL`) every Router turn reports an error and events wait for a retry |
+| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key for any OpenAI-compatible `/chat/completions` endpoint (the protocol is fixed to OpenAI chat completions; a base ending in the full `/chat/completions` path or a trailing slash is accepted). Without them (or without `SKEIN_AGENT_MODEL`) every Router turn reports an error and events wait for a retry. Reasoning models that stop at the token limit with no visible content are retried once with a larger budget |
 | `SKEIN_AGENT_MODEL` | empty | Model name the Router calls |
 | `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
 | `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every model request, for example `{"chat_template_kwargs":{"enable_thinking":false}}` to turn thinking off for the Router's short structured calls |

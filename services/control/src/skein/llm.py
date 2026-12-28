@@ -28,6 +28,12 @@ class ChatModel(Protocol):
     async def complete(self, model: str, messages: list[dict]) -> ChatResult: ...
 
 
+# Reasoning models spend the reply budget on thinking before the answer. When a
+# first pass stops at the token limit with no visible content, retry once with a
+# larger budget instead of failing every Router turn on the same limit.
+_MAX_RETRY_TOKENS = 8192
+
+
 class OpenAICompatModel:
     def __init__(
         self,
@@ -37,7 +43,10 @@ class OpenAICompatModel:
         max_tokens: int = 1200,
         extra_body: dict | None = None,
     ) -> None:
-        self._base = base.rstrip("/")
+        base = (base or "").strip().rstrip("/")
+        if base.endswith("/chat/completions"):
+            base = base[: -len("/chat/completions")].rstrip("/")
+        self._base = base
         self._key = key
         self._timeout = timeout
         # A reasoning model spends this budget on its thinking before the answer.
@@ -47,6 +56,29 @@ class OpenAICompatModel:
     @property
     def configured(self) -> bool:
         return bool(self._base and self._key)
+
+    async def _post(self, payload: dict) -> dict:
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as client:
+                response = await client.post(
+                    f"{self._base}/chat/completions",
+                    headers={"Authorization": f"Bearer {self._key}"},
+                    json=payload,
+                )
+            if response.status_code >= 400:
+                detail = response.text.strip().replace("\n", " ")[:300]
+                raise ModelError(
+                    f"model gateway returned HTTP {response.status_code}"
+                    + (f": {detail}" if detail else "")
+                )
+            data = response.json()
+        except ModelError:
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ModelError(str(exc)) from exc
+        if not isinstance(data, dict):
+            raise ModelError("model gateway returned an invalid response")
+        return data
 
     async def complete(self, model: str, messages: list[dict]) -> ChatResult:
         if not self.configured:
@@ -58,29 +90,32 @@ class OpenAICompatModel:
             "max_tokens": self._max_tokens,
             **self._extra_body,
         }
-        try:
-            async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as client:
-                response = await client.post(
-                    f"{self._base}/chat/completions",
-                    headers={"Authorization": f"Bearer {self._key}"},
-                    json=payload,
-                )
-            response.raise_for_status()
-            data = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise ModelError(str(exc)) from exc
-        choices = data.get("choices") or []
-        reply = (
-            choices[0].get("message") or {}
-            if choices and isinstance(choices[0], dict)
-            else {}
-        )
+        data = await self._post(payload)
+        reply, finish = _first_reply(data)
+        if (
+            not str(reply.get("content") or "").strip()
+            and (
+                finish == "length"
+                or bool(str(reply.get("reasoning_content") or "").strip())
+            )
+            and self._max_tokens < _MAX_RETRY_TOKENS
+        ):
+            budget = min(max(self._max_tokens * 4, 4096), _MAX_RETRY_TOKENS)
+            data = await self._post({**payload, "max_tokens": budget})
+            reply, _ = _first_reply(data)
         usage = data.get("usage") or {}
         return ChatResult(
             content=str(reply.get("content") or ""),
             prompt_tokens=_tokens(usage, "prompt_tokens", "input_tokens"),
             completion_tokens=_tokens(usage, "completion_tokens", "output_tokens"),
         )
+
+
+def _first_reply(data: dict) -> tuple[dict, str]:
+    choices = data.get("choices") or []
+    first = choices[0] if choices and isinstance(choices[0], dict) else {}
+    reply = first.get("message") if isinstance(first.get("message"), dict) else {}
+    return reply, str(first.get("finish_reason") or "")
 
 
 def _tokens(usage: Any, *names: str) -> int:
