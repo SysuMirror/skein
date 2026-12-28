@@ -432,6 +432,16 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
             "followups": core.store.followups_for_work(work_id),
         }
 
+    @router.get("/works/{ref}/architecture")
+    @guarded
+    async def work_architecture(ref: str, _: Any = read) -> dict:
+        return core.work_architecture(ref)
+
+    @router.get("/architecture/works")
+    @guarded
+    async def architecture_works(limit: int = 100, _: Any = read) -> dict:
+        return {"works": core.list_architecture_works(limit=limit)}
+
     @router.post("/works/{ref}/dispatch")
     @guarded
     async def dispatch(ref: str, principal: Any = operate) -> dict:

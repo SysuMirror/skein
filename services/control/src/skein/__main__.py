@@ -12,7 +12,7 @@ from pathlib import Path
 
 import uvicorn
 
-from skein import __version__, logbuf
+from skein import __version__, architecture, logbuf
 from skein.agent import AgentStore, SuperAgent
 from skein.agent.container_driver import ContainerWorkerDriver
 from skein.agent.local_driver import LocalWorktreeWorkerDriver
@@ -126,8 +126,19 @@ def build(cfg: Config | None = None) -> tuple:
             project = build_agent(profile.config)
             if project.delivery:
                 project.delivery.preview_handler = profile.handler
+            project.architecture_provider = architecture.make_provider(
+                repo=profile.config.agent_repo,
+                resolver=(lambda key=key: hub.architecture_context(key)) if hub else None,
+            )
             projects[key] = (profile.title, project)
-        agent = projects[default][1] if default else build_agent(cfg)
+        if default:
+            agent = projects[default][1]
+        else:
+            agent = build_agent(cfg)
+            agent.architecture_provider = architecture.make_provider(
+                repo=cfg.agent_repo,
+                resolver=(lambda: hub.architecture_context("")) if hub else None,
+            )
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc
 

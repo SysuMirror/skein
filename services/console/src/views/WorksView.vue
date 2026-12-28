@@ -15,6 +15,7 @@ import {
   fetchAgentSessions,
   fetchAgentWork,
   fetchAgentWorks,
+  fetchWorkArchitecture,
   fileAgentWork,
   rerunAgentVerification,
   reviewAgentWork,
@@ -26,7 +27,9 @@ import {
   type AgentWorkDetail,
   type AcceptanceReport,
   type CodeReview,
+  type WorkArchitecture,
 } from "../coreApi";
+import ArchitectureDiff from "../components/ArchitectureDiff.vue";
 import WorkTrace from "../components/WorkTrace.vue";
 import EmptyState from "../components/EmptyState.vue";
 import ErrorBar from "../components/ErrorBar.vue";
@@ -129,11 +132,11 @@ const creating = ref(false);
 
 const selectedRef = computed(() => (typeof route.params.ref === "string" ? route.params.ref : ""));
 
-type DetailTab = "overview" | "trace" | "ledger";
+type DetailTab = "overview" | "trace" | "architecture" | "ledger";
 
 function tabFromQuery(): DetailTab {
   const raw = route.query.tab;
-  return raw === "trace" || raw === "ledger" ? raw : "overview";
+  return raw === "trace" || raw === "architecture" || raw === "ledger" ? raw : "overview";
 }
 
 const detailTab = ref<DetailTab>(tabFromQuery());
@@ -147,9 +150,39 @@ watch(
 
 function setDetailTab(tab: DetailTab) {
   detailTab.value = tab;
+  if (tab === "architecture" && !workArch.value && !archLoading.value) void loadWorkArchitecture();
   void router.replace({
     query: { ...route.query, tab: tab === "overview" ? undefined : tab },
   });
+}
+
+const workArch = ref<WorkArchitecture | null>(null);
+const archError = ref<string | null>(null);
+const archLoading = ref(false);
+let archSeq = 0;
+
+async function loadWorkArchitecture() {
+  const ref = selectedRef.value;
+  const seq = ++archSeq;
+  if (!ref) {
+    workArch.value = null;
+    archError.value = null;
+    archLoading.value = false;
+    return;
+  }
+  archLoading.value = true;
+  archError.value = null;
+  try {
+    const result = await fetchWorkArchitecture(ref);
+    if (!alive || seq !== archSeq) return;
+    workArch.value = result;
+  } catch (err) {
+    if (!alive || seq !== archSeq) return;
+    workArch.value = null;
+    archError.value = errorText(err);
+  } finally {
+    if (alive && seq === archSeq) archLoading.value = false;
+  }
 }
 
 let alive = true;
@@ -209,6 +242,8 @@ async function loadDetail() {
     detail.value = null;
     detailError.value = null;
     detailLoading.value = false;
+    workArch.value = null;
+    archError.value = null;
     return;
   }
   if (!detail.value || detail.value.work.code.toUpperCase() !== ref.toUpperCase()) {
@@ -220,6 +255,7 @@ async function loadDetail() {
     const result = await fetchAgentWork(ref);
     if (!alive || seq !== detailSeq) return;
     detail.value = result;
+    void loadWorkArchitecture();
   } catch (err) {
     if (!alive || seq !== detailSeq) return;
     if (isNotFound(err)) detailError.value = `没有找到任务 ${ref}`;
@@ -920,6 +956,17 @@ onBeforeUnmount(() => {
               type="button"
               role="tab"
               class="detail-tab"
+              :class="{ on: detailTab === 'architecture' }"
+              :aria-selected="detailTab === 'architecture'"
+              @click="setDetailTab('architecture')"
+            >
+              架构改动
+              <span v-if="workArch?.diagrams.length" class="detail-tab__count">{{ workArch.diagrams.length }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="detail-tab"
               :class="{ on: detailTab === 'ledger' }"
               :aria-selected="detailTab === 'ledger'"
               @click="setDetailTab('ledger')"
@@ -1261,6 +1308,39 @@ onBeforeUnmount(() => {
 
           <template v-else-if="detailTab === 'trace'">
             <WorkTrace :key="detail.work.id" :detail="detail" />
+          </template>
+
+          <template v-else-if="detailTab === 'architecture'">
+            <section class="trace-section">
+              <div class="trace-section__head">
+                <h4>架构改动</h4>
+                <span v-if="workArch" class="chip">{{ workArch.modeled ? "建模已就绪" : "基于原代码" }}</span>
+              </div>
+              <p v-if="archLoading && !workArch" class="muted trace-empty">读取架构改动…</p>
+              <p v-else-if="archError" class="muted trace-empty">{{ archError }}</p>
+              <template v-else-if="workArch">
+                <p v-if="workArch.diagrams.length" class="muted arch-note">
+                  本次任务的提交改动了 {{ workArch.summary.diagrams }} 张架构图
+                  <template v-if="workArch.modeled"> · 改动时架构建模已完成，Agent 以图谱为结构真源</template>
+                  <template v-else> · 改动时架构建模未完成，Agent 基于原代码工作</template>
+                  · +{{ workArch.summary.added_lines }} −{{ workArch.summary.removed_lines }}
+                  批注 +{{ workArch.summary.annotations_added }} / 解决 {{ workArch.summary.annotations_resolved }}
+                </p>
+                <ArchitectureDiff :diagrams="workArch.diagrams" empty-text="该任务的提交没有改动 .arch 下的架构模型。" />
+                <div v-if="workArch.history.length > 1" class="arch-history">
+                  <h5>提交历史</h5>
+                  <ul>
+                    <li v-for="item in workArch.history" :key="item.submission_id">
+                      <span class="mono muted">{{ formatShort(item.created_at) }}</span>
+                      <span class="mono">{{ item.head_sha.slice(0, 8) }}</span>
+                      <span>{{ item.summary.diagrams }} 图 · +{{ item.summary.added_lines }} −{{ item.summary.removed_lines }}</span>
+                      <span class="muted">{{ item.summary.modeled ? "建模已就绪" : "基于原代码" }}</span>
+                    </li>
+                  </ul>
+                </div>
+              </template>
+              <p v-else class="muted trace-empty">还没有架构改动记录。</p>
+            </section>
           </template>
 
           <template v-else>
@@ -2163,5 +2243,33 @@ onBeforeUnmount(() => {
   .detail__actions { flex-wrap: wrap; }
   .check-grid { grid-template-columns: 1fr; }
   .detail__meta-link { white-space: normal; overflow-wrap: anywhere; }
+}
+
+.arch-note {
+  margin: 0 0 10px;
+  line-height: 1.7;
+  font-size: 12.5px;
+}
+.arch-history {
+  margin-top: 12px;
+}
+.arch-history h5 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.arch-history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.arch-history li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
 }
 </style>

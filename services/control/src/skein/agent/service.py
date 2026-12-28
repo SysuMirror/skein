@@ -20,7 +20,7 @@ from collections import deque
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from skein import redact
+from skein import architecture, redact
 from skein.agent import acceptance, context, models
 from skein.agent.delivery import Delivery, serialized
 from skein.agent.models import (
@@ -80,6 +80,7 @@ class SuperAgent:
         watchdog: str = "off",
         watchdog_interval_s: float = 60.0,
         watchdog_model: str = "",
+        architecture_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     ) -> None:
         self.store = store
         self.model_client = model_client
@@ -103,6 +104,7 @@ class SuperAgent:
         self.watchdog = str(watchdog or "off").strip().lower()
         self.watchdog_interval_s = max(0.0, float(watchdog_interval_s))
         self.watchdog_model = str(watchdog_model or "").strip()
+        self.architecture_provider = architecture_provider
         self.router = RouterLoop(self, store, model_client, model)
         if driver is not None and hasattr(driver, "bind"):
             driver.bind(self)
@@ -1651,7 +1653,24 @@ class SuperAgent:
         return out
 
     def _brief(self, work: dict[str, Any]) -> WorkSnapshot:
-        return work_snapshot(work, session_memory=self._session_memory(str(work.get("session_id") or "")))
+        context_data: dict[str, Any] = {}
+        provider = self.architecture_provider
+        if callable(provider):
+            try:
+                context_data = provider(work) or {}
+            except Exception:  # noqa: BLE001 - an unreachable model must not block dispatch
+                context_data = {}
+        if not (
+            isinstance(context_data, dict)
+            and context_data.get("status") == "ready"
+            and context_data.get("text")
+        ):
+            context_data = {}
+        return work_snapshot(
+            work,
+            session_memory=self._session_memory(str(work.get("session_id") or "")),
+            architecture=context_data,
+        )
 
     def _require_autonomy(self, thread_id: str, work_code: str, kind: str) -> None:
         used = self.store.autonomous_launches(thread_id)
@@ -1851,6 +1870,84 @@ class SuperAgent:
 
     # ---------------- work / worker orchestration ----------------
 
+    def work_architecture(self, work_ref: str) -> dict[str, Any]:
+        """Architecture model changes recorded by a work item's submissions."""
+        work = self.store.get_work(work_ref)
+        if work is None:
+            raise ValueError("work_not_found")
+        submissions = self.store.list_submissions_for_work(str(work["id"]), limit=100)
+        history: list[dict[str, Any]] = []
+        diagrams: list[dict[str, Any]] = []
+        modeled = False
+        latest_summary: dict[str, Any] = {}
+        for submission in submissions:
+            evidence = submission.get("architecture")
+            if not isinstance(evidence, dict) or not evidence:
+                continue
+            summary = architecture.summarize_changes(evidence)
+            modeled = modeled or summary["modeled"]
+            history.append({
+                "submission_id": submission["id"],
+                "status": submission["status"],
+                "head_sha": submission["head_sha"],
+                "created_at": submission["created_at"],
+                "summary": summary,
+            })
+            if summary["diagrams"] or evidence.get("diagrams") is not None:
+                diagrams = [
+                    item for item in (evidence.get("diagrams") or [])
+                    if isinstance(item, dict) and item.get("path")
+                ]
+                latest_summary = summary
+        return {
+            "work": {
+                "id": str(work["id"]),
+                "code": str(work["code"]),
+                "title": str(work["title"]),
+                "status": str(work["status"]),
+            },
+            "modeled": modeled,
+            "architecture_status": "ready" if modeled else "absent",
+            "diagrams": diagrams,
+            "history": history,
+            "summary": latest_summary or architecture.summarize_changes({}),
+        }
+
+    def list_architecture_works(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Works whose submissions changed the architecture model, newest first."""
+        bounded = models.bounded_limit(limit, 100, 200)
+        items: list[dict[str, Any]] = []
+        for work in self.store.list_works(limit=200):
+            submissions = self.store.list_submissions_for_work(str(work["id"]), limit=50)
+            evidence_list = [
+                submission for submission in submissions
+                if isinstance(submission.get("architecture"), dict) and submission["architecture"]
+            ]
+            if not evidence_list:
+                continue
+            latest = architecture.summarize_changes(evidence_list[-1]["architecture"])
+            if latest["diagrams"] == 0:
+                continue
+            items.append({
+                "work": {
+                    "id": str(work["id"]), "code": str(work["code"]),
+                    "title": str(work["title"]), "status": str(work["status"]),
+                },
+                "modeled": any(
+                    architecture.summarize_changes(item["architecture"])["modeled"]
+                    for item in evidence_list
+                ),
+                "diagrams": latest["diagrams"],
+                "added_lines": latest["added_lines"],
+                "removed_lines": latest["removed_lines"],
+                "annotations_added": latest["annotations_added"],
+                "annotations_resolved": latest["annotations_resolved"],
+                "submissions": len(evidence_list),
+                "updated_at": max(float(item["created_at"]) for item in evidence_list),
+            })
+        items.sort(key=lambda item: item["updated_at"], reverse=True)
+        return items[:bounded]
+
     def work_overlaps(self, work_ref: str) -> list[dict[str, Any]]:
         """Other non-cancelled works in the same project session whose scope overlaps."""
         work = self.store.get_work(str(work_ref or "").strip())
@@ -2035,6 +2132,7 @@ class SuperAgent:
         base_sha: str = "",
         changed_files: list[str] | None = None,
         verification: dict[str, Any] | None = None,
+        architecture: dict[str, Any] | None = None,
         summary: str = "",
     ) -> dict[str, Any]:
         session = self.store.get_session(str(session_id))
@@ -2069,6 +2167,7 @@ class SuperAgent:
             changed_files=changed_files,
             verification=verification,
             scope_check=scope_check,
+            architecture=architecture,
             summary=summary,
         )
         state = (

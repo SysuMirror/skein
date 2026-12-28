@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from skein import architecture
 from skein.agent import acceptance, cases
 from skein.agent.models import ReportSnapshot, SessionSnapshot, WorkSnapshot
 from skein.agent.verification import verify_changes
@@ -308,6 +309,9 @@ class LocalWorktreeWorkerDriver:
             brief += "\nProject memory:\n" + "\n".join(
                 f"- {item}" for item in work.session_memory
             )
+        text = str((work.architecture or {}).get("text") or "").strip()
+        if text:
+            brief += "\nArchitecture model:\n" + text
         return brief
 
     async def _plan(self, session: SessionSnapshot, work: WorkSnapshot, *, note: str = "") -> None:
@@ -482,6 +486,22 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
         info["required_base"] = target
         self._state_path(session_id).write_text(json.dumps(info), encoding="utf-8")
 
+    async def _architecture_changes(
+        self, worktree: Path, base: str, head: str, modeled: bool
+    ) -> dict[str, Any]:
+        """Record how this worker's commits changed the living ``.arch`` model."""
+        try:
+            return await architecture.collect_git_changes(
+                lambda *args: self._git(worktree, *args), base, head, modeled=modeled
+            )
+        except Exception:  # noqa: BLE001 - evidence must never block a submission
+            return {
+                "modeled": bool(modeled), "base": base, "head": head, "diagrams": [],
+                "changed": 0, "added_lines": 0, "removed_lines": 0,
+                "annotations": {"added": 0, "resolved": 0, "removed": 0},
+                "error": "unavailable",
+            }
+
     async def _submit(self, session: SessionSnapshot, work: WorkSnapshot, prompt: str) -> None:
         info = self._info(session.id)
         worktree = Path(info["worktree"])
@@ -545,6 +565,9 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
                 # The durable per-session limit and shared autonomy budget bound recursion.
                 await self.steer(session, work, feedback)
                 return
+        evidence = await self._architecture_changes(
+            worktree, info.get("base", ""), head, bool((work.architecture or {}).get("text"))
+        )
         await self.core.worker_submit(
             session.id,
             branch=info["branch"],
@@ -552,6 +575,7 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             base_sha=info.get("base", ""),
             changed_files=changed,
             verification=verification,
+            architecture=evidence,
             summary=run.text[-2000:],
         )
 

@@ -81,6 +81,7 @@ class _Recorder:
         base_sha: str = "",
         changed_files: list[str] | None = None,
         verification: dict[str, Any] | None = None,
+        architecture: dict[str, Any] | None = None,
         summary: str = "",
     ) -> None:
         self.events.append(
@@ -93,6 +94,7 @@ class _Recorder:
                     "base_sha": base_sha,
                     "changed_files": list(changed_files or []),
                     "verification": dict(verification or {}),
+                    "architecture": dict(architecture or {}),
                     "summary": summary,
                 },
             }

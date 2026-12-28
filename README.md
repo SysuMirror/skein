@@ -144,7 +144,7 @@ ones most deployments touch:
 
 | Key | What for |
 | --- | --- |
-| `SKEIN_DB` | The core's SQLite database (fresh-only schema v1) |
+| `SKEIN_DB` | The core's SQLite database (fresh-only schema v2) |
 | `SKEIN_TOKEN` | The master token: machines for `/internal/*`; **not** a human login |
 | `SKEIN_AUTH_*` | External identity: HTTP session verify, trusted proxy headers, or a plugin |
 | `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`, `SKEIN_AGENT_MODEL` | The Router's model gateway and model |

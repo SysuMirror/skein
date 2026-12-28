@@ -130,7 +130,7 @@ docs/                运维与设计文档（英文权威；中文翻译在 docs
 
 | 键 | 用途 |
 | --- | --- |
-| `SKEIN_DB` | 核心 SQLite 数据库（fresh-only schema v1） |
+| `SKEIN_DB` | 核心 SQLite 数据库（fresh-only schema v2） |
 | `SKEIN_TOKEN` | master token：机器访问 `/internal/*`；**不是**人的登录 |
 | `SKEIN_AUTH_*` | 外部身份：HTTP 会话校验、可信反代头或插件 |
 | `SKEIN_LLM_BASE`、`SKEIN_LLM_KEY`、`SKEIN_AGENT_MODEL` | Router 的模型网关与模型 |

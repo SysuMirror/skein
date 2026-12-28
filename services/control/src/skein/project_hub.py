@@ -19,7 +19,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field, SecretStr
 
-from skein import access, frontend_trial
+from skein import access, architecture, frontend_trial
 from skein.agent.delivery import _link
 from skein.config import Config
 from skein.llm import ModelError, parse_json_object
@@ -60,6 +60,12 @@ class Version(StrictModel):
 class LogInput(StrictModel):
     credential: SecretStr | None = None
     connection: str = ""
+
+
+class LinkInput(StrictModel):
+    target: str = Field(min_length=1, max_length=64)
+    relation: Literal["coupled", "depends-on", "shared-environment"] = "coupled"
+    note: str = Field(default="", max_length=300)
 
 
 def detect(paths: set[str]) -> list[dict]:
@@ -206,12 +212,22 @@ class Hub:
                 raise ValueError("invalid project resource")
             if "read_api" in res:
                 frontend_trial.validate(res)
+        self.modeling = self.policy.get("modeling")
+        if self.modeling is not None and not (
+            isinstance(self.modeling, dict)
+            and isinstance(self.modeling.get("command"), list) and self.modeling["command"]
+            and all(isinstance(arg, str) and arg for arg in self.modeling["command"])
+            and isinstance(self.modeling.get("repositories"), list) and self.modeling["repositories"]
+            and all(isinstance(pat, str) and pat for pat in self.modeling["repositories"])
+        ):
+            raise ValueError("invalid modeling resource")
         path = Path(cfg.db_path).parent / "project-hub.db"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS registry (id TEXT PRIMARY KEY, repo TEXT UNIQUE, data TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS audit (at INTEGER, actor TEXT, project TEXT, action TEXT)")
         self.locks: dict[str, asyncio.Lock] = {}
+        self.tasks: dict[str, asyncio.Task] = {}
 
     def all(self) -> list[dict]:
         return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM registry ORDER BY rowid")]
@@ -230,6 +246,12 @@ class Hub:
                 return item
         raise HTTPException(404, "项目不可用")
 
+    def project_by_id(self, key: str) -> dict:
+        for item in self.all():
+            if item["id"] == key:
+                return item
+        raise HTTPException(404, "项目不可用")
+
     def allowed(self, p: dict) -> dict:
         return {key: r for key, r in self.resources.items() if any(
             fnmatchcase(p["repository"].lower(), pat.lower()) for pat in r["repositories"]
@@ -241,10 +263,218 @@ class Hub:
             raise HTTPException(409, "连接策略已更新，请重新生成方案")
         return res
 
-    def view(self, p: dict) -> dict:
+    # ---------------- architecture modeling and project coupling ----------------
+
+    @staticmethod
+    def _empty_architecture() -> dict:
+        return {
+            "status": "absent", "source": "", "revision": "", "updated_at": 0, "started_at": 0,
+            "finished_at": 0, "error": "", "trigger": "", "sha": "", "summary": {},
+            "snapshot": {}, "history": [],
+        }
+
+    def modeling_allowed(self, p: dict) -> bool:
+        return bool(self.modeling) and any(
+            fnmatchcase(p["repository"].lower(), pat.lower())
+            for pat in self.modeling["repositories"]
+        )
+
+    def checkout_for(self, p: dict) -> str:
+        if not p["history"]:
+            return ""
+        try:
+            resource = self.resource(p, p["history"][-1])
+        except HTTPException:
+            return ""
+        root = resource.get("checkout_root")
+        return str(Path(root) / p["id"]) if root and resource.get("profile") else ""
+
+    def architecture_meta(self, p: dict) -> dict:
+        arch = p.get("architecture") or self._empty_architecture()
+        return {
+            key: arch.get(key, default)
+            for key, default in self._empty_architecture().items()
+            if key not in ("snapshot", "history")
+        } | {"history": list(arch.get("history") or [])[-10:]}
+
+    def architecture_detail(self, p: dict) -> dict:
+        arch = p.get("architecture") or self._empty_architecture()
+        snapshot = arch.get("snapshot") if isinstance(arch.get("snapshot"), dict) else {}
+        return {
+            **self.architecture_meta(p),
+            "diagrams": snapshot.get("diagrams", []) if arch.get("status") == "ready" else [],
+            "summary": snapshot.get("summary") or arch.get("summary") or {},
+            "modeling_available": self.modeling_allowed(p),
+        }
+
+    def architecture_context(self, key: str) -> dict | None:
+        if not key:
+            return None
+        for item in self.all():
+            if item["id"] == key or item.get("runtime") == key:
+                arch = item.get("architecture") or {}
+                if arch.get("status") == "ready":
+                    return architecture.context_from_snapshot(
+                        arch.get("snapshot"), source="modeling"
+                    )
+                return None
+        return None
+
+    def start_modeling(self, key: str, trigger: str, actor: str) -> dict:
+        running = self.tasks.get(key)
+        if running is not None and not running.done():
+            return self.project_by_id(key)
+        p = self.project_by_id(key)
+        if not self.modeling_allowed(p):
+            raise HTTPException(409, "未授权该仓库的架构建模")
+        arch = dict(self._empty_architecture(), **(p.get("architecture") or {}))
+        arch.update({
+            "status": "modeling", "trigger": trigger, "started_at": int(time.time()),
+            "finished_at": 0, "error": "", "sha": p["sha"],
+        })
+        p["architecture"] = arch
+        self.save(p, actor, f"model_started:{trigger}")
+        self.tasks[key] = asyncio.create_task(self._run_modeling(key, trigger, str(p["sha"])))
+        return p
+
+    async def _run_modeling(self, key: str, trigger: str, sha: str) -> None:
+        error = ""
+        snapshot: dict = {}
+        try:
+            p = self.project_by_id(key)
+            data = {
+                "operation": "model", "repository": p["repository"], "branch": p["branch"],
+                "project": key, "sha": sha, "trigger": trigger,
+            }
+            checkout = self.checkout_for(p)
+            if checkout:
+                data["checkout"] = checkout
+            raw = await invoke({"command": self.modeling["command"]}, data)
+            if isinstance(raw.get("sha"), str) and raw["sha"] != sha:
+                raise ValueError("分支已更新，请重新建模")
+            files = raw.get("files")
+            if not isinstance(files, dict) or not files:
+                raise ValueError("架构建模未生成图谱")
+            snapshot = architecture.build_snapshot(files)
+            if not snapshot["diagrams"]:
+                raise ValueError("架构建模未生成图谱")
+        except asyncio.CancelledError:
+            raise
+        except HTTPException as exc:
+            error = str(exc.detail)
+        except ValueError as exc:
+            error = str(exc) or "架构建模输出无效"
+        except Exception:  # noqa: BLE001 - adapter details stay private
+            error = "架构建模失败"
+        try:
+            p = self.project_by_id(key)
+        except HTTPException:
+            return
+        arch = dict(self._empty_architecture(), **(p.get("architecture") or {}))
+        now = int(time.time())
+        if p["sha"] != sha and not error:
+            error = "分支已更新，请重新建模"
+        if error:
+            arch.update(status="failed", updated_at=now, finished_at=now, error=error)
+        else:
+            arch.update(
+                status="ready", source="modeling", revision=snapshot["revision"],
+                updated_at=now, finished_at=now, error="", sha=sha,
+                summary=snapshot["summary"], snapshot=snapshot,
+            )
+        history = list(arch.get("history") or [])
+        history.append({
+            "trigger": trigger, "status": "failed" if error else "ready", "sha": sha,
+            "started_at": int(arch.get("started_at") or now), "finished_at": now,
+            "error": error, "revision": arch.get("revision", ""),
+            "diagrams": int((snapshot.get("summary") or {}).get("total") or 0) if not error else 0,
+        })
+        arch["history"] = history[-10:]
+        p["architecture"] = arch
+        self.save(p, "system", "model_failed" if error else "modeled")
+        if self.tasks.get(key) is asyncio.current_task():
+            self.tasks.pop(key, None)
+
+    async def aclose(self) -> None:
+        tasks = list(self.tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.tasks.clear()
+        self.db.close()
+
+    @staticmethod
+    def _link_entry(target: dict, link: dict, direction: str, source: str) -> dict:
+        return {
+            "target": target["id"], "title": target["title"], "repository": target["repository"],
+            "runtime": target.get("runtime", ""), "relation": link["relation"],
+            "note": link.get("note", ""), "direction": direction, "source": source,
+            "by": link.get("by", ""), "at": link.get("at", 0),
+        }
+
+    def links_view(self, p: dict, actor) -> list[dict]:
+        visible = [o for o in self.all() if access.project_visible(actor, o["owner"])]
+        by_id = {o["id"]: o for o in visible}
+        entries: list[dict] = []
+        seen: set[str] = set()
+        for link in p.get("links") or []:
+            target = by_id.get(link["target"])
+            if target is None or target["id"] == p["id"]:
+                continue
+            entries.append(self._link_entry(target, link, "out", "manual"))
+            seen.add(target["id"])
+        for other in visible:
+            if other["id"] == p["id"]:
+                continue
+            for link in other.get("links") or []:
+                if link["target"] == p["id"] and other["id"] not in seen:
+                    entries.append(self._link_entry(other, link, "in", "manual"))
+                    seen.add(other["id"])
+        if p["history"]:
+            connection = p["history"][-1]["connection"]
+            title = self.allowed(p).get(connection, {}).get("title", connection)
+            for other in visible:
+                if other["id"] == p["id"] or other["id"] in seen or not other["history"]:
+                    continue
+                if other["history"][-1]["connection"] == connection:
+                    entries.append({
+                        "target": other["id"], "title": other["title"],
+                        "repository": other["repository"], "runtime": other.get("runtime", ""),
+                        "relation": "shared-environment", "note": title, "direction": "derived",
+                        "source": "derived", "environment": title, "by": "", "at": 0,
+                    })
+        return entries
+
+    def set_link(self, key: str, body: LinkInput, actor) -> dict:
+        p = self.project(key, actor)
+        target = self.project(body.target, actor)
+        if target["id"] == p["id"]:
+            raise HTTPException(422, "不能关联项目自身")
+        links = [link for link in p.get("links") or [] if link["target"] != target["id"]]
+        links.append({
+            "target": target["id"], "relation": body.relation,
+            "note": " ".join(body.note.split())[:300], "by": actor.sub, "at": int(time.time()),
+        })
+        p["links"] = links
+        self.save(p, actor.sub, "link")
+        return p
+
+    def remove_link(self, key: str, target_id: str, actor) -> dict:
+        p = self.project(key, actor)
+        links = p.get("links") or []
+        kept = [link for link in links if link["target"] != target_id]
+        if len(kept) == len(links):
+            raise HTTPException(404, "无此关联")
+        p["links"] = kept
+        self.save(p, actor.sub, "unlink")
+        return p
+
+    def view(self, p: dict, actor=None) -> dict:
         def public(plan):
             return {k: v for k, v in plan.items() if k != "fingerprint"} if plan else None
 
+        links = self.links_view(p, actor) if actor is not None else []
         return {
             **{k: p[k] for k in ("id", "title", "repository", "branch", "sha", "services", "runtime")},
             "history": [public(plan) for plan in p["history"]], "draft": public(p.get("draft")),
@@ -252,6 +482,11 @@ class Hub:
                 {"id": k, "title": r["title"], "modes": r["modes"], "logs": bool(r.get("logs")),
                  "credential": bool(r.get("credential"))} for k, r in self.allowed(p).items()
             ],
+            "architecture": {
+                **{k: v for k, v in self.architecture_meta(p).items() if k != "history"},
+                "modeling_available": self.modeling_allowed(p),
+            },
+            "links": links,
         }
 
     def profile(self, p: dict):
@@ -283,7 +518,9 @@ class Hub:
 
         @router.get("")
         async def index(actor=manage):
-            return {"projects": [self.view(p) for p in self.all() if access.project_visible(actor, p["owner"])]}
+            return {"projects": [
+                self.view(p, actor) for p in self.all() if access.project_visible(actor, p["owner"])
+            ]}
 
         @router.post("/import", status_code=201)
         async def onboard(body: ImportInput, actor=manage):
@@ -294,7 +531,8 @@ class Hub:
                     raise HTTPException(422, "请填写仓库所属方/仓库名")
                 repo = url.path.lstrip("/")
             p = {"id": "p-" + secrets.token_hex(8), "repository": repo, "title": body.title.strip(),
-                 "branch": body.branch, "owner": actor.sub, "runtime": "", "history": []}
+                 "branch": body.branch, "owner": actor.sub, "runtime": "", "history": [],
+                 "architecture": self._empty_architecture(), "links": []}
             if not p["title"] or not self.allowed(p):
                 raise HTTPException(403, "未授权该仓库或分支，请联系连接管理员")
             p.update(await discover(repo, body.branch, self.policy))
@@ -303,7 +541,9 @@ class Hub:
             except sqlite3.IntegrityError:
                 raise HTTPException(409, "仓库已登记") from None
             self.locks[p["id"]] = asyncio.Lock()
-            return self.view(p)
+            if self.modeling_allowed(p):
+                p = self.start_modeling(p["id"], "import", actor.sub)
+            return self.view(p, actor)
 
         @router.post("/{key}/plan")
         async def propose(key: str, body: Proposal, actor=manage):
@@ -329,7 +569,7 @@ class Hub:
                     "revision": len(p["history"]) + 1, "sha": p["sha"],
                 }
                 self.save(p, actor.sub, "plan")
-                return self.view(p)
+                return self.view(p, actor)
 
         def current(p, body):
             draft = p.get("draft")
@@ -391,7 +631,7 @@ class Hub:
                     result["ok"] = False
                 draft["result"] = result
                 self.save(p, actor.sub, "checked" if result["ok"] else "failed")
-                return self.view(p)
+                return self.view(p, actor)
 
         @router.get("/{key}/preview/{trial_id}")
         @router.post("/{key}/preview/{trial_id}")
@@ -465,7 +705,33 @@ class Hub:
                 if runtime and runtime not in runtimes:
                     raise HTTPException(409, "执行器不可用")
                 self.save(p, actor.sub, "apply")
-                return self.view(p)
+                arch = p.get("architecture") or {}
+                if self.modeling_allowed(p) and (
+                    arch.get("status") != "ready" or arch.get("sha") != p["sha"]
+                ):
+                    p = self.start_modeling(key, "apply", actor.sub)
+                return self.view(p, actor)
+
+        @router.get("/{key}/architecture")
+        async def architecture_get(key: str, actor=manage):
+            p = self.project(key, actor)
+            return {"project": self.view(p, actor), "architecture": self.architecture_detail(p)}
+
+        @router.post("/{key}/architecture/refresh")
+        async def architecture_refresh(key: str, actor=manage):
+            self.project(key, actor)
+            p = self.start_modeling(key, "manual", actor.sub)
+            return {"project": self.view(p, actor), "architecture": self.architecture_detail(p)}
+
+        @router.post("/{key}/links", status_code=201)
+        async def link_create(key: str, body: LinkInput, actor=manage):
+            p = self.set_link(key, body, actor)
+            return self.view(p, actor)
+
+        @router.delete("/{key}/links/{target_id}")
+        async def link_delete(key: str, target_id: str, actor=manage):
+            p = self.remove_link(key, target_id, actor)
+            return self.view(p, actor)
 
         @router.post("/{key}/logs")
         async def logs(key: str, body: LogInput, actor=logs_access):

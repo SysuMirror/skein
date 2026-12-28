@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from skein import __version__, access, logbuf, metrics
+from skein import __version__, access, architecture, logbuf, metrics
 from skein.agent import SuperAgent
 from skein.agent.api import create_agent_router
 from skein.auth import Authenticator, AuthUnavailable, Principal
@@ -163,7 +163,7 @@ def create_app(
         for instance in instances:
             await instance.aclose()
         if hub:
-            hub.db.close()
+            await hub.aclose()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -190,6 +190,10 @@ def create_app(
     async def activate(key, profile, owner):
         instance = build_agent(profile.config)
         instance.delivery.preview_handler = profile.handler
+        instance.architecture_provider = architecture.make_provider(
+            repo=profile.config.agent_repo,
+            resolver=(lambda: hub.architecture_context(key)) if hub else None,
+        )
         await start_agent(instance)
         owners[key] = owner
         instances.append(instance)

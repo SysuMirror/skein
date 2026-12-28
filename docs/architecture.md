@@ -38,13 +38,14 @@ same decision ledger.
 
 | Module | Responsibility |
 | --- | --- |
-| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, runs uvicorn |
-| `frontend_trial.py` | Isolated single-file frontend and a policy-bound, read-only JSON proxy |
-| `project_hub.py` | Optional project registry, repository discovery, isolated trials and scoped resource bindings |
-| `projects.py` | Trusted project catalog, separate databases, workers and delivery providers behind shared authorization |
+| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, loads the optional project catalog and Project Hub bindings so every project gets its own core, runs uvicorn |
+| `frontend_trial.py` | Built-in read-only bridge for single-file UI previews: a sandboxed iframe plus a policy-bound JSON proxy limited to whitelisted GET routes |
+| `project_hub.py` | Optional Project Hub (`/internal/hub`): repository discovery, operator-owned connection policy, drafts, trials and previews, filtered logs, sandbox status, registry and audit in `project-hub.db`, dynamic activation of project cores, background architecture modeling over `.arch/*.mmd`, and project links (manual coupling plus derived shared-environment siblings) |
+| `architecture.py` | Living architecture model over `.arch/*.mmd` (ADD / arch-model conventions): two-layer diagram classification (`context`/`domain`/`flow` above, `impl/` below), `%% @review`/`%% @reply` annotation threads, entity extraction, structural + line diffs against a base revision, snapshot summaries, bounded worker-brief context (ready model first, checkout `.arch/` fallback) and per-commit git change collection |
+| `projects.py` | Trusted project catalog (`SKEIN_PROJECTS_FILE`): one database, worktrees, worker driver, verification, acceptance and delivery adapter per project behind shared authorization and model |
 | `config.py` | Every environment key, read in one place (validation for auth, drivers, containers, daemon, intake limits, watchdog) |
-| `api.py` | `create_app`: health, metrics, session, `/internal/logs`, the mounted agent router, static console; lifespan runs `recover()` and starts Router/Pulse/Watchdog loops, shutdown calls `aclose()` |
-| `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person |
+| `api.py` | `create_app`: health, metrics, session (project catalog and hub capability), `/internal/logs`, the default agent router under `/internal/agent`, optional per-project routers under `/internal/projects/<key>/agent`, optional Project Hub routes, static console; lifespan runs `recover()` and starts Router/Pulse/preview reaper/Watchdog loops for every core, shutdown calls `aclose()` |
+| `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person, `project_visible` owner scoping |
 | `auth.py`, `auth_middleware.py`, `auth_providers/http.py`, `auth_providers/headers.py`, `auth_providers/claims.py` | One request middleware: master token or external authenticator (`http` session API, trusted `headers`, `module:` plugin); role/group mapping |
 | `llm.py` | One OpenAI-compatible model client and JSON extraction |
 | `redact.py` | Secret-pattern redaction for text and payload keys before storage, context and memory |
@@ -54,7 +55,7 @@ same decision ledger.
 | `logbuf.py` | In-process log ring (`GET /internal/logs`) and optional JSON line format |
 | `metrics.py` | Prometheus text counts rendered from the store snapshot |
 | `agent/models.py` | Minimal vocabulary: work/session/report/submission/event statuses, snapshots, acceptance/scope cleaners, `check_scope`, `effective_verification`, `MAX_AUTONOMOUS_LAUNCHES` |
-| `agent/store.py` | Standalone SQLite schema (`SCHEMA_VERSION = 1`, fresh-only) and repository for `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`, `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `memories`, `decisions`, `turns`, `watchdog_findings`, `agent_meta`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; session merge/split moves works, thread links and memories |
+| `agent/store.py` | Standalone SQLite schema (`SCHEMA_VERSION = 2`, fresh-only) and repository for `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`, `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `memories`, `decisions`, `turns`, `watchdog_findings`, `agent_meta`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; session merge/split moves works, thread links and memories |
 | `agent/context.py` | Bounded Router context bundle (`events`, `threads`, `messages`, focus `sessions`, `works`, `open_reports`, visible-scope `memories`, `recent_decisions`, `refs`, `budget`, `truncated`) with deterministic clipping; focus sessions (≤3) expand goal/summary/works/memory, payloads clip to 600 chars keeping small keys |
 | `agent/prompts.py` | The single Router prompt: three session layers, routing precedence, one JSON envelope (`replies` + `actions`), action vocabulary including subscribe/unsubscribe/ignore, read-only tools, proactive-feedback and memory rules |
 | `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
@@ -63,13 +64,13 @@ same decision ledger.
 | `agent/cases.py` | Designs, cross-checks and freezes independent examples. Repeats observed failures before repair. |
 | `agent/acceptance.py` | Reviews the submitted diff and test evidence against the original request, criteria and delivered corrections. Records gaps and limits repairs on the same branch. |
 | `agent/verification.py` | Runs baseline and path-selected suites, reporting uncovered files and per-check evidence to the same approval gate on submission and rerun |
-| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, commit + verification, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
+| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, architecture model in the worker brief when modeling is complete, commit + verification, architecture change evidence per submission, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
 | `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards only configured env names |
 | `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
-| `agent/delivery.py` | Optional [delivery gate](delivery.md) for authenticated revision-bound previews, durable expiry, serialized integration, conflict repair and a separate human release decision. |
-| `agent/service.py` | `SuperAgent` facade: ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
-| `agent/api.py` | HTTP router under `/internal/agent`: state, todos, events/retry, decisions, chat, threads/messages, sessions/merge/split/attach/detach, works (file, list, detail, dispatch, steer, cancel, verify, review), reports and decisions, memories CRUD, watchdog brief/findings; every route declares `require(...)` |
-| `services/console/src/` | Vue 3 + naive-ui console: 对话 (`/chat/:threadId?`), 任务 (`/works/:ref?`), 记忆 (`/memories`), 动态 (`/activity`), 使用说明 (`/about`) |
+| `agent/delivery.py` | Optional [delivery gate](delivery.md): revision-bound candidate previews, serialized integration, a separate human release of the whole integration tip, durable preview expiry reaped in the background, embedded/preview-only modes and the trusted external adapter contract |
+| `agent/service.py` | `SuperAgent` facade: optional `architecture_provider` injecting a completed architecture model into worker briefs (absent = original-code behaviour), per-work architecture history and the list of works that changed `.arch`, ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
+| `agent/api.py` | HTTP router under `/internal/agent` (mounted once per project): state, todos, events/retry, decisions, chat, threads/messages, sessions/merge/split/attach/detach, works (file, list, detail, architecture changes, dispatch, steer, cancel, verify, review, delivery preview/release, authenticated preview entry), architecture works list, reports and decisions, memories CRUD, watchdog brief/findings; every route declares `require(...)` |
+| `services/console/src/` | Vue 3 + naive-ui console: 项目 (`/projects`: architecture status/diagrams/annotations, linked repositories with jump, onboarding trials), 对话 (`/chat/:threadId?`, conversation search separate from project selection), 任务 (`/works/:ref?` with 架构改动 tab), 记忆 (`/memories`), 动态 (`/activity`), 使用说明 (`/about`) |
 
 ## The loop
 
@@ -144,6 +145,43 @@ When configured, the worker driver pauses an implementation that stops making Gi
 progress. It stops the process tree and reports a recovery plan. The existing waiting state
 keeps the worktree across restarts and frees capacity. A plan decision resumes the same
 session with queued instructions. The Watchdog retains its read-only role.
+
+### Optional delivery, projects and onboarding
+
+- **Delivery.** With `SKEIN_AGENT_DELIVERY` set, a passing submission first becomes a
+  candidate preview (immutable branch and draft PR through the operator's trusted adapter).
+  Approval integrates that exact `submission_id` + `head_sha`; integration is serialized and
+  a changed integration tip sends the work back to the same worker for re-verification.
+  Release is a separate signed-in decision covering the whole current integration tip.
+  Previews expire and are reaped in the background; `preview_only` records a human verdict
+  without integrating. See [delivery.md](delivery.md).
+- **Projects.** `SKEIN_PROJECTS_FILE` defines additional projects; each key gets its own
+  `SuperAgent`, SQLite database, worktrees, driver, verification, acceptance and delivery
+  adapter under `projects/<key>/`, exposed at `/internal/projects/<key>/agent`. Routing,
+  authentication, permissions and the model client are shared. Project visibility is scoped
+  to the importing administrator and site owners (`project_visible`).
+- **Project Hub.** With `SKEIN_PROJECT_HUB` set, administrators can import a repository,
+  derive a connection draft from operator-owned capabilities (`inspect`, `frontend`,
+  `stack`), run a trial with preview (embedded handler or the built-in `frontend_trial`
+  read-only bridge), query filtered log summaries, and apply a valid draft. Applying
+  provisions a checkout and may dynamically activate a project core without a restart.
+  Repository scanning never executes repository code and a trial is not an approval to
+  merge. See [project-hub.md](project-hub.md).
+- **Architecture modeling.** Importing a repository schedules background modeling when the
+  operator policy authorizes a trusted `modeling` adapter. The adapter returns `.arch/*.mmd`
+  sources; the control plane validates paths and sizes, stores a parsed snapshot (diagrams,
+  entities, annotation threads, summary) and exposes status `absent`/`modeling`/`ready`/
+  `failed`. Once ready, worker briefs embed a bounded architecture context and instruct the
+  worker to keep the diagrams in sync; while modeling is absent, running or failed, workers
+  keep the original code-based brief. Workers whose checkouts already carry `.arch/*.mmd`
+  fall back to reading them directly. Each submission records the `.arch` diff against its
+  base commit (file status, added/modified/removed nodes, line diff, annotation changes),
+  readable per work (`GET .../works/{ref}/architecture`) and as a project-wide list of
+  works that changed architecture (`GET .../architecture/works`).
+- **Project links.** Administrators can relate two projects (`coupled`, `depends-on`,
+  `shared-environment`) with a note; applying the same connection to two projects derives
+  a shared-environment sibling automatically. Links are visible both ways, scoped by
+  `project_visible`, and the console jumps directly to the linked repository.
 
 ### Optional requirements review
 
@@ -233,13 +271,20 @@ the pending activity exceeds `SKEIN_THREAD_SUMMARY_AFTER`; failures leave clippi
 
 ## Data
 
-One SQLite database (`SKEIN_DB`) owned by `AgentStore`, WAL mode, short `BEGIN IMMEDIATE`
-transactions; no transaction is held while awaiting a model or a worker. Tables:
-`project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`,
-`worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `memories`,
-`decisions`, `turns`, `watchdog_findings`, `agent_meta`.
+The default project's SQLite database (`SKEIN_DB`) is owned by `AgentStore`, WAL mode,
+short `BEGIN IMMEDIATE` transactions; no transaction is held while awaiting a model or a
+worker. Tables: `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`,
+`works`, `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`
+(including delivery state and architecture change evidence), `memories`, `decisions`,
+`turns`, `watchdog_findings`, `agent_meta`.
 
-The schema is fresh-only (`agent/store.py`, `SCHEMA_VERSION = 1`): a fresh data directory
+With a project catalog or Hub runtimes, each project owns a separate database and worktree
+root under `projects/<key>/`; Project Hub keeps its registry and audit log in
+`project-hub.db` beside the control database; it holds the registry (including each
+project's architecture snapshot, run history and links) and the audit log. Back these up
+separately.
+
+The schema is fresh-only (`agent/store.py`, `SCHEMA_VERSION = 2`): a fresh data directory
 is created on startup, and an existing database from another release is refused with a
 message saying so. There are no in-place migrations: discard the old data directory.
 
@@ -268,34 +313,47 @@ submission, cancels only when asked or clearly obsolete, and never merges.
 | `work.file` (file work, raise events) | ✓ | ✓ | ✓ |
 | `work.operate` (dispatch, steer, cancel, re-run verification, retry a failed event, merge/split sessions, resolve findings) | | ✓ | ✓ |
 | `memory.manage` | | ✓ | ✓ |
-| `work.review` (report decisions, submission review) | | ✓ | never (signed-in only) |
+| `work.review` (report decisions, submission review, delivery preview/release) | | ✓ | never (signed-in only) |
 | `agent.chat` (create/rename/archive conversations, send messages) | | ✓ | never (signed-in only) |
+| `project.manage` (import repositories, drafts, trials, apply, sandbox status) | | ✓ | never (signed-in only) |
+| `project.logs` (read filtered project log summaries) | | ✓ | never (signed-in only) |
 
 Every route declares its permission with `require(...)` from `api.py`; `access.py` is the
-only place roles are interpreted.
+only place roles are interpreted. Project-scoped routes and Project Hub projects are
+additionally filtered by owner through `access.project_visible` (the importing
+administrator or a site owner).
 
 ## HTTP surface
 
-- Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`,
+- Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`
+  (includes the visible project catalog and whether Project Hub is available),
   `/api/session/logout`.
-- Internal (`/internal/agent`, authenticated): reads (`state`, `todos`, `events`,
-  `decisions`, `works`, `works/{ref}` with submissions, chronological events and scope
-  overlaps, `reports`, `threads`, `threads/{id}`, `threads/{id}/messages`, `sessions`,
-  `sessions/{ref}`, `memories`, `watchdog/brief`, `watchdog/findings`), chat, async message
-  post `202`, event ingest and retry, session create/patch/attach/detach/merge/split, file
-  work, dispatch/steer (202)/cancel/verify/review, report decisions, memory create/patch/delete, finding resolve; `/internal/logs`
-  (read) exposes the log ring.
+- Internal default project (`/internal/agent`, authenticated; the same routes are mounted
+  per project at `/internal/projects/<key>/agent` and scoped to the project owner): reads
+  (`state`, `todos`, `events`, `decisions`, `works`, `works/{ref}` with submissions,
+  chronological events, scope overlaps and delivery state, `reports`, `threads`,
+  `threads/{id}`, `threads/{id}/messages`, `sessions`, `sessions/{ref}`, `memories`,
+  `watchdog/brief`, `watchdog/findings`), chat, async message post `202`, event ingest and
+  retry, session create/patch/attach/detach/merge/split, file work,
+  dispatch/steer (202)/cancel/verify/review, delivery preview/release, authenticated
+  preview entry `GET .../preview/{submission_id}/{head_sha}`, report decisions, memory
+  create/patch/delete, finding resolve; `/internal/logs` (read) exposes the log ring.
+- Project Hub (`/internal/hub`, signed-in only): list projects, import a repository, create
+  a draft plan, run a trial, preview a trial (`GET`/`POST /{key}/preview/{trial_id}`), apply
+  a draft, query filtered log summaries, list delivery sandboxes.
 - Request bodies use `StrictModel`: unknown fields are 422. Domain errors map to 404
   (`*_not_found`), 409 (conflicts such as `work_not_open`, `gate_blocked`,
-  `no_active_worker`), 422 (validation), 429 (`intake_rate_limited`) and 503 (worker driver
-  unavailable/verify unsupported or chat whose event failed).
+  `delivery_stale`, `no_active_worker`), 422 (validation), 429 (`intake_rate_limited`) and
+  503 (worker driver unavailable/verify unsupported or chat whose event failed).
 
 ## The console
 
-`services/console` is one Vue 3 + naive-ui single-page app: 对话 (`/chat/:threadId?`),
-任务 (`/works/:ref?`), 记忆 (`/memories`), 动态 (`/activity`) and 使用说明 (`/about`).
-It signs in through `/api/session` and drives `/internal/agent/*`, polling a few seconds
-apart and pausing on hidden tabs; see [console.md](console.md).
+`services/console` is one Vue 3 + naive-ui single-page app: 项目 (`/projects`),
+对话 (`/chat/:threadId?`), 任务 (`/works/:ref?`), 记忆 (`/memories`), 动态 (`/activity`)
+and 使用说明 (`/about`). It signs in through `/api/session`, lets the user choose a project
+(API then uses `/internal/projects/<key>/agent`; default `/internal/agent`) and drives the
+hub routes from the 项目 page, polling a few seconds apart and pausing on hidden tabs;
+conversation search is separate from project selection. See [console.md](console.md).
 
 ## Safety boundaries
 
@@ -318,3 +376,17 @@ apart and pausing on hidden tabs; see [console.md](console.md).
   conversation control are signed-in only; opt-in delivery requires a separate production decision.
 - **Watchdog is read-only except findings.** Deterministic checks and optional model
   analysis only write `watchdog_findings`; they cannot approve, cancel or change permissions.
+- **Projects are isolation boundaries.** Each catalog or Hub project owns its database,
+  worktrees, driver, verification, acceptance and delivery adapter; shared pieces are only
+  auth, permissions and the model gateway. Use separate control instances for different
+  trust or access boundaries.
+- **Onboarding capabilities are operator-owned.** Project Hub commands, repository scopes,
+  connection modes and credentials come from the private `SKEIN_PROJECT_HUB` policy;
+  administrators choose existing connections and cannot supply executables, hosts or ports.
+  Repository scans read file trees only, and a trial is never an approval to merge.
+- **Previews and delivery stay isolated.** Delivery adapters are trusted external programs
+  invoked with a minimal environment and a single JSON object; credentials, branch
+  protection and rollback stay outside the tree. Preview entry requires a signed-in
+  reviewer with `work.review`; the built-in `frontend_trial` bridge serves a single-file UI
+  in an opaque sandboxed iframe and proxies only whitelisted read-only GET routes. Read-only
+  clients see deployment status only.
