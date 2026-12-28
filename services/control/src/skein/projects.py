@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import re
@@ -73,8 +74,10 @@ def parse_profiles(host: Config, entries: dict) -> dict[str, Project]:
             raise ValueError(f"{key} requires a distinct absolute checkout")
         repos.add(repo.resolve())
         location = Path(host.db_path).parent / "projects" / key
+        table_prefix = f"p_{hashlib.sha1(key.encode()).hexdigest()[:12]}_" if host.mysql_host else ""
         config = replace(
             host, projects_file="", db_path=str(location / "control.db"),
+            db_table_prefix=table_prefix,
             agent_worktrees=str(location / "workers"),
             **{k: v for k, v in vars(parsed).items() if k.startswith("agent_") and k not in (
                 "agent_model", "agent_worktrees",

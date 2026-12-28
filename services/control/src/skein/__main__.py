@@ -78,15 +78,36 @@ def build_agent(cfg: Config) -> SuperAgent:
             token=cfg.agent_daemon_token,
             timeout_s=cfg.agent_daemon_timeout_s,
         )
+    mysql = (
+        {
+            "host": cfg.mysql_host,
+            "port": cfg.mysql_port,
+            "user": cfg.mysql_user,
+            "password": cfg.mysql_password,
+            "database": cfg.mysql_database,
+        }
+        if cfg.mysql_host
+        else None
+    )
+    store = AgentStore.open(
+        db_path,
+        mysql=mysql,
+        table_prefix=cfg.db_table_prefix or ("agent_" if mysql else ""),
+    )
     logging.getLogger("skein").info(
         "super agent core: db=%s worker=%s model=%s protocol=%s",
-        db_path,
+        (
+            f"mysql://{cfg.mysql_user}@{cfg.mysql_host}:{cfg.mysql_port}/{cfg.mysql_database}"
+            f" prefix={cfg.db_table_prefix or 'agent_'}"
+            if mysql
+            else db_path
+        ),
         cfg.agent_worker,
         model_profile.model or "-",
         model_profile.protocol,
     )
     return SuperAgent(
-        AgentStore.open(db_path),
+        store,
         model_client=build_model_client(model_profile),
         model=model_profile.model or "router",
         driver=driver,

@@ -1,15 +1,17 @@
-# Data and schema
+# Data, storage and schema
 
-The Super Agent core stores everything in one SQLite database (`SKEIN_DB`, default
-`data/skein.db`), owned by `AgentStore` (`services/control/src/skein/agent/store.py`). The
-connection runs in WAL mode; every multi-row write is one short `BEGIN IMMEDIATE`
-transaction, and no transaction is held while a model call or a worker runs.
+The Super Agent core stores durable state through `AgentStore`
+(`services/control/src/skein/agent/store.py`). The default backend is SQLite (`SKEIN_DB`,
+default `data/skein.db`, WAL mode). Setting `SKEIN_MYSQL_HOST` switches the same schema and
+queries to MySQL through `skein/db.py` (PyMySQL), with one table prefix per project in the
+configured database. Every multi-row write is one short transaction; no transaction is held
+while a model call or a worker runs.
 
 ## Tables
 
 | Table | What it holds |
 | --- | --- |
-| `agent_meta` | Schema version (`SCHEMA_VERSION = 1`) |
+| `agent_meta` | Schema version (`SCHEMA_VERSION = 2`), delivery state, case plans and other small JSON documents |
 | `project_sessions` | Project sessions (`S-XXXXXX`): title, goal, summary, summary cursor, status `active`/`archived`, activity times |
 | `threads` | Conversations (`channel`, `external_key`, title, rolling summary + cursor, archive time, last message time) |
 | `thread_sessions` | Many-to-many attachments between conversations and project sessions (`UNIQUE(thread_id, session_id)`) |
@@ -20,24 +22,53 @@ transaction, and no transaction is held while a model call or a worker runs.
 | `subscriptions` | Active/released direct-through subscriptions (`thread_id`, `session_id`) |
 | `session_inbox` | Queued `steer`/`direct` input per worker session with `delivered_at` |
 | `reports` | Upward worker reports: `plan`, `progress`, `concern`, `proposal`, `blocker`; status `open` / `approved` / `rejected` / `revising` |
-| `submissions` | Reviewable submissions: branch, head, `base_sha`, changed files, verification, `scope_check`, summary, review note and `review_override`; status `pending` / `revising` / `approved` / `rejected` |
+| `submissions` | Reviewable submissions: branch, head, `base_sha`, changed files, verification, `scope_check`, architecture evidence, summary, review note and `review_override`; status `pending` / `revising` / `approved` / `rejected` |
 | `decisions` | Append-only ledger of everything the Router and people did |
 | `turns` | One row per Router model turn: batch, model, token counts, status, error |
 | `memories` | Durable scoped notes (`global` / `session` / `work`) with tags, source, creator and `pinned` |
 | `watchdog_findings` | Open/resolved findings keyed by check name, with severity and detail |
 
+Project Hub keeps its smaller registry and audit tables in the same database when MySQL is
+used (`hub_registry`, `hub_audit`); in SQLite mode they live in `project-hub.db` next to the
+default database.
+
+## Storage layering
+
+- **Platform / shared layer**: identity is delegated to the external authenticator; Project
+  Hub registry, project links, architecture snapshots and audit live under `hub_*`. The
+  project catalog and connection policy are private JSON configuration files, managed by the
+  operator outside the public checkout.
+- **Project execution layer**: each project catalog entry has its own AgentStore, worktree
+  root and worker driver. With SQLite that is `projects/<key>/control.db`; with MySQL every
+  table gets a deterministic `p_<sha1(key)[:12]>_` prefix in the shared MySQL database. A
+  single-agent deployment without a catalog uses `agent_*` prefixes in MySQL.
+- **Memory scopes**: `work` memories belong to one work item, `session` memories follow the
+  project session (including session merge/split), and `global` is global within that
+  AgentStore / project. Conversations and memories are isolated per project; cross-project
+  sharing would need a platform-level table and is not implicit today.
+- **Runtime / disposable layer**: worker worktrees and per-session homes are created next to
+  the database (`projects/<key>/workers/` or `SKEIN_AGENT_WORKTREES`), removed by the driver
+  when a session is released, and never backed up. Approved branches stay in the Git
+  repository. In a container/pod, put the database, backups and project config on the
+  persistent volume; the public code checkout is disposable and rebuilt by deploys.
+- **Private configuration / secrets layer**: deployment env files, SSO client secrets and
+  gateway modules live outside the database and outside the public repository with mode 600.
+
 ## Invariants enforced by the database
 
-- **One live session per work** — partial unique index on `worker_sessions (work_id)` where
-  status is `active`, `waiting` or `submitted`.
-- **One open plan per work** — partial unique index on `reports (work_id)` where
+- **One live session per work** — unique constraint on live `worker_sessions (work_id)`
+  (partial index in SQLite, generated column + unique key in MySQL) where status is
+  `active`, `waiting` or `submitted`.
+- **One open plan per work** — unique constraint on `reports (work_id)` where
   `kind = 'plan' AND status = 'open'`.
-- **One pending submission per work** — partial unique index on `submissions (work_id)`
-  where `status = 'pending'`.
+- **One pending submission per work** — unique constraint on `submissions (work_id)` where
+  `status = 'pending'`.
 - **Idempotent events** — `UNIQUE (source, external_id)`: replaying an external event
   returns the existing row (`duplicate: true`) instead of enqueuing it again.
 - **Many-to-many conversation links** — `UNIQUE (thread_id, session_id)` in
   `thread_sessions`.
+- MySQL connections use TLS, `autocommit=True` with explicit `START TRANSACTION` /
+  `COMMIT`, and `CLIENT.FOUND_ROWS` so update row counts match SQLite.
 
 ## States
 
@@ -61,12 +92,20 @@ transaction.
 
 ## Fresh-only schema
 
-The schema is created on startup from one baseline (`SCHEMA_VERSION = 1`). There is **no
-migration chain**: if the database file carries another schema version in `agent_meta`,
-startup refuses it with a message saying the database is from another release. Back up the
-file, discard the old data directory and start fresh.
+The schema is created on startup from one baseline (`SCHEMA_VERSION = 2`). There is **no
+migration chain**: if the database carries another schema version in `agent_meta`, startup
+refuses it with a message saying the database is from another release. Back up the database,
+discard the old schema (or restore a backup into a fresh one) and start fresh.
 
-Worker worktrees and per-session homes live next to the database (`worktrees/` unless
-`SKEIN_AGENT_WORKTREES` is set) and are removed by the driver when a session is released;
-approved branches stay in the repository for a person to merge. Against a remote daemon,
-worktrees stay in the daemon's own directory on the worker machine.
+## Backups and restore
+
+- SQLite: `deploy/scripts/backup-skein.sh` takes a consistent snapshot through SQLite's
+  `backup()` API and writes a sha256 manifest; `restore-skein.py` verifies checksum,
+  integrity and locks before restoring.
+- MySQL: `deploy/scripts/backup-mysql.py` exports every table's DDL and non-generated rows
+  to a gzip JSON snapshot (`mysql-<stamp>.json.gz` + `.sha256`) using the documented
+  `SKEIN_MYSQL_*` settings; `restore-mysql.py` verifies the manifest and recreates the DDL
+  and rows (`--confirm` required). Both scripts support `--prefix` for a partial drill.
+- Back up before schema-changing deploys. A backup belongs on a separate persistent path;
+  do not copy a live SQLite WAL file directly. In container/pod deployments schedule the
+  backup with a persistent supervisor program, not an ephemeral container crontab.

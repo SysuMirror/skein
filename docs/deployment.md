@@ -94,7 +94,10 @@ and the control plane port must not be reachable directly.
 
 The control plane needs **one replica** with a persistent volume for `SKEIN_DB` (and the
 worker directory next to it, unless `SKEIN_AGENT_WORKTREES` points elsewhere); SQLite with
-WAL is the single write point. The same pod can run local or container workers when
+WAL is the single write point. Alternatively set `SKEIN_MYSQL_HOST`/`_PORT`/`_DATABASE`/
+`_USER`/`_PASSWORD` to use one MySQL database (tables are prefixed per project); in that
+mode `SKEIN_DB` still names the local data root for worktrees and project directories, and a
+MySQL client/PyMySQL must be available. The same pod can run local or container workers when
 `SKEIN_AGENT_WORKER=local|container` with a repository clone on the volume; give it `git`
 and the agent CLI, and forward the agent's credentials by name with `SKEIN_AGENT_ENV` from a
 Secret. With `SKEIN_AGENT_WORKER=daemon`, the pod only needs outbound access to each edge
@@ -147,6 +150,19 @@ integrity, refuses while the control plane answers at `--control-url` or while a
 process holds the database open (the WAL probe catches a running service even without
 `--control-url`), moves the current database and its `-wal`/`-shm` aside as
 `*.pre-restore-<ts>.bak`, restores the database and checks the result.
+
+For the MySQL backend:
+
+```bash
+# SKEIN_MYSQL_* are read from the environment; writes mysql-<stamp>.json.gz + .sha256
+SKEIN_BACKUP_DIR=/var/lib/skein/backups bash deploy/scripts/backup-mysql.py
+python -I deploy/scripts/restore-mysql.py --backup-dir /var/lib/skein/backups --confirm
+```
+
+`backup-mysql.py` stores each table's `SHOW CREATE TABLE` DDL and non-generated rows;
+`restore-mysql.py` verifies the manifest, recreates tables, and reinserts rows. Both accept
+`--prefix` for a partial drill. In a container/pod, schedule them with a persistent
+supervisor program rather than an ephemeral container crontab.
 
 ## Self-checks
 

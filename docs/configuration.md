@@ -16,7 +16,12 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_DB` | `data/skein.db` | SQLite file of the Super Agent core. Fresh-only: a file written by another release is refused |
+| `SKEIN_DB` | `data/skein.db` | SQLite file of the Super Agent core; fresh-only schema. When MySQL is configured this path is still the local data root for worktrees and project directories |
+| `SKEIN_MYSQL_HOST` | empty | MySQL host; setting it switches the control plane from SQLite to MySQL. Requires database and user. Uses TLS |
+| `SKEIN_MYSQL_PORT` | `3306` | MySQL port |
+| `SKEIN_MYSQL_DATABASE` | empty | MySQL database for all control-plane tables; each project's AgentStore gets a dedicated table prefix |
+| `SKEIN_MYSQL_USER` | empty | MySQL user |
+| `SKEIN_MYSQL_PASSWORD` | empty | MySQL password |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
 | `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*`. It is **not** a human login. Empty means machine callers cannot authenticate |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |

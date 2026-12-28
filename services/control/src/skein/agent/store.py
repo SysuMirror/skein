@@ -1,4 +1,4 @@
-"""SQLite persistence for the Super Agent core.
+"""Persistence for the Super Agent core (SQLite by default, MySQL optional).
 
 Fresh-only schema v2: project sessions, conversations (threads), their many-to-many links,
 messages (chat projection), the single event stream (queue/fact stream), works, worker
@@ -20,6 +20,7 @@ from typing import Any
 
 from skein import redact
 from skein.agent import models
+from skein.db import AGENT_TABLES, agent_mysql_schema, open_mysql, register_sqlite_functions
 
 SCHEMA_VERSION = 2
 
@@ -271,20 +272,37 @@ class ConflictError(ValueError):
 
 
 class AgentStore:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection | Any) -> None:
         self._conn = conn
-        self._conn.row_factory = sqlite3.Row
-        self._conn.isolation_level = None
-        self._conn.execute("PRAGMA foreign_keys = ON")
+        self.backend = getattr(conn, "dialect", "sqlite")
+        self._table_prefix = getattr(conn, "_prefix", "") if self.backend == "mysql" else ""
+        if self.backend == "sqlite":
+            self._conn.row_factory = sqlite3.Row
+            self._conn.isolation_level = None
+            self._conn.execute("PRAGMA foreign_keys = ON")
 
     @classmethod
-    def open(cls, path: str | Path) -> AgentStore:
-        conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
-        try:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA busy_timeout = 30000")
-        except sqlite3.DatabaseError:
-            pass
+    def open(
+        cls,
+        path: str | Path,
+        *,
+        mysql: dict[str, Any] | None = None,
+        table_prefix: str = "",
+    ) -> AgentStore:
+        if mysql:
+            conn: sqlite3.Connection | Any = open_mysql(
+                **mysql,
+                tables=AGENT_TABLES,
+                prefix=table_prefix or "agent_",
+            )
+        else:
+            conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
+            register_sqlite_functions(conn)
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA busy_timeout = 30000")
+            except sqlite3.DatabaseError:
+                pass
         store = cls(conn)
         try:
             store.migrate()
@@ -297,11 +315,19 @@ class AgentStore:
         self._conn.close()
 
     def migrate(self) -> None:
-        # Fresh-only: a file written by another release is refused instead of altered in place.
-        has_meta = self._conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_meta'"
-        ).fetchone()
-        if has_meta is not None:
+        # Fresh-only: a store written by another release is refused instead of altered in place.
+        if self.backend == "mysql":
+            has_meta = self._conn.table_exists("agent_meta")
+            schema = agent_mysql_schema(self._table_prefix)
+        else:
+            has_meta = (
+                self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_meta'"
+                ).fetchone()
+                is not None
+            )
+            schema = _SCHEMA
+        if has_meta:
             row = self._conn.execute(
                 "SELECT value FROM agent_meta WHERE key = 'schema_version'"
             ).fetchone()
@@ -310,7 +336,7 @@ class AgentStore:
                     f"agent database schema {row['value']} is from another release;"
                     f" discard it (this release creates schema {SCHEMA_VERSION})"
                 )
-        self._conn.executescript(_SCHEMA)
+        self._conn.executescript(schema)
         with self.tx() as tx:
             tx.execute(
                 "INSERT INTO agent_meta (key, value) VALUES ('schema_version', ?)"
@@ -502,6 +528,7 @@ class AgentStore:
     @staticmethod
     def _decision(row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
+        data.pop("rowid", None)
         data["args"] = _json_object(row["args"])
         data["result"] = _json_object(row["result"])
         return data
@@ -1012,15 +1039,15 @@ class AgentStore:
             if anchor is None:
                 return []
             rows = self._conn.execute(
-                "SELECT * FROM (SELECT rowid AS _rid, * FROM messages"
-                " WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?)"
+                "SELECT * FROM (SELECT *, rowid AS _rid FROM messages"
+                " WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?) AS recent"
                 " ORDER BY _rid ASC",
                 (thread_id, int(anchor["rowid"]), limit),
             ).fetchall()
             return [self._message(row) for row in rows]
         rows = self._conn.execute(
-            "SELECT * FROM (SELECT rowid AS _rid, * FROM messages WHERE thread_id = ?"
-            " ORDER BY rowid DESC LIMIT ?) ORDER BY _rid ASC",
+            "SELECT * FROM (SELECT *, rowid AS _rid FROM messages WHERE thread_id = ?"
+            " ORDER BY rowid DESC LIMIT ?) AS recent ORDER BY _rid ASC",
             (thread_id, limit),
         ).fetchall()
         return [self._message(row) for row in rows]
@@ -1708,10 +1735,10 @@ class AgentStore:
             clauses.append("session_id = ?")
             params.append(session_id)
         for term in terms:
-            escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = term.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
             clauses.append(
-                "lower(code || ' ' || title || ' ' || summary || ' ' || acceptance"
-                " || ' ' || scope) LIKE ? ESCAPE '\\'"
+                "lower(CONCAT(code, ' ', title, ' ', summary, ' ', acceptance,"
+                " ' ', scope)) LIKE ? ESCAPE '!'"
             )
             params.append(f"%{escaped}%")
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
@@ -1729,8 +1756,8 @@ class AgentStore:
         clauses: list[str] = []
         params: list[Any] = []
         for term in terms:
-            escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            clauses.append("lower(title || ' ' || summary) LIKE ? ESCAPE '\\'")
+            escaped = term.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            clauses.append("lower(CONCAT(title, ' ', summary)) LIKE ? ESCAPE '!'")
             params.append(f"%{escaped}%")
         params.append(models.bounded_limit(limit, 5, 20))
         rows = self._conn.execute(
@@ -1868,11 +1895,14 @@ class AgentStore:
             clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             params.extend(statuses)
         # Detail views need stable numbering across retries, including released sessions.
-        params.append(-1 if work_id and limit is None else models.bounded_limit(limit, 50, 500))
+        no_limit = bool(work_id and limit is None)
+        if not no_limit:
+            params.append(models.bounded_limit(limit, 50, 500))
         rows = self._conn.execute(
             "SELECT * FROM worker_sessions"
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
-            + " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            + " ORDER BY created_at DESC, rowid DESC"
+            + ("" if no_limit else " LIMIT ?"),
             params,
         ).fetchall()
         return [self._session(row) for row in rows]
@@ -1995,11 +2025,24 @@ class AgentStore:
 
     def due_previews(self, now: float) -> list[str]:
         rows = self._conn.execute(
-            "SELECT substr(key, 10) FROM agent_meta WHERE key LIKE 'delivery:%'"
-            " AND json_extract(value, '$.state') IN ('ready', 'expiring', 'expire_failed')"
-            " AND json_extract(value, '$.expires_at') <= ?", (now,),
-        )
-        return [row[0] for row in rows]
+            "SELECT key, value FROM agent_meta WHERE key LIKE 'delivery:%'"
+        ).fetchall()
+        due: list[str] = []
+        ready_states = {"ready", "expiring", "expire_failed"}
+        for row in rows:
+            data = _json_object(row["value"])
+            if str(data.get("state") or "") not in ready_states:
+                continue
+            expires_at = data.get("expires_at")
+            if expires_at is None:
+                continue
+            try:
+                expires = float(expires_at)
+            except (TypeError, ValueError):
+                continue
+            if expires <= now:
+                due.append(str(row["key"])[9:])
+        return due
 
     def delivery_state(self, sid: str) -> dict | None:
         row = self._conn.execute(
@@ -2513,8 +2556,9 @@ class AgentStore:
             params.append(work_id)
         params.append(models.bounded_limit(limit, 50, models.MAX_DECISION_ROWS))
         rows = self._conn.execute(
-            "SELECT * FROM (SELECT rowid AS _rid, * FROM decisions" + where +
-            " ORDER BY created_at DESC, _rid DESC LIMIT ?) ORDER BY created_at ASC, _rid ASC",
+            "SELECT * FROM (SELECT *, rowid AS _rid FROM decisions" + where +
+            " ORDER BY created_at DESC, _rid DESC LIMIT ?) AS recent"
+            " ORDER BY created_at ASC, _rid ASC",
             params,
         ).fetchall()
         return [self._decision(row) for row in rows]

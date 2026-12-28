@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **MySQL persistence backend.** Setting `SKEIN_MYSQL_HOST` (plus `SKEIN_MYSQL_PORT`,
+  `SKEIN_MYSQL_DATABASE`, `SKEIN_MYSQL_USER`, `SKEIN_MYSQL_PASSWORD`) moves AgentStore and
+  Project Hub onto one MySQL database through PyMySQL, with TLS, SQLite-compatible SQL
+  translation, per-project table prefixes (`p_<hash>_`), generated columns for partial
+  unique constraints, and fresh schema v2 DDL. SQLite stays the default for local and
+  offline use. `deploy/scripts/backup-mysql.py` / `restore-mysql.py` provide logical snapshots
+  with sha256 manifests and restore verification; docs/data.md documents the storage layers,
+  memory scopes and backup boundaries.
 - **Unified model access layer.** `skein/llm/` is now a layered package: `profile.py`
   (one `ModelProfile` from `SKEIN_MODEL_PROTOCOL`, `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`,
   `SKEIN_AGENT_MODEL`, role overrides), `clients.py` (`OpenAICompatModel` default and

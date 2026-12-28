@@ -3243,18 +3243,19 @@ class SuperAgent:
                 "summary": f"{len(attempts_rows)} events are retrying repeatedly (model gateway outage?)",
                 "detail": {"event_ids": [e["id"] for e in attempts_rows[:20]]},
             }
-        journal = ""
-        try:
-            row = self.store._conn.execute("PRAGMA journal_mode").fetchone()
-            journal = str(row[0]).lower() if row is not None else ""
-        except Exception:  # noqa: BLE001
+        if getattr(self.store, "backend", "sqlite") == "sqlite":
             journal = ""
-        if journal and journal != "wal":
-            findings["sqlite_not_wal"] = {
-                "severity": "error",
-                "summary": f"SQLite journal_mode is {journal}, expected wal",
-                "detail": {},
-            }
+            try:
+                row = self.store._conn.execute("PRAGMA journal_mode").fetchone()
+                journal = str(row[0]).lower() if row is not None else ""
+            except Exception:  # noqa: BLE001
+                journal = ""
+            if journal and journal != "wal":
+                findings["sqlite_not_wal"] = {
+                    "severity": "error",
+                    "summary": f"SQLite journal_mode is {journal}, expected wal",
+                    "detail": {},
+                }
 
         existing_open = {f["key"]: f for f in self.store.list_findings(status="open", limit=200)}
         changed: list[str] = []

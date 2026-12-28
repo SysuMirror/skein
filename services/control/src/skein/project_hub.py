@@ -22,6 +22,13 @@ from pydantic import Field, SecretStr
 from skein import access, architecture, frontend_trial
 from skein.agent.delivery import _link
 from skein.config import Config
+from skein.db import (
+    HUB_TABLES,
+    IntegrityError,
+    hub_mysql_schema,
+    open_mysql,
+    register_sqlite_functions,
+)
 from skein.llm import ModelError, complete_json
 from skein.projects import _unique, parse_profiles
 from skein.schemas import StrictModel
@@ -222,11 +229,24 @@ class Hub:
             and all(isinstance(pat, str) and pat for pat in self.modeling["repositories"])
         ):
             raise ValueError("invalid modeling resource")
-        path = Path(cfg.db_path).parent / "project-hub.db"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False)
-        self.db.execute("CREATE TABLE IF NOT EXISTS registry (id TEXT PRIMARY KEY, repo TEXT UNIQUE, data TEXT)")
-        self.db.execute("CREATE TABLE IF NOT EXISTS audit (at INTEGER, actor TEXT, project TEXT, action TEXT)")
+        if cfg.mysql_host:
+            self.db = open_mysql(
+                host=cfg.mysql_host,
+                port=cfg.mysql_port,
+                user=cfg.mysql_user,
+                password=cfg.mysql_password,
+                database=cfg.mysql_database,
+                tables=HUB_TABLES,
+                prefix="hub_",
+            )
+            self.db.executescript(hub_mysql_schema("hub_"))
+        else:
+            path = Path(cfg.db_path).parent / "project-hub.db"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(path, check_same_thread=False)
+            register_sqlite_functions(self.db)
+            self.db.execute("CREATE TABLE IF NOT EXISTS registry (id TEXT PRIMARY KEY, repo TEXT UNIQUE, data TEXT)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS audit (at INTEGER, actor TEXT, project TEXT, action TEXT)")
         self.locks: dict[str, asyncio.Lock] = {}
         self.tasks: dict[str, asyncio.Task] = {}
 
@@ -234,12 +254,26 @@ class Hub:
         return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM registry ORDER BY rowid")]
 
     def save(self, project: dict, actor: str, action: str):
+        repo = project["repository"].lower()
+        data = json.dumps(project)
         with self.db:
+            existing = self.db.execute(
+                "SELECT 1 FROM registry WHERE id = ?", (project["id"],)
+            ).fetchone()
+            if existing is None:
+                self.db.execute(
+                    "INSERT INTO registry (id, repo, data) VALUES(?,?,?)",
+                    (project["id"], repo, data),
+                )
+            else:
+                self.db.execute(
+                    "UPDATE registry SET repo = ?, data = ? WHERE id = ?",
+                    (repo, data, project["id"]),
+                )
             self.db.execute(
-                "INSERT INTO registry VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-                (project["id"], project["repository"].lower(), json.dumps(project)),
+                "INSERT INTO audit (at, actor, project, action) VALUES(?,?,?,?)",
+                (int(time.time()), actor, project["id"], action),
             )
-            self.db.execute("INSERT INTO audit VALUES(?,?,?,?)", (int(time.time()), actor, project["id"], action))
 
     def project(self, key: str, actor) -> dict:
         for item in self.all():
@@ -539,7 +573,7 @@ class Hub:
             p.update(await discover(repo, body.branch, self.policy))
             try:
                 self.save(p, actor.sub, "import")
-            except sqlite3.IntegrityError:
+            except (sqlite3.IntegrityError, IntegrityError):
                 raise HTTPException(409, "仓库已登记") from None
             self.locks[p["id"]] = asyncio.Lock()
             if self.modeling_allowed(p):
@@ -747,7 +781,10 @@ class Hub:
             if len(password) > 512 or bool(resource.get("credential")) != bool(password):
                 raise HTTPException(422, "请核对连接凭据")
             with self.db:
-                self.db.execute("INSERT INTO audit VALUES(?,?,?,?)", (int(time.time()), actor.sub, key, "logs"))
+                self.db.execute(
+                    "INSERT INTO audit (at, actor, project, action) VALUES(?,?,?,?)",
+                    (int(time.time()), actor.sub, key, "logs"),
+                )
             result = await invoke(resource, payload(p, plan, "logs"), password)
             # Never return raw node output or model-controlled strings to the browser.
             counts = {k: result[k] for k in ("lines", "errors", "warnings", "healthy", "unavailable")

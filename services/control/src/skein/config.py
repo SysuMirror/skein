@@ -126,6 +126,12 @@ def _integer(source: dict[str, str], key: str, default: int) -> int:
 class Config:
     # Core
     db_path: str = "data/skein.db"
+    mysql_host: str = ""
+    mysql_port: int = 3306
+    mysql_database: str = ""
+    mysql_user: str = ""
+    mysql_password: str = ""
+    db_table_prefix: str = ""
     host: str = "127.0.0.1"
     port: int = 7800
     token: str = ""
@@ -380,9 +386,25 @@ class Config:
         if llm_max_tokens < 1:
             raise ValueError("SKEIN_LLM_MAX_TOKENS must be at least 1")
         port = _integer(source, "SKEIN_PORT", base.port)
+        mysql_host = (source.get("SKEIN_MYSQL_HOST", base.mysql_host) or "").strip()
+        mysql_port = _integer(source, "SKEIN_MYSQL_PORT", base.mysql_port)
+        if not 1 <= mysql_port <= 65535:
+            raise ValueError("SKEIN_MYSQL_PORT must be between 1 and 65535")
+        mysql_database = (source.get("SKEIN_MYSQL_DATABASE", base.mysql_database) or "").strip()
+        mysql_user = (source.get("SKEIN_MYSQL_USER", base.mysql_user) or "").strip()
+        mysql_password = source.get("SKEIN_MYSQL_PASSWORD", base.mysql_password) or ""
+        if mysql_host and not mysql_database:
+            raise ValueError("SKEIN_MYSQL_DATABASE is required when SKEIN_MYSQL_HOST is set")
+        if mysql_host and not mysql_user:
+            raise ValueError("SKEIN_MYSQL_USER is required when SKEIN_MYSQL_HOST is set")
 
         return cls(
             db_path=source.get("SKEIN_DB", base.db_path),
+            mysql_host=mysql_host,
+            mysql_port=mysql_port,
+            mysql_database=mysql_database,
+            mysql_user=mysql_user,
+            mysql_password=mysql_password,
             host=source.get("SKEIN_HOST", base.host),
             port=port,
             token=source.get("SKEIN_TOKEN", base.token),
