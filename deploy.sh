@@ -9,11 +9,7 @@ if [ -n "${SKEIN_DEPLOY_ENTRYPOINT:-}" ]; then
 fi
 
 if [ -d "$ROOT/services/console" ] && command -v npm >/dev/null 2>&1; then
-  (
-    cd "$ROOT/services/console"
-    npm ci --no-audit --no-fund
-    npm run build
-  )
+  bash "$ROOT/deploy/scripts/build-console.sh" "$ROOT/services/console"
 fi
 
 export PYTHONPATH="$ROOT/services/control/src${PYTHONPATH:+:$PYTHONPATH}"

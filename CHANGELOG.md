@@ -78,6 +78,11 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - CI's private-adapter contract test no longer depends on pytest-asyncio.
+- **Console build after a checkout refresh.** `deploy/scripts/build-console.sh` is now the
+  shared console build path used by `deploy.sh` (and callable by private deploy wrappers
+  with a lock-state file). It reuses `node_modules` only when `vue-tsc` and the installed
+  package lock are actually present and match `package-lock.json`, so a refreshed or empty
+  public checkout runs `npm ci` instead of failing with `vue-tsc: not found`.
 
 ## [2.0.0] - 2026-12-23
 

@@ -9,11 +9,15 @@ worker machine. People sign in through your own identity system.
 ## Deploy script
 
 The repository root includes a foreground `deploy.sh` for platforms that pull a checkout
-and run a deploy script: it builds the console when `npm` is available and starts
+and run a deploy script: it builds the console through
+`deploy/scripts/build-console.sh` when `npm` is available and starts
 `python -m skein serve`. Deployments that need extra processes, a private login gateway or
 other site-specific logic set `SKEIN_DEPLOY_ENTRYPOINT` to an executable kept outside the
 repository; `deploy.sh` runs it with the checkout path and leaves the open-source tree
-untouched. See [configuration.md](configuration.md#core).
+untouched. `build-console.sh` takes the console directory and an optional lock-state file
+kept outside a refreshed checkout; with that state file it reuses `node_modules` only while
+the Vue toolchain and `package-lock.json` hash still match, otherwise it runs `npm ci`
+before `npm run build`. See [configuration.md](configuration.md#core).
 
 ## Docker compose
 
