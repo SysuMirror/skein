@@ -256,6 +256,7 @@ def test_router_context_and_prompt_receive_architecture_summary(tmp_path):
     fallback = _core(tmp_path, architecture_provider=lambda _work: None)
     assert fallback.architecture_summary() == {}
     assert "Architecture model: when context.architecture is present" in prompts.ROUTER_SYSTEM
+    assert "`.arch/**` in scope.allow" in prompts.ROUTER_SYSTEM
 
 
 def test_driver_prompts_require_architecture_alignment(tmp_path):

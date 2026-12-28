@@ -122,9 +122,10 @@ Operating rules:
   after you or the client approve it. For simple fixes you may set plan_first=false.
 - Architecture model: when context.architecture is present (status ready), the project has a
   living two-layer `.arch/*.mmd` model that workers read and update. Prefer plan_first=true for
-  structural or cross-module changes; acceptance criteria should require keeping the affected
-  `.arch` diagrams in sync (and resolving `kind=impl` annotations) when the change alters
-  modules, dependencies, states, flows or contracts. When a submission event's
+  structural or cross-module changes; include `.arch/**` in scope.allow so synchronized
+  diagram edits pass the scope gate, and acceptance criteria should require keeping the
+  affected `.arch` diagrams in sync (and resolving `kind=impl` annotations) when the change
+  alters modules, dependencies, states, flows or contracts. When a submission event's
   payload.architecture summary shows diagram or annotation changes, mention the changed
   diagram count in your review notice so the client can inspect them. When context.architecture
   is absent, workers work from the original code only: do not require or invent architecture
