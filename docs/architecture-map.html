@@ -307,7 +307,7 @@
       mod: 'SKEIN_AGENT_REPO', desc: '被 Worker 修改的 git 仓库：worktree add / commit / diff 由 Driver 执行（作者 Skein Worker）；通过验收的分支保留供人合并，拒绝/取消/失败时 worktree 与 home 被清理；Skein 从不自动合入。'},
 
     modelgw: {label: '模型网关', sub: 'OpenAI-compatible · 单客户端', x: 1615, y: 84, w: 290, h: 64,
-      mod: 'llm.py', desc: 'Router 的模型调用走 SKEIN_LLM_BASE / KEY + SKEIN_AGENT_MODEL 的 OpenAI 兼容网关（max_tokens、extra_body、JSON 抽取、错误封装）；Worker 的编码 Agent 可用自己的网关，凭据经 SKEIN_AGENT_ENV 按名透传，不进入控制面或模型上下文。'},
+      mod: 'llm/profile.py · llm/clients.py · llm/json_reply.py · llm/worker_env.py', desc: '统一模型接入层：profile.py 统一描述协议（SKEIN_MODEL_PROTOCOL 默认 openai，可选 anthropic）、URL、Key、模型与角色模型覆盖；clients.py 以同一 ChatModel 接口提供 OpenAI Chat Completions 与 Anthropic Messages 适配器、错误映射、URL 归一与思考模型预算重试；json_reply.py 收敛空回复重试与 JSON 修复；worker_env.py 把同一连接注入本地/容器 Worker 编码 Agent（SKEIN_MODEL_* 及 OPENAI_*/ANTHROPIC_*），显式 env 或 SKEIN_AGENT_ENV 可覆盖，控制面令牌永不进入 Worker。'},
     idp: {label: '外部身份系统', sub: 'SSO · 可信反代头 · plugin', x: 1615, y: 170, w: 290, h: 58,
       mod: 'auth_providers/http.py · headers.py · claims.py', desc: '部署方的身份提供方：http 会话校验/撤销 API、可信反代头或 module 插件；claims 把角色/管理员标志/组映射为 owner/admin/member；Skein 不保存密码、不签发登录会话；SKEIN_REQUIRE_AUTH=1 时未配置真实 provider 拒绝启动。'},
     watchdog: {label: 'Watchdog 外部控制回路', sub: 'brief · findings · 可选模型研判 · 默认关', x: 1615, y: 264, w: 290, h: 92,

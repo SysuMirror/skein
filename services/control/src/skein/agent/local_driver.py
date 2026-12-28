@@ -83,6 +83,7 @@ class LocalWorktreeWorkerDriver:
         stall_timeout_s: float = 0.0,
         env: dict[str, str] | None = None,
         pass_through: tuple[str, ...] = (),
+        model_env: dict[str, str] | None = None,
         agent_timeout_s: float = 900.0,
         verify_timeout_s: float = 300.0,
     ) -> None:
@@ -94,6 +95,9 @@ class LocalWorktreeWorkerDriver:
         self.verify_rules = verify_rules or {}
         self.stall_timeout_s = stall_timeout_s
         self.env = dict(env or {})
+        # Unified model access: the worker coding agent receives the same model
+        # connection as the control plane unless pass-through or explicit env overrides.
+        self.model_env = {str(k): str(v) for k, v in (model_env or {}).items()}
         self.pass_through = tuple(pass_through)
         self.agent_timeout_s = agent_timeout_s
         self.verify_timeout_s = verify_timeout_s
@@ -104,8 +108,9 @@ class LocalWorktreeWorkerDriver:
 
     @property
     def _base_env(self) -> dict[str, str]:
+        env = dict(self.model_env)
         keys = {*_OS_ENV, *self.pass_through}
-        env = {key: os.environ[key] for key in keys if key in os.environ}
+        env.update({key: os.environ[key] for key in keys if key in os.environ})
         env.update(self.env)
         env.setdefault("GIT_AUTHOR_NAME", "Skein Worker")
         env.setdefault("GIT_AUTHOR_EMAIL", "skein-worker@localhost")

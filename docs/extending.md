@@ -6,7 +6,7 @@ change.
 | Extension point | Interface | Where | Selected by |
 | --- | --- | --- | --- |
 | Login / identity | `Authenticator` (`skein/auth.py`) | `skein/auth_providers/` or a `module:` plugin | `SKEIN_AUTH_PROVIDER=http`, `headers`, `module:<module>:<factory>`, `none` |
-| Model gateway | `ChatModel` (`skein/llm.py`) | `OpenAICompatModel` | `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`, `SKEIN_AGENT_MODEL` |
+| Model gateway | `ChatModel` (`skein/llm/clients.py`) | `OpenAICompatModel`, `AnthropicCompatModel` | `SKEIN_MODEL_PROTOCOL` (default `openai`), `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`, `SKEIN_AGENT_MODEL` |
 | Worker execution plane | `WorkerDriver` (`skein/agent/worker.py`) | `LocalWorktreeWorkerDriver`, `ContainerWorkerDriver`, `RemoteDaemonWorkerDriver` | `SKEIN_AGENT_WORKER=off\|local\|container\|daemon` |
 | Coding agent | any CLI command | `SKEIN_AGENT_COMMAND` | JSON argv |
 | Verification | any shell command | `SKEIN_AGENT_VERIFY` | string |
@@ -31,10 +31,16 @@ class ChatModel(Protocol):
     async def complete(self, model: str, messages: list[dict]) -> ChatResult: ...
 ```
 
-`OpenAICompatModel` works with any OpenAI-compatible `/chat/completions` gateway and is
-built from `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`, `SKEIN_LLM_MAX_TOKENS` and
-`SKEIN_LLM_EXTRA_BODY`. To use a different protocol, implement `ChatModel` and pass your
-client as `SuperAgent(store, model_client=…)` in `build_agent` (`__main__.py`). Router token
+The unified model access layer in `skein/llm/` has four layers: `profile.py` describes the
+connection (`ModelProfile`, built from `SKEIN_MODEL_PROTOCOL`, `SKEIN_LLM_BASE`,
+`SKEIN_LLM_KEY`, `SKEIN_AGENT_MODEL`, `SKEIN_LLM_MAX_TOKENS`, `SKEIN_LLM_EXTRA_BODY`);
+`clients.py` adapts wire protocols (`OpenAICompatModel` for Chat Completions — the default —
+and `AnthropicCompatModel` for Messages) behind `ChatModel`; `json_reply.py` owns structured
+JSON completion with one empty-reply retry and one repair; `worker_env.py` projects the same
+profile into the environment of worker coding agents (`SKEIN_MODEL_*` plus `OPENAI_*` or
+`ANTHROPIC_*` names). `build_model_client(profile)` selects the adapter. To add a protocol,
+implement `ChatModel` and extend the profile/factory; to replace the client entirely, pass
+your own `SuperAgent(store, model_client=…)` in `build_agent` (`__main__.py`). Router token
 usage is stored on `turns`.
 
 ## WorkerDriver

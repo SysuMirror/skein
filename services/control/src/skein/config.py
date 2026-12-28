@@ -135,7 +135,8 @@ class Config:
     api_docs: bool = False
     log_format: str = "text"
 
-    # Router model gateway (OpenAI-compatible)
+    # Unified model access (control plane + worker coding agents)
+    model_protocol: str = "openai"
     llm_base: str = ""
     llm_key: str = ""
     llm_max_tokens: int = 1200
@@ -370,6 +371,11 @@ class Config:
                 raise ValueError("SKEIN_AUTH_SESSION_COOKIE is required for the http provider")
         auth_timeout = _number(source, "SKEIN_AUTH_TIMEOUT", base.auth_timeout_s)
         cache_ttl = _number(source, "SKEIN_AUTH_CACHE_TTL", base.auth_cache_ttl_s)
+        model_protocol = (
+            source.get("SKEIN_MODEL_PROTOCOL", base.model_protocol) or "openai"
+        ).strip().lower()
+        if model_protocol not in ("openai", "anthropic"):
+            raise ValueError("SKEIN_MODEL_PROTOCOL must be 'openai' or 'anthropic'")
         llm_max_tokens = _integer(source, "SKEIN_LLM_MAX_TOKENS", base.llm_max_tokens)
         if llm_max_tokens < 1:
             raise ValueError("SKEIN_LLM_MAX_TOKENS must be at least 1")
@@ -385,6 +391,7 @@ class Config:
             projects_file=source.get("SKEIN_PROJECTS_FILE", "").strip(),
             api_docs=_flag(source, "SKEIN_DOCS", False),
             log_format=(source.get("SKEIN_LOG_FORMAT", base.log_format) or "text").strip().lower(),
+            model_protocol=model_protocol,
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
             llm_max_tokens=llm_max_tokens,

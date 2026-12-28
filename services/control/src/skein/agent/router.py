@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from skein.agent import context, models, prompts
 from skein.agent.store import AgentStore
-from skein.llm import ChatModel, ModelError, parse_json_object
+from skein.llm import ChatModel, complete_json
 
 if TYPE_CHECKING:
     from skein.agent.service import SuperAgent
@@ -199,43 +199,23 @@ class RouterLoop:
         client = self._model_client
         assert client is not None
         model = str(getattr(self._core, "model", "") or self._fallback_model)
-        prompt_tokens = 0
-        completion_tokens = 0
-        result = await client.complete(model, messages)
-        prompt_tokens += int(result.prompt_tokens or 0)
-        completion_tokens += int(result.completion_tokens or 0)
-        if not str(result.content or "").strip():
-            result = await client.complete(model, messages)
-            prompt_tokens += int(result.prompt_tokens or 0)
-            completion_tokens += int(result.completion_tokens or 0)
-        parsed = parse_json_object(result.content)
-        if parsed is None:
-            try:
-                corrected = await client.complete(
-                    model,
-                    [
-                        *messages,
-                        {"role": "assistant", "content": str(result.content or "")},
-                        {
-                            "role": "user",
-                            "content": (
-                                "Return only the JSON object described in the system"
-                                " prompt, with replies and actions. No prose."
-                            ),
-                        },
-                    ],
-                )
-            except ModelError:
-                corrected = None
-            if corrected is not None:
-                prompt_tokens += int(corrected.prompt_tokens or 0)
-                completion_tokens += int(corrected.completion_tokens or 0)
-                parsed = parse_json_object(corrected.content)
-                if parsed is not None:
-                    result = corrected
-        if parsed is None:
-            raise ValueError("model did not return a JSON object")
-        return parsed, str(result.content or ""), prompt_tokens, completion_tokens
+        reply = await complete_json(
+            client,
+            model,
+            messages,
+            repair=lambda _issue, text: [
+                *messages,
+                {"role": "assistant", "content": text},
+                {
+                    "role": "user",
+                    "content": (
+                        "Return only the JSON object described in the system"
+                        " prompt, with replies and actions. No prose."
+                    ),
+                },
+            ],
+        )
+        return reply.value, reply.text, reply.prompt_tokens, reply.completion_tokens
 
     def _record_replies(
         self,

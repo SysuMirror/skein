@@ -31,8 +31,8 @@ file outside the repository (mode 600), listed here so operators know what exist
 | `SKEIN_TOKEN` | control plane env file | the master machine credential for `/internal/*`. It is not a human login and cannot review, decide plans or chat. |
 | `SKEIN_AUTH_CLIENT_SECRET` | control plane env file | the external identity service's client secret, if its verify/revoke API needs one |
 | `SKEIN_AUTH_PROXY_SECRET` | control plane and ingress config | proves identity headers came from the trusted proxy |
-| `SKEIN_LLM_KEY` | control plane env file | the model gateway key used by the Router |
-| `SKEIN_AGENT_ENV` | control plane env file | names of the variables forwarded to the coding-agent CLI (for example its own model key); never the control plane's own credentials |
+| `SKEIN_LLM_KEY` | control plane env file | the model gateway key used by the Router, reviewers, summaries and inherited by local/container worker agents through the unified model environment |
+| `SKEIN_AGENT_ENV` | control plane env file | names of extra variables forwarded to the coding-agent CLI (for example a tool token); overrides the inherited model environment for those names. The control plane's own token is never forwarded |
 | agent CLI credentials | per-session home or forwarded variables | whatever the coding agent needs; the agent runs in its own home directory and an OS-only environment |
 
 If a credential leaks: rotate it, then rewrite history if it was committed.

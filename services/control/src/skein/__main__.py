@@ -20,7 +20,7 @@ from skein.agent.remote_daemon_driver import RemoteDaemonWorkerDriver
 from skein.api import create_app
 from skein.auth_providers import build as build_authenticator
 from skein.config import Config
-from skein.llm import OpenAICompatModel
+from skein.llm import build_model_client, profile_from_config, worker_model_env
 from skein.project_hub import Hub
 from skein.projects import load_projects
 
@@ -35,6 +35,8 @@ def build_agent(cfg: Config) -> SuperAgent:
     """The Super Agent core from the environment: its database, model client and worker."""
     db_path = Path(cfg.db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    model_profile = profile_from_config(cfg)
+    worker_env = worker_model_env(model_profile)
     driver = None
     worktree_root = (
         Path(cfg.agent_worktrees) if cfg.agent_worktrees else db_path.parent / "worktrees"
@@ -48,6 +50,7 @@ def build_agent(cfg: Config) -> SuperAgent:
             verify_rules=cfg.agent_verify_rules,
             stall_timeout_s=cfg.agent_stall_timeout_s,
             pass_through=cfg.agent_env,
+            model_env=worker_env,
             agent_timeout_s=cfg.agent_timeout_s,
             verify_timeout_s=cfg.agent_verify_timeout_s,
         )
@@ -61,6 +64,7 @@ def build_agent(cfg: Config) -> SuperAgent:
             verify_rules=cfg.agent_verify_rules,
             stall_timeout_s=cfg.agent_stall_timeout_s,
             pass_through=cfg.agent_env,
+            model_env=worker_env,
             agent_timeout_s=cfg.agent_timeout_s,
             verify_timeout_s=cfg.agent_verify_timeout_s,
             runtime=cfg.agent_container_runtime,
@@ -75,24 +79,20 @@ def build_agent(cfg: Config) -> SuperAgent:
             timeout_s=cfg.agent_daemon_timeout_s,
         )
     logging.getLogger("skein").info(
-        "super agent core: db=%s worker=%s model=%s",
+        "super agent core: db=%s worker=%s model=%s protocol=%s",
         db_path,
         cfg.agent_worker,
-        cfg.agent_model or "-",
+        model_profile.model or "-",
+        model_profile.protocol,
     )
     return SuperAgent(
         AgentStore.open(db_path),
-        model_client=OpenAICompatModel(
-            cfg.llm_base,
-            cfg.llm_key,
-            max_tokens=cfg.llm_max_tokens,
-            extra_body=cfg.llm_extra_body,
-        ),
-        model=cfg.agent_model or "router",
+        model_client=build_model_client(model_profile),
+        model=model_profile.model or "router",
         driver=driver,
         delivery_command=cfg.agent_delivery,
         acceptance_mode=cfg.agent_acceptance,
-        reviewer_model=cfg.agent_reviewer_model,
+        reviewer_model=model_profile.reviewer_model,
         case_runners=cfg.agent_case_runners,
         chat_wait_s=cfg.chat_wait_s,
         thread_messages=cfg.thread_messages,
@@ -106,7 +106,7 @@ def build_agent(cfg: Config) -> SuperAgent:
         intake_rate_limit=cfg.intake_rate_limit,
         watchdog=cfg.watchdog,
         watchdog_interval_s=cfg.watchdog_interval_s,
-        watchdog_model=cfg.watchdog_model,
+        watchdog_model=model_profile.watchdog_model,
     )
 
 

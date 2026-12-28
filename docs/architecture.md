@@ -38,7 +38,7 @@ same decision ledger.
 
 | Module | Responsibility |
 | --- | --- |
-| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), picks `local`/`container`/`daemon` driver, loads the optional project catalog and Project Hub bindings so every project gets its own core, runs uvicorn |
+| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), builds the unified model profile/client and injects the derived model env into the `local`/`container` driver, loads the optional project catalog and Project Hub bindings so every project gets its own core, runs uvicorn |
 | `frontend_trial.py` | Built-in read-only bridge for single-file UI previews: a sandboxed iframe plus a policy-bound JSON proxy limited to whitelisted GET routes |
 | `project_hub.py` | Optional Project Hub (`/internal/hub`): repository discovery, operator-owned connection policy, drafts, trials and previews, filtered logs, sandbox status, registry and audit in `project-hub.db`, dynamic activation of project cores, background architecture modeling over `.arch/*.mmd`, and project links (manual coupling plus derived shared-environment siblings) |
 | `architecture.py` | Living architecture model over `.arch/*.mmd` (ADD / arch-model conventions): two-layer diagram classification (`context`/`domain`/`flow` above, `impl/` below), `%% @review`/`%% @reply` annotation threads, entity extraction, structural + line diffs against a base revision, snapshot summaries, bounded worker-brief context (ready model first, checkout `.arch/` fallback) and per-commit git change collection |
@@ -47,7 +47,10 @@ same decision ledger.
 | `api.py` | `create_app`: health, metrics, session (project catalog and hub capability), `/internal/logs`, the default agent router under `/internal/agent`, optional per-project routers under `/internal/projects/<key>/agent`, optional Project Hub routes, static console; lifespan runs `recover()` and starts Router/Pulse/preview reaper/Watchdog loops for every core, shutdown calls `aclose()` |
 | `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person, `project_visible` owner scoping |
 | `auth.py`, `auth_middleware.py`, `auth_providers/http.py`, `auth_providers/headers.py`, `auth_providers/claims.py` | One request middleware: master token or external authenticator (`http` session API, trusted `headers`, `module:` plugin); role/group mapping |
-| `llm.py` | One OpenAI-compatible model client and JSON extraction |
+| `llm/profile.py` | Unified model profile: protocol (`openai` default or `anthropic`), base URL normalization, key, model, role overrides (`reviewer_model`, `watchdog_model`) and `profile_from_config` |
+| `llm/clients.py` | Protocol adapters behind one `ChatModel` interface: `OpenAICompatModel` (Chat Completions) and `AnthropicCompatModel` (Messages), shared HTTP error mapping, base normalization and reasoning-budget retry; `build_model_client(profile)` |
+| `llm/json_reply.py` | `parse_json_object` and `complete_json`: one shared JSON-object completion path with bounded empty-reply retry, validation hook and repair prompt |
+| `llm/worker_env.py` | `worker_model_env(profile)`: projects the same model profile into worker coding-agent env (`SKEIN_MODEL_*` plus `OPENAI_*`/`ANTHROPIC_*` protocol names) |
 | `redact.py` | Secret-pattern redaction for text and payload keys before storage, context and memory |
 | `schemas.py` | Shared `StrictModel` request base: unknown body fields are rejected with 422 |
 | `middlewares.py` | Pure ASGI middleware: request-body limit (413) and same-site cookie guard |
@@ -64,8 +67,8 @@ same decision ledger.
 | `agent/cases.py` | Designs, cross-checks and freezes independent examples. Repeats observed failures before repair. |
 | `agent/acceptance.py` | Reviews the submitted diff and test evidence against the original request, criteria and delivered corrections. Records gaps and limits repairs on the same branch. |
 | `agent/verification.py` | Runs baseline and path-selected suites, reporting uncovered files and per-check evidence to the same approval gate on submission and rerun |
-| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, architecture model in the worker brief when modeling is complete, commit + verification, architecture change evidence per submission, optional verification rerun, workspace state file, process-tree termination, environment allowlist + `SKEIN_AGENT_ENV` pass-through |
-| `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards only configured env names |
+| `agent/local_driver.py` | `LocalWorktreeWorkerDriver`: per-session git worktree and home, coding-agent command, `SKEIN_PLAN:` parsing, architecture model in the worker brief when modeling is complete, commit + verification, architecture change evidence per submission, optional verification rerun, workspace state file, process-tree termination, environment allowlist + inherited unified model env + `SKEIN_AGENT_ENV` pass-through and explicit overrides |
+| `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards the inherited unified model env plus configured names |
 | `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
 | `agent/delivery.py` | Optional [delivery gate](delivery.md): revision-bound candidate previews, serialized integration, a separate human release of the whole integration tip, durable preview expiry reaped in the background, embedded/preview-only modes and the trusted external adapter contract |
 | `agent/service.py` | `SuperAgent` facade: optional `architecture_provider` injecting a completed architecture model into worker briefs (absent = original-code behaviour), per-work architecture history and the list of works that changed `.arch`, ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
@@ -371,7 +374,11 @@ conversation search is separate from project selection. See [console.md](console
   agent as the control process's user in a per-session worktree with its own home directory
   and an operating-system-only environment: control-plane credentials are never inherited
   and the host user's agent-CLI settings are never read; what the agent needs is forwarded
-  by name (`SKEIN_AGENT_ENV`). Use it only for trusted repositories.
+  by name (`SKEIN_AGENT_ENV`). The unified model connection (base URL, model, and the key
+  from `SKEIN_LLM_KEY`) is injected for the worker coding agent unless an explicit worker env
+  or forwarded name overrides it, so the control-plane token still never reaches the worker;
+  remote daemon hosts configure their own model environment. Use it only for trusted
+  repositories.
 - **Containers add a real boundary.** `ContainerWorkerDriver` bind-mounts only the session
   worktree and home, defaults the network to `none`, forwards only configured env names and
   runs verification inside the same container.

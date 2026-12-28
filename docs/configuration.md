@@ -71,17 +71,30 @@ and returns an object with `name` and `async authenticate(request) -> Principal 
 It may also expose `login_url`, `logout_url`, `session_cookie`, `async logout(request)` and
 `async aclose()`. The built-in classes live in `skein.auth_providers`.
 
-## Router model
+## Unified model access
 
-One OpenAI-compatible gateway serves the Router's turns (structured JSON replies, read-only
-tool rounds, rolling summaries).
+One model connection serves every model consumer: Router turns (structured JSON replies,
+read-only tool rounds), acceptance/review agents, independent case design, rolling
+summaries, Watchdog analysis, hub intent classification, and local/container worker coding
+agents. Only the base URL, key, model and (optionally) the protocol are needed.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key for any OpenAI-compatible `/chat/completions` endpoint (the protocol is fixed to OpenAI chat completions; a base ending in the full `/chat/completions` path or a trailing slash is accepted). Without them (or without `SKEIN_AGENT_MODEL`) every Router turn reports an error and events wait for a retry. Reasoning models that stop at the token limit with no visible content are retried once with a larger budget |
-| `SKEIN_AGENT_MODEL` | empty | Model name the Router calls |
-| `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
-| `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every model request, for example `{"chat_template_kwargs":{"enable_thinking":false}}` to turn thinking off for the Router's short structured calls |
+| `SKEIN_MODEL_PROTOCOL` | `openai` | Wire protocol of the unified model layer: `openai` (Chat Completions, the default) or `anthropic` (Messages). The same choice selects the worker environment names (`OPENAI_*` or `ANTHROPIC_*`) |
+| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key. For `openai`, any `/chat/completions` endpoint (a trailing slash or full `/chat/completions` suffix is accepted); for `anthropic`, any `/v1/messages` endpoint (a full `/v1/messages` suffix is accepted). Without them (or without `SKEIN_AGENT_MODEL`) every Router turn reports an error and events wait for a retry. Reasoning models that stop at the token limit with no visible content are retried once with a larger budget |
+| `SKEIN_AGENT_MODEL` | empty | Model name used for Router turns and, unless overridden, reviews, summaries and workers |
+| `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one control-plane model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
+| `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every control-plane model request, for example `{"thinking":{"type":"disabled"}}` when a gateway supports turning thinking off for short structured calls |
+
+**Worker model inheritance.** `build_agent` derives the worker coding-agent environment from
+the same profile: `SKEIN_MODEL_PROTOCOL`, `SKEIN_MODEL_BASE_URL`, `SKEIN_MODEL_API_KEY` and
+`SKEIN_MODEL_MODEL`, plus the protocol-standard names (`OPENAI_BASE_URL`, `OPENAI_API_KEY`,
+`OPENAI_MODEL` for `openai`; `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` for `anthropic`). Explicitly configured worker `env`
+overrides these, and an explicitly forwarded `SKEIN_AGENT_ENV` name from the host
+environment overrides them too. Remote `daemon` workers do not receive the key over HTTP;
+export the same protocol variables on the daemon host and forward their names with its
+`--agent-env` flag instead.
 
 ## Conversations, context, proactive feedback and memory
 
@@ -108,7 +121,7 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_WORKER` | `off` | `off`, `local`, `container`, or `daemon`. Without a worker the Router can chat, plan and remember but cannot execute work. `local`/`container` require `SKEIN_AGENT_REPO` and `SKEIN_AGENT_COMMAND`; `container` also requires an image; `daemon` requires URL and token |
 | `SKEIN_AGENT_REPO` | empty | Repository the workers change; required for `local` and `container` |
 | `SKEIN_AGENT_COMMAND` | `[]` | JSON argv of the coding-agent command; required for `local`/`container`. `{prompt}` receives the task, otherwise the task is appended as the last argument |
-| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded to the agent. Nothing else is: the agent starts from an operating-system-only environment with its own home directory, never inherits the control plane's credentials and never reads the host user's agent-CLI settings |
+| `SKEIN_AGENT_ENV` | empty | Comma-separated variable names forwarded from the control process to the agent (for example a tool token). The agent starts from an operating-system-only environment with its own home directory, plus the inherited model-connection variables described under [Unified model access](#unified-model-access). Forwarded and explicitly configured names override inherited values; control-plane credentials are never inherited and host agent-CLI settings are never read |
 | `SKEIN_AGENT_VERIFY` | empty | Command run in the worktree/container before a submission is offered for review; its result is recorded with the submission. Empty skips the baseline |
 | `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
 | `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree/container) and reported as a failed worker |

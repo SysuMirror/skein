@@ -19,7 +19,7 @@ in through providers and configuration.
 | `background.py` | `TaskSupervisor`: background loops cancelled and awaited at shutdown |
 | `logbuf.py` | In-process log ring and optional JSON line format |
 | `metrics.py` | Prometheus text counts rendered from the store snapshot |
-| `llm.py` | One OpenAI-compatible model client and JSON extraction |
+| `llm/profile.py`, `llm/clients.py`, `llm/json_reply.py`, `llm/worker_env.py` | Unified model access layer: profile/config, OpenAI and Anthropic protocol adapters, shared JSON-reply retry/repair, and worker model environment derivation |
 | `agent/` | The Super Agent core (see [architecture.md](architecture.md)): `models.py`, `store.py`, `context.py`, `prompts.py`, `router.py`, `worker.py`, `local_driver.py`, `container_driver.py`, `remote_daemon_driver.py`, `daemon.py`, `service.py`, `api.py` |
 
 ## Routes

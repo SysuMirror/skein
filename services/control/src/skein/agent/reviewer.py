@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from skein import redact
-from skein.llm import ChatModel, parse_json_object
+from skein.llm import ChatModel, complete_json
 
 AREAS = ("correctness", "maintainability", "tests")
 QUALITY = """You are the independent code reviewer. Inspect the candidate changes, not the
@@ -168,19 +168,23 @@ class AcceptanceAgent:
         language = ""
         if any(re.search(r"[\u4e00-\u9fff]", text) for text in request):
             language = "\n所有 reason 和 fix 必须用简体中文，保留必要的代码标识符。"
+        if self.client is None:
+            raise RuntimeError("reviewer not configured")
         messages = [
             {"role": "system", "content": QUALITY + language},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ]
-        for attempt in range(2):
-            content = await self.complete(messages)
-            try:
-                checks = _checks(parse_json_object(content), areas, changes, rules)
-                break
-            except ValueError as exc:
-                if attempt:
-                    raise
-                messages.append({"role": "user", "content": f"Invalid review ({exc}). Return corrected JSON."})
+        reply = await complete_json(
+            self.client,
+            self.model,
+            messages,
+            validate=lambda parsed: _checks(parsed, areas, changes, rules),
+            repair=lambda issue, _text: [
+                *messages,
+                {"role": "user", "content": f"Invalid review ({issue}). Return corrected JSON."},
+            ],
+        )
+        checks = reply.value
         if hint := _repeated_setup(changes):
             checks.append(hint)
         blocked = any(c["verdict"] in ("block", "uncertain") for c in checks)

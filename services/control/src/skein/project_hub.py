@@ -22,7 +22,7 @@ from pydantic import Field, SecretStr
 from skein import access, architecture, frontend_trial
 from skein.agent.delivery import _link
 from skein.config import Config
-from skein.llm import ModelError, parse_json_object
+from skein.llm import ModelError, complete_json
 from skein.projects import _unique, parse_profiles
 from skein.schemas import StrictModel
 
@@ -167,7 +167,7 @@ async def intention(body: Proposal, agent) -> str:
     if "隔离" in text:
         return "stack"
     try:
-        result = await agent.model_client.complete(agent.model, [
+        reply = await complete_json(agent.model_client, agent.model, [
             {"role": "system", "content": (
                 'Return JSON {"mode":"..."} only. Classify intent as inspect (read deployed status), '
                 'frontend (UI with shared test API), stack (isolated full application), '
@@ -175,7 +175,8 @@ async def intention(body: Proposal, agent) -> str:
             )},
             {"role": "user", "content": text},
         ])
-        mode = parse_json_object(result.content).get("mode")
+        parsed = reply.value if isinstance(reply.value, dict) else {}
+        mode = parsed.get("mode")
         if mode in MODES:
             return mode
     except (ModelError, ValueError, AttributeError, TypeError) as exc:

@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Unified model access layer.** `skein/llm/` is now a layered package: `profile.py`
+  (one `ModelProfile` from `SKEIN_MODEL_PROTOCOL`, `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`,
+  `SKEIN_AGENT_MODEL`, role overrides), `clients.py` (`OpenAICompatModel` default and
+  `AnthropicCompatModel`, shared error mapping and reasoning-budget retry),
+  `json_reply.py` (one `complete_json` retry/repair path shared by Router, reviewer and
+  hub intent) and `worker_env.py` (projects the same connection into local/container worker
+  coding-agent environments as `SKEIN_MODEL_*` plus `OPENAI_*`/`ANTHROPIC_*`, with explicit
+  worker env and pass-through precedence). The default protocol stays OpenAI-compatible;
+  `SKEIN_MODEL_PROTOCOL=anthropic` lets a single URL/key/model serve both the control plane
+  and Anthropic-speaking worker CLIs.
 - **Gateway compatibility.** `SKEIN_LLM_BASE` accepts a trailing slash or a full
   `/chat/completions` endpoint; reasoning models that exhaust the reply budget with empty
   content are retried once with a larger token budget; gateway HTTP errors keep the status

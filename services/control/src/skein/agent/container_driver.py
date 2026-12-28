@@ -33,6 +33,7 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
         stall_timeout_s: float = 0.0,
         env: dict[str, str] | None = None,
         pass_through: tuple[str, ...] = (),
+        model_env: dict[str, str] | None = None,
         agent_timeout_s: float = 900.0,
         verify_timeout_s: float = 300.0,
         runtime: str | Sequence[str] = "docker",
@@ -51,6 +52,7 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
             stall_timeout_s=stall_timeout_s,
             env=env,
             pass_through=pass_through,
+            model_env=model_env,
             agent_timeout_s=agent_timeout_s,
             verify_timeout_s=verify_timeout_s,
         )
@@ -65,7 +67,7 @@ class ContainerWorkerDriver(LocalWorktreeWorkerDriver):
         self.container_options = [str(item) for item in container_options]
 
     def _container_env(self) -> dict[str, str]:
-        env: dict[str, str] = {}
+        env: dict[str, str] = {k: v for k, v in self.model_env.items() if k != "HOME"}
         for key in self.pass_through:
             if key in os.environ and key != "HOME":
                 env[key] = os.environ[key]
