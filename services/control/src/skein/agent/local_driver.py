@@ -298,6 +298,22 @@ class LocalWorktreeWorkerDriver:
         return summary, {"summary": text.strip()[-2000:]}
 
     @staticmethod
+    def _arch_note(work: WorkSnapshot, phase: str) -> str:
+        if not str((work.architecture or {}).get("text") or "").strip():
+            return ""
+        if phase == "plan":
+            return (
+                "\nThis project has a complete architecture model (see the brief above). "
+                "Your plan must name the affected .arch/*.mmd diagrams, list nodes/contracts "
+                "that need kind=impl annotations, and show the change stays inside the diagram "
+                "boundaries and invariants.\n"
+            )
+        return (
+            "\nKeep the affected .arch/*.mmd diagrams in sync with structural changes in the "
+            "same commit as the code, following the architecture model in the brief above.\n"
+        )
+
+    @staticmethod
     def _work_brief(work: WorkSnapshot) -> str:
         brief = (
             f"Work item {work.code}: {work.title}\n"
@@ -321,7 +337,7 @@ class LocalWorktreeWorkerDriver:
         feedback = f"\nManager/client feedback on the previous plan:\n{note}\n" if note else ""
         prompt = f"""PLAN_ONLY
 {self._work_brief(work)}
-{feedback}
+{self._arch_note(work, "plan")}{feedback}
 Investigate the repository with read-only tools. Do not edit files, do not commit.
 Produce a concrete implementation plan (analysis, steps, files, risks, verification).
 End your final message with exactly one line:
@@ -588,7 +604,7 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             session,
             work,
             f"""IMPLEMENT
-{self._work_brief(work)}
+{self._work_brief(work)}{self._arch_note(work, "implement")}
 Implement the work item in this worktree, run the verification command, commit all
 changes, and stop. Do not push.
 """,
@@ -625,7 +641,7 @@ changes, and stop. Do not push.
             session,
             work,
             f"""IMPLEMENT
-{self._work_brief(work)}
+{self._work_brief(work)}{self._arch_note(work, "implement")}
 Approved plan:
 {json.dumps(report.proposal, ensure_ascii=False)}
 Manager/client note: {note or '-'}
@@ -657,7 +673,7 @@ changes, and stop. Do not push.
             session,
             work,
             f"""IMPLEMENT
-{self._work_brief(work)}
+{self._work_brief(work)}{self._arch_note(work, "implement")}
 Continue from the existing edits and commits in this worktree. Apply the following
 updates in order. Later corrections supersede earlier conflicting requirements.
 Keep all unaffected requirements and tests. Verify the combined result.

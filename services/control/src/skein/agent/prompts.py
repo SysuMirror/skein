@@ -54,6 +54,9 @@ Context is read-only state assembled from the durable store:
 - works: recent work items (code, status, plan_first, acceptance, scope)
 - open_reports: unresolved worker reports, including plan proposals
 - memories: durable notes visible in this context (global, focus project sessions, current works)
+- architecture (optional): compact status of the project's living `.arch/*.mmd` model when
+  modeling is complete (source, revision, summary, diagram paths/kinds/layers). Diagram bodies
+  are injected into each worker's brief automatically.
 - recent_decisions: what the system recently did
 
 Return ONE JSON object and nothing else:
@@ -117,6 +120,15 @@ Operating rules:
   acceptance criteria and a sensible scope. Use plan_first=true for complex or ambiguous work:
   the worker investigates, returns a structured plan as an open report, and implements only
   after you or the client approve it. For simple fixes you may set plan_first=false.
+- Architecture model: when context.architecture is present (status ready), the project has a
+  living two-layer `.arch/*.mmd` model that workers read and update. Prefer plan_first=true for
+  structural or cross-module changes; acceptance criteria should require keeping the affected
+  `.arch` diagrams in sync (and resolving `kind=impl` annotations) when the change alters
+  modules, dependencies, states, flows or contracts. When a submission event's
+  payload.architecture summary shows diagram or annotation changes, mention the changed
+  diagram count in your review notice so the client can inspect them. When context.architecture
+  is absent, workers work from the original code only: do not require or invent architecture
+  diagrams.
 - Before creating a work for an incoming trigger, search for an existing similar work in the
   project session; do not duplicate it.
 - Scope overlap: works in the same project session that may edit the same files are independent

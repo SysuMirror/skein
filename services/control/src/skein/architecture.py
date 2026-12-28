@@ -724,12 +724,27 @@ def brief_for(snapshot: dict[str, Any], limit: int = MAX_BRIEF_CHARS) -> str:
         key=lambda item: (0 if item.get("layer") == "architecture" else 1, item.get("path") or ""),
     )
     header = (
-        f"Architecture model is complete ({len(ordered)} diagrams under .arch/). "
-        "Treat it as the structural source of truth while changing code:\n"
-        "- Keep module boundaries and dependency directions shown in the diagrams.\n"
-        "- When your change alters structure, update the affected .arch/*.mmd diagrams in the same commit.\n"
-        "- Do not duplicate parallel flows; extract shared protocols (Rule of Two).\n"
-        "- Record unresolved code/diagram mismatches as %% @review annotations instead of silently bypassing the design.\n"
+        f"The living architecture model under .arch/ is complete ({len(ordered)} diagrams). "
+        "It is the shared structural source of truth for people, the Router and every worker; "
+        "treat it as authoritative intent before and while you change code.\n"
+        "How to work with it:\n"
+        "1. Read the relevant diagrams first. Respect module boundaries, dependency directions, "
+        "domain concepts, state machines and cross-boundary contracts shown there; never add "
+        "layer-skipping dependencies or hidden persistence/state the model does not declare.\n"
+        "2. When your change alters structure, contracts, states or flows, update the affected "
+        ".arch/*.mmd diagrams in the SAME commit as the code (diagram intent first, then code). "
+        "Keep diagrams language-agnostic and low-entropy: business/mechanism intent only, no "
+        "function signatures, struct/JSON literals, if-expressions or private helper names.\n"
+        "3. If the diagram leads the code (a staged refactor), mark the affected nodes/steps "
+        "with a Mermaid comment: `%% @review id=r1 author=ai:<role> kind=impl status=open "
+        "targets=<NodeIds> | <what code must change>`; mark it `status=resolved` once done.\n"
+        "4. If code and diagram disagree, or the design cannot be implemented without inventing "
+        "undocumented state, add `kind=drift` and explain instead of silently bypassing the model.\n"
+        "5. Do not copy parallel flows or structures: if the same skeleton appears twice, extract "
+        "one shared protocol/diagram (Rule of Two). Keep one living model under .arch/; "
+        ".arch/.evolve/ is a temporary sandbox and must not be committed.\n"
+        "6. Other workers may be changing other diagrams on parallel branches: touch only the "
+        "diagrams your change needs and do not rewrite unrelated nodes.\n"
     )
     budget = max(0, limit - len(header))
     used = 0
@@ -746,6 +761,15 @@ def brief_for(snapshot: dict[str, Any], limit: int = MAX_BRIEF_CHARS) -> str:
     return (header + "".join(blocks)).strip()
 
 
+def _diagram_index(snapshot: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        {"path": str(item.get("path") or ""), "kind": str(item.get("kind") or "OTHER"),
+         "layer": str(item.get("layer") or "architecture")}
+        for item in (snapshot.get("diagrams") or [])
+        if isinstance(item, dict) and item.get("path")
+    ][:MAX_DIAGRAMS]
+
+
 def context_from_files(files: dict[str, str], *, source: str) -> dict[str, Any] | None:
     """Worker context dict from ``{path: mermaid}``; ``None`` when nothing is modeled."""
     if not files:
@@ -758,6 +782,7 @@ def context_from_files(files: dict[str, str], *, source: str) -> dict[str, Any] 
         "source": source,
         "revision": snapshot["revision"],
         "summary": snapshot["summary"],
+        "diagrams": _diagram_index(snapshot),
         "text": brief_for(snapshot),
     }
 
@@ -770,6 +795,7 @@ def context_from_snapshot(snapshot: dict[str, Any] | None, *, source: str) -> di
         "source": source,
         "revision": str(snapshot.get("revision") or ""),
         "summary": snapshot.get("summary") or {},
+        "diagrams": _diagram_index(snapshot),
         "text": brief_for(snapshot),
     }
 
@@ -855,20 +881,47 @@ def _is_arch_file(path: str) -> bool:
     return _valid_relative_path(relative)
 
 
+async def tree_revision(git: GitRunner, revision: str) -> str:
+    """Content revision of the whole ``.arch/`` tree at one commit (empty when absent)."""
+    if not revision:
+        return ""
+    try:
+        raw = await git("ls-tree", "-r", "--name-only", "-z", revision, "--", ARCH_DIR)
+    except Exception:  # noqa: BLE001 - missing commit or no .arch tree
+        return ""
+    paths = sorted(
+        path.replace("\\", "/") for path in raw.split("\0")
+        if path and _is_arch_file(path.replace("\\", "/"))
+    )[:MAX_DIAGRAMS]
+    parts: list[str] = []
+    for path in paths:
+        try:
+            content = await git("cat-file", "-p", f"{revision}:{path}")
+        except Exception:  # noqa: BLE001, S112 - unreadable blob is skipped
+            continue
+        parts.append(f"{path[len(ARCH_DIR) + 1 :]}\0{content}")
+    if not parts:
+        return ""
+    return sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 async def collect_git_changes(
     git: GitRunner, base: str, head: str, *, modeled: bool = False
 ) -> dict[str, Any]:
     """Collect ``.arch`` changes between two commits of a worktree.
 
     ``git`` is the driver's async git runner (arguments only, no shell). Returns
-    a submission-level evidence record: ``{modeled, base, head, diagrams,
-    changed, added_lines, removed_lines, annotations}``. Diagram entries carry
-    the same structural + line diff as :func:`compute_diagram_diff`.
+    a submission-level evidence record: ``{modeled, base, head, base_revision,
+    after_revision, diagrams, changed, added_lines, removed_lines,
+    annotations}``. Diagram entries carry the same structural + line diff as
+    :func:`compute_diagram_diff` plus the annotation-stripped ``after`` body.
     """
     result: dict[str, Any] = {
         "modeled": bool(modeled),
         "base": base,
         "head": head,
+        "base_revision": "",
+        "after_revision": "",
         "diagrams": [],
         "changed": 0,
         "added_lines": 0,
@@ -876,7 +929,11 @@ async def collect_git_changes(
         "annotations": {"added": 0, "resolved": 0, "removed": 0},
     }
     if not base or not head or base == head:
+        if base and head:
+            result["base_revision"] = result["after_revision"] = await tree_revision(git, head)
         return result
+    result["base_revision"] = await tree_revision(git, base)
+    result["after_revision"] = await tree_revision(git, head)
     raw = await git("diff", "--name-status", "-z", "--no-renames", base, head, "--", ARCH_DIR)
     tokens = [token for token in raw.split("\0") if token]
     entries: list[tuple[str, str]] = []
@@ -921,6 +978,8 @@ def summarize_changes(architecture: dict[str, Any] | None) -> dict[str, Any]:
     annotations = data.get("annotations") if isinstance(data.get("annotations"), dict) else {}
     return {
         "modeled": bool(data.get("modeled")),
+        "base_revision": str(data.get("base_revision") or ""),
+        "after_revision": str(data.get("after_revision") or ""),
         "diagrams": len(diagrams),
         "added_lines": int(data.get("added_lines") or 0),
         "removed_lines": int(data.get("removed_lines") or 0),
@@ -954,4 +1013,5 @@ __all__ = [
     "read_arch_files",
     "strip_annotations",
     "summarize_changes",
+    "tree_revision",
 ]

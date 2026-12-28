@@ -152,10 +152,11 @@ def test_snapshot_summary_and_bounded_brief():
     assert by_path["context.mmd"]["layer"] == "architecture"
     assert by_path["impl/seq-sync.mmd"]["kind"] == "SEQUENCE"
 
-    brief = arch.brief_for(snapshot, limit=1200)
-    assert "Architecture model is complete" in brief
+    brief = arch.brief_for(snapshot, limit=3000)
+    assert "living architecture model under .arch/ is complete" in brief
     assert ".arch/context.mmd" in brief
-    assert len(brief) <= 1200
+    assert len(brief) <= 3000
+    assert "kind=impl" in brief
 
     context = arch.context_from_snapshot(snapshot, source="modeling")
     assert context["status"] == "ready" and context["source"] == "modeling"
@@ -230,6 +231,11 @@ def test_collect_git_changes_between_commits(tmp_path):
     evidence = asyncio.run(arch.collect_git_changes(runner, base, head, modeled=True))
     assert evidence["modeled"] is True
     assert evidence["changed"] == 2
+    assert len(evidence["base_revision"]) == 16 and len(evidence["after_revision"]) == 16
+    assert evidence["base_revision"] != evidence["after_revision"]
+    expected = arch.build_snapshot(arch.read_arch_files(repo))["revision"]
+    assert evidence["after_revision"] == expected
+    assert asyncio.run(arch.tree_revision(runner, base)) == evidence["base_revision"]
     by_path = {item["path"]: item for item in evidence["diagrams"]}
     assert by_path["impl/state.mmd"]["file_status"] == "added"
     assert by_path["impl/state.mmd"]["layer"] == "impl"
@@ -245,3 +251,4 @@ def test_collect_git_changes_between_commits(tmp_path):
 
     same = asyncio.run(arch.collect_git_changes(runner, head, head, modeled=False))
     assert same["diagrams"] == [] and same["changed"] == 0
+    assert same["base_revision"] == same["after_revision"] == evidence["after_revision"]

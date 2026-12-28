@@ -47,11 +47,14 @@ class RouterLoop:
             outcome = self._store.fail_turn(turn_id, event_ids, error)
             return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids, **outcome}
         try:
+            summary = getattr(self._core, "architecture_summary", None)
+            architecture = summary() if callable(summary) else None
             bundle = context.build_router_context(
                 self._store,
                 events,
                 thread_messages=int(getattr(self._core, "thread_messages", 12)),
                 memory_inline=int(getattr(self._core, "memory_inline", 12)),
+                architecture=architecture,
             )
             messages = prompts.router_messages(context.render_for_prompt(bundle))
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(

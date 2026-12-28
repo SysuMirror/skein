@@ -159,7 +159,17 @@ function setDetailTab(tab: DetailTab) {
 const workArch = ref<WorkArchitecture | null>(null);
 const archError = ref<string | null>(null);
 const archLoading = ref(false);
+const archDiagram = ref("");
 let archSeq = 0;
+
+watch(
+  () => route.query.diagram,
+  (value) => {
+    const wanted = typeof value === "string" ? value : "";
+    if (!wanted || !workArch.value) return;
+    if (workArch.value.diagrams.some((item) => item.path === wanted)) archDiagram.value = wanted;
+  },
+);
 
 async function loadWorkArchitecture() {
   const ref = selectedRef.value;
@@ -168,6 +178,7 @@ async function loadWorkArchitecture() {
     workArch.value = null;
     archError.value = null;
     archLoading.value = false;
+    archDiagram.value = "";
     return;
   }
   archLoading.value = true;
@@ -176,6 +187,8 @@ async function loadWorkArchitecture() {
     const result = await fetchWorkArchitecture(ref);
     if (!alive || seq !== archSeq) return;
     workArch.value = result;
+    const wanted = typeof route.query.diagram === "string" ? route.query.diagram : "";
+    archDiagram.value = wanted && result.diagrams.some((item) => item.path === wanted) ? wanted : "";
   } catch (err) {
     if (!alive || seq !== archSeq) return;
     workArch.value = null;
@@ -1325,8 +1338,15 @@ onBeforeUnmount(() => {
                   <template v-else> · 改动时架构建模未完成，Agent 基于原代码工作</template>
                   · +{{ workArch.summary.added_lines }} −{{ workArch.summary.removed_lines }}
                   批注 +{{ workArch.summary.annotations_added }} / 解决 {{ workArch.summary.annotations_resolved }}
+                  <template v-if="workArch.base_revision || workArch.after_revision">
+                    · 图谱修订 <code>{{ workArch.base_revision || "—" }}</code> → <code>{{ workArch.after_revision || "—" }}</code>
+                  </template>
                 </p>
-                <ArchitectureDiff :diagrams="workArch.diagrams" empty-text="该任务的提交没有改动 .arch 下的架构模型。" />
+                <ArchitectureDiff
+                  :diagrams="workArch.diagrams"
+                  :selected="archDiagram"
+                  empty-text="该任务的提交没有改动 .arch 下的架构模型。"
+                />
                 <div v-if="workArch.history.length > 1" class="arch-history">
                   <h5>提交历史</h5>
                   <ul>

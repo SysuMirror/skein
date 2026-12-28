@@ -22,6 +22,8 @@ EVIDENCE = {
     "modeled": True,
     "base": "a" * 40,
     "head": "b" * 40,
+    "base_revision": "revbase000000001",
+    "after_revision": "revafter00000001",
     "changed": 1,
     "added_lines": 3,
     "removed_lines": 1,
@@ -109,6 +111,8 @@ def test_submission_records_architecture_and_http_reads_it(tmp_path):
     detail = core.work_architecture(work["code"])
     assert detail["modeled"] is True
     assert detail["architecture_status"] == "ready"
+    assert detail["base_revision"] == "revbase000000001"
+    assert detail["after_revision"] == "revafter00000001"
     assert detail["summary"]["diagrams"] == 1
     assert detail["summary"]["added_lines"] == 3
     assert detail["summary"]["annotations_added"] == 1
@@ -118,6 +122,12 @@ def test_submission_records_architecture_and_http_reads_it(tmp_path):
     listed = core.list_architecture_works()
     assert [item["work"]["code"] for item in listed] == [work["code"]]
     assert listed[0]["diagrams"] == 1 and listed[0]["modeled"] is True
+    assert listed[0]["paths"] == [{
+        "path": "context.mmd", "kind": "OVERVIEW", "layer": "architecture",
+        "file_status": "modified",
+    }]
+    assert listed[0]["base_revision"] == "revbase000000001"
+    assert listed[0]["after_revision"] == "revafter00000001"
 
     # A work without architecture evidence stays absent and out of the list.
     other, _ = _work(core)
@@ -225,3 +235,39 @@ def test_snapshot_round_trip_preserves_architecture_for_remote_daemon():
     )
     restored = snapshot_from_dict("work", snapshot_to_dict(work))
     assert restored.architecture["text"] == "Architecture model is complete"
+
+
+def test_router_context_and_prompt_receive_architecture_summary(tmp_path):
+    from skein.agent import context, prompts
+
+    ready = _core(
+        tmp_path,
+        architecture_provider=lambda _work: {
+            **READY, "diagrams": [{"path": "context.mmd", "kind": "OVERVIEW", "layer": "architecture"}],
+        },
+    )
+    summary = ready.architecture_summary()
+    assert summary["status"] == "ready" and summary["revision"] == "rev1"
+    assert summary["diagrams"][0]["path"] == "context.mmd"
+    assert "text" not in summary
+    bundle = context.build_router_context(ready.store, [], architecture=summary)
+    assert bundle["architecture"]["status"] == "ready"
+    assert "architecture" not in context.build_router_context(ready.store, [], architecture={})
+    fallback = _core(tmp_path, architecture_provider=lambda _work: None)
+    assert fallback.architecture_summary() == {}
+    assert "Architecture model: when context.architecture is present" in prompts.ROUTER_SYSTEM
+
+
+def test_driver_prompts_require_architecture_alignment(tmp_path):
+    base = {
+        "id": "w1", "code": "W-1", "session_id": "s1", "thread_id": "", "title": "t",
+        "summary": "s", "status": "active",
+    }
+    with_model = WorkSnapshot(**base, architecture={"status": "ready", "text": "ARCH"})
+    without = WorkSnapshot(**base)
+    plan_note = LocalWorktreeWorkerDriver._arch_note(with_model, "plan")
+    assert "kind=impl" in plan_note and ".arch/*.mmd" in plan_note
+    implement_note = LocalWorktreeWorkerDriver._arch_note(with_model, "implement")
+    assert "same commit" in implement_note
+    assert LocalWorktreeWorkerDriver._arch_note(without, "plan") == ""
+    assert LocalWorktreeWorkerDriver._arch_note(without, "implement") == ""

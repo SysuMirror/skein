@@ -42,6 +42,10 @@ WorkerRun = Callable[[], Coroutine[Any, Any, None]]
 _ROUTER_PREFIX = re.compile(r"^\s*/router(?:\s+|[:：]\s*)(.+)$", re.DOTALL)
 
 
+def _summarize_architecture(data: dict[str, Any] | None) -> dict[str, Any]:
+    return architecture.summarize_changes(data or {})
+
+
 class RateLimitError(Exception):
     """An external source exceeded its per-minute intake budget."""
 
@@ -1870,6 +1874,23 @@ class SuperAgent:
 
     # ---------------- work / worker orchestration ----------------
 
+    def architecture_summary(self) -> dict[str, Any]:
+        """Compact architecture-model status for the Router context (no diagram bodies)."""
+        provider = self.architecture_provider
+        if not callable(provider):
+            return {}
+        try:
+            ctx = provider({}) or {}
+        except Exception:  # noqa: BLE001 - an unreachable model must not break Router turns
+            return {}
+        if not (isinstance(ctx, dict) and ctx.get("status") == "ready"):
+            return {}
+        return {
+            key: ctx.get(key)
+            for key in ("status", "source", "revision", "summary", "diagrams")
+            if ctx.get(key) is not None
+        }
+
     def work_architecture(self, work_ref: str) -> dict[str, Any]:
         """Architecture model changes recorded by a work item's submissions."""
         work = self.store.get_work(work_ref)
@@ -1908,6 +1929,8 @@ class SuperAgent:
             },
             "modeled": modeled,
             "architecture_status": "ready" if modeled else "absent",
+            "base_revision": latest_summary.get("base_revision", ""),
+            "after_revision": latest_summary.get("after_revision", ""),
             "diagrams": diagrams,
             "history": history,
             "summary": latest_summary or architecture.summarize_changes({}),
@@ -1925,9 +1948,25 @@ class SuperAgent:
             ]
             if not evidence_list:
                 continue
-            latest = architecture.summarize_changes(evidence_list[-1]["architecture"])
-            if latest["diagrams"] == 0:
+            latest_submission = None
+            latest: dict[str, Any] = {}
+            for submission in reversed(evidence_list):
+                summary = architecture.summarize_changes(submission["architecture"])
+                if summary["diagrams"]:
+                    latest_submission, latest = submission, summary
+                    break
+            if latest_submission is None:
                 continue
+            paths = [
+                {
+                    "path": str(item["path"]),
+                    "kind": str(item.get("kind") or architecture.diagram_kind(str(item["path"]))),
+                    "layer": str(item.get("layer") or architecture.diagram_layer(str(item["path"]))),
+                    "file_status": str(item.get("file_status") or "modified"),
+                }
+                for item in (latest_submission["architecture"].get("diagrams") or [])
+                if isinstance(item, dict) and item.get("path")
+            ]
             items.append({
                 "work": {
                     "id": str(work["id"]), "code": str(work["code"]),
@@ -1942,6 +1981,9 @@ class SuperAgent:
                 "removed_lines": latest["removed_lines"],
                 "annotations_added": latest["annotations_added"],
                 "annotations_resolved": latest["annotations_resolved"],
+                "base_revision": latest["base_revision"],
+                "after_revision": latest["after_revision"],
+                "paths": paths,
                 "submissions": len(evidence_list),
                 "updated_at": max(float(item["created_at"]) for item in evidence_list),
             })
@@ -2209,6 +2251,7 @@ class SuperAgent:
                 "changed_files": changed_files or [],
                 "verification": verification or {},
                 "scope_check": scope_check,
+                "architecture": _summarize_architecture(architecture),
             },
         )
         self.store.record_decision(

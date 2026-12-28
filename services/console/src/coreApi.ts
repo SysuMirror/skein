@@ -414,6 +414,8 @@ export interface WorkArchitecture {
   work: { id: string; code: string; title: string; status: string };
   modeled: boolean;
   architecture_status: string;
+  base_revision?: string;
+  after_revision?: string;
   diagrams: ArchitectureDiagramDiff[];
   history: {
     submission_id: string;
@@ -433,6 +435,9 @@ export interface ArchitectureWorkItem {
   removed_lines: number;
   annotations_added: number;
   annotations_resolved: number;
+  base_revision?: string;
+  after_revision?: string;
+  paths?: { path: string; kind: string; layer: string; file_status: string }[];
   submissions: number;
   updated_at: number;
 }

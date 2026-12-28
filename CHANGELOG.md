@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Architecture-aware prompts and model versions.** Worker briefs now carry ADD working
+  rules (two-layer `.arch` model as the structural source of truth, same-commit diagram
+  sync, `kind=impl` / `kind=drift` review annotations, Rule of Two, one living model and
+  parallel-branch scoping); plan/implement/resume/steer prompts add phase notes; Router
+  context includes a compact architecture summary with architecture-aware planning rules;
+  the independent code reviewer checks diagrams stay language-agnostic. Submission evidence
+  records whole-tree `.arch` revisions (`base_revision` → `after_revision`); the project's
+  工单架构改动 tab gains a 按图谱 view grouping works per diagram with deep links, revision
+  badges and current-model comparison, and the work 架构改动 tab shows the revisions.
 - **Foreground deploy script.** Root `deploy.sh` builds the console when npm is available and
   starts `python -m skein serve`; `SKEIN_DEPLOY_ENTRYPOINT` lets a deployment run a private
   wrapper kept outside the checkout.
@@ -51,6 +60,10 @@ All notable changes to this project are documented here. The format follows
   the per-work architecture evidence (fresh-only; discard an older data directory).
 - Router prompt now warns about overlapping branch scopes, asks Pulse reminders about
   already-mentioned items to stay to one line, and reports action failures from notices.
+
+### Fixed
+
+- CI's private-adapter contract test no longer depends on pytest-asyncio.
 
 ## [2.0.0] - 2026-12-23
 

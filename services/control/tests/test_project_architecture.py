@@ -240,7 +240,7 @@ def test_architecture_context_only_ready_models_are_injected(hub):
         assert context["status"] == "ready"
         assert context["source"] == "modeling"
         assert ".arch/context.mmd" in context["text"]
-        assert "Architecture model is complete" in context["text"]
+        assert "living architecture model under .arch/ is complete" in context["text"]
 
         state["model_error"] = HTTPException(502, "bad")
         hub_obj.start_modeling(project["id"], "manual", "alice")

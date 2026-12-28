@@ -117,6 +117,29 @@ const relationLabel: Record<string, string> = {
 };
 const works = ref<ArchitectureWorkItem[]>([]);
 const workListAvailable = ref(false);
+const worksMode = ref<"work" | "diagram">("work");
+const fileStatusLabel: Record<string, string> = { added: "新增", modified: "修改", deleted: "删除", unchanged: "未变" };
+type DiagramGroup = { path: string; kind: string; layer: string; works: { item: ArchitectureWorkItem; status: string }[] };
+const diagramGroups = computed<DiagramGroup[]>(() => {
+  const map = new Map<string, DiagramGroup>();
+  for (const item of works.value) {
+    for (const entry of item.paths ?? []) {
+      let group = map.get(entry.path);
+      if (!group) {
+        group = { path: entry.path, kind: entry.kind, layer: entry.layer, works: [] };
+        map.set(entry.path, group);
+      }
+      group.works.push({ item, status: entry.file_status });
+    }
+  }
+  return [...map.values()].sort(
+    (a, b) => b.works.length - a.works.length || a.path.localeCompare(b.path),
+  );
+});
+function revisionState(item: ArchitectureWorkItem): "" | "current" | "stale" {
+  if (!item.after_revision || !arch.value?.revision) return "";
+  return item.after_revision === arch.value.revision ? "current" : "stale";
+}
 const archDiagrams = computed(() => arch.value?.diagrams ?? []);
 const archLayers = computed(() => {
   const groups: { key: string; label: string; items: ArchDiagram[] }[] = [];
@@ -322,8 +345,11 @@ function jump(path: string) {
   url.searchParams.set("project", current.value!.runtime);
   url.hash = path; location.assign(url.href);
 }
-function jumpWorkArchitecture(code: string) {
-  jump("/works/" + encodeURIComponent(code) + "?tab=architecture");
+function jumpWorkArchitecture(code: string, diagram = "") {
+  jump(
+    "/works/" + encodeURIComponent(code) + "?tab=architecture"
+    + (diagram ? "&diagram=" + encodeURIComponent(diagram) : ""),
+  );
 }
 function formatTime(ts: number) {
   return ts ? new Date(ts * 1000).toLocaleString() : "—";
@@ -481,24 +507,52 @@ function formatTime(ts: number) {
         <!-- 工单架构改动 -->
         <section v-else-if="tab === TAB_WORKS" class="pane">
           <div class="pane-head">
-            <span class="ws-meta">工单提交时对比分支相对基线的 <code>.arch/*.mmd</code>，记录节点、批注与行级差异。</span>
-            <span class="ws-meta">{{ workListAvailable ? "点开任一工单查看图谱级对比" : current.runtime ? "尚未读取到执行器数据" : "应用开发方案后可追踪每个工单的架构改动" }}</span>
+            <span class="ws-meta">每个工单提交时相对基线记录的 <code>.arch/*.mmd</code> 改动；不同工单可以按工单或按图谱对照查看。</span>
+            <div class="view-toggle" role="tablist" aria-label="工单改动视图">
+              <button type="button" role="tab" :aria-selected="worksMode === 'work'" :class="{ on: worksMode === 'work' }" @click="worksMode = 'work'">按工单</button>
+              <button type="button" role="tab" :aria-selected="worksMode === 'diagram'" :class="{ on: worksMode === 'diagram' }" @click="worksMode = 'diagram'">按图谱</button>
+            </div>
           </div>
+          <p v-if="!current.runtime" class="ws-meta">应用开发方案后可追踪每个工单的架构改动。</p>
+          <p v-else-if="!workListAvailable" class="ws-meta">尚未读取到执行器数据。</p>
           <p v-if="!works.length" class="empty-line">还没有工单改动过架构模型。</p>
-          <div v-for="item in works" :key="item.work.code" class="row-item">
-            <div class="row-item__main">
-              <div class="row-title">
-                <code class="work-code">{{ item.work.code }}</code>
-                <strong>{{ item.work.title }}</strong>
+          <template v-else-if="worksMode === 'work'">
+            <div v-for="item in works" :key="item.work.code" class="row-item">
+              <div class="row-item__main">
+                <div class="row-title">
+                  <code class="work-code">{{ item.work.code }}</code>
+                  <strong>{{ item.work.title }}</strong>
+                  <span v-if="revisionState(item) === 'current'" class="rev-tag rev-tag--ok">与当前模型一致</span>
+                  <span v-else-if="revisionState(item) === 'stale'" class="rev-tag rev-tag--warn">基于旧版模型</span>
+                </div>
+                <div class="ws-meta">
+                  {{ item.diagrams }} 张图 · +{{ item.added_lines }} −{{ item.removed_lines }}
+                  · 批注 +{{ item.annotations_added }} / 解决 {{ item.annotations_resolved }}
+                  · {{ item.modeled ? "建模已就绪" : "基于原代码" }}
+                  <template v-if="item.base_revision || item.after_revision"> · 图谱修订 {{ item.base_revision || "—" }} → {{ item.after_revision || "—" }}</template>
+                  · {{ formatTime(item.updated_at) }}
+                </div>
               </div>
-              <div class="ws-meta">
-                {{ item.diagrams }} 张图 · +{{ item.added_lines }} −{{ item.removed_lines }}
-                · 批注 +{{ item.annotations_added }} / 解决 {{ item.annotations_resolved }}
-                · {{ item.modeled ? "建模已就绪" : "基于原代码" }} · {{ formatTime(item.updated_at) }}
+              <button class="btn" type="button" @click="jumpWorkArchitecture(item.work.code)">查看架构改动 →</button>
+            </div>
+          </template>
+          <template v-else>
+            <div v-for="group in diagramGroups" :key="group.path" class="diagram-group">
+              <div class="row-title">
+                <code>.arch/{{ group.path }}</code>
+                <span class="ws-meta">{{ archLayerLabel[group.layer] || group.layer }} · {{ archKindLabel[group.kind] || group.kind }} · {{ group.works.length }} 个工单改动</span>
+              </div>
+              <div v-for="entry in group.works" :key="entry.item.work.code" class="diagram-work">
+                <div class="row-title">
+                  <span class="rev-tag" :class="'rev-tag--' + entry.status">{{ fileStatusLabel[entry.status] || entry.status }}</span>
+                  <code class="work-code">{{ entry.item.work.code }}</code>
+                  <span>{{ entry.item.work.title }}</span>
+                  <span class="ws-meta">{{ entry.item.modeled ? "建模已就绪" : "基于原代码" }}</span>
+                </div>
+                <button class="btn btn--ghost" type="button" @click="jumpWorkArchitecture(entry.item.work.code, group.path)">查看此图谱 →</button>
               </div>
             </div>
-            <button class="btn" type="button" @click="jumpWorkArchitecture(item.work.code)">查看架构改动 →</button>
-          </div>
+          </template>
         </section>
 
         <!-- 仓库设置 -->
@@ -691,6 +745,15 @@ code{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
 .rel-tag--coupled{background:var(--accent-soft);color:var(--accent)}
 .rel-tag--shared-environment{background:var(--ok-soft);color:var(--ok)}
 .rel-tag--depends-on{background:var(--violet-soft);color:var(--violet)}
+.rev-tag{font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--bg-sunken);color:var(--text-soft)}
+.rev-tag--ok{background:var(--ok-soft);color:var(--ok)}
+.rev-tag--warn{background:var(--warn-soft);color:var(--warn)}
+.rev-tag--added{background:var(--ok-soft);color:var(--ok)}
+.rev-tag--modified{background:var(--warn-soft);color:var(--warn)}
+.rev-tag--deleted{background:var(--bad-soft);color:var(--bad)}
+.diagram-group{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
+.diagram-group:last-child{border-bottom:0;padding-bottom:2px}
+.diagram-work{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 10px 8px 14px;border-left:2px solid var(--line-strong);border-radius:0 8px 8px 0;background:var(--bg-sunken)}
 
 /* architecture */
 .arch-pill{font-size:12px;padding:3px 9px;border-radius:999px;background:var(--bg-sunken);color:var(--muted);font-weight:600}

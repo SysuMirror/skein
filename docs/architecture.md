@@ -171,13 +171,23 @@ session with queued instructions. The Watchdog retains its read-only role.
   operator policy authorizes a trusted `modeling` adapter. The adapter returns `.arch/*.mmd`
   sources; the control plane validates paths and sizes, stores a parsed snapshot (diagrams,
   entities, annotation threads, summary) and exposes status `absent`/`modeling`/`ready`/
-  `failed`. Once ready, worker briefs embed a bounded architecture context and instruct the
-  worker to keep the diagrams in sync; while modeling is absent, running or failed, workers
-  keep the original code-based brief. Workers whose checkouts already carry `.arch/*.mmd`
-  fall back to reading them directly. Each submission records the `.arch` diff against its
-  base commit (file status, added/modified/removed nodes, line diff, annotation changes),
-  readable per work (`GET .../works/{ref}/architecture`) and as a project-wide list of
-  works that changed architecture (`GET .../architecture/works`).
+  `failed`. Once ready, worker briefs embed a bounded architecture context with ADD working
+  rules (read diagrams first, keep `.arch/*.mmd` in sync in the same commit, mark staged work
+  with `kind=impl` annotations, record drift as `kind=drift`, apply Rule of Two, keep one
+  living model and touch only the diagrams the change needs). Plan, implement, resume and
+  steer prompts add phase-specific architecture notes; independent code review asks that
+  diagrams stay language-agnostic when `.arch` files change; the Router context carries a
+  compact architecture summary (source, revision, diagram index) and its prompt requires
+  architecture-aware acceptance criteria and diagram-change callouts in submission notices.
+  While modeling is absent, running or failed, workers keep the original code-based brief.
+  Workers whose checkouts already carry `.arch/*.mmd` fall back to reading them directly.
+  Each submission records the `.arch` diff against its base commit (file status,
+  added/modified/removed nodes, line diff, annotation changes, annotation-stripped after
+  body) plus the content revisions of the whole `.arch` tree at base and head
+  (`base_revision`, `after_revision`), readable per work
+  (`GET .../works/{ref}/architecture`) and as a project-wide list of works that changed
+  architecture (`GET .../architecture/works`, including the changed diagram paths for
+  per-diagram grouping and current-model comparison).
 - **Project links.** Administrators can relate two projects (`coupled`, `depends-on`,
   `shared-environment`) with a note; applying the same connection to two projects derives
   a shared-environment sibling automatically. Links are visible both ways, scoped by

@@ -150,10 +150,9 @@ def test_protected_preview(hub, tmp_path):
         assert c.get(path + "/sandboxes").json() == {"items": []}
 
 
-@pytest.mark.asyncio
-async def test_private_adapter_contract():
-    result = await mod.invoke({"command": [sys.executable, "-c",
-        "import json,sys;print(json.dumps({'lines':len(json.load(sys.stdin)['credential'])}))"]}, {}, "abc")
+def test_private_adapter_contract():
+    result = asyncio.run(mod.invoke({"command": [sys.executable, "-c",
+        "import json,sys;print(json.dumps({'lines':len(json.load(sys.stdin)['credential'])}))"]}, {}, "abc"))
     assert result == {"lines": 3}
 
 

@@ -6,6 +6,7 @@ import MermaidDiagram from "./MermaidDiagram.vue";
 const props = defineProps<{
   diagrams: ArchitectureDiagramDiff[];
   emptyText?: string;
+  selected?: string;
 }>();
 
 const kindLabel: Record<string, string> = {
@@ -36,6 +37,13 @@ watch(
   () => props.diagrams.map((item) => item.path),
   (paths) => {
     if (!paths.includes(selectedPath.value)) selectedPath.value = paths[0] ?? "";
+  },
+  { immediate: true },
+);
+watch(
+  () => props.selected,
+  (value) => {
+    if (value && props.diagrams.some((item) => item.path === value)) selectedPath.value = value;
   },
   { immediate: true },
 );

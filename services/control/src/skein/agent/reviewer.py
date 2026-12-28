@@ -24,6 +24,9 @@ Inspect test code as critically as production code. Flag repeated test cases and
 which do not distinguish the intended behavior as advice unless coverage is undermined.
 A passing suite cannot excuse a demonstrable defect. Do not make arbitrary style, line
 count or architecture preferences blockers. Avoid unrelated refactoring or speculation.
+When the diff edits `.arch/*.mmd` diagrams, keep them language-agnostic and low-entropy:
+report code-level syntax in nodes (function signatures, struct/JSON literals, variable
+expressions, private helper names) or duplicated parallel flows as advice, not blockers.
 For each area return the most important finding, or a concise justification for pass.
 block = concrete defect, explicit mandatory rule violation, or substantial maintenance
 hazard with a specific consequence. advice = optional improvement. uncertain = material
