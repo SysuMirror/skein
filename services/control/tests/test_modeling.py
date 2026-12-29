@@ -268,3 +268,13 @@ def test_validate_diagram_accepts_chinese_architecture_names():
     assert modeling._validate_diagram("领域概念.mmd", {"source": domain}) == domain.strip()
     with pytest.raises(ValueError, match="classdiagram"):
         modeling._validate_diagram("领域概念.mmd", {"source": overview})
+
+
+def test_validate_diagram_normalizes_double_escaped_newlines():
+    raw = 'classDiagram\\nclass 账号 {\\n  +邮箱\\n}\\n'
+    assert modeling._validate_diagram("领域概念.mmd", {"source": raw}) == (
+        "classDiagram\nclass 账号 {\n  +邮箱\n}"
+    )
+    mixed = 'flowchart LR\n  A[开始] --> B[结束]\\n  B --> C[完成]'
+    with pytest.raises(ValueError, match="字面量反斜杠"):
+        modeling._validate_diagram("业务流-登录.mmd", {"source": mixed})

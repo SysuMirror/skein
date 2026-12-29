@@ -521,6 +521,9 @@ def _normalize_source(raw: str) -> str:
     if text.startswith("```"):
         text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
+    text = text.strip()
+    if "\n" not in text and "\\n" in text:
+        text = text.replace("\\n", "\n")
     return text.strip()
 
 
@@ -581,6 +584,10 @@ def _validate_diagram(path: str, parsed: dict) -> str:
     text = _normalize_source(parsed["source"])
     if not text:
         raise ValueError("图谱源码为空")
+    if "\\n" in text:
+        raise ValueError(
+            f"{path}: 图谱源码含字面量反斜杠 n，换行必须是真实换行（JSON 字符串中写一次 \\n）"
+        )
     if len(text) > MAX_DIAGRAM_CHARS:
         raise ValueError(f"图谱超过 {MAX_DIAGRAM_CHARS} 字符，请精简")
     try:
