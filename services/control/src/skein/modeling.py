@@ -523,9 +523,20 @@ def _validate_diagram(path: str, parsed: dict) -> str:
             )
     if kind in ("CLASS", "DATA", "DOMAIN"):
         depth = 0
+        er = first.startswith("erdiagram")
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("%%"):
+                continue
+            if er:
+                # erDiagram relationship cardinalities use braces (``||--o{``);
+                # only entity blocks open with a trailing ``{`` and close on ``}``.
+                if stripped.endswith("{"):
+                    depth += 1
+                elif stripped == "}":
+                    depth -= 1
+                    if depth < 0:
+                        raise ValueError(f"{path}: 出现多余的右花括号")
                 continue
             for char in re.sub(r'"[^"]*"', "", line):
                 if char == "{":

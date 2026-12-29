@@ -194,3 +194,17 @@ def test_archive_entries_reads_manifest_and_skips_binary_and_vendor():
     manifest, texts = modeling._archive_entries(buffer)
     assert manifest == ["README.md", "node_modules/pkg/index.js", "src/app.py", "src/blob.py"]
     assert set(texts) == {"README.md", "src/app.py"}
+
+
+def test_validate_diagram_accepts_er_relationship_cardinality_braces():
+    source = (
+        "erDiagram\n"
+        "  orders {\n    TEXT id PK\n  }\n"
+        "  order_events {\n    TEXT order_id FK\n  }\n"
+        '  orders ||--o{ order_events : "记录操作历史"\n'
+    )
+    path = "impl/schema-工单存储.mmd"
+    assert modeling._validate_diagram(path, {"source": source}) == source.strip()
+    broken = source.replace("    TEXT id PK\n  }\n", "    TEXT id PK\n", 1)
+    with pytest.raises(ValueError, match="花括号没有成对闭合"):
+        modeling._validate_diagram(path, {"source": broken})
