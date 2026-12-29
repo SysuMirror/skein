@@ -148,6 +148,10 @@ def action_kind(action: dict[str, Any]) -> str:
     return str(action.get("type") or action.get("tool") or "").strip().lower()
 
 
+def is_worker_submission(event: dict[str, Any]) -> bool:
+    return event.get("source") == "worker" and event.get("type") == EVENT_SUBMISSION
+
+
 def bounded_limit(raw: object, default: int, maximum: int) -> int:
     try:
         value = int(raw)  # type: ignore[arg-type]

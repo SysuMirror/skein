@@ -441,6 +441,8 @@ polling a few seconds apart and pausing on hidden tabs. See [console.md](console
   validated actions and can never bypass human gates, approval overrides or the budget.
 - **Human gates.** Plan/report decisions, submission approve/reject/request_changes and
   conversation control are signed-in only; opt-in delivery requires a separate production decision.
+  A worker submission has one review tied to its version. Generic questions on that event
+  stay in the audit log and cannot become a second approval prompt.
 - **Watchdog is read-only except findings.** Deterministic checks and optional model
   analysis only write `watchdog_findings`; they cannot approve, cancel or change permissions.
 - **Repository execution and access.** Each Hub target has its own execution settings

@@ -1899,6 +1899,16 @@ class SuperAgent:
             ):
                 raise ConflictError("plan_question_mismatch")
             action.update(models.plan_question(work["code"], report["summary"]))
+        elif models.is_worker_submission(event):
+            # A submission already has a versioned review. A generic answer can
+            # neither record that review nor replace the preview requirement.
+            payload = event["payload"]
+            return (
+                {"review_required": True, "submission_id": payload["submission_id"],
+                 "work_code": payload["work_code"]},
+                {"event_id": event["id"], "work_id": payload["work_id"],
+                 "session_id": payload["session_id"]},
+            )
         question = " ".join(str(action.get("question") or "").split())[:500]
         if not question:
             raise ValueError("question is required")
@@ -1977,7 +1987,10 @@ class SuperAgent:
                 raise ValueError("invalid_plan_answer")
             if decision == "request_changes" and not extra:
                 raise ValueError("note is required for request_changes")
-            target = question["project"] or question["repository"]
+            target = (
+                self.project_info(question["project"])["project_title"]
+                or question["repository"] or question["project"]
+            )
             content = f"{question['work_code']} {target} · {content}"
             plan_answer = {
                 "report": question["report_id"], "decision": decision,

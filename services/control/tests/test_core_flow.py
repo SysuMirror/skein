@@ -805,6 +805,67 @@ def test_pulse_creates_single_tick_and_todos_track_pending_items(tmp_path):
         assert "reminder" in [d["action"] for d in store.list_decisions()]
 
 
+def test_submission_uses_only_the_versioned_review_even_with_legacy_questions(tmp_path):
+    with make_core(tmp_path) as (core, store, _):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread)
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        event = next(e for e in store.recent_events() if e["type"] == "submission")
+        action = {
+            "type": "ask_user", "event": event["id"], "question": "Ready?",
+            "options": [{"label": "Accept", "recommended": True}, {"label": "Revise"}],
+        }
+        store.record_decision(
+            actor="router", action="ask_user", event_id=event["id"], args=action,
+            result={"ok": True, "question_id": "old_review"},
+        )
+        message, _ = core.post_message(thread["id"], "Another task", actor="u1", to_router=True)
+        batch = [message, event]
+        result = run(core, core.apply_router_action(action, batch, turn_id="turn"))
+        assert result["ok"] and "question_id" not in result
+        assert result["submission_id"] == event["payload"]["submission_id"]
+        other = run(core, core.apply_router_action(
+            {**action, "event": message["id"]}, batch, turn_id="turn",
+        ))
+        question, = store.list_questions(thread["id"])
+        assert question["id"] == other["question_id"]
+        with pytest.raises(ValueError, match="question_not_found"):
+            core.answer_question("old_review", ["Accept"], actor="u1")
+        assert store.pending_submission_for_work(work["id"])["id"] == result["submission_id"]
+        assert core.todos()["counts"]["total"] == 2
+
+
+@pytest.mark.parametrize("clarify", [False, True])
+def test_submission_prompt_cannot_swallow_another_project_message(tmp_path, clarify):
+    with make_core(tmp_path) as (core, store, driver):
+        for project in ("web", "docs"):
+            core.register_project(project, project, repository=f"team/{project}", driver=driver)
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread, project="web")
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        event = next(e for e in store.recent_events() if e["type"] == "submission")
+        msg, _ = core.post_message(thread["id"], "File a docs task", actor="u1", to_router=True)
+        actions = [
+            {"type": "create_work", "event": msg["id"], "project": "docs",
+             "title": "Update docs", "dispatch": False},
+            {"type": "ask_user", "event": event["id"], "question": "Accept?"},
+            {"type": "cancel_work", "event": event["id"], "work": work["code"]},
+        ]
+        if clarify:
+            actions.append({"type": "ask_user", "event": msg["id"], "question": "Which docs?"})
+        core.model_client.outputs.append({
+            "actions": actions,
+            "replies": {msg["id"]: "Created docs task", event["id"]: "Cancelled web"},
+        })
+        turn = run(core, core.run_once())
+        assert turn["ok"] and set(turn["events"]) == {event["id"], msg["id"]}
+        assert store.pending_submission_for_work(work["id"]) is not None
+        assert {w["project"] for w in store.list_works()} == ({"web"} if clarify else {"web", "docs"})
+        assert len(store.list_questions(thread["id"])) == int(clarify)
+        assert store.reply_for_event(event["id"]) != "Cancelled web"
+        assert (store.reply_for_event(msg["id"]) == "Created docs task") is not clarify
+
+
 def test_pulse_skips_last_visible_review_notice_but_keeps_new_submissions(tmp_path):
     with make_core(tmp_path, waiting_remind_after_s=5) as (core, store, _):
         thread, session = make_thread_session(core)

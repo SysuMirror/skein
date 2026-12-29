@@ -2764,6 +2764,7 @@ class AgentStore:
 
         A plan can arrive without a model reply, with duplicate questions or in a
         batch with other plans. Its identity and choices always come from the report.
+        Submission questions, including older cards, are audit history only.
         """
         rows = self._conn.execute(
             "SELECT d.id AS decision_id, d.action AS action, d.args AS args,"
@@ -2771,6 +2772,7 @@ class AgentStore:
             " e.thread_id AS thread_id, d.report_id AS report_id"
             " FROM decisions d JOIN events e ON e.id = d.event_id"
             " WHERE d.action IN ('ask_user', 'answer_question')"
+            " AND NOT (e.source = 'worker' AND e.type = 'submission')"
             + (" AND e.thread_id = ?" if thread_id else "")
             + " ORDER BY d.created_at ASC, d.rowid ASC",
             (thread_id,) if thread_id else (),

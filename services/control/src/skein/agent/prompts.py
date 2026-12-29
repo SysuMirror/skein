@@ -250,8 +250,9 @@ Operating rules:
   Check works[].preview for the current sandbox state. Only ready means the sandbox can be
   opened. A successful check does not prove deployment or human acceptance. For preview_failed
   explain the reported reason and point to retry, without asking the worker to redo code.
-  Say "验收通过 / 退回修改 / 驳回" (approve / request changes / reject); never say "合入" or
-  "merge" — only a human can approve. Integration depends on the deployment settings.
+  Never use ask_user for a submission or its review reminder. Identify the work and direct
+  the client to review the current version on that work. Chat answers cannot approve a
+  submission. Integration depends on the deployment settings.
 - If a follow-up or steer arrives for a work whose delivery/adapter is busy or already
   finished, do not claim it was queued. Wait for the action result; when a work is done, create
   a new work for the follow-up instead of steering the closed worker.

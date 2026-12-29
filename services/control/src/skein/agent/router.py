@@ -140,13 +140,19 @@ class RouterLoop:
         action_failures: list[dict[str, Any]] = []
         action_successes: list[dict[str, Any]] = []
         needs_plan_choice: set[str] = set()
+        blocked: set[str] = set()
         side_effect_failed = False
         raw_actions = parsed.get("actions")
         if isinstance(raw_actions, list):
             prepared = [action for action in raw_actions[:20] if isinstance(action, dict)]
-            if any(models.action_kind(action) == "ask_user" for action in prepared):
-                # A clarification turn must not also perform side effects: block every
-                # write regardless of whether it was ordered before or after the question.
+            questions = [a for a in prepared if models.action_kind(a) == "ask_user"]
+            if questions:
+                # A real clarification blocks the whole turn. A redundant submission
+                # prompt cannot block an independently addressed client message.
+                review_only = all(
+                    not q.get("report") and models.is_worker_submission(by_id.get(str(q.get("event")), {}))
+                    for q in questions
+                )
                 kept: list[dict[str, Any]] = []
                 for action in prepared:
                     action_type = models.action_kind(action)
@@ -155,10 +161,18 @@ class RouterLoop:
                         continue
                     if action_type in READ_TOOLS:
                         continue
+                    event_id = str(action.get("event") or "").strip()
+                    source = by_id.get(event_id, {})
+                    if review_only and source.get("type") == models.EVENT_MESSAGE and (
+                        source.get("payload", {}).get("chat_origin") == "message"
+                    ):
+                        kept.append(action)
+                        continue
+                    event_id = event_id if event_id in by_id else event_ids[0]
+                    blocked.add(event_id)
                     if action_type == "decide_report":
                         report = self._store.get_report(str(action.get("report") or "").strip())
-                        event_id = str(action.get("event") or event_ids[0]).strip()
-                        if report and report["kind"] == models.REPORT_PLAN and event_id in by_id:
+                        if report and report["kind"] == models.REPORT_PLAN:
                             needs_plan_choice.add(event_id)
                     self._store.record_decision(
                         actor="router",
@@ -172,7 +186,7 @@ class RouterLoop:
                          "action": action_type or "unknown"}
                     )
                 prepared = kept
-            elif not plan:
+            if not plan:
                 prepared = self._plan_actions(prepared)
             for action in prepared:
                 action_type = models.action_kind(action)
@@ -230,13 +244,14 @@ class RouterLoop:
                 }[plan["decision"]]
                 reply = f"{action_results[0]['work_code']} · {reply}"
             reply_results = self._record_replies({"reply": reply}, by_id, events, turn_id=turn_id)
-        elif needs_plan_choice:
+        elif needs_plan_choice or blocked:
             # A corrective model turn cannot supply missing human intent. Link
             # the response to each affected message without retrying its vote.
-            choices = {
+            choices = {key: "本轮未执行该操作，请核对当前任务和待确认事项。" for key in blocked}
+            choices.update({
                 event_id: "本轮未执行方案决定。请核对项目和任务号，在对应的方案卡或任务详情中逐一确认。"
                 for event_id in needs_plan_choice
-            }
+            })
             reply_results = self._record_replies(
                 {} if action_failures else parsed, by_id, events, turn_id=turn_id, overrides=choices,
             )

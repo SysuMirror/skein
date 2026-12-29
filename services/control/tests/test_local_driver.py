@@ -121,6 +121,39 @@ def test_local_worktree_driver_runs_plan_then_implementation(tmp_path):
         core.close()
 
 
+def test_plan_revision_supplies_previous_proposal_and_new_feedback(tmp_path):
+    repo, command, _, _ = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo, worktree_root=tmp_path / "workers", agent_command=command,
+    )
+    store = AgentStore.open(tmp_path / "revision.db")
+    core = SuperAgent(store, driver=driver, pulse_interval_s=0)
+    try:
+        work = core.file_work(title="Greeting", actor="client", plan_first=True, plan_approval="human")
+        run(core, core.dispatch_work(work["code"], actor="client"))
+        original, = store.list_open_reports()
+        (tmp_path / "fake_agent.py").write_text(
+            """import sys
+prompt = sys.argv[1]
+assert prompt.startswith("PLAN_ONLY")
+assert "edit app.txt" in prompt
+assert "Include a negative test" in prompt
+print('SKEIN_PLAN: {"summary":"Updated proposal"}')
+""",
+            encoding="utf-8",
+        )
+        run(core, core.decide_report(
+            original["id"], "request_changes", actor="client", note="Include a negative test",
+        ))
+        revised, = store.list_open_reports()
+        assert revised["summary"] == "Updated proposal"
+        assert revised["session_id"] == original["session_id"]
+        assert revised["id"] != original["id"]
+        assert store.pending_submission_for_work(work["id"]) is None
+    finally:
+        core.close()
+
+
 def test_local_worktree_driver_resumes_a_plan_approved_after_a_restart(tmp_path):
     repo, agent_command, verify_command, _ = _fake_agent_repo(tmp_path)
     db_path = tmp_path / "restart.db"
