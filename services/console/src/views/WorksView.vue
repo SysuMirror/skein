@@ -1093,18 +1093,19 @@ onBeforeUnmount(() => {
           <div v-if="detail.overlaps?.length && (!phone || detailTab === 'overview')" class="overlap-alert" role="note">
             <Icon name="link" :size="17" />
             <div>
-              <strong>范围与同项目的其他任务重叠</strong>
+              <strong>{{ detail.overlaps.some(item => item.files?.length) ? "其他任务也涉及这些文件" : "同仓库有其他任务可能涉及相同范围" }}</strong>
               <p>
-                这些任务使用独立分支。启用交付后，基线变化会触发返工和重新验收。
+                请先核对目标是否一致。若要求相互矛盾，请确定实施顺序或缩小修改范围。
+              </p>
+              <div v-for="item in detail.overlaps" :key="item.id" class="overlap-item">
                 <router-link
-                  v-for="item in detail.overlaps"
-                  :key="item.id"
                   :to="`/works/${encodeURIComponent(item.code)}`"
                   class="overlap-link"
                 >
-                  {{ item.code }} · {{ workStatusLabel(item.status) }}
+                  {{ item.code }} · {{ item.title }} · {{ workStatusLabel(item.status) }}
                 </router-link>
-              </p>
+                <span>{{ item.files?.join("、") || "范围可能重叠，具体文件待确认" }}</span>
+              </div>
             </div>
           </div>
 
@@ -1961,9 +1962,16 @@ onBeforeUnmount(() => {
   color: var(--text-soft);
 }
 
+.overlap-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+  margin-top: 5px;
+}
+
 .overlap-link {
   display: inline-block;
-  margin-left: 8px;
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--bg-elevated);

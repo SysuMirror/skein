@@ -11,7 +11,9 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+from skein import redact
 from skein.agent import context, models, prompts
+from skein.agent.feedback import feedback_data
 from skein.agent.store import AgentStore
 from skein.llm import ChatModel, complete_json
 
@@ -66,14 +68,33 @@ class RouterLoop:
                 workspace=getattr(self._core, "workspace", None) or None,
                 projects=projects or None,
             )
-            messages = prompts.router_messages(context.render_for_prompt(bundle))
+            mode = models.request_mode(events[0])
+            evidence_id = events[0]["payload"].get("feedback_event_id")
+            if mode == "investigate" and evidence_id:
+                # Keep forum text outside of the ordinary, tool-enabled context.
+                source = self._store.get_event(evidence_id)
+                evidence = feedback_data(source)
+                if not evidence or source["thread_id"] != events[0]["thread_id"]:
+                    raise ValueError("invalid_feedback_event")
+                messages = [
+                    {"role": "system", "content": prompts.INVESTIGATION},
+                    {"role": "user", "content": json.dumps({
+                        "question": events[0]["text"], "untrusted_feedback": evidence,
+                    }, ensure_ascii=False)},
+                ]
+            else:
+                messages = prompts.router_messages(context.render_for_prompt(bundle))
+                if mode == "investigate":
+                    messages[0]["content"] += "\n" + prompts.INVESTIGATION
+                elif mode == "plan":
+                    messages[0]["content"] += "\n" + prompts.PLAN_REQUEST
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(
                 messages
             )
             # A silent turn must not swallow a client's correction. Retry before any
             # side effects, then let the ordinary event retry/failed queue handle it.
             if (
-                len(events) == 1 and events[0]["type"] == models.EVENT_MESSAGE
+                mode == "auto" and len(events) == 1 and events[0]["type"] == models.EVENT_MESSAGE
                 and not any(parsed.get(k) for k in ("reply", "replies", "actions"))
             ):
                 parsed, content, used_prompt, used_completion = await self._complete_json([
@@ -88,7 +109,7 @@ class RouterLoop:
                 if not any(parsed.get(k) for k in ("reply", "replies", "actions")):
                     raise ValueError("unanswered_client_message")
             read_rounds = 0
-            while read_rounds < 2:
+            while read_rounds < 2 and not evidence_id:
                 read_actions = self._read_actions(parsed)
                 if not read_actions:
                     break
@@ -128,12 +149,50 @@ class RouterLoop:
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
         )
 
+    @staticmethod
+    def _restrict_request(event: dict[str, Any], parsed: dict[str, Any]) -> dict[str, Any]:
+        """Limit the model's output before applying any actions or recording a reply."""
+        mode = models.request_mode(event)
+        if mode == "auto":
+            return parsed
+        actions = parsed.get("actions") or []
+        reply = parsed.get("reply")
+        if not reply:
+            replies = parsed.get("replies")
+            if isinstance(replies, dict):
+                reply = replies.get(event["id"])
+            elif isinstance(replies, list):
+                reply = next((r.get("text") for r in replies if isinstance(r, dict)
+                              and r.get("event") == event["id"]), "")
+        text = redact.redact_text(reply.strip()) if isinstance(reply, str) else ""
+        if mode == "investigate":
+            if actions or not text:
+                text = "未获得有效的只读结论。请补充复现步骤或相关任务号，再次排查。"
+            return {"reply": "只读排查 · 未派工\n" + text}
+        if not actions:
+            return {"reply": "尚未派工 · " + (text or "请补充目标项目和预期效果。")}
+        target = event["payload"].get("target_project")
+        plans = []
+        for action in actions if isinstance(actions, list) else [None]:
+            if not isinstance(action, dict) or models.action_kind(action) != "create_work":
+                return {"reply": "尚未派工。请明确需要出方案的项目与范围。"}
+            project = action.get("project") or action.get("project_id") or action.get("repository")
+            if target and project and project != target:
+                return {"reply": "方案目标与所选项目不一致，尚未派工。请核对项目。"}
+            plans.append({
+                **action, "event": event["id"], "project": target or project,
+                "plan_first": True, "plan_approval": "human",
+            })
+        return {"actions": plans}
+
     async def _apply_turn(
         self, turn_id: str, events: list[dict[str, Any]], parsed: dict[str, Any], *,
         plan: dict[str, str] | None = None, bundle: dict[str, Any] | None = None,
         read_rounds: int = 0, prompt_tokens: int = 0, completion_tokens: int = 0,
     ) -> dict[str, Any]:
         bundle = bundle or {}
+        mode = models.request_mode(events[0])
+        parsed = self._restrict_request(events[0], parsed)
         by_id = {str(event["id"]): event for event in events}
         event_ids = list(by_id)
         action_results: list[dict[str, Any]] = []
@@ -234,7 +293,17 @@ class RouterLoop:
                     )
         # A card has an exact outcome, including when a concurrent decision won.
         # Never ask the model to retry it or invent an acknowledgement.
-        if plan:
+        if mode == "plan" and action_results:
+            # A failed plan must never be retried as an unrestricted Router turn.
+            lines = []
+            for result in action_results:
+                if not result.get("ok"):
+                    lines.append("未能创建方案任务，请核对目标项目和已有任务范围。")
+                else:
+                    state = "已建单" if result.get("work_status") == models.WORK_OPEN else "已安排出方案"
+                    lines.append(f"{result['work_code']} · {state}，实施前需你批准。")
+            reply_results = self._record_replies({"reply": "\n".join(lines)}, by_id, events, turn_id=turn_id)
+        elif plan:
             reply = "方案处理未成功，请打开任务详情查看最新状态。"
             if not side_effect_failed:
                 reply = {
@@ -260,7 +329,7 @@ class RouterLoop:
             reply_results: list[dict[str, Any]] = []
         else:
             reply_results = self._record_replies(parsed, by_id, events, turn_id=turn_id)
-        if action_failures and not plan:
+        if action_failures and not plan and mode == "auto":
             thread_id = next(
                 (str(event.get("thread_id") or "") for event in events if event.get("thread_id")),
                 "",
@@ -404,7 +473,10 @@ class RouterLoop:
                 str(event["thread_id"]),
                 "assistant",
                 text[:16000],
-                channel=str(event.get("source") or ""),
+                channel=(
+                    models.FEEDBACK_SOURCE if event.get("payload", {}).get("feedback_event_id")
+                    else str(event.get("source") or "")
+                ),
                 event_id=event_id,
             )
             self._store.record_decision(

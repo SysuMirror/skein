@@ -119,6 +119,7 @@ def build(cfg: Config | None = None) -> tuple:
     app = create_app(
         agent,
         token=cfg.token,
+        feedback_token=cfg.feedback_token,
         authenticator=authenticator,
         docs=cfg.api_docs,
         console_dir=cfg.console_dir or None,

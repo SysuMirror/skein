@@ -55,6 +55,46 @@ async function setup(t, { post, threadId = "thread", target = "A" } = {}) {
   return { view, route, navigate };
 }
 
+for (const mode of ["investigate", "plan"]) {
+  test(mode + " stays scoped to the selected target and bypasses direct delivery", async t => {
+    const calls = [];
+    const { view, route } = await setup(t, { post: async (...args) => {
+      calls.push(args);
+      return { event: { status: "pending" } };
+    } });
+    view.toRouter.value = false;
+    view.requestMode.value = mode;
+    view.draft.value = "check";
+    await view.send();
+    assert.deepEqual(calls, [["thread", "check", true, "A", mode]]);
+    assert.equal(view.toRouter.value, true);
+    assert.equal(route.query.target, "A");
+    route.query.target = "B";
+    assert.equal(view.requestMode.value, "auto");
+    route.query.target = "A";
+    assert.equal(view.requestMode.value, mode);
+  });
+}
+
+test("feedback review sends only the bound reference and keeps the user's draft", async t => {
+  const calls = [];
+  const { view } = await setup(t, { target: "", post: async (...args) => { calls.push(args); } });
+  view.activeThread.value.channel = "feedback:forum";
+  assert.equal(view.requestMode.value, "investigate");
+  view.draft.value = "keep";
+  const item = { event_id: "e1", thread_id: "thread", feedback: {
+    project: "A", project_title: "Web", kind: "comment", item_id: "78", summary: "untrusted",
+  } };
+  await view.investigateFeedback({ ...item, thread_id: "another" });
+  await view.investigateFeedback(item);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "thread");
+  assert.match(calls[0][1], /Web.*#78/);
+  assert.doesNotMatch(calls[0][1], /untrusted/);
+  assert.deepEqual(calls[0].slice(2), [true, "A", "investigate", "e1"]);
+  assert.equal(view.draft.value, "keep");
+});
+
 test("project links keep the target and offer only matching subscribed workers", async t => {
   const { view, route } = await setup(t, { threadId: "" });
   assert.equal(route.query.target, "A");

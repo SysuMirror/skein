@@ -211,6 +211,8 @@ export interface AgentThread {
   sessions?: AgentThreadSessionRef[];
 }
 
+export type RequestMode = "auto" | "investigate" | "plan";
+
 export interface AgentMessage {
   id: string;
   thread_id: string;
@@ -218,6 +220,14 @@ export interface AgentMessage {
   author: string;
   content: string;
   channel?: string;
+  feedback?: {
+    project: string;
+    project_title: string;
+    kind: "post" | "comment" | "reply";
+    item_id: string;
+    post_id: string;
+    summary: string;
+  };
   event_id?: string;
   created_at: number;
 }
@@ -343,6 +353,7 @@ export interface AgentFinding {
 }
 
 export interface AgentWorkOverlap {
+  files?: string[];
   id: string;
   code: string;
   title: string;
@@ -722,11 +733,14 @@ export function postAgentMessage(
   text: string,
   toRouter = false,
   targetProject = "",
+  mode: RequestMode = "auto",
+  feedbackEventId?: string,
 ): Promise<{ event_id: string; message_id: string; event: AgentEvent }> {
   return request(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
     method: "POST",
     body: JSON.stringify({
       text, to_router: toRouter, target_project: targetProject || undefined,
+      mode: mode === "auto" ? undefined : mode, feedback_event_id: feedbackEventId,
     }),
   });
 }

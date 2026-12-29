@@ -18,6 +18,7 @@ import {
   postAgentMessage,
   updateAgentThread,
   type AgentMessage,
+  type RequestMode,
   type AgentProjectSession,
   type AgentProjectSessionDetail,
   type AgentThreadDetail,
@@ -107,6 +108,20 @@ const drafts = ref(new Map<string, string>());
 const inFlight = ref(new Set<string>());
 const messageKey = (thread: string, target: string) => JSON.stringify([thread, target]);
 const composer = computed(() => messageKey(routeThreadId.value, targetProjectId.value));
+const modes = ref(new Map<string, RequestMode>());
+const requestMode = computed<RequestMode>({
+  get: () => modes.value.get(composer.value)
+    ?? (activeThread.value?.channel === "feedback:forum" ? "investigate" : "auto"),
+  set: mode => {
+    modes.value.set(composer.value, mode);
+    if (mode !== "auto") toRouter.value = true;
+  },
+});
+const modeHint = computed(() => {
+  if (requestMode.value === "investigate") return "仅分析现有记录，给出证据和建议，不派工";
+  if (requestMode.value === "plan") return "先让执行者出方案，等你批准再实施";
+  return "";
+});
 const sending = computed(() => inFlight.value.has(composer.value));
 const draft = computed({
   get: () => drafts.value.get(composer.value) ?? "",
@@ -128,6 +143,7 @@ function isMine(item: AgentMessage) {
   return [me.name, me.email, me.sub].filter(Boolean).includes(author);
 }
 function messageAuthor(item: AgentMessage) {
+  if (item.feedback) return "论坛反馈";
   if (item.role === "system") return "系统通知";
   if (item.role === "assistant") return "调度助手";
   if (isMine(item)) return "你";
@@ -446,6 +462,27 @@ async function submitQuestion() {
   }
 }
 
+async function investigateFeedback(item: AgentMessage) {
+  const { feedback, event_id: eventId, thread_id: id } = item;
+  if (!feedback || !eventId || routeThreadId.value !== id || !canChat.value || sending.value || pending.value) return;
+  const key = composer.value;
+  inFlight.value.add(key);
+  error.value = notice.value = null;
+  try {
+    const label = { post: "帖子", comment: "评论", reply: "回复" }[feedback.kind];
+    await postAgentMessage(id, `只读排查「${feedback.project_title}」${label} #${feedback.item_id}，请列出证据、未知项和验证建议。`,
+      true, feedback.project, "investigate", eventId);
+    if (!alive || composer.value !== key) return;
+    pending.value = true;
+    pendingUntil = Date.now() + 30000;
+    await loadThreadMessages(id, true);
+  } catch (err) {
+    if (alive && composer.value === key) error.value = errorText(err);
+  } finally {
+    inFlight.value.delete(key);
+  }
+}
+
 async function send() {
   const body = draft.value.trim();
   if (!body || sending.value || !canChat.value || loading.value) return;
@@ -453,7 +490,8 @@ async function send() {
   let key = composer.value;
   inFlight.value.add(key);
   let id = routeThreadId.value;
-  const viaRouter = toRouter.value || !recipient.value;
+  const mode = requestMode.value;
+  const viaRouter = mode !== "auto" || toRouter.value || !recipient.value;
   const target = targetProjectId.value;
   const destination = targetTitle.value;
   try {
@@ -465,15 +503,18 @@ async function send() {
       key = messageKey(id, target);
       inFlight.value.add(key);
       drafts.value.set(key, draft.value);
+      modes.value.set(key, mode);
       draft.value = "";
       await selectThread(id);
       if (!alive || composer.value !== key) return;
     }
-    const result = await postAgentMessage(id, body, viaRouter, target);
+    const result = mode === "auto"
+      ? await postAgentMessage(id, body, viaRouter, target)
+      : await postAgentMessage(id, body, true, target, mode);
     drafts.value.delete(key);
     if (!alive || composer.value !== key) return;
-    if (target) await clearTarget();
-    if (!alive || routeThreadId.value !== id || targetProjectId.value) return;
+    if (target && mode === "auto") await clearTarget();
+    if (!alive || routeThreadId.value !== id || (mode === "auto" && targetProjectId.value)) return;
     const direct = !viaRouter && result.event.status === "done" && !result.event.payload?.to_router;
     toRouter.value = true;
     if (direct) notice.value = `补充说明已发送给${destination ? destination + " 的" : ""}执行会话。下一条消息将交给调度助手。`;
@@ -674,6 +715,12 @@ onBeforeUnmount(() => {
                 <time>{{ formatShort(item.created_at) }}</time>
               </div>
               <div class="body">{{ item.content }}</div>
+              <div v-if="item.feedback" class="feedback">
+                <p>{{ item.feedback.summary }}</p>
+                <button v-if="canChat" type="button" class="btn" :disabled="sending || pending"
+                  @click="investigateFeedback(item)">只读研判这条反馈</button>
+                <span>仅分析这条反馈，不会启动执行者</span>
+              </div>
               <button v-for="work in byMessage.get(item.id)" :key="work.id" class="linked"
                       @click="work.status === 'review' ? router.push('/works/' + encodeURIComponent(work.code)) : traceTask(work.code)">
                 <Icon name="trace" :size="15" />{{ work.code }}<span>{{ [work.project_title || work.repository || work.project, work.title].filter(Boolean).join(" · ") }}</span>{{ workStatusLabel(work.status) }}<Icon name="right" :size="13" />
@@ -711,6 +758,16 @@ onBeforeUnmount(() => {
               {{ card.busy ? "提交中…" : "打开确认" }}
             </button>
           </div>
+          <div class="mode-row">
+            <label>处理方式
+              <select v-model="requestMode" aria-label="处理方式" :disabled="sending || loading">
+                <option value="auto">自动调度</option>
+                <option value="investigate">只读排查</option>
+                <option value="plan">先出方案</option>
+              </select>
+            </label>
+            <span v-if="modeHint">{{ modeHint }}</span>
+          </div>
           <p v-if="phone && !toRouter && recipient" class="direct">本条消息发给{{ recipient }}</p>
           <p v-if="notice" class="muted" role="status">{{ notice }}</p>
           <ErrorBar v-if="error" :message="error" @retry="refresh" />
@@ -719,7 +776,7 @@ onBeforeUnmount(() => {
               <button @click="toRouter = true; recipientOpen = false">
                 <Icon name="flock" />调度助手 <Icon v-if="toRouter" name="check" />
               </button>
-              <button v-if="recipient" @click="toRouter = false; recipientOpen = false">
+              <button v-if="recipient && requestMode === 'auto'" @click="toRouter = false; recipientOpen = false">
                 <Icon name="trace" />{{ recipient }}
                 <Icon v-if="!toRouter" name="check" />
               </button>
@@ -750,7 +807,7 @@ onBeforeUnmount(() => {
             <div class="bar">
               <template v-if="!phone">
                 <Icon name="flock" :size="18" />
-                <select v-if="recipient" v-model="toRouter" aria-label="消息发送给">
+                <select v-if="recipient && requestMode === 'auto'" v-model="toRouter" aria-label="消息发送给">
                   <option :value="true">调度助手</option>
                   <option :value="false">{{ recipient }}</option>
                 </select>
@@ -1014,6 +1071,13 @@ article:last-child { margin-bottom: 4px; }
 .mine { align-items: flex-end; }
 .mine .body { background: var(--bg-hover); padding: 11px 16px; border-radius: 14px 3px 14px 14px; max-width: 88%; }
 .system .body, .system .byline { color: var(--muted); font-size: 13px; }
+.mode-row, .mode-row label, .feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mode-row, .feedback span { color: var(--muted); font-size: 12px; }
+.mode-row { margin: 0 2px 8px; }
+.mode-row select { font-size: 13px; border-radius: 6px; padding: 4px 6px; color: var(--text);
+  background: var(--bg-elevated); border: 1px solid var(--line); cursor: pointer; }
+.feedback { margin-top: 8px; border-left: 3px solid var(--accent); padding: 3px 12px; }
+.feedback p { flex-basis: 100%; font-size: 15px; line-height: 1.65; margin: 0 0 4px; overflow-wrap: anywhere; }
 .linked {
   gap: 6px; background: none; color: var(--text-soft); font-size: 12px; cursor: pointer;
   border: 1px solid var(--line); padding: 6px 8px; border-radius: 6px; max-width: 100%; white-space: nowrap;

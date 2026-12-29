@@ -43,7 +43,7 @@ class Principal:
 
     ``sub`` / ``name`` / ``email`` / ``groups`` come from the external identity system.
     ``role`` is the authorization role mapped by the authenticator; ``kind`` separates a
-    signed-in person from a machine token.
+    signed-in person from a machine or collector token.
     """
 
     sub: str
@@ -91,6 +91,10 @@ class Principal:
     @classmethod
     def machine(cls) -> Principal:
         return cls(sub=MACHINE_SUB, name="machine", kind=MACHINE, role="machine")
+
+    @classmethod
+    def collector(cls) -> Principal:
+        return cls(sub="skein:feedback", name="feedback", kind=access.COLLECTOR)
 
 
 class Authenticator(Protocol):

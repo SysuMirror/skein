@@ -23,7 +23,8 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_MYSQL_USER` | empty | MySQL user |
 | `SKEIN_MYSQL_PASSWORD` | empty | MySQL password |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
-| `SKEIN_TOKEN` | empty | The master token: machines for `/internal/*`. It is **not** a human login. Empty means machine callers cannot authenticate |
+| `SKEIN_TOKEN` | empty | Master token for machine operations. Empty disables master-token access |
+| `SKEIN_FEEDBACK_TOKEN` | empty | Separate bearer credential restricted to the [feedback collector](#feedback-collector). Empty disables collection |
 | `SKEIN_CONSOLE_DIR` | empty | Directory whose `dist/` holds the console; empty = `services/console` next to the source |
 | `SKEIN_DOCS` | `0` | `1` serves `/docs` and `/openapi.json` |
 | `SKEIN_LOG_FORMAT` | `text` | `json` writes one object per line |
@@ -116,6 +117,30 @@ export the same protocol variables on the daemon host and forward their names wi
 | `SKEIN_WAITING_REMIND_AFTER` | `600` | Seconds an open plan/report, pending submission or stalled worker waits before Pulse treats it as overdue |
 | `SKEIN_INTAKE_RULES` | `{}` | JSON Fast-Path filter: `{"sources":{"ci":"ignore","forum":"record","feedback":"process"},"default":"candidate"}`. Values: `ignore`/`record` store the event as `ignored`; `candidate` and `process` hand it to the Router. Empty keeps the old behaviour (every event reaches the Router) |
 | `SKEIN_INTAKE_RATE_LIMIT` | `0` | Maximum new events per source per rolling minute (`0` = unlimited). Duplicates replay without counting; excess events get `429 intake_rate_limited` and a ledger record |
+
+### Feedback collector
+
+Generate a distinct secret for the collector and set `SKEIN_FEEDBACK_TOKEN` on the control plane.
+Send it over HTTPS as `Authorization: Bearer <token>`. Keep the master token and browser
+sessions out of the collector. Only the following two requests accept this credential.
+
+- `GET /internal/agent/feedback/projects` returns `projects`, a list of executable targets
+  with `id`, `title` and `repository`.
+- `POST /internal/agent/feedback` accepts an exact target ID in `project`, a `kind`
+  (`post`, `comment` or `reply`), `item_id`, root `post_id` and a `summary` of up to 500
+  characters. Both IDs are positive decimal strings of at most 64 digits without leading
+  zeros. A post uses the same ID for both. Remove author data, secrets and identifying
+  details at the source. The receiver applies additional best-effort redaction.
+
+A successful request returns HTTP 200 with `accepted`, `duplicate`, `thread_id` and
+`event_id`. Replaying the same kind and item ID returns the original receipt.
+The per-source intake rate limit applies to new receipts. An inactive target returns
+404, invalid data returns 422 and a full intake budget returns 429.
+
+Reports from the same project and root post share a conversation. The dedicated
+`feedback:forum` source bypasses generic event routing and subscriptions. The console
+shows the summary for human triage. A person can request a read-only investigation.
+Receiving feedback never launches a worker or replenishes the autonomous launch budget.
 
 ## Workers
 

@@ -12,12 +12,34 @@ Each work item targets one repository. For example, the Router can split a singl
 request to update a client and its API into two work items under the same goal.
 
 ```text
-Conversation ↔ project session (goal)
-                       ├─ client work → client runtime → worker A ─┐
-                       └─ API work    → API runtime    → worker B ─┤
-                                                                  ↓
-Router ← shared event stream ← worker reports and submissions ─────┘
+External collector → registered project + root topic → evidence in a conversation
+                                                               ↓ human request
+Console ────────────────────────────→ shared event queue → one Router
+                                                               ├─ investigate → findings in chat
+                                                               └─ project session (goal)
+                                                                    ├─ client work → worker A
+                                                                    └─ API work    → worker B
+Worker reports → plan decision when required → changes → checks → versioned human review
 ```
+
+The collector owns polling, source visibility, redaction and classification. Skein owns
+the directory, idempotency, routing and human decisions. A conversation groups one
+project and root topic. Comments stay with their post. Another project gets its own
+conversation. A new comment never authorizes an action on a running task.
+
+1. `agent/feedback.py` accepts evidence with a dedicated collector credential.
+   `AgentStore.record_feedback` stores an already handled event and a neutral receipt
+   in one transaction. Replaying the source kind and item ID returns the original
+   receipt. The collector cannot chat, read work, approve, or invoke the generic intake.
+2. The message API accepts `mode` for one human request. `auto` preserves ordinary
+   delivery. `investigate` and `plan` bypass subscriptions and occupy separate turns.
+   Investigation can read relevant Skein records and ends with a reply. Attaching a
+   `feedback_event_id` restricts analysis to that same conversation's evidence without
+   tools. The original text and resulting assessment stay out of future Router prompts.
+3. Planning accepts only new work with a human plan gate. It cannot steer, cancel or
+   decide another task. The user can request revisions before authorizing implementation.
+   Automatic routing considers risk and contradictory goals, but semantic classification
+   is fallible. Use explicit planning when approval before implementation is required.
 
 Three kinds of sessions connect a request to its execution.
 
@@ -160,7 +182,11 @@ Input arriving during review blocks ordinary approval until a reviewer requests 
 or explicitly overrides with a reason. Cancellation drops pending inbox rows (`inbox_dropped`).
 Router-created work targeting exactly the same explicit files as a running or waiting
 subscription in this project and conversation is blocked unless explicitly requested as
-`parallel=true`. Glob scopes continue to use overlap warnings.
+`parallel=true`. The repository check also spans goals and project aliases. At dispatch,
+queue promotion and plan review, matching concrete files require a human decision.
+Pending submissions supply their changed files. Broad or unknown scopes warn without
+serializing unrelated work. A path match alone cannot prove a conflict in intent.
+Integration and release share one lock per repository within the control process.
 Each runtime limits its own live runs (default 2). The default runtime reads
 `SKEIN_AGENT_MAX_CONCURRENT`, and Hub runtimes use their profile's `agent.max_concurrent`.
 When a target is full its work waits in `queued`. Queue promotion skips targets without

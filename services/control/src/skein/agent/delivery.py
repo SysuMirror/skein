@@ -63,12 +63,14 @@ def _link(value: str) -> str:
 
 
 class Delivery:
-    def __init__(self, store: AgentStore, command: list[str], project: str = ""):
+    def __init__(
+        self, store: AgentStore, command: list[str], project: str = "", *, queue: asyncio.Lock | None = None,
+    ):
         self.store = store
         self.command = command
         self.project = str(project or "")
         self.busy: set[str] = set()
-        self.queue = asyncio.Lock()
+        self.queue = queue or asyncio.Lock()
         # Set only by a trusted host embedding the control plane. No arbitrary upstream URLs.
         self.preview_handler = None
 

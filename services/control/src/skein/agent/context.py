@@ -294,12 +294,9 @@ def build_router_context(
                 "pending_events": store.thread_pending_count(thread_id),
             }
         )
-        if thread.get("summary_upto_message_id"):
-            messages = store.messages_after(
-                thread_id, str(thread["summary_upto_message_id"]), limit=thread_messages
-            )
-        else:
-            messages = store.recent_thread_messages(thread_id, limit=thread_messages)
+        messages = store.model_history(
+            thread_id, after=str(thread.get("summary_upto_message_id") or ""), limit=thread_messages,
+        )
         for message in messages:
             message_items.append(
                 {

@@ -19,6 +19,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from typing import Any
 
 from skein import architecture, redact
@@ -97,9 +98,12 @@ class ProjectRuntime:
         else:
             self.workspace = {}
         self.driver = driver
-        self.delivery = (
-            Delivery(agent.store, delivery_command, self.key) if delivery_command else None
-        )
+        self.delivery = None
+        if delivery_command:
+            # Aliases of the same checkout must serialize integration and release.
+            target = ("repository", self.repository.lower()) if self.repository else ("project", self.key)
+            queue = agent._delivery_queues.setdefault(target, asyncio.Lock())
+            self.delivery = Delivery(agent.store, delivery_command, self.key, queue=queue)
         if self.delivery is not None and preview_handler is not None:
             self.delivery.preview_handler = preview_handler
         self.acceptance_mode = str(acceptance_mode or "off")
@@ -208,6 +212,7 @@ class SuperAgent:
         self._runtimes: dict[str, ProjectRuntime] = {}
         self._worker_runtime: dict[str, str] = {}
         self._busy_works: set[str] = set()
+        self._delivery_queues: dict[tuple[str, str], asyncio.Lock] = {}
         self.default_runtime = ProjectRuntime(
             self, "", "",
             driver=driver,
@@ -545,7 +550,7 @@ class SuperAgent:
             clean_payload = {}
         # Intake callers can supply their own channel name, including "console".
         # Only the chat path below can vouch for a signed-in message or card answer.
-        for key in ("chat_origin", "plan_answer", "sole_plan_id"):
+        for key in ("chat_origin", "plan_answer", "sole_plan_id", "request_mode", "feedback_event_id"):
             clean_payload.pop(key, None)
         stripped, prefixed = split_router_prefix(clean_text)
         if prefixed and stripped:
@@ -652,6 +657,8 @@ class SuperAgent:
         actor: str = "user",
         to_router: bool = False,
         target_project: str = "",
+        mode: str = "auto",
+        feedback_event_id: str = "",
         question_id: str = "",
         plan_answer: dict[str, str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -659,6 +666,19 @@ class SuperAgent:
         thread = self.store.get_thread(thread_id)
         if thread is None:
             raise ValueError("thread_not_found")
+        if mode not in ("auto", "investigate", "plan") or (mode != "auto" and question_id):
+            raise ValueError("invalid_request_mode")
+        if feedback_event_id:
+            from skein.agent.feedback import feedback_data
+
+            source = self.store.get_event(feedback_event_id)
+            evidence = feedback_data(source) if source else None
+            if (
+                mode != "investigate" or not evidence or source["thread_id"] != thread_id
+                or (target_project and target_project != evidence["project"])
+            ):
+                raise ValueError("invalid_feedback_event")
+            target_project = evidence["project"]
         body = str(text or "").strip()
         if not body:
             raise ValueError("message text is required")
@@ -674,6 +694,13 @@ class SuperAgent:
         payload: dict[str, Any] = {
             "thread_id": thread_id, "chat_origin": "answer" if question_id else "message",
         }
+        if channel == models.FEEDBACK_SOURCE:
+            channel = "console"
+        if mode != "auto":
+            payload["request_mode"] = mode
+            to_router = True
+        if feedback_event_id:
+            payload["feedback_event_id"] = feedback_event_id
         if question_id:
             payload["question_id"] = question_id
         if plan_answer:
@@ -686,7 +713,7 @@ class SuperAgent:
         target = str(target_project or "").strip()[:64]
         if target:
             payload["target_project"] = target
-        if channel == "console" and not question_id:
+        if channel == "console" and not question_id and mode == "auto":
             # Snapshot the sole candidate before other approvals or revisions can
             # change what a free-form message might refer to while it is queued.
             plans = self.store.open_plans(thread_id)
@@ -1629,7 +1656,7 @@ class SuperAgent:
             summary=str(action.get("summary") or ""),
             acceptance=action.get("acceptance") if isinstance(action.get("acceptance"), list) else [],
             scope=action.get("scope") if isinstance(action.get("scope"), dict) else {},
-            plan_first=action.get("plan_first") is True,
+            plan_first=action.get("plan_first") is True or action.get("plan_approval") == "human",
             origin_event_id=event_id,
             project=runtime.key,
             repository=runtime.repository,
@@ -1656,6 +1683,8 @@ class SuperAgent:
                     "worker_session_id": dispatched["session_id"],
                     "worker_session_status": dispatched["session_status"],
                     "overlap_with": dispatched.get("overlap_with", []),
+                    "plan_first": dispatched["plan_first"],
+                    "plan_approval": dispatched["plan_approval"],
                 }
             )
             ids["session_id"] = dispatched["session_id"]
@@ -1698,11 +1727,13 @@ class SuperAgent:
         if work and work["thread_id"] != source.get("thread_id"):
             raise ConflictError("report_thread_mismatch")
         if (
-            report and report["kind"] == models.REPORT_PLAN and work
-            and work.get("plan_approval") == "human" and payload["chat_origin"] == "message"
-            and payload.get("sole_plan_id") != report["id"]
+            report and report["kind"] == models.REPORT_PLAN and report["status"] == models.REPORT_OPEN
+            and work and payload["chat_origin"] == "message"
         ):
-            raise ConflictError("plan_choice_required")
+            # A competing assignment may have appeared after the message was queued.
+            _, conflict = self._coordinate_work(work)
+            if conflict or (work["plan_approval"] == "human" and payload.get("sole_plan_id") != report["id"]):
+                raise ConflictError("plan_choice_required")
         actor = str(source.get("actor") or "").strip()
         if actor and actor not in ("system", "router", "reviewer", "machine"):
             return actor, str(source["id"])
@@ -2265,7 +2296,7 @@ class SuperAgent:
             }
         if ref.startswith("ev_"):
             event = self.store.get_event(ref)
-            if event is None:
+            if event is None or event["source"] == models.FEEDBACK_SOURCE:
                 return None
             return {"kind": "event", "event": event}
         if ref.startswith("th_"):
@@ -2275,7 +2306,7 @@ class SuperAgent:
             return {
                 "kind": "thread",
                 "thread": self.thread_summary(thread),
-                "messages": self.store.thread_messages(ref, limit=20),
+                "messages": self.store.model_history(ref, limit=20),
                 "works": [w["code"] for w in self.store.list_works(limit=20) if w.get("thread_id") == ref],
             }
         if ref.startswith(("S-", "ps_")):
@@ -2308,6 +2339,11 @@ class SuperAgent:
             return {
                 "kind": "work",
                 "work": self._work_brief(work, full=True),
+                # A different goal may be outside this turn's visible context.
+                "overlaps": [
+                    {k: item[k] for k in ("code", "status", "files") if k in item}
+                    for item in self.store.overlapping_works(work, include_open=True)[:8]
+                ],
                 "session_code": session["code"] if session else "",
                 "sessions": [
                     {"id": s["id"], "status": s["status"], "branch": s["branch"]}
@@ -2722,52 +2758,26 @@ class SuperAgent:
         return items[:bounded]
 
     def work_overlaps(self, work_ref: str) -> list[dict[str, Any]]:
-        """Other non-cancelled works in the same project session whose scope overlaps."""
+        """Unfinished work on the same repository, including other conversations."""
         work = self.store.get_work(str(work_ref or "").strip())
         if work is None:
             raise ValueError("work_not_found")
-        own_scope = work.get("scope") if isinstance(work.get("scope"), dict) else {}
-        overlaps: list[dict[str, Any]] = []
-        for other in self.store.works_in_session(str(work["session_id"]), limit=100):
-            if other["id"] == work["id"] or other["status"] == models.WORK_CANCELLED:
-                continue
-            if str(other.get("project") or "") != str(work.get("project") or ""):
-                continue
-            other_scope = other.get("scope") if isinstance(other.get("scope"), dict) else {}
-            if not own_scope or not other_scope:
-                continue
-            if not models.scopes_overlap(own_scope, other_scope):
-                continue
-            overlaps.append(
-                {
-                    "id": str(other["id"]),
-                    "code": str(other["code"]),
-                    "title": str(other["title"]),
-                    "status": str(other["status"]),
-                    "updated_at": float(other["updated_at"]),
-                }
-            )
-        return overlaps
+        return self.store.overlapping_works(work, include_open=True)
 
-    def _overlap_work_codes(self, work: dict[str, Any]) -> list[str]:
-        overlap: list[str] = []
-        for other in self.store.works_in_session(str(work["session_id"]), limit=100):
-            if other["id"] == work["id"]:
-                continue
-            if str(other.get("project") or "") != str(work.get("project") or ""):
-                continue
-            if other["status"] not in (
-                models.WORK_QUEUED,
-                models.WORK_ACTIVE,
-                models.WORK_WAITING,
-                models.WORK_REVIEW,
-            ):
-                continue
-            if models.scopes_overlap(work["scope"], other["scope"]):
-                overlap.append(str(other["code"]))
-        return overlap
+    def _coordinate_work(self, work: dict[str, Any]) -> tuple[list[str], str]:
+        """Return warnings and require human approval for shared concrete files."""
+        overlaps = self.store.overlapping_works(work)
+        peer = next((item for item in overlaps if item.get("files")), None)
+        note = ""
+        if peer:
+            if not work["plan_first"] or work["plan_approval"] != "human":
+                self.store.require_human_plan(work["id"])
+                work.update(plan_first=True, plan_approval="human")
+            path = peer["files"][0][:100]
+            note = f"与 {peer['code']} 涉及同一文件 {path}。请先核对两项要求和实施顺序。"
+        return [item["code"] for item in overlaps], note
 
-    def _start_work_now(self, work: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _start_work_now(self, work: dict[str, Any], note: str) -> tuple[dict[str, Any], dict[str, Any]]:
         runtime = self.runtime_for_work(work)
         if runtime is None:
             raise WorkerUnavailable("project_runtime_unavailable")
@@ -2781,6 +2791,8 @@ class SuperAgent:
         work_now = self.store.get_work(str(work["id"])) or work
         started = session_snapshot(session)
         brief = self._brief(work_now)
+        if note:
+            brief = replace(brief, runtime_note=f"{note}\n{brief.runtime_note}".strip())
         self._spawn_worker(session, work_now, lambda: driver.start(started, brief))
         return session, work_now
 
@@ -2799,7 +2811,7 @@ class SuperAgent:
             raise ConflictError(f"work_not_open:{work['status']}")
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "dispatch")
-        overlap = self._overlap_work_codes(work)
+        overlap, note = self._coordinate_work(work)
         if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
             if not self.store.update_work_status(
                 str(work["id"]), models.WORK_QUEUED, from_states=(models.WORK_OPEN,)
@@ -2813,8 +2825,10 @@ class SuperAgent:
                 "session_status": "",
                 "project": runtime.key,
                 "overlap_with": overlap,
+                "plan_first": work["plan_first"],
+                "plan_approval": work["plan_approval"],
             }
-        session, work_now = self._start_work_now(work)
+        session, work_now = self._start_work_now(work, note)
         return {
             "work_id": str(work["id"]),
             "work_code": str(work["code"]),
@@ -2823,6 +2837,8 @@ class SuperAgent:
             "session_status": str(session["status"]),
             "project": runtime.key,
             "overlap_with": overlap,
+            "plan_first": work_now["plan_first"],
+            "plan_approval": work_now["plan_approval"],
         }
 
     async def dispatch_work(self, work_ref: str, *, actor: str = "router") -> dict[str, Any]:
@@ -2853,7 +2869,8 @@ class SuperAgent:
                 if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
                     continue
                 try:
-                    session, work_now = self._start_work_now(work)
+                    _, note = self._coordinate_work(work)
+                    session, work_now = self._start_work_now(work, note)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("could not promote queued work %s: %s", work["code"], exc)
                     continue
@@ -2883,6 +2900,14 @@ class SuperAgent:
         session = self.store.get_session(str(session_id))
         if session is None:
             raise ValueError("session_not_found")
+        work = self.store.get_work(str(session["work_id"]))
+        if (
+            work and work["status"] == models.WORK_ACTIVE and session["status"] == models.SESSION_ACTIVE
+            and kind == models.REPORT_PLAN and str(summary or "").strip()
+        ):
+            _, note = self._coordinate_work(work)
+            if note:
+                summary = f"{note} {summary}"
         report, event = self.store.create_report(
             work_id=str(session["work_id"]),
             session_id=str(session_id),
@@ -2890,7 +2915,6 @@ class SuperAgent:
             summary=summary,
             proposal=proposal,
         )
-        work = self.store.get_work(str(session["work_id"]))
         session_info = self.store.get_session(str(session_id))
         self.store.record_decision(
             actor=str(session_id),
@@ -3102,6 +3126,9 @@ class SuperAgent:
             }
         if work["status"] != models.WORK_WAITING or session["status"] != models.SESSION_WAITING:
             raise ConflictError("plan_subject_not_waiting")
+        if autonomous and work["plan_approval"] != "human":
+            # Another assignment may have started after this report was filed.
+            self._coordinate_work(work)
         if autonomous and str(work.get("plan_approval") or "router") != "router":
             raise ConflictError("human_plan_approval_required")
         runtime = self.runtime_for_work(work)
@@ -3951,8 +3978,8 @@ class SuperAgent:
             thread = self.store.get_thread(thread_id)
             if thread is None:
                 continue
-            messages = self.store.messages_after(
-                thread_id, str(thread.get("summary_upto_message_id") or ""), limit=400
+            messages = self.store.model_history(
+                thread_id, after=str(thread.get("summary_upto_message_id") or ""), limit=400
             )
             if len(messages) <= self.thread_summary_after:
                 continue

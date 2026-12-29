@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import Field
 
 from skein import access
-from skein.agent import models
+from skein.agent import feedback, models
 from skein.agent.service import RateLimitError
 from skein.agent.store import ConflictError
 from skein.agent.worker import WorkerUnavailable, WorkerVerifyUnsupported
@@ -59,6 +59,8 @@ class MessageIn(StrictModel):
     text: str = Field(min_length=1, max_length=16_000)
     to_router: bool = False
     target_project: str = Field(default="", max_length=64)
+    mode: Literal["auto", "investigate", "plan"] = "auto"
+    feedback_event_id: str = Field(default="", max_length=64)
 
 
 class QuestionAnswerIn(StrictModel):
@@ -220,6 +222,7 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     router = APIRouter(prefix=prefix)
     read = require(access.READ)
     file_event = require(access.WORK_FILE)
+    collect = require(access.FEEDBACK_FILE)
     operate = require(access.WORK_OPERATE)
     review = require(access.WORK_REVIEW)
     talk = require(access.AGENT_CHAT)
@@ -234,6 +237,15 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     @router.get("/todos")
     async def todos(_: Any = read) -> dict:
         return core.todos()
+
+    @router.get("/feedback/projects")
+    async def feedback_projects(_: Any = collect) -> dict:
+        return {"projects": feedback.projects(core)}
+
+    @router.post("/feedback")
+    @guarded
+    async def file_feedback(body: feedback.FeedbackIn, principal: Any = collect) -> dict:
+        return feedback.accept(core, body, actor=principal.label)
 
     @router.get("/events")
     async def events(limit: int = 50, _: Any = read) -> dict:
@@ -302,7 +314,9 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     @router.get("/threads/{thread_id}")
     @guarded
     async def thread_detail(thread_id: str, _: Any = read) -> dict:
-        return core.get_thread_detail(thread_id)
+        detail = core.get_thread_detail(thread_id)
+        feedback.present_messages(core.store, thread_id, detail["messages"])
+        return detail
 
     @router.patch("/threads/{thread_id}")
     @guarded
@@ -324,18 +338,17 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     ) -> dict:
         if core.store.get_thread(thread_id) is None:
             raise HTTPException(status_code=404, detail="thread_not_found")
-        return {
-            "messages": core.store.thread_messages(
-                thread_id, limit=limit, after=after.strip(), before=before.strip()
-            )
-        }
+        messages = core.store.thread_messages(
+            thread_id, limit=limit, after=after.strip(), before=before.strip()
+        )
+        return {"messages": feedback.present_messages(core.store, thread_id, messages)}
 
     @router.post("/threads/{thread_id}/messages", status_code=202)
     @guarded
     async def post_message(thread_id: str, body: MessageIn, principal: Any = talk) -> dict:
         event, message = core.post_message(
             thread_id, body.text, actor=principal.label, to_router=body.to_router,
-            target_project=body.target_project,
+            target_project=body.target_project, mode=body.mode, feedback_event_id=body.feedback_event_id,
         )
         return {"event_id": event["id"], "message_id": message["id"], "event": event}
 

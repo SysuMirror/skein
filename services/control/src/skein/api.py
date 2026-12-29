@@ -30,12 +30,15 @@ def create_app(
     agent: SuperAgent,
     *,
     token: str = "",
+    feedback_token: str = "",
     authenticator: Authenticator | None = None,
     body_limit: int = 256 * 1024,
     docs: bool = False,
     console_dir: str | None = None,
     hub: Hub | None = None,
 ) -> FastAPI:
+    if feedback_token and feedback_token == token:
+        raise ValueError("SKEIN_FEEDBACK_TOKEN must differ from SKEIN_TOKEN")
     app = FastAPI(
         title="skein-control",
         version=__version__,
@@ -98,7 +101,7 @@ def create_app(
     @app.get("/api/session")
     async def session_probe(request: Request) -> dict:
         principal = getattr(request.state, "principal", None)
-        if principal is None:
+        if principal is None or not principal.allows(access.READ):
             return provider_fields()
         return session_payload(principal)
 
@@ -129,6 +132,7 @@ def create_app(
         AuthMiddleware,
         authenticator=authenticator,
         machine_token=token,
+        feedback_token=feedback_token,
     )
     app.add_middleware(BodyLimit, limit=body_limit, under="/internal/")
 

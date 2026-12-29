@@ -26,10 +26,12 @@ class AuthMiddleware:
         app: Any,
         authenticator: Authenticator | None,
         machine_token: str,
+        feedback_token: str = "",
     ) -> None:
         self.app = app
         self.authenticator = authenticator
         self.machine_token = machine_token
+        self.feedback_token = feedback_token
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -75,6 +77,11 @@ class AuthMiddleware:
 
     async def _principal(self, scope: Any) -> Principal | None:
         master = header_value(scope, "x-skein-token")
+        scheme, _, bearer = header_value(scope, "authorization").partition(" ")
+        if self.feedback_token and scheme.lower() == "bearer" and token_matches(bearer, self.feedback_token):
+            if master:
+                raise AuthRejected("ambiguous_credentials")
+            return Principal.collector()
         if master:
             if not token_matches(master, self.machine_token):
                 raise AuthRejected("invalid_token", 401)

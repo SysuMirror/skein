@@ -1,8 +1,9 @@
 """The permission matrix: who may do what, defined in exactly one place.
 
-Two principal kinds:
+Principal kinds:
 - a signed-in person (``session``) — permissions are granted by the lowest role;
-- the control plane's machine identity (``machine``, the master token).
+- the control plane's machine identity (``machine``, the master token);
+- a feedback collector, restricted to listing targets and depositing evidence.
 
 Every route declares its permission with ``require(...)``; no other module checks roles.
 """
@@ -17,6 +18,7 @@ _RANK = {MEMBER: 0, ADMIN: 1, OWNER: 2}
 
 MACHINE = "machine"
 SESSION = "session"
+COLLECTOR = "collector"
 
 # Console and internal API
 READ = "read"
@@ -25,6 +27,7 @@ WORK_OPERATE = "work.operate"
 WORK_REVIEW = "work.review"
 AGENT_CHAT = "agent.chat"
 MEMORY_MANAGE = "memory.manage"
+FEEDBACK_FILE = "feedback.file"
 
 PROJECT_MANAGE = "project.manage"
 PROJECT_LOGS = "project.logs"
@@ -51,6 +54,7 @@ ROLE_GRANTS: dict[str, str] = {
 HUMAN_ONLY = frozenset({WORK_REVIEW, AGENT_CHAT, PROJECT_MANAGE, PROJECT_LOGS})
 
 DESCRIPTIONS = {
+    FEEDBACK_FILE: "List feedback targets and submit a report for human triage",
     PROJECT_MANAGE: "Import repositories and manage permitted project connections",
     PROJECT_LOGS: "Read filtered project log summaries",
     READ: "Read everything the console shows: work items, reports, submissions, events, ledger, memory",
@@ -75,6 +79,8 @@ def at_least(role: str | None, minimum: str) -> bool:
 
 
 def allows(kind: str, role: str | None, permission: str) -> bool:
+    if kind == COLLECTOR:
+        return permission == FEEDBACK_FILE
     if kind == MACHINE:
         return permission in ROLE_GRANTS and permission not in HUMAN_ONLY
     if kind == SESSION:
@@ -89,4 +95,4 @@ def check(kind: str, role: str | None, permission: str) -> None:
 
 
 def permissions_of(kind: str, role: str | None) -> list[str]:
-    return [name for name in ROLE_GRANTS if allows(kind, role, name)]
+    return [name for name in (*ROLE_GRANTS, FEEDBACK_FILE) if allows(kind, role, name)]

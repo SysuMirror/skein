@@ -960,6 +960,17 @@ class AgentStore:
 
     # ---------------- threads and messages ----------------
 
+    @staticmethod
+    def _insert_thread_tx(tx: sqlite3.Connection, channel: str, key: str, title: str, now: float) -> str:
+        thread_id = _new_id("th")
+        tx.execute(
+            "INSERT INTO threads"
+            " (id, channel, external_key, title, created_at, updated_at, last_message_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (thread_id, channel, key, title, now, now, now),
+        )
+        return thread_id
+
     def ensure_thread(self, channel: str, external_key: str, title: str = "") -> dict[str, Any]:
         ch = str(channel or "").strip()[:64] or "console"
         key = str(external_key or "").strip()[:200] or _new_id("th")
@@ -982,13 +993,7 @@ class AgentStore:
                     "SELECT * FROM threads WHERE id = ?", (str(existing["id"]),)
                 ).fetchone()
             else:
-                thread_id = _new_id("th")
-                tx.execute(
-                    "INSERT INTO threads"
-                    " (id, channel, external_key, title, created_at, updated_at, last_message_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (thread_id, ch, key, clean_title, now, now, now),
-                )
+                thread_id = self._insert_thread_tx(tx, ch, key, clean_title, now)
                 row = tx.execute(
                     "SELECT * FROM threads WHERE id = ?", (thread_id,)
                 ).fetchone()
@@ -1120,6 +1125,14 @@ class AgentStore:
         ).fetchall()
         return [self._message(row) for row in rows]
 
+    def model_history(self, thread_id: str, *, after: str = "", limit: int = 12) -> list[dict[str, Any]]:
+        """Keep quoted forum evidence out of future tool-enabled turns and summaries."""
+        messages = self.thread_messages(thread_id, after=after, limit=limit)
+        for message in messages:
+            if message["channel"] == models.FEEDBACK_SOURCE and message["role"] == "assistant":
+                message["content"] = "已完成反馈的只读研判。后续操作需由用户另行指定。"
+        return messages
+
     def recent_thread_messages(self, thread_id: str, limit: int = 12) -> list[dict[str, Any]]:
         return self.thread_messages(thread_id, limit=models.bounded_limit(limit, 12, 200))
 
@@ -1195,6 +1208,53 @@ class AgentStore:
             (source, external_id),
         ).fetchone()
         return row is not None
+
+    def record_feedback(
+        self, *, external_id: str, thread_key: str, title: str, actor: str,
+        notice: str, evidence: dict[str, str],
+    ) -> tuple[str, str, bool]:
+        """Atomically record a receipt, a safe chat notice and an audit entry."""
+        source = models.FEEDBACK_SOURCE
+        now = time.time()
+        with self.tx() as tx:
+            old = tx.execute(
+                "SELECT id, thread_id FROM events WHERE source = ? AND external_id = ?",
+                (source, external_id),
+            ).fetchone()
+            if old:
+                return str(old["thread_id"]), str(old["id"]), False
+            thread = tx.execute(
+                "SELECT id FROM threads WHERE channel = ? AND external_key = ?", (source, thread_key),
+            ).fetchone()
+            thread_id = str(thread["id"]) if thread else self._insert_thread_tx(
+                tx, source, thread_key, title[:200], now,
+            )
+            event_id = self._insert_event_tx(
+                tx, source=source, external_id=external_id, event_type=models.EVENT_TRIGGER,
+                thread_id=thread_id, actor=actor, text=notice, payload={"feedback": evidence},
+                status=models.EVENT_DONE, now=now,
+            )
+            self._insert_message_tx(
+                tx, thread_id=thread_id, role="system", content=notice,
+                author=actor, channel=source, event_id=event_id, now=now,
+            )
+            self._decision_tx(
+                tx, actor=actor, action="feedback_received", event_id=event_id,
+                args={"project": evidence["project"], "external_id": external_id},
+                result={"ok": True, "thread_id": thread_id}, now=now,
+            )
+            return thread_id, event_id, True
+
+    def feedback_events(self, thread_id: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Load the current conversation page's evidence only for HTTP rendering."""
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self._conn.execute(
+            f"SELECT * FROM events WHERE source = ? AND thread_id = ? AND id IN ({marks})",
+            (models.FEEDBACK_SOURCE, thread_id, *ids),
+        )
+        return {str(row["id"]): self._event(row) for row in rows}
 
     def ingest_event(
         self,
@@ -1449,11 +1509,17 @@ class AgentStore:
             for row in rows:
                 if row["thread_id"] != thread_id:
                     continue
-                # One explicit plan choice owns a turn. Leave all other events
-                # pending, including unrelated questions in the same thread.
-                if row["type"] == models.EVENT_MESSAGE and models.plan_answer(self._event(row)):
-                    event_ids = [str(row["id"])]
-                    break
+                # A decision or restricted request owns its turn. Never widen
+                # its authority by batching with an ordinary request.
+                if row["type"] == models.EVENT_MESSAGE:
+                    message = self._event(row)
+                    if models.plan_answer(message):
+                        event_ids = [str(row["id"])]
+                        break
+                    if models.request_mode(message) != "auto":
+                        if not event_ids:
+                            event_ids.append(str(row["id"]))
+                        break
                 event_ids.append(str(row["id"]))
             batch_id = _new_id("batch")
             turn_id = _new_id("turn")
@@ -1527,6 +1593,15 @@ class AgentStore:
                         event_id=event_id,
                         now=now,
                     )
+                    if models.request_mode(self._event(row)) != "auto":
+                        # A failed restricted request must not be replanned as an
+                        # unrestricted notice. An explicit retry keeps its scope.
+                        self._insert_message_tx(
+                            tx, thread_id=str(row["thread_id"]), role="system", channel="system",
+                            content="这次请求未能完成，未派工。可在运行记录中按原处理方式重试。",
+                            author="system", event_id=event_id, now=now,
+                        )
+                        continue
                     notice_external = f"event-failed:{event_id}"
                     existing = tx.execute(
                         "SELECT id FROM events WHERE source = 'system' AND external_id = ?",
@@ -1823,6 +1898,46 @@ class AgentStore:
             (models.bounded_limit(limit, 50, 100),),
         ).fetchall()
         return self._work_list(rows)
+
+    def overlapping_works(self, work: dict[str, Any], *, include_open: bool = False) -> list[dict[str, Any]]:
+        """Compare live work on this repository, independent of chat and goal."""
+        if work["status"] in (models.WORK_DONE, models.WORK_CANCELLED):
+            return []
+        repository = str(work.get("repository") or "").lower()
+        project = str(work.get("project") or "")
+        rows = self._conn.execute(
+            "SELECT w.id, w.code, w.title, w.status, w.updated_at, w.scope, s.changed_files"
+            " FROM works w JOIN work_projects p ON p.work_id = w.id"
+            " LEFT JOIN submissions s ON s.work_id = w.id AND s.status = 'pending'"
+            " WHERE w.id <> ? AND (w.status IN ('active','waiting','review','queued')"
+            + (" OR w.status = 'open'" if include_open else "")
+            + ") AND ((? <> '' AND LOWER(p.repository) = ?)"
+            " OR ((? = '' OR p.repository = '') AND p.project = ?))"
+            " ORDER BY w.updated_at DESC, w.rowid DESC",
+            (work["id"], repository, repository, repository, project),
+        ).fetchall()
+        pending = self.pending_submission_for_work(work["id"]) if work["status"] == models.WORK_REVIEW else None
+        overlaps = []
+        for row in rows:
+            scope = _json_object(row["scope"])
+            if row["status"] == models.WORK_OPEN and not (scope and work["scope"]):
+                continue
+            shared = models.scope_intersection(
+                work["scope"], scope, changed_first=pending and pending["changed_files"],
+                changed_second=_json_list(row["changed_files"]),
+            )
+            if shared is not None:
+                item = {k: row[k] for k in ("id", "code", "title", "status", "updated_at")}
+                if shared:
+                    item["files"] = shared[:10]
+                overlaps.append(item)
+        return sorted(overlaps, key=lambda item: not item.get("files"))
+
+    def require_human_plan(self, work_id: str) -> None:
+        """Make a collision decision durable before launching the worker."""
+        with self.tx() as tx:
+            tx.execute("UPDATE works SET plan_first = 1, updated_at = ? WHERE id = ?", (time.time(), work_id))
+            tx.execute("UPDATE work_plan_approval SET approver = 'human' WHERE work_id = ?", (work_id,))
 
     def search_works(
         self, query: str, *, status: str = "", session_id: str = "", limit: int = 5
@@ -2882,9 +2997,10 @@ class AgentStore:
         row = self._conn.execute(
             "SELECT id, created_at FROM events WHERE thread_id = ?"
             " AND type IN ('message', 'work_filed', 'trigger')"
+            " AND NOT (type = 'trigger' AND source = ?)"
             " AND status != 'ignored' AND trim(text) != ''"
             " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (thread_id,),
+            (thread_id, models.FEEDBACK_SOURCE),
         ).fetchone()
         if row is None:
             return "", 0.0

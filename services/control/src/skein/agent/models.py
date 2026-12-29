@@ -85,8 +85,9 @@ EVENT_STATUSES = (
     EVENT_IGNORED,
     EVENT_FAILED,
 )
-# The core files worker outcomes under this source; an external caller must not forge them.
-RESERVED_SOURCES = ("worker",)
+# These channels are populated through dedicated paths, never generic event intake.
+FEEDBACK_SOURCE = "feedback:forum"
+RESERVED_SOURCES = ("worker", FEEDBACK_SOURCE)
 
 MEMORY_SCOPES = ("global", "session", "work")
 
@@ -120,6 +121,17 @@ def plan_question(work_code: str, summary: str) -> dict[str, Any]:
         "multi_select": False,
         "allow_text": True,
     }
+
+
+def request_mode(event: dict[str, Any]) -> str:
+    """A one-turn restriction set by the signed-in composer."""
+    payload = event.get("payload") or {}
+    if (
+        event.get("type") == EVENT_MESSAGE and isinstance(payload, dict)
+        and payload.get("chat_origin") == "message" and payload.get("request_mode") in ("investigate", "plan")
+    ):
+        return payload["request_mode"]
+    return "auto"
 
 
 def plan_answer(event: dict[str, Any]) -> dict[str, str] | None:
@@ -230,27 +242,55 @@ def check_scope(changed_files: object, scope: object) -> dict[str, Any]:
     return {"state": "violated" if violations else "passed", "violations": violations[:100]}
 
 
-def _prefix(regex_pattern: str) -> str:
-    return regex_pattern.split("*", 1)[0]
+def _scope_parts(scope: object, changed: list[str] | None) -> tuple[set[str], list[str], list[str]]:
+    """Prefer concrete evidence when a pending submission already exists."""
+    if changed:
+        return {_norm_path(path) for path in changed if path}, [], []
+    rules = clean_scope(scope)
+    deny = rules.get("deny", [])
+    files: set[str] = set()
+    globs: list[str] = []
+    for pattern in rules.get("allow") or ["**"]:
+        path = _norm_path(pattern)
+        if any(char in path for char in "*?["):
+            globs.append(path)
+        elif path and not any(_path_matches(path, rule) for rule in deny):
+            files.add(path)
+    return files, globs, deny
+
+
+def _glob_prefix(pattern: str) -> str:
+    return pattern.split("*", 1)[0].split("?", 1)[0].split("[", 1)[0]
+
+
+def scope_intersection(
+    first: object, second: object, *, changed_first: list[str] | None = None,
+    changed_second: list[str] | None = None,
+) -> list[str] | None:
+    """Return shared files, [] for possible glob overlap, None for disjoint scopes."""
+    a, patterns_a, deny_a = _scope_parts(first, changed_first)
+    b, patterns_b, deny_b = _scope_parts(second, changed_second)
+    if shared := a & b:
+        return sorted(shared)
+    for files, globs, deny in ((a, patterns_b, deny_b), (b, patterns_a, deny_a)):
+        if globs and any(
+            any(_path_matches(path, rule) for rule in globs)
+            and not any(_path_matches(path, rule) for rule in deny)
+            for path in files
+        ):
+            return []
+    # Matching two arbitrary globs is uncertain. Only warn when their fixed
+    # prefixes are compatible, including a leading wildcard such as **/*.py.
+    for left in map(_glob_prefix, patterns_a):
+        for right in map(_glob_prefix, patterns_b):
+            if left.startswith(right) or right.startswith(left):
+                return []
+    return None
 
 
 def scopes_overlap(first: object, second: object) -> bool:
     """A conservative hint that two works may touch the same files."""
-    a = clean_scope(first if isinstance(first, dict) else {})
-    b = clean_scope(second if isinstance(second, dict) else {})
-    allow_a = [str(p) for p in a.get("allow", [])]
-    allow_b = [str(p) for p in b.get("allow", [])]
-    if not allow_a or not allow_b:
-        return True
-    for left in allow_a:
-        for right in allow_b:
-            if left == right:
-                return True
-            pl, pr = _prefix(left), _prefix(right)
-            short, long_ = (pl, pr) if len(pl) <= len(pr) else (pr, pl)
-            if short and long_.startswith(short):
-                return True
-    return False
+    return scope_intersection(first, second) is not None
 
 
 def effective_verification(submission: dict[str, Any]) -> dict[str, Any]:

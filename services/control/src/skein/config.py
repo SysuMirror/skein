@@ -135,6 +135,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 7800
     token: str = ""
+    feedback_token: str = field(default="", repr=False)
     console_dir: str = ""
     project_hub: str = ""
     api_docs: bool = False
@@ -413,6 +414,7 @@ class Config:
             host=source.get("SKEIN_HOST", base.host),
             port=port,
             token=source.get("SKEIN_TOKEN", base.token),
+            feedback_token=source.get("SKEIN_FEEDBACK_TOKEN", "").strip(),
             console_dir=source.get("SKEIN_CONSOLE_DIR", base.console_dir),
             project_hub=source.get("SKEIN_PROJECT_HUB", "").strip(),
             api_docs=_flag(source, "SKEIN_DOCS", False),

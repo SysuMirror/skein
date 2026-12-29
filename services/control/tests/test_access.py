@@ -67,7 +67,13 @@ def test_check_raises_for_denied():
 
 
 def test_every_permission_has_a_description():
-    assert set(access.DESCRIPTIONS) == set(access.ROLE_GRANTS)
+    assert set(access.DESCRIPTIONS) == set(access.ROLE_GRANTS) | {access.FEEDBACK_FILE}
+
+
+def test_feedback_permission_is_exclusive_to_the_collector():
+    assert access.permissions_of(access.COLLECTOR, None) == [access.FEEDBACK_FILE]
+    for kind in (access.MACHINE, access.SESSION):
+        assert not access.allows(kind, access.OWNER, access.FEEDBACK_FILE)
 
 
 def test_matrix_cells_match_role_grants():
