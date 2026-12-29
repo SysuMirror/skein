@@ -80,24 +80,45 @@ def normalize_path(raw: str) -> str:
 
 
 def diagram_kind(relative_path: str) -> str:
-    """Infer the diagram kind from its file name (directory carries structure)."""
+    """Infer the diagram kind from its file name (directory carries structure).
+
+    English names stay supported for existing repositories; new architecture-layer
+    models use the Chinese names (全景边界 / 领域概念 / 业务流-<场景>).
+    """
     base = str(relative_path).split("/")[-1].lower()
     stem = base.removesuffix(".mmd")
-    if stem in ("context", "overview") or stem.startswith(("context-", "overview-")):
+    if stem in ("context", "overview") or stem.startswith(("context-", "overview-")) or (
+        stem in ("全景边界", "全景", "上下文", "上下文边界", "总览")
+        or stem.startswith(("全景边界-", "全景-", "上下文-", "上下文边界-"))
+    ):
         return "OVERVIEW"
-    if stem == "domain" or stem.startswith("domain-"):
+    if stem == "domain" or stem.startswith("domain-") or (
+        stem in ("领域概念", "领域", "领域模型") or stem.startswith(("领域概念-", "领域-"))
+    ):
         return "DOMAIN"
-    if stem == "class" or stem.startswith("class-"):
+    if stem == "class" or stem.startswith("class-") or (
+        stem in ("组件契约", "类图") or stem.startswith(("组件契约-", "类图-"))
+    ):
         return "CLASS"
     if stem in ("dto", "schema", "er", "data") or stem.startswith(
         ("dto-", "schema-", "er-", "data-")
+    ) or (
+        stem in ("数据契约", "表结构", "存储结构", "数据结构", "数据模型")
+        or stem.startswith(("数据契约-", "表结构-", "存储结构-", "数据结构-", "数据模型-"))
     ):
         return "DATA"
-    if stem == "flow" or stem.startswith("flow-"):
+    if stem == "flow" or stem.startswith("flow-") or (
+        stem in ("业务流", "业务流程", "流程") or stem.startswith(("业务流-", "业务流程-", "流程-"))
+    ):
         return "FLOW"
-    if stem in ("seq", "sequence") or stem.startswith(("seq-", "sequence-")):
+    if stem in ("seq", "sequence") or stem.startswith(("seq-", "sequence-")) or (
+        stem in ("时序", "时序图", "协议时序", "交互时序")
+        or stem.startswith(("时序-", "时序图-", "协议时序-", "交互时序-"))
+    ):
         return "SEQUENCE"
-    if stem == "state" or stem.startswith("state-"):
+    if stem == "state" or stem.startswith("state-") or (
+        stem in ("状态机", "状态") or stem.startswith(("状态机-", "状态-"))
+    ):
         return "STATE"
     return "OTHER"
 

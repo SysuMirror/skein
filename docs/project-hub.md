@@ -148,7 +148,9 @@ document text through the configured GitHub-compatible API, or from an applied c
 and asks the configured model (`SKEIN_LLM_*`, `SKEIN_AGENT_MODEL`) for a diagram plan and
 then each diagram's Mermaid source following ADD / arch-modeling conventions: two layers
 (`context` / `domain` / `flow` above, `impl/` below), language-agnostic low-entropy content
-and `%% @review` annotation threads. Replies are validated (`.mmd` paths and size limits,
+and `%% @review` annotation threads. Architecture-layer files use Chinese names
+(`全景边界.mmd`, `领域概念.mmd`, `业务流-<场景>.mmd`); `architecture.py` still classifies legacy
+English names (`context.mmd`, `domain.mmd`, `flow-*.mmd`) so existing snapshots keep working. Replies are validated (`.mmd` paths and size limits,
 diagram family per file name, annotation kinds) and repaired once before the run is marked
 `failed` with a visible message. No model gateway configured means a failed run with a
 clear error, never guessed diagrams. Repository access is read-only and repository code is

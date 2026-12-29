@@ -14,18 +14,18 @@ from skein.llm import ChatResult
 
 PLAN = {
     "diagrams": [
-        {"path": "context.mmd", "purpose": "系统边界与依赖方向"},
-        {"path": "domain.mmd", "purpose": "核心领域概念"},
+        {"path": "全景边界.mmd", "purpose": "系统边界与依赖方向"},
+        {"path": "领域概念.mmd", "purpose": "核心领域概念"},
         {"path": "impl/seq-login.mmd", "purpose": "登录协议顺序"},
     ]
 }
 
 SOURCES = {
-    "context.mmd": (
+    "全景边界.mmd": (
         "flowchart LR\n  Web[前端] --> Api[接口]\n"
         "%% @review id=r1 author=ai:architect kind=proposal status=open targets=Api | 拆分接口\n"
     ),
-    "domain.mmd": "classDiagram\n  class Account {\n    +账号标识\n  }\n",
+    "领域概念.mmd": "classDiagram\n  class Account {\n    +账号标识\n  }\n",
     "impl/seq-login.mmd": (
         "sequenceDiagram\n  participant U as 用户\n  participant A as 接口\n"
         "  U->>A: 提交登录\n  A-->>U: 返回会话\n"
@@ -87,16 +87,16 @@ def test_model_repository_plans_and_generates_valid_snapshot():
 
 
 def test_model_repository_repairs_invalid_diagram_once():
-    attempts = {"context.mmd": 0}
+    attempts = {"全景边界.mmd": 0}
 
     def handler(messages):
         system = messages[0]["content"]
         if system == modeling.PLAN_SYSTEM:
             return json.dumps(PLAN, ensure_ascii=False)
         path = _target(messages)
-        if path == "context.mmd":
-            attempts["context.mmd"] += 1
-            if attempts["context.mmd"] == 1:
+        if path == "全景边界.mmd":
+            attempts["全景边界.mmd"] += 1
+            if attempts["全景边界.mmd"] == 1:
                 # Wrong diagram family for a flow-based file.
                 return json.dumps({"source": "sequenceDiagram\n  A->>B: 错图种\n"})
         return json.dumps({"source": SOURCES[path]}, ensure_ascii=False)
@@ -109,19 +109,19 @@ def test_model_repository_repairs_invalid_diagram_once():
         )
     )
     assert set(result["files"]) == set(SOURCES)
-    assert attempts["context.mmd"] == 2
+    assert attempts["全景边界.mmd"] == 2
     repair_turns = [
         call for call in client.calls
         if call[-1]["content"].startswith("上次输出无效：")
     ]
     assert len(repair_turns) == 1
-    assert "context.mmd" in repair_turns[0][-1]["content"]
+    assert "全景边界.mmd" in repair_turns[0][-1]["content"]
 
 
 def test_model_repository_rejects_plan_without_context():
     def handler(messages):
         if messages[0]["content"] == modeling.PLAN_SYSTEM:
-            return json.dumps({"diagrams": [{"path": "domain.mmd", "purpose": "概念"}]})
+            return json.dumps({"diagrams": [{"path": "领域概念.mmd", "purpose": "概念"}]})
         return "{}"
 
     client = Scripted(handler)
@@ -136,12 +136,12 @@ def test_model_repository_rejects_plan_without_context():
 
 def test_validate_plan_normalizes_arch_prefix_and_rejects_escape():
     plan = modeling._validate_plan({"diagrams": [
-        {"path": ".arch/context.mmd", "purpose": "边界"},
+        {"path": ".arch/全景边界.mmd", "purpose": "边界"},
         {"path": "impl/state-x.mmd"},
     ]})
-    assert [item["path"] for item in plan] == ["context.mmd", "impl/state-x.mmd"]
+    assert [item["path"] for item in plan] == ["全景边界.mmd", "impl/state-x.mmd"]
     with pytest.raises(ValueError):
-        modeling._validate_plan({"diagrams": [{"path": "../context.mmd"}]})
+        modeling._validate_plan({"diagrams": [{"path": "../全景边界.mmd"}]})
 
 
 def test_read_checkout_context_skips_vendored_and_binary(tmp_path):
@@ -227,7 +227,7 @@ def test_validate_diagram_rejects_unquoted_spaces_in_flowchart_nodes():
         "flowchart TD\n"
         "  A[\"开始\"] --> B{\"缓存命中?\"}\n"
         "  B -- 是 --> C[\"恢复缓存\"]\n"
-        "  click A href \"./context.mmd\" \"说明\"\n"
+        "  click A href \"./业务流-登录.mmd\" \"说明\"\n"
     )
     assert modeling._validate_diagram("impl/flow-x.mmd", {"source": good}) == good.strip()
 
@@ -241,3 +241,30 @@ def test_validate_diagram_requires_single_line_sequence_notes():
         "  A->>B: 调用\n  Note right of A: 统一拦截\n  Note over A,B: 说明\n"
     )
     assert modeling._validate_diagram("impl/seq-x.mmd", {"source": inline}) == inline.strip()
+
+
+def test_validate_plan_requires_chinese_architecture_names():
+    with pytest.raises(ValueError, match="中文文件名"):
+        modeling._validate_plan({"diagrams": [
+            {"path": "全景边界.mmd"}, {"path": "context.mmd"},
+        ]})
+    with pytest.raises(ValueError, match="全景边界"):
+        modeling._validate_plan({"diagrams": [{"path": "领域概念.mmd"}]})
+    plan = modeling._validate_plan({"diagrams": [
+        {"path": "全景边界.mmd"}, {"path": "领域概念.mmd"},
+        {"path": "业务流-登录.mmd"}, {"path": "impl/state-会话.mmd"},
+    ]})
+    assert [item["path"] for item in plan] == [
+        "全景边界.mmd", "领域概念.mmd", "业务流-登录.mmd", "impl/state-会话.mmd",
+    ]
+
+
+def test_validate_diagram_accepts_chinese_architecture_names():
+    overview = "flowchart LR\n  A[前端] --> B[后端]\n"
+    assert modeling._validate_diagram("全景边界.mmd", {"source": overview}) == overview.strip()
+    flow = "flowchart TD\n  A[开始] --> B[结束]\n"
+    assert modeling._validate_diagram("业务流-登录.mmd", {"source": flow}) == flow.strip()
+    domain = "classDiagram\n  class 账号 {\n    +邮箱\n  }\n"
+    assert modeling._validate_diagram("领域概念.mmd", {"source": domain}) == domain.strip()
+    with pytest.raises(ValueError, match="classdiagram"):
+        modeling._validate_diagram("领域概念.mmd", {"source": overview})

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Chinese architecture-layer diagram names.** Built-in modeling plans and validates
+  architecture-layer files as `全景边界.mmd`, `领域概念.mmd` and `业务流-<场景>.mmd`; the
+  architecture parser classifies these Chinese names (plus Chinese impl aliases) and keeps
+  accepting legacy English names for existing snapshots. Private repositories can also be
+  modeled through the policy's `token_file` (authenticated source archive).
 - **Project groups and branch-scoped architecture models.** Project Hub repositories can
   belong to a top-level project (`group` / `group_title` on import, `POST
   /internal/hub/{key}/group`, aggregated `groups` in `GET /internal/hub`) so several

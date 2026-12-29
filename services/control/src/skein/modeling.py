@@ -90,27 +90,28 @@ ANNOTATION_KINDS = (
 PLAN_SYSTEM = """\
 你是架构建模器。按“架构驱动开发（ADD）/ arch-modeling”规范阅读仓库，为它规划 .arch/ 下的活体架构图谱（Mermaid）。
 只输出一个 JSON 对象，不要任何解释或 Markdown 围栏，也不要在 JSON 之前输出分析或总结文字：
-{"diagrams":[{"path":"context.mmd","purpose":"一句话说明这张图回答什么问题"}]}
+{"diagrams":[{"path":"全景边界.mmd","purpose":"一句话说明这张图回答什么问题"}]}
 
 规则：
-1. 架构层（方向层）至少包含：
-   - context.mmd：全景边界图（flowchart），按业务域/能力分组列出模块与依赖方向；
-   - domain.mmd：领域概念图（classDiagram），只放核心领域概念、关键语义属性与真实关系；
-   - flow-<场景>.mmd：跨域主干业务意图流（flowchart），每个独立核心闭环一张。
+1. 架构层（方向层）必须使用中文文件名，至少包含：
+   - 全景边界.mmd：全景边界图（flowchart），按业务域/能力分组列出模块与依赖方向；
+   - 领域概念.mmd：领域概念图（classDiagram），只放核心领域概念、关键语义属性与真实关系；
+   - 业务流-<场景>.mmd：跨域主干业务意图流（flowchart），每个独立核心闭环一张。
 2. 实现层（约束层，按需、宁缺毋滥）放在 impl/ 下，只为真正非平凡的机制建图：
-   - state-<对象>.mmd（stateDiagram-v2，生命周期状态机）
-   - seq-<机制>.mmd（sequenceDiagram，跨组件协议顺序与关键失败分支）
-   - schema-<主题>.mmd（erDiagram 或 classDiagram，持久化表结构）
-   - dto-<主题>.mmd 或 class-<主题>.mmd（classDiagram，跨边界数据契约/组件契约）
-   - flow-<机制>.mmd（flowchart，多路径决策流）
+   - impl/state-<对象>.mmd（stateDiagram-v2，生命周期状态机）
+   - impl/seq-<机制>.mmd（sequenceDiagram，跨组件协议顺序与关键失败分支）
+   - impl/schema-<主题>.mmd（erDiagram 或 classDiagram，持久化表结构）
+   - impl/dto-<主题>.mmd 或 impl/class-<主题>.mmd（classDiagram，跨边界数据契约/组件契约）
+   - impl/flow-<机制>.mmd（flowchart，多路径决策流）
    普通 CRUD、简单透传不建图。
 3. 图谱语言无关、低熵：节点/类/状态只表达单一业务概念或原子动作，用中文短名词或动宾短语；
    不得出现函数名、类名、字段名、表名、HTTP 路径、Redis 键名、结构体/JSON 字面量或 if 条件。
 4. 源码是唯一事实来源：文档区可能大幅落后于实现（仍然描述已经删除的功能）。
    先看源码区的路由注册、处理器、仓储与迁移；只有源码中存在对应实现的功能才可入图，
    仅存在于文档中的功能一律视为已下线，不要为它建图或写进节点/状态/流程。
-5. 全仓库共 3–12 张图（仓库简单时可更少），必须包含 context.mmd；不要重复建同构图。
+5. 全仓库共 3–12 张图（仓库简单时可更少），必须包含 全景边界.mmd；不要重复建同构图。
 6. path 只能是相对 .arch/ 的 .mmd 文件（不带 .arch/ 前缀，不能含隐藏目录或 ..）。
+   架构层文件名必须是 全景边界.mmd / 领域概念.mmd / 业务流-<场景>.mmd，不要用英文名。
 """
 
 DIAGRAM_SYSTEM = """\
@@ -119,8 +120,8 @@ DIAGRAM_SYSTEM = """\
 不要在 JSON 之前输出分析、要点或总结文字。
 
 写作规则：
-- 第一行必须是合法的图声明，并与文件名匹配：context-/flow- 用 flowchart LR 或 flowchart TD；
-  domain-/class-/dto- 用 classDiagram；impl/state- 用 stateDiagram-v2；impl/seq- 用 sequenceDiagram；
+- 第一行必须是合法的图声明，并与文件名匹配：全景边界/业务流- 用 flowchart LR 或 flowchart TD；
+  领域概念/class-/dto- 用 classDiagram；impl/state- 用 stateDiagram-v2；impl/seq- 用 sequenceDiagram；
   impl/schema- 用 erDiagram 或 classDiagram。
 - flowchart 节点统一写成 `Id["中文标签"]`（Id 用 ASCII 字母数字下划线），不要把含空格的中文短语直接当节点 ID。
 - stateDiagram-v2 只使用顶层状态转移和顶层注解；注解必须写成块形式：
@@ -137,7 +138,7 @@ DIAGRAM_SYSTEM = """\
 - 源码是唯一事实来源：文档区可能落后于实现并描述已删除的功能。先核对源码区的路由、处理器与表结构，
   只写当前源码可验证的结构、状态与流程；文档提到的功能若源码中不存在，不要绘制，也不要在批注里提及。
 - 只可为真实节点添加下钻跳转，且目标必须在本次图谱清单内（仅 flowchart 与 classDiagram 支持 click）：
-  flowchart：click NodeId href "./flow-login.mmd" "下钻说明"
+  flowchart：click NodeId href "./业务流-登录.mmd" "下钻说明"
   classDiagram：click ClassId href "./impl/schema-x.mmd" "说明"
   stateDiagram-v2 与 sequenceDiagram 不支持 click，禁止写 click 行；关联其他图请写在批注正文中。
 - 可在文件末尾写 1–3 条批注，严格按此格式：
@@ -467,6 +468,15 @@ async def repository_context(
     return await _api_context(repository, sha, api_base=api_base, token=token, proxy=proxy)
 
 
+def _valid_architecture_name(path: str) -> bool:
+    if path.startswith("impl/"):
+        return True
+    stem = PurePosixPath(path).stem
+    return stem in ("全景边界", "领域概念") or (
+        stem.startswith("业务流-") and len(stem) > 4
+    )
+
+
 def _validate_plan(parsed: dict) -> list[dict[str, str]]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("diagrams"), list):
         raise ValueError("缺少 diagrams 数组")  # noqa: TRY004 - complete_json repairs ValueError
@@ -480,6 +490,10 @@ def _validate_plan(parsed: dict) -> list[dict[str, str]]:
             raise ValueError(f"不允许隐藏路径: {path}")
         if len(path) > 120:
             raise ValueError("图谱路径过长")
+        if not _valid_architecture_name(path):
+            raise ValueError(
+                f"架构层图谱必须使用中文文件名（全景边界.mmd / 领域概念.mmd / 业务流-<场景>.mmd）：{path}"
+            )
         if path in seen:
             raise ValueError(f"重复的图谱路径: {path}")
         seen.add(path)
@@ -489,8 +503,8 @@ def _validate_plan(parsed: dict) -> list[dict[str, str]]:
         raise ValueError("图谱计划为空")
     if len(items) > MAX_PLAN_DIAGRAMS:
         raise ValueError(f"图谱数量过多（最多 {MAX_PLAN_DIAGRAMS} 张）")
-    if "context.mmd" not in seen:
-        raise ValueError("图谱计划必须包含 context.mmd")
+    if "全景边界.mmd" not in seen:
+        raise ValueError("图谱计划必须包含 全景边界.mmd")
     return items
 
 
