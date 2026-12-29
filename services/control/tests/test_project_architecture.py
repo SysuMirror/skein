@@ -319,6 +319,9 @@ def test_modeling_policy_accepts_omitted_command_but_rejects_empty(hub):
     bad_native = config(extra={"modeling": {"repositories": [], "command": None}})
     with pytest.raises(SystemExit):
         build(bad_native)
+    bad_proxy = config(extra={"modeling": {"repositories": ["team/*"], "proxy": "socks://x"}})
+    with pytest.raises(SystemExit):
+        build(bad_proxy)
 
 
 def test_import_with_develop_branch_and_group_models_both(hub):

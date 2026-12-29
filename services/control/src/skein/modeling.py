@@ -299,7 +299,7 @@ def _raw_url(raw_base: str, repository: str, sha: str, path: str) -> str:
 
 
 async def repository_context(
-    repository: str, sha: str, *, api_base: str, token: str = "",
+    repository: str, sha: str, *, api_base: str, token: str = "", proxy: str = "",
 ) -> dict[str, Any]:
     """Read-only repository snapshot: full manifest plus bounded interesting file text."""
     base = api_base.rstrip("/")
@@ -308,7 +308,9 @@ async def repository_context(
     blob_timeout = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=10.0)
     raw_timeout = httpx.Timeout(connect=3.0, read=8.0, write=5.0, pool=5.0)
     try:
-        async with httpx.AsyncClient(headers=headers, timeout=blob_timeout, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            headers=headers, timeout=blob_timeout, trust_env=False, proxy=proxy or None,
+        ) as client:
             response = await client.get(f"{base}/repos/{repository}/git/trees/{sha}?recursive=1")
             response.raise_for_status()
             tree = response.json()
@@ -542,6 +544,7 @@ async def model_repository(
     sha: str,
     api_base: str = "https://api.github.com",
     token: str = "",
+    proxy: str = "",
     checkout: str = "",
     fetch: Callable[..., Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
@@ -551,7 +554,9 @@ async def model_repository(
     elif checkout:
         context = _read_checkout_context(checkout)
     else:
-        context = await repository_context(repository, sha, api_base=api_base, token=token)
+        context = await repository_context(
+            repository, sha, api_base=api_base, token=token, proxy=proxy,
+        )
     manifest = list(context.get("manifest") or [])
     files = dict(context.get("files") or {})
     if not manifest and not files:

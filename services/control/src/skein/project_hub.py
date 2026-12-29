@@ -245,6 +245,7 @@ class Hub:
             # ``command`` selects a trusted external modeling adapter; omitting it
             # uses the built-in modeler (skein.modeling) with the configured model.
             command = self.modeling.get("command") if isinstance(self.modeling, dict) else None
+            proxy = self.modeling.get("proxy") if isinstance(self.modeling, dict) else None
             if not (
                 isinstance(self.modeling, dict)
                 and isinstance(self.modeling.get("repositories"), list)
@@ -258,6 +259,9 @@ class Hub:
                         and all(isinstance(arg, str) and arg for arg in command)
                     )
                 )
+                and (proxy is None or (
+                    isinstance(proxy, str) and proxy.startswith(("http://", "https://"))
+                ))
             ):
                 raise ValueError("invalid modeling resource")
         if cfg.mysql_host:
@@ -480,6 +484,7 @@ class Hub:
             sha=data["sha"],
             api_base=str(self.policy.get("api_base") or "https://api.github.com"),
             token=token,
+            proxy=str((self.modeling or {}).get("proxy") or ""),
             checkout=str(data.get("checkout") or ""),
         )
 
