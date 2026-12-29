@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useMessage } from "naive-ui";
 import { controlPath, request } from "../api";
 import { fetchArchitectureWorks, type ArchitectureWorkItem } from "../coreApi";
 import { useConsoleStore } from "../store";
@@ -21,8 +22,12 @@ type ArchitectureMeta = {
     by_kind?: Record<string, number>; open_annotations?: number; open_by_kind?: Record<string, number>;
   };
 };
+type ExecutionMeta = {
+  status: string; connection: string; title: string; error: string; sha: string;
+  enabled_at: number; ready: boolean; choices: { id: string; title: string }[];
+};
 type ProjectLink = {
-  target: string; title: string; repository: string; runtime: string;
+  target: string; title: string; repository: string; executable?: boolean;
   relation: "coupled" | "shared-environment" | "depends-on" | string;
   note: string; direction: "out" | "in" | "derived"; source: "manual" | "derived";
   environment?: string; by: string; at: number;
@@ -33,7 +38,8 @@ type BranchMeta = {
   architecture: ArchitectureMeta;
 };
 type Project = {
-  id: string; repository: string; title: string; branch: string; sha: string; runtime: string;
+  id: string; repository: string; title: string; branch: string; sha: string;
+  execution?: ExecutionMeta;
   group?: ProjectGroup; develop_branch?: string; branches?: BranchMeta[];
   connections: Connection[]; services: { path: string; stack: string[]; suggestions?: string[] }[];
   draft?: Plan; history: Plan[]; architecture: ArchitectureMeta; links: ProjectLink[];
@@ -58,6 +64,7 @@ type ArchitectureDetail = Omit<ArchitectureMeta, "summary"> & {
 type Sandbox = { work: string; title: string; state: string; sha: string; expires?: number };
 
 const store = useConsoleStore();
+const message = useMessage();
 const projects = ref<Project[]>([]);
 const current = ref<Project>();
 const connection = ref("");
@@ -74,6 +81,7 @@ const boxes = ref<Sandbox[]>([]);
 const saved = computed(() => current.value?.history.slice(-1)[0]);
 const draft = computed(() => current.value?.draft);
 const plan = computed(() => draft.value || saved.value);
+const execConnection = ref("");
 const logConnection = computed(() => {
   const chosen = current.value?.connections.find(c => c.id === (saved.value || draft.value)?.connection);
   if (chosen?.logs) return chosen;
@@ -233,9 +241,9 @@ async function loadArchitecture(poll = false) {
     if (!arch.value.diagrams.some(item => item.path === archPath.value)) {
       archPath.value = arch.value.diagrams[0]?.path ?? "";
     }
-    if (result.project.runtime) {
+    if (result.project.execution?.ready) {
       try {
-        const listing = await fetchArchitectureWorks(60, result.project.runtime);
+        const listing = await fetchArchitectureWorks(60, result.project.id);
         if (current.value?.id === project.id) {
           works.value = listing.works;
           workListAvailable.value = true;
@@ -265,7 +273,17 @@ const otherProjects = computed(() => projects.value.filter(item => item.id !== c
 const projectLinks = computed(() => current.value?.links ?? []);
 function updateProject(p: Project) {
   projects.value = projects.value.map(item => item.id === p.id ? p : item);
-  if (current.value?.id === p.id) current.value = p;
+  if (current.value?.id === p.id) {
+    current.value = p;
+    syncExecConnection(p);
+  }
+}
+function syncExecConnection(p: Project) {
+  const meta = p.execution;
+  const pick = meta?.connection || meta?.choices?.[0]?.id || "";
+  execConnection.value = meta?.choices?.some(choice => choice.id === pick)
+    ? pick
+    : meta?.choices?.[0]?.id || "";
 }
 function addLink() {
   if (!linkForm.value.target) return;
@@ -332,6 +350,7 @@ function select(p: Project, targetTab = TAB_ARCH) {
   showLinkForm.value = false;
   linkForm.value = { target: "", relation: "coupled", note: "" };
   connection.value = (p.draft || p.history.slice(-1)[0])?.connection || p.connections[0]?.id || "";
+  syncExecConnection(p);
   showImport.value = false;
   void loadArchitecture();
 }
@@ -409,8 +428,16 @@ function query() {
 }
 function jump(path: string) {
   const url = new URL(location.href);
-  url.searchParams.set("project", current.value!.runtime);
+  url.searchParams.set("project", current.value!.id);
   url.hash = path; location.assign(url.href);
+}
+function enableExecution() {
+  return run("启用执行环境", async () => {
+    const p = await post<Project>(endpoint() + "/execution", { connection: execConnection.value });
+    updateProject(p);
+    await store.refresh();
+    message.success(p.execution?.ready ? "已启用为可派工项目" : "执行环境未就绪");
+  });
 }
 function jumpWorkArchitecture(code: string, diagram = "") {
   jump(
@@ -454,9 +481,7 @@ function formatTime(ts: number) {
             </select>
             <span class="ws-meta">{{ current.repository }} · 主分支 {{ current.branch }} · {{ current.sha.slice(0, 8) }}<template v-if="current.develop_branch"> · 开发分支 {{ current.develop_branch }}</template></span>
           </div>
-          <div class="line">
-            <button v-if="current.runtime" class="btn" @click="jump('/chat')">进入项目对话 →</button>
-          </div>
+          <div class="line"></div>
         </div>
 
         <div v-if="current.group?.id" class="group-bar">
@@ -471,6 +496,28 @@ function formatTime(ts: number) {
               :aria-current="p.id === current.id ? 'true' : undefined"
               @click="p.id !== current.id && select(p)"
             >{{ p.title }}</button>
+          </span>
+        </div>
+
+        <div class="exec-bar">
+          <span class="ws-meta">
+            <template v-if="current.execution?.ready">
+              可派工执行 · {{ current.execution.title || current.execution.connection }}
+            </template>
+            <template v-else-if="current.execution?.status === 'failed'">
+              执行未启用：{{ current.execution.error || "启动失败" }}
+            </template>
+            <template v-else>尚未启用为可派工项目</template>
+          </span>
+          <span class="line exec-actions">
+            <select v-if="(current.execution?.choices?.length || 0) > 1" v-model="execConnection" aria-label="执行配置">
+              <option v-for="choice in current.execution?.choices" :key="choice.id" :value="choice.id">{{ choice.title }}</option>
+            </select>
+            <button v-if="current.execution?.choices?.length" class="btn btn--primary" :disabled="!!busy || !execConnection"
+              @click="enableExecution">
+              {{ current.execution?.status === 'failed' ? "重试启用" : (current.execution?.ready ? "重新启用" : "启用执行") }}
+            </button>
+            <button v-if="current.execution?.ready" class="btn" @click="jump('/chat')">进入项目对话 →</button>
           </span>
         </div>
 
@@ -611,7 +658,7 @@ function formatTime(ts: number) {
               <button type="button" role="tab" :aria-selected="worksMode === 'diagram'" :class="{ on: worksMode === 'diagram' }" @click="worksMode = 'diagram'">按图谱</button>
             </div>
           </div>
-          <p v-if="!current.runtime" class="ws-meta">应用开发方案后可追踪每个工单的架构改动。</p>
+          <p v-if="!current.execution?.ready" class="ws-meta">启用执行后可追踪每个工单的架构改动。</p>
           <p v-else-if="!workListAvailable" class="ws-meta">尚未读取到执行器数据。</p>
           <p v-if="!works.length" class="empty-line">还没有工单改动过架构模型。</p>
           <template v-else-if="worksMode === 'work'">
@@ -726,7 +773,7 @@ function formatTime(ts: number) {
                 <div v-else-if="plan.mode==='frontend'"><span>新前端</span> → <span>测试接口 · 只读</span></div>
                 <div v-else><span>分支版本</span> ↔ <span>已部署版本</span></div>
               </div>
-              <div class="ws-meta" v-if="saved">当前默认 · {{ labels[saved.mode] }} {{ current.runtime ? ' · 已连接执行器' : ' · 未启用代码写入' }}</div>
+              <div class="ws-meta" v-if="saved">当前默认 · {{ labels[saved.mode] }} {{ current.execution?.ready ? ' · 已连接执行器' : ' · 未启用代码写入' }}</div>
             </div>
             <div class="col">
               <h2>告诉雁阵怎么联调</h2>
@@ -761,7 +808,7 @@ function formatTime(ts: number) {
 
           <!-- 验收沙箱 -->
           <template v-else-if="repoSub === REPO_SANDBOX">
-            <p v-if="!boxes.length" class="empty-line">{{ current.runtime ? '当前没有待验收的提交。' : '此项目尚未启用开发执行器。' }}</p>
+            <p v-if="!boxes.length" class="empty-line">{{ current.execution?.ready ? '当前没有待验收的提交。' : '此项目尚未启用开发执行器。' }}</p>
             <div v-for="b in boxes" :key="b.work" class="row-item">
               <div class="row-item__main">
                 <strong>{{ b.title }}</strong>
@@ -799,6 +846,10 @@ function formatTime(ts: number) {
 </template>
 
 <style scoped>
+.exec-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 18px;border-bottom:1px solid var(--line)}
+.exec-bar .exec-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.exec-bar select{padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg-elevated);color:var(--text);font:inherit;font-size:12.5px}
+
 .group-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 18px;border-bottom:1px solid var(--line);background:var(--bg-sunken)}
 .group-repos{display:inline-flex;flex-wrap:wrap;gap:6px}
 .group-repos .btn.on{background:var(--bg-elevated);color:var(--text);font-weight:600}

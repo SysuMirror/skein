@@ -152,50 +152,58 @@ Manage the entire process group, enforce a deadline and remove the root on exit.
 Per-process resource limits do not cap aggregate usage. Use cgroups, disk
 quotas and stronger VM isolation for untrusted multi-tenant workloads.
 
-## Project catalog
+## Project execution profiles
 
-Set `SKEIN_PROJECTS_FILE` to an operator-owned JSON file outside worker checkouts
-and restart the control plane. An example with one entry follows. Add another key and
-a separate checkout and provider for each additional project.
+Runnable projects are Project Hub repository entries; there is no separate catalog file or
+environment binding. An operator authorizes execution with a connection in the Project Hub
+policy that supplies `checkout_root` and a `profile.agent` object. Agent keys use lower-case
+names without the `SKEIN_AGENT_` prefix and accept native JSON arrays and objects. Use local
+or container execution, independent acceptance, verification and delivery:
 
 ```json
 {
-  "default": "sample",
-  "projects": {
-    "sample": {
-      "title": "Sample",
-      "agent": {
-        "worker": "local",
-        "repo": "/srv/sample/source",
-        "command": ["/srv/sample/run-isolated", "{prompt}"],
-        "verify": "/srv/sample/check-isolated",
-        "acceptance": "repair",
-        "delivery": ["/srv/sample/deliver"]
-      }
+  "title": "Product stack",
+  "repositories": ["team/app"],
+  "branches": ["develop"],
+  "modes": ["stack"],
+  "checkout_root": "/srv/checkouts",
+  "command": ["/opt/private/provision"],
+  "profile": {
+    "agent": {
+      "worker": "local",
+      "command": ["/srv/sample/run-isolated", "{prompt}"],
+      "verify": "/srv/sample/check-isolated",
+      "acceptance": "repair",
+      "delivery": ["/srv/sample/deliver"]
     }
   }
 }
 ```
 
-The operator supplies those executables. Agent keys use lower-case names without
-the `SKEIN_AGENT_` prefix and accept native JSON arrays and objects. Use local or
-container execution, independent acceptance, verification and delivery. Project settings
-replace host worker settings. The Router model, authentication and permissions are shared.
-Use separate instances for different trust or access boundaries. Restrict access to the
-catalog as tightly as to executable code. Keep delivery credentials out of workers,
-tests and preview guests.
+Execution connections require one branch, one non-inspect mode and an absolute
+`checkout_root`. Enabling execution for a project calls the connection runner with
+`operation: "provision"`, verifies that the prepared checkout at `checkout_root/<project id>`
+reports the expected main-branch commit, builds the project config and activates its core.
+Importing a repository enables execution automatically when exactly one authorized execution
+connection matches; otherwise an administrator calls `POST /internal/hub/{key}/execution`
+with `{"connection": "<connection id>"}`. Failed provisioning or activation is stored as a
+visible execution error that can be retried.
 
-Each key owns a database and worktrees under `projects/<key>/` beside `SKEIN_DB`.
-Back up these databases separately. Enabling the catalog leaves the old database
-untouched. Keep keys stable. Select the project in Chat before starting a thread.
-The API uses `/internal/projects/<key>/agent`. The original `/internal/agent` routes
-address the default project. A passed submission launches its configured adapter.
-Approving the matching preview invokes integration against the adapter's configured
-target. A changed target requires a new check and human decision.
+Project settings replace host worker settings; the Router model, authentication and
+permissions are shared. Use separate instances for different trust or access boundaries.
+Restrict access to the policy as tightly as to executable code. Keep delivery credentials
+out of workers, tests and preview guests.
+
+Each project owns a database and worktrees under `projects/<project id>/` beside `SKEIN_DB`.
+Back up these databases separately. Select the project in Chat before starting a thread.
+The API uses `/internal/projects/<project id>/agent`; `/internal/agent` addresses the first
+ready project (or the base agent when none is ready). A passed submission launches its
+configured adapter. Approving the matching preview invokes integration against the
+adapter's configured target. A changed target requires a new check and human decision.
 
 For embedded previews only, add `"preview_handler": "trusted_module:serve"` alongside
-`agent`. Install that module on the control process import path. Its async callable
-receives submission ID, head SHA, authenticated subject and request body bytes
-(`None` for GET) and returns a Starlette response. Never serve untrusted scripts in
-the control origin. Isolate guests and validate all messages. The Git adapter accepts
+`agent` in the connection's `profile`. Install that module on the control process import
+path. Its async callable receives submission ID, head SHA, authenticated subject and request
+body bytes (`None` for GET) and returns a Starlette response. Never serve untrusted scripts
+in the control origin. Isolate guests and validate all messages. The Git adapter accepts
 `(None, expires_at)` from the provider for this mode.

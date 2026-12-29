@@ -229,7 +229,7 @@ def test_architecture_context_only_ready_models_are_injected(hub):
     hub_obj = mod.Hub(config())
     project = {
         "id": "p-local", "repository": "team/app", "title": "Demo", "branch": "develop",
-        "owner": "alice", "runtime": "", "history": [], "sha": "a" * 40, "services": [],
+        "owner": "alice", "execution": {}, "history": [], "sha": "a" * 40, "services": [],
         "architecture": hub_obj._empty_architecture(), "links": [],
     }
     hub_obj.save(project, "alice", "import")

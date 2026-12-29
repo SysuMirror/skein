@@ -38,15 +38,15 @@ same decision ledger.
 
 | Module | Responsibility |
 | --- | --- |
-| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), builds the unified model profile/client and injects the derived model env into the `local`/`container` driver, loads the optional project catalog and Project Hub bindings so every project gets its own core, runs uvicorn |
+| `__main__.py` | `python -m skein [serve\|version]`; assembles the core from configuration (`build_agent`), builds the unified model profile/client and injects the derived model env into the `local`/`container` driver, builds one core per Project Hub project whose execution connection is ready (falling back to the base agent when none is), runs uvicorn |
 | `frontend_trial.py` | Built-in read-only bridge for single-file UI previews: a sandboxed iframe plus a policy-bound JSON proxy limited to whitelisted GET routes |
-| `project_hub.py` | Optional Project Hub (`/internal/hub`): repository discovery, operator-owned connection policy, drafts, trials and previews, filtered logs, sandbox status, registry and audit in `project-hub.db`, dynamic activation of project cores, top-level project groups spanning several repositories, per-repository main/development branch architecture tracks, background architecture modeling over `.arch/*.mmd` (built-in modeler or trusted adapter), and project links (manual coupling plus derived shared-environment siblings) |
+| `project_hub.py` | Optional Project Hub (`/internal/hub`): repository discovery, operator-owned connection policy, drafts, trials and previews, filtered logs, sandbox status, registry and audit in `project-hub.db`, execution profiles that provision a checkout and activate/restart project cores, top-level project groups spanning several repositories, per-repository main/development branch architecture tracks, background architecture modeling over `.arch/*.mmd` (built-in modeler or trusted adapter), and project links (manual coupling plus derived shared-environment siblings) |
 | `modeling.py` | Built-in architecture modeling: reads a repository at a commit (read-only API or applied checkout), asks the configured model for a low-entropy ADD diagram plan and each Mermaid source, and validates/repairs replies against `architecture.py` path, size, diagram-family and annotation rules before the snapshot is stored |
 | `architecture.py` | Living architecture model over `.arch/*.mmd` (ADD / arch-model conventions): two-layer diagram classification (`context`/`domain`/`flow` above, `impl/` below), `%% @review`/`%% @reply` annotation threads, entity extraction, structural + line diffs against a base revision, snapshot summaries, bounded worker-brief context (ready model first, checkout `.arch/` fallback) and per-commit git change collection |
-| `projects.py` | Trusted project catalog (`SKEIN_PROJECTS_FILE`): one database, worktrees, worker driver, verification, acceptance and delivery adapter per project behind shared authorization and model |
+| `projects.py` | `project_profile`: builds one isolated project config (database, worktrees, worker driver, verification, acceptance and delivery adapter) from a Hub execution profile behind shared authorization and model |
 | `config.py` | Every environment key, read in one place (validation for auth, drivers, containers, daemon, intake limits, watchdog) |
 | `db.py` | Database connection layer: SQLite by default (WAL, sqlite3.Row, helper functions) and optional MySQL via PyMySQL with `?`/dialect translation, per-store table prefixes and sqlite3-compatible rows; fresh MySQL schema DDL for AgentStore and Project Hub |
-| `api.py` | `create_app`: health, metrics, session (project catalog and hub capability), `/internal/logs`, the default agent router under `/internal/agent`, optional per-project routers under `/internal/projects/<key>/agent`, optional Project Hub routes, static console; lifespan runs `recover()` and starts Router/Pulse/preview reaper/Watchdog loops for every core, shutdown calls `aclose()` |
+| `api.py` | `create_app`: health, metrics, session (visible executable projects and hub capability), `/internal/logs`, the default agent router under `/internal/agent`, per-project routers under `/internal/projects/<key>/agent` for every ready Hub project, optional Project Hub routes, static console; lifespan runs `recover()` and starts Router/Pulse/preview reaper/Watchdog loops for every core, shutdown calls `aclose()` |
 | `access.py` | The permission matrix: roles, permissions, `HUMAN_ONLY`, machine vs person, `project_visible` owner scoping |
 | `auth.py`, `auth_middleware.py`, `auth_providers/http.py`, `auth_providers/headers.py`, `auth_providers/claims.py` | One request middleware: master token or external authenticator (`http` session API, trusted `headers`, `module:` plugin); role/group mapping |
 | `llm/profile.py` | Unified model profile: protocol (`openai` default or `anthropic`), base URL normalization, key, model, role overrides (`reviewer_model`, `watchdog_model`) and `profile_from_config` |
@@ -160,16 +160,22 @@ session with queued instructions. The Watchdog retains its read-only role.
   Release is a separate signed-in decision covering the whole current integration tip.
   Previews expire and are reaped in the background; `preview_only` records a human verdict
   without integrating. See [delivery.md](delivery.md).
-- **Projects.** `SKEIN_PROJECTS_FILE` defines additional projects; each key gets its own
+- **Projects.** Project Hub repository entries are the only project entities. A project
+  becomes executable when an authorized operator connection with a `profile` is enabled for
+  it (`POST /internal/hub/{key}/execution`, or automatically on import when exactly one
+  execution connection matches). Enabling provisions the checkout, verifies its HEAD and
+  activates the project core; ready projects are rebuilt on startup with their own
   `SuperAgent`, SQLite database, worktrees, driver, verification, acceptance and delivery
-  adapter under `projects/<key>/`, exposed at `/internal/projects/<key>/agent`. Routing,
-  authentication, permissions and the model client are shared. Project visibility is scoped
-  to the importing administrator and site owners (`project_visible`).
+  adapter under `projects/<project id>/`, exposed at
+  `/internal/projects/<project id>/agent`. Routing, authentication, permissions and the
+  model client are shared, and the first ready project is the default agent behind
+  `/internal/agent`. Project visibility is scoped to the importing administrator and site
+  owners (`project_visible`).
 - **Project Hub.** With `SKEIN_PROJECT_HUB` set, administrators can import a repository,
   derive a connection draft from operator-owned capabilities (`inspect`, `frontend`,
   `stack`), run a trial with preview (embedded handler or the built-in `frontend_trial`
-  read-only bridge), query filtered log summaries, and apply a valid draft. Applying
-  provisions a checkout and may dynamically activate a project core without a restart.
+  read-only bridge), query filtered log summaries, and apply a valid draft. Execution
+  profiles and their `provision` adapters prepare the checkout independently of trial/apply.
   Repository scanning never executes repository code and a trial is not an approval to
   merge. See [project-hub.md](project-hub.md).
 - **Architecture modeling.** Importing a repository schedules background modeling when the
@@ -293,8 +299,8 @@ worker. Tables: `project_sessions`, `threads`, `thread_sessions`, `messages`, `e
 (including delivery state and architecture change evidence), `memories`, `decisions`,
 `turns`, `watchdog_findings`, `agent_meta`.
 
-With a project catalog or Hub runtimes, each project owns a separate database and worktree
-root under `projects/<key>/`; Project Hub keeps its registry and audit log in
+With Project Hub execution projects, each ready project owns a separate database and worktree
+root under `projects/<project id>/`; Project Hub keeps its registry and audit log in
 `project-hub.db` beside the control database; it holds the registry (including each
 project's architecture snapshot, run history and links) and the audit log. Back these up
 separately.
@@ -341,7 +347,7 @@ administrator or a site owner).
 ## HTTP surface
 
 - Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`
-  (includes the visible project catalog and whether Project Hub is available),
+  (includes the visible ready projects and whether Project Hub is available),
   `/api/session/logout`.
 - Internal default project (`/internal/agent`, authenticated; the same routes are mounted
   per project at `/internal/projects/<key>/agent` and scoped to the project owner): reads

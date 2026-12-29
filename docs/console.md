@@ -44,8 +44,10 @@
   status filter (`/works?status=waiting`) and a project session (`/works?session=S-XXXXXX`).
 - **Architecture.** The 项目 page polls `/architecture` only while modeling is running
   (1.5 s) and stops on tab hide or unmount. A work that changed architecture is listed in
-  the project's 工单架构改动 and links to its work detail with `?project=<runtime>` so the
-  selected core follows the jump.
+  the project's 工单架构改动 and links to its work detail with `?project=<project id>` so the
+  selected core follows the jump. The 项目 page shows each project's execution state and
+  lets an administrator enable or retry an authorized execution connection before entering
+  the project conversation.
 
 ## What each role sees
 

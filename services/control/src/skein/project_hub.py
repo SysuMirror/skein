@@ -36,7 +36,7 @@ from skein.llm import (
     complete_json,
     profile_from_config,
 )
-from skein.projects import _unique, parse_profiles
+from skein.projects import _unique, project_profile
 from skein.schemas import StrictModel
 
 MODES = {
@@ -71,6 +71,10 @@ class DevelopInput(StrictModel):
 class GroupInput(StrictModel):
     id: str = Field(default="", max_length=64)
     title: str = Field(default="", max_length=60)
+
+
+class ExecutionInput(StrictModel):
+    connection: str = Field(min_length=1, max_length=64)
 
 
 class Proposal(StrictModel):
@@ -230,15 +234,15 @@ class Hub:
                 and isinstance(res.get("repositories"), list) and res["repositories"]
                 and res.get("modes") and set(res["modes"]) <= MODES.keys()
                 and all(isinstance(p, str) and p for p in res["repositories"])
-                and (not res.get("runtime") or (not res.get("profile")
-                     and len(res["repositories"]) == 1 and REPO.fullmatch(res["repositories"][0])))
-                and (not res.get("profile") or Path(res.get("checkout_root", "")).is_absolute())
+                and "runtime" not in res
+                and (not res.get("profile") or (
+                    isinstance(res.get("profile"), dict)
+                    and Path(res.get("checkout_root", "")).is_absolute()
+                    and len(res["modes"]) == 1 and "inspect" not in res["modes"]
+                ))
                 and (not res.get("worker_hint") or (
                     isinstance(res["worker_hint"], str) and len(res["worker_hint"]) <= 1200
                 ))
-                and (not (res.get("runtime") or res.get("profile")) or
-                     (len(res["modes"]) == 1 and "inspect" not in res["modes"]
-                      and isinstance(res.get("branches"), list) and len(res["branches"]) == 1))
             ):
                 raise ValueError("invalid project resource")
             if "read_api" in res:
@@ -354,6 +358,11 @@ class Hub:
         )
 
     def checkout_for(self, p: dict) -> str:
+        execution = p.get("execution") or {}
+        if execution.get("status") == "ready":
+            resource = self.allowed(p).get(str(execution.get("connection") or ""))
+            if resource and resource.get("checkout_root") and resource.get("profile"):
+                return str(Path(resource["checkout_root"]) / p["id"])
         if not p["history"]:
             return ""
         try:
@@ -428,7 +437,7 @@ class Hub:
         if not key:
             return ""
         for item in self.all():
-            if item["id"] == key or item.get("runtime") == key:
+            if item["id"] == key:
                 for resource in self.allowed(item).values():
                     if not resource.get("logs"):
                         continue
@@ -447,7 +456,7 @@ class Hub:
         if not key:
             return None
         for item in self.all():
-            if item["id"] == key or item.get("runtime") == key:
+            if item["id"] == key:
                 arch = self.role_architecture(item, "main")
                 if arch.get("status") == "ready":
                     return architecture.context_from_snapshot(
@@ -455,6 +464,81 @@ class Hub:
                     )
                 return None
         return None
+
+    def execution_choices(self, p: dict) -> dict[str, dict]:
+        return {key: res for key, res in self.allowed(p).items() if res.get("profile")}
+
+    def execution_ready(self, p: dict) -> bool:
+        execution = p.get("execution") or {}
+        if execution.get("status") != "ready":
+            return False
+        resource = self.allowed(p).get(str(execution.get("connection") or ""))
+        return bool(resource and resource.get("profile"))
+
+    def execution_meta(self, p: dict) -> dict:
+        execution = p.get("execution") or {}
+        choices = self.execution_choices(p)
+        connection = str(execution.get("connection") or "")
+        resource = choices.get(connection) or {}
+        return {
+            "status": str(execution.get("status") or "absent"),
+            "connection": connection,
+            "title": str(resource.get("title") or connection),
+            "error": str(execution.get("error") or ""),
+            "sha": str(execution.get("sha") or ""),
+            "enabled_at": int(execution.get("enabled_at") or 0),
+            "ready": self.execution_ready(p),
+            "choices": [
+                {"id": key, "title": str(res.get("title") or key)}
+                for key, res in sorted(choices.items())
+            ],
+        }
+
+    async def enable_execution(
+        self, key: str, connection_id: str, actor: str, activate, *, quiet: bool = False,
+    ) -> dict:
+        """Provision the checkout for an authorized execution profile and activate its core."""
+        p = self.project_by_id(key)
+        choices = self.execution_choices(p)
+        resource = choices.get(str(connection_id or ""))
+        if resource is None or not resource.get("profile"):
+            raise HTTPException(409, "未授权该仓库的执行连接")
+        sha = self.role_sha(p, "main")
+        now = int(time.time())
+        error = ""
+        profile = None
+        try:
+            created = await invoke(resource, {
+                "operation": "provision", "repository": p["repository"],
+                "branch": p["branch"], "project": key, "sha": sha,
+                "mode": resource["modes"][0], "trial": "", "connection": connection_id,
+            })
+            if not isinstance(created, dict) or created.get("sha") != sha:
+                raise HTTPException(409, "工作目录版本不匹配")
+            await self.verify_checkout(resource, key, sha)
+            profile = self.profile({**p, "execution": {"connection": connection_id}})
+            await activate(key, profile, p["owner"])
+        except HTTPException as exc:
+            error = str(exc.detail)
+        except ValueError as exc:
+            error = str(exc) or "执行配置无效"
+        except Exception:  # noqa: BLE001 - adapter/activation details stay private
+            error = "执行环境启动失败"
+        if error:
+            if not quiet:
+                raise HTTPException(502, error)
+            p["execution"] = {
+                "connection": connection_id, "status": "failed", "sha": sha,
+                "enabled_at": now, "error": error,
+            }
+            self.save(p, actor, "execution_failed")
+            return p
+        p["execution"] = {
+            "connection": connection_id, "status": "ready", "sha": sha,
+            "enabled_at": now, "error": "",
+        }
+        self.save(p, actor, "execution_enabled")
+        return p
 
     def start_modeling(
         self, key: str, trigger: str, actor: str, role: Role = "main",
@@ -587,11 +671,10 @@ class Hub:
         self.tasks.clear()
         self.db.close()
 
-    @staticmethod
-    def _link_entry(target: dict, link: dict, direction: str, source: str) -> dict:
+    def _link_entry(self, target: dict, link: dict, direction: str, source: str) -> dict:
         return {
             "target": target["id"], "title": target["title"], "repository": target["repository"],
-            "runtime": target.get("runtime", ""), "relation": link["relation"],
+            "executable": self.execution_ready(target), "relation": link["relation"],
             "note": link.get("note", ""), "direction": direction, "source": source,
             "by": link.get("by", ""), "at": link.get("at", 0),
         }
@@ -623,7 +706,7 @@ class Hub:
                 if other["history"][-1]["connection"] == connection:
                     entries.append({
                         "target": other["id"], "title": other["title"],
-                        "repository": other["repository"], "runtime": other.get("runtime", ""),
+                        "repository": other["repository"], "executable": self.execution_ready(other),
                         "relation": "shared-environment", "note": title, "direction": "derived",
                         "source": "derived", "environment": title, "by": "", "at": 0,
                     })
@@ -736,7 +819,8 @@ class Hub:
 
         links = self.links_view(p, actor) if actor is not None else []
         return {
-            **{k: p[k] for k in ("id", "title", "repository", "branch", "sha", "services", "runtime")},
+            **{k: p[k] for k in ("id", "title", "repository", "branch", "sha", "services")},
+            "execution": self.execution_meta(p),
             "group": p.get("group") or {},
             "develop_branch": p.get("develop_branch", ""),
             "branches": self.branches_meta(p),
@@ -753,12 +837,17 @@ class Hub:
         }
 
     def profile(self, p: dict):
-        plan = p["history"][-1]
-        resource = self.resource(p, plan)
-        spec = resource["profile"]
-        agent = dict(spec["agent"])
+        execution = p.get("execution") or {}
+        connection = str(execution.get("connection") or "")
+        resource = self.allowed(p).get(connection)
+        if not resource or not resource.get("profile"):
+            raise ValueError("execution connection is unavailable")
+        spec = dict(resource["profile"])
+        agent = dict(spec.get("agent") or {})
         agent["repo"] = str(Path(resource["checkout_root"]) / p["id"])
-        return parse_profiles(self.cfg, {p["id"]: {**spec, "agent": agent, "title": p["title"]}})[p["id"]]
+        return project_profile(
+            self.cfg, p["id"], p["title"], {**spec, "agent": agent},
+        )
 
     async def verify_checkout(self, resource, key, sha):
         root = Path(resource["checkout_root"]).resolve()
@@ -798,7 +887,7 @@ class Hub:
                     raise HTTPException(422, "请填写仓库所属方/仓库名")
                 repo = url.path.lstrip("/")
             p = {"id": "p-" + secrets.token_hex(8), "repository": repo, "title": body.title.strip(),
-                 "branch": body.branch, "owner": actor.sub, "runtime": "", "history": [],
+                 "branch": body.branch, "owner": actor.sub, "execution": {}, "history": [],
                  "architecture": self._empty_architecture(), "links": []}
             if not p["title"] or not self.allowed(p):
                 raise HTTPException(403, "未授权该仓库或分支，请联系连接管理员")
@@ -827,6 +916,11 @@ class Hub:
                 p = self.start_modeling(p["id"], "import", actor.sub)
                 if p.get("develop_branch"):
                     p = self.start_modeling(p["id"], "import", actor.sub, "develop")
+            choices = self.execution_choices(p)
+            if len(choices) == 1:
+                p = await self.enable_execution(
+                    p["id"], next(iter(choices)), actor.sub, activate, quiet=True,
+                )
             return self.view(p, actor)
 
         @router.post("/{key}/plan")
@@ -897,7 +991,7 @@ class Hub:
                     result["ok"] = False
                 if result["ok"] and data.get("embedded") is True:
                     end = data.get("expires_at")
-                    runtime = runtimes.get(resource.get("runtime"))
+                    runtime = runtimes.get(key) if resource.get("profile") else None
                     if (type(end) is not int or not time.time() < end <= time.time() + 86400
                             or (not digest and (not runtime or not runtime[1].delivery
                                                 or not runtime[1].delivery.preview_handler))):
@@ -928,7 +1022,7 @@ class Hub:
             if not result.get("ok") or result.get("expires_at", 0) <= time.time():
                 raise HTTPException(410, "试跑已结束，请重新试跑")
             resource = self.resource(p, plan)
-            runtime = runtimes.get(resource.get("runtime"))
+            runtime = runtimes.get(key) if resource.get("profile") else None
             handler = runtime and runtime[1].delivery and runtime[1].delivery.preview_handler
             if not handler and not resource.get("read_api"):
                 raise HTTPException(409, "连接未提供预览入口")
@@ -968,26 +1062,7 @@ class Hub:
                     digest = await frontend_trial.verify(resource, key, draft["id"])
                     if digest != result["bundle_sha"]:
                         raise HTTPException(409, "构建产物已更新，请重新试跑")
-                runtime = resource.get("runtime", "")
-                if resource.get("profile"):
-                    runtime = key
-                if runtime and (draft["mode"] == "inspect" or len(resource["modes"]) != 1):
-                    raise HTTPException(409, "执行节点需要绑定唯一的开发方案")
-                if p["runtime"] and (runtime != p["runtime"] or
-                                     draft["connection"] != p["history"][-1]["connection"]):
-                    raise HTTPException(409, "运行中的执行器不可由草稿替换")
-                if runtime and any(o["runtime"] == runtime and o["id"] != key for o in self.all()):
-                    raise HTTPException(409, "执行器已绑定")
-                p["runtime"] = runtime
                 p["history"].append(p.pop("draft"))
-                if runtime == key and key not in runtimes:
-                    created = await invoke(resource, payload(p, draft, "provision"))
-                    if created.get("sha") != draft["sha"]:
-                        raise HTTPException(409, "工作目录版本不匹配")
-                    await self.verify_checkout(resource, key, draft["sha"])
-                    await activate(key, self.profile(p), actor.sub)
-                if runtime and runtime not in runtimes:
-                    raise HTTPException(409, "执行器不可用")
                 self.save(p, actor.sub, "apply")
                 arch = p.get("architecture") or {}
                 if self.modeling_allowed(p) and (
@@ -1037,6 +1112,19 @@ class Hub:
         @router.post("/{key}/group")
         async def group_set(key: str, body: GroupInput, actor=manage):
             p = self.set_group(key, body, actor)
+            return self.view(p, actor)
+
+        @router.post("/{key}/execution")
+        async def execution_enable(key: str, body: ExecutionInput, actor=manage):
+            p = self.project(key, actor)
+            if (
+                self.execution_ready(p)
+                and p.get("execution", {}).get("connection") == body.connection
+                and key in runtimes
+            ):
+                return self.view(p, actor)
+            async with self.locks.setdefault(key, asyncio.Lock()):
+                p = await self.enable_execution(key, body.connection, actor.sub, activate)
             return self.view(p, actor)
 
         @router.post("/{key}/links", status_code=201)
@@ -1090,7 +1178,7 @@ class Hub:
         @router.get("/{key}/sandboxes")
         async def sandboxes(key: str, actor=manage):
             p = self.project(key, actor)
-            runtime = runtimes.get(p["runtime"])
+            runtime = runtimes.get(p["id"])
             items = []
             if runtime:
                 core = runtime[1]

@@ -129,6 +129,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Unified project model.** Project Hub repository entries are now the only projects the
+  platform manages. The separate `SKEIN_PROJECTS_FILE` catalog and the Hub `runtime`
+  binding branch are removed: an authorized operator connection with a `profile` (execution
+  profile) provisions a checkout (`operation: "provision"` verified against the main-branch
+  `sha`) and activates the project core under `projects/<project id>/` with its own
+  database, worktrees, worker driver, verification, acceptance and delivery adapter.
+  Importing enables the single matching execution connection automatically; otherwise
+  `POST /internal/hub/{key}/execution` enables or retries it and project views expose
+  `execution` status (`absent`/`ready`/`failed`), error and authorized choices. Startup
+  builds every ready Hub project with the first ready project as the default
+  `/internal/agent` core; `/api/session` lists ready projects. The console 项目 page shows
+  execution state with enable/retry controls and jumps to the project conversation using
+  the project id. Built-in modeling and worker briefs read `.arch` and logs through the same
+  Hub project records.
 - Control-plane database schema is now v2: `submissions` gains an `architecture` column for
   the per-work architecture evidence (fresh-only; discard an older data directory).
 - Router prompt now warns about overlapping branch scopes, asks Pulse reminders about

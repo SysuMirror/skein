@@ -1,70 +1,51 @@
-"""Project selection cannot redirect commands, data or credentials between deployments."""
-
-import json
+"""Per-project execution profiles: validation and isolation of project configuration."""
 
 import pytest
-from fastapi.testclient import TestClient
-from helpers import header_config, signed_in
+from helpers import header_config
 
-from skein.__main__ import build
-from skein.projects import load_projects
+from skein.projects import project_profile
 
 
-def catalog(tmp_path):
-    path = tmp_path / "projects.json"
-    projects = {}
-    for key in ("one", "two"):
-        (tmp_path / key).mkdir()
-        projects[key] = {
-            "title": key.title(),
-            "agent": {
-                "repo": str(tmp_path / key),
-                "worker": "local",
-                "command": ["worker", "{prompt}"],
-                "verify": "test",
-                "acceptance": "repair",
-                "delivery": ["deliver", key],
-            },
-        }
-    path.write_text(json.dumps({"projects": projects, "default": "one"}))
-    return header_config(SKEIN_PROJECTS_FILE=str(path), SKEIN_DB=str(tmp_path / "default.db"))
+def _spec(repo):
+    return {
+        "agent": {
+            "repo": str(repo),
+            "worker": "local",
+            "command": ["worker", "{prompt}"],
+            "verify": "test",
+            "acceptance": "repair",
+            "delivery": ["deliver"],
+        },
+    }
 
 
-def test_catalog_routes_share_auth_but_isolate_state(tmp_path):
-    app, _ = build(catalog(tmp_path))
-    with TestClient(app) as client:
-        route = "/internal/projects/two/agent/threads"
-        assert "projects" not in client.get("/api/session").json()
-        assert client.get(route).status_code == 401
-        client.headers.update(signed_in("operator", "admin"))
-        assert client.get("/api/session").json()["projects"] == [
-            {"id": "one", "title": "One", "default": True},
-            {"id": "two", "title": "Two", "default": False},
-        ]
-        assert client.post(route, json={"title": "Second"}).status_code == 201
-        assert len(client.get(route).json()["threads"]) == 1
-        for prefix in ("/internal/agent", "/internal/projects/one/agent"):
-            assert client.get(prefix + "/threads").json()["threads"] == []
-        assert client.get("/internal/projects/unknown/agent/threads").status_code == 404
+def test_project_profile_builds_isolated_config(tmp_path):
+    host = header_config(SKEIN_DB=str(tmp_path / "default.db"))
+    (tmp_path / "one").mkdir()
+    project = project_profile(host, "p-aaaa", "One", _spec(tmp_path / "one"))
+    assert project.title == "One"
+    assert project.config.db_path == str(tmp_path / "projects" / "p-aaaa" / "control.db")
+    assert project.config.agent_worktrees == str(tmp_path / "projects" / "p-aaaa" / "workers")
+    assert project.config.agent_verify == "test"
+    assert project.config.agent_delivery == ["deliver"]
 
 
-@pytest.mark.parametrize("invalid", ["duplicate", "missing", "handler", "shared", "unverified"])
-def test_catalog_rejects_invalid_entries(tmp_path, invalid):
-    cfg = catalog(tmp_path)
-    path = tmp_path / "projects.json"
-    data = json.loads(path.read_text())
-    spec = data["projects"]["two"]
-    if invalid == "handler":
-        spec["preview_handler"] = "sys:version"
-    if invalid == "shared":
-        spec["agent"]["repo"] = str(tmp_path / "one")
-    if invalid == "missing":
-        data["default"] = "three"
+@pytest.mark.parametrize("invalid", ["key", "property", "agent", "unverified", "relative", "handler"])
+def test_project_profile_rejects_invalid_spec(tmp_path, invalid):
+    host = header_config(SKEIN_DB=str(tmp_path / "default.db"))
+    key = "p-aaaa"
+    spec = _spec(tmp_path / "one")
+    if invalid == "key":
+        key = "Bad Key!"
+    if invalid == "property":
+        spec["extra"] = True
+    if invalid == "agent":
+        spec["agent"]["unknown"] = 1
     if invalid == "unverified":
         spec["agent"]["verify"] = ""
-    text = json.dumps(data)
-    if invalid == "duplicate":
-        text = '{"default": "one",' + text[1:]
-    path.write_text(text)
+    if invalid == "relative":
+        spec["agent"]["repo"] = "relative/repo"
+    if invalid == "handler":
+        spec["preview_handler"] = "sys:version"
     with pytest.raises(ValueError):
-        load_projects(cfg)
+        project_profile(host, key, "One", spec)

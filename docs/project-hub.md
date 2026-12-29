@@ -112,22 +112,36 @@ This bridge does not support asset chunks, XHR, WebSockets or authenticated upst
 For those use a trusted external preview provider with equivalent isolation. Both stack
 and frontend trials need a usable preview entry to pass.
 
-## Runtime lifecycle
+## Execution lifecycle
 
-A connection without a profile or runtime stores a verified configuration only.
-For automatic work and review use a profile compatible with the
-[project catalog](configuration.md) or bind a single preconfigured catalog ID using
-`runtime` instead. Execution connections require one branch and one mode. Static runtime
-bindings also require one exact repository. Existing catalog access and default agent
-routes retain their original permissions. New dynamic runtimes are scoped to the importing
-administrator and site owners. They have independent stores and worktrees.
+A connection without a `profile` stores a verified configuration only (or logs access).
+Execution connections include `profile.agent` (see [project execution
+profiles](delivery.md#project-execution-profiles)), require one branch, one non-inspect
+mode and an absolute `checkout_root`, and use the connection's `provision` operation to
+prepare an independent, idempotent Git clone at `checkout_root/<project id>`.
+
+Enabling execution (`POST /internal/hub/{key}/execution` with
+`{"connection": "<connection id>"}`) invokes `provision`, verifies the checkout HEAD matches
+the project's main-branch `sha`, builds the project config and activates its core. Importing
+a repository enables the single matching execution connection automatically; when several
+connections match, the console's 项目 page offers the choice and a 启用执行 button.
+Execution state is exposed on every project as `execution`:
+`status` (`absent` / `ready` / `failed`), `connection`, `title`, `error`, `sha`,
+`enabled_at`, `ready` and the authorized `choices`. A failed enable or activation keeps the
+project unready and records the visible error for retry.
+
+Ready projects are rebuilt at startup and each gets an isolated store and worktrees under
+`projects/<project id>/`, mounted at `/internal/projects/<project id>/agent`; the first ready
+project is the default `/internal/agent` core. Visibility stays scoped to the importing
+administrator and site owners (`project_visible`). A connection without an execution profile
+never makes a project runnable. Changing a live execution binding requires operator
+intervention; the model cannot migrate active work.
 
 The registry and audit history live in `project-hub.db` next to the control database.
-Use one control process. Approved profiles mount without a process restart. Operator policy
-changes require a restart. Never reassign a connection ID to a different trust boundary.
-Changing a live execution binding requires operator intervention. The model cannot migrate
-active work. Project configuration, trial results and actor IDs persist, credentials and
-chat messages do not. A trial must still be valid and less than 30 minutes old when saved.
+Use one control process. Operator policy changes require a restart. Never reassign a
+connection ID to a different trust boundary. Project configuration, trial results and actor
+IDs persist, credentials and chat messages do not. A trial must still be valid and less than
+30 minutes old when saved.
 
 ### Background architecture modeling
 
@@ -173,7 +187,7 @@ For a trusted external adapter, keep the `command` form instead of the built-in 
 
 The same runner contract applies (`operation: "model"`), with input fields `repository`,
 `branch`, `project`, `sha`, `trigger` (`import`, `apply` or `manual`) and `checkout` when
-an execution profile was already applied. The runner returns
+execution is ready. The runner returns
 `{"sha": "...", "files": {"context.mmd": "...", "impl/seq-x.mmd": "..."}}`; paths are
 relative to `.arch/` and only `.mmd` files are accepted. Skein validates and parses the
 returned sources (Mermaid entities, `%% @review` / `%% @reply` threads, size limits), stores

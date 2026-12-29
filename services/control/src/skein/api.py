@@ -51,7 +51,7 @@ def create_app(
         {"id": key, "title": title, "default": other is agent}
         for key, (title, other) in projects.items()
     ]
-    owners = {p["id"]: p["owner"] for p in hub.all() if p["runtime"] == p["id"]} if hub else {}
+    owners = {p["id"]: p["owner"] for p in hub.all() if p["id"] in projects} if hub else {}
     app.state.authenticator = authenticator
     supervisor = TaskSupervisor("skein-control")
     app.state.background_tasks = supervisor.tasks

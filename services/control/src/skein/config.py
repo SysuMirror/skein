@@ -136,7 +136,6 @@ class Config:
     port: int = 7800
     token: str = ""
     console_dir: str = ""
-    projects_file: str = ""
     project_hub: str = ""
     api_docs: bool = False
     log_format: str = "text"
@@ -416,7 +415,6 @@ class Config:
             token=source.get("SKEIN_TOKEN", base.token),
             console_dir=source.get("SKEIN_CONSOLE_DIR", base.console_dir),
             project_hub=source.get("SKEIN_PROJECT_HUB", "").strip(),
-            projects_file=source.get("SKEIN_PROJECTS_FILE", "").strip(),
             api_docs=_flag(source, "SKEIN_DOCS", False),
             log_format=(source.get("SKEIN_LOG_FORMAT", base.log_format) or "text").strip().lower(),
             model_protocol=model_protocol,

@@ -22,7 +22,6 @@ from skein.auth_providers import build as build_authenticator
 from skein.config import Config
 from skein.llm import build_model_client, profile_from_config, worker_model_env
 from skein.project_hub import Hub
-from skein.projects import load_projects
 
 USAGE = """usage: python -m skein [COMMAND]
 
@@ -136,30 +135,38 @@ def build(cfg: Config | None = None) -> tuple:
     try:
         cfg = cfg if cfg is not None else Config.from_env()
         authenticator = build_authenticator(cfg)
-        default, profiles = load_projects(cfg)
         hub = Hub(cfg) if cfg.project_hub else None
+        projects: dict[str, tuple[str, SuperAgent]] = {}
+        default_key = ""
         if hub:
             for item in hub.all():
-                if item["runtime"] == item["id"]:
-                    profiles[item["id"]] = hub.profile(item)
-        projects = {}
-        for key, profile in profiles.items():
-            project = build_agent(profile.config)
-            if project.delivery:
-                project.delivery.preview_handler = profile.handler
-            project.architecture_provider = architecture.make_provider(
-                repo=profile.config.agent_repo,
-                resolver=(lambda key=key: hub.architecture_context(key)) if hub else None,
-            )
-            project.workspace = {
-                "project": profile.title,
-                "repository": str(profile.config.agent_repo or ""),
-            }
-            if hub:
+                if not hub.execution_ready(item):
+                    continue
+                key = str(item["id"])
+                try:
+                    profile = hub.profile(item)
+                except Exception as exc:  # noqa: BLE001 - one broken project must not stop others
+                    logging.getLogger("skein").warning(
+                        "project %s unavailable: %s", key, exc
+                    )
+                    continue
+                project = build_agent(profile.config)
+                if project.delivery:
+                    project.delivery.preview_handler = profile.handler
+                project.architecture_provider = architecture.make_provider(
+                    repo=profile.config.agent_repo,
+                    resolver=(lambda key=key: hub.architecture_context(key)) if hub else None,
+                )
+                project.workspace = {
+                    "project": item["title"],
+                    "repository": str(item["repository"]),
+                }
                 project.worker_note_provider = lambda key=key: hub.worker_logs_note(key)
-            projects[key] = (profile.title, project)
-        if default:
-            agent = projects[default][1]
+                projects[key] = (profile.title, project)
+                if not default_key:
+                    default_key = key
+        if default_key:
+            agent = projects[default_key][1]
         else:
             agent = build_agent(cfg)
             agent.architecture_provider = architecture.make_provider(
@@ -205,7 +212,7 @@ def serve() -> None:
             "model gateway is not configured: set SKEIN_LLM_BASE, SKEIN_LLM_KEY and"
             " SKEIN_AGENT_MODEL, otherwise Router turns report errors"
         )
-    if cfg.agent_worker == "off" and not cfg.projects_file:
+    if cfg.agent_worker == "off":
         log.warning(
             "no worker driver configured (SKEIN_AGENT_WORKER=off): work can be filed and"
             " planned but not executed"

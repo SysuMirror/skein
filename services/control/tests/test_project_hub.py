@@ -83,7 +83,8 @@ def test_read_only_scope_restore_and_drift(hub, tmp_path):
         state["result"] = {}
         assert c.post(path + "/trial", json=ver).json()["draft"]["result"]["ok"]
         saved = c.post(path + "/apply", json=ver).json()
-        assert saved["runtime"] == "" and len(saved["history"]) == 1
+        assert saved["execution"]["ready"] is False and saved["execution"]["status"] == "absent"
+        assert len(saved["history"]) == 1
         other = signed_in("other", "admin")
         assert not c.get(BASE, headers=other).json()["projects"]
         assert c.get(path + "/sandboxes", headers=other).status_code == 404
@@ -109,19 +110,28 @@ def test_dynamic_frontend_provision_survives_restart(hub, tmp_path):
     state["sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     cfg = config(modes=["frontend"], profile={"agent": AGENT}, checkout_root=str(tmp_path))
     with TestClient(build(cfg)[0], headers=ADMIN) as c:
-        path, ver = onboard(c, "只跑前端，接测试后端")
+        created = c.post(BASE + "/import", json=IMPORT)
+        assert created.status_code == 201, created.text
+        project = created.json()
+        key = project["id"]
+        assert key.startswith("p-")
+        assert project["execution"]["ready"] is True
+        path = BASE + "/" + key
+        route = "/internal/projects/" + key + "/agent/threads"
+        assert c.get(route).status_code == 200
+        assert c.get(route, headers=signed_in("other", "admin")).status_code == 403
+
+        ver = {"draft": c.post(path + "/plan", json={"message": "只跑前端，接测试后端"}).json()["draft"]["id"]}
         state["result"] = {"checks": {"frontend": True, "backend": True, "readonly": 1}}
         assert not c.post(path + "/trial", json=ver).json()["draft"]["result"]["ok"]
         state["result"] = {"url": "https://example.com/preview"}
         assert c.post(path + "/trial", json=ver).json()["draft"]["result"]["ok"]
-        key = c.post(path + "/apply", json=ver).json()["runtime"]
-        assert key.startswith("p-")
-        route = "/internal/projects/" + key + "/agent/threads"
-        assert c.get(route).status_code == 200
-        assert c.get(route, headers=signed_in("other", "admin")).status_code == 403
+        applied = c.post(path + "/apply", json=ver).json()
+        assert applied["execution"]["ready"] is True
     with TestClient(build(cfg)[0], headers=ADMIN) as c:
         assert c.get(route).status_code == 200
         assert c.get("/api/session").json()["projects"][0]["id"] == key
+        assert c.get("/api/session").json()["projects"][0]["default"] is True
 
 
 async def preview(sid, sha, user, body):
@@ -129,15 +139,16 @@ async def preview(sid, sha, user, body):
 
 
 def test_protected_preview(hub, tmp_path):
-    from dataclasses import replace
-
     state, config = hub
-    cat = tmp_path / "catalog.json"
-    cat.write_text(json.dumps({"default": "demo", "projects": {"demo": {
-        "agent": {**AGENT, "repo": str(tmp_path)}, "title": "Demo",
-        "preview_handler": __name__ + ":preview",
-    }}}))
-    cfg = replace(config(modes=["stack"], runtime="demo"), projects_file=str(cat))
+    repo = tmp_path / "origin"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "init", "--allow-empty"], cwd=repo, check=True)
+    state["sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    cfg = config(
+        modes=["stack"], checkout_root=str(tmp_path),
+        profile={"agent": AGENT, "preview_handler": __name__ + ":preview"},
+    )
     with TestClient(build(cfg)[0], headers=ADMIN) as c:
         path, ver = onboard(c, "前后端一起跑")
         state["result"] = {"embedded": True, "expires_at": int(time.time()) + 150}
@@ -145,7 +156,7 @@ def test_protected_preview(hub, tmp_path):
         assert c.get(url).text == "alice"
         assert c.post(url, content=b"html").status_code == 415
         assert c.get(url, headers=signed_in("bob", "admin")).status_code == 404
-        assert c.post(path + "/apply", json=ver).json()["runtime"] == "demo"
+        assert c.post(path + "/apply", json=ver).json()["execution"]["ready"] is True
         assert c.get(url).headers["cache-control"] == "no-store"
         assert c.get(path + "/sandboxes").json() == {"items": []}
 

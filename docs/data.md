@@ -36,18 +36,18 @@ default database.
 
 - **Platform / shared layer**: identity is delegated to the external authenticator; Project
   Hub registry, project links, architecture snapshots and audit live under `hub_*`. The
-  project catalog and connection policy are private JSON configuration files, managed by the
-  operator outside the public checkout.
-- **Project execution layer**: each project catalog entry has its own AgentStore, worktree
-  root and worker driver. With SQLite that is `projects/<key>/control.db`; with MySQL every
-  table gets a deterministic `p_<sha1(key)[:12]>_` prefix in the shared MySQL database. A
-  single-agent deployment without a catalog uses `agent_*` prefixes in MySQL.
+  Project Hub policy (connections, execution profiles, modeling and logs) is a private JSON
+  configuration file managed by the operator outside the public checkout.
+- **Project execution layer**: each ready Hub project has its own AgentStore, worktree root
+  and worker driver. With SQLite that is `projects/<project id>/control.db`; with MySQL every
+  table gets a deterministic `p_<sha1(project id)[:12]>_` prefix in the shared MySQL
+  database. A deployment without an executable project uses `agent_*` prefixes in MySQL.
 - **Memory scopes**: `work` memories belong to one work item, `session` memories follow the
   project session (including session merge/split), and `global` is global within that
   AgentStore / project. Conversations and memories are isolated per project; cross-project
   sharing would need a platform-level table and is not implicit today.
 - **Runtime / disposable layer**: worker worktrees and per-session homes are created next to
-  the database (`projects/<key>/workers/` or `SKEIN_AGENT_WORKTREES`), removed by the driver
+  the database (`projects/<project id>/workers/` or `SKEIN_AGENT_WORKTREES`), removed by the driver
   when a session is released, and never backed up. Approved branches stay in the Git
   repository. In a container/pod, put the database, backups and project config on the
   persistent volume; the public code checkout is disposable and rebuilt by deploys.
