@@ -3,8 +3,8 @@
 The Super Agent core stores durable state through `AgentStore`
 (`services/control/src/skein/agent/store.py`). The default backend is SQLite (`SKEIN_DB`,
 default `data/skein.db`, WAL mode). Setting `SKEIN_MYSQL_HOST` switches the same schema and
-queries to MySQL through `skein/db.py` (PyMySQL), with one table prefix per project in the
-configured database. Every multi-row write is one short transaction; no transaction is held
+queries to MySQL through `skein/db.py` (PyMySQL), with a configurable table prefix in the
+configured database (one global store serves every project). Every multi-row write is one short transaction; no transaction is held
 while a model call or a worker runs.
 
 ## Tables
@@ -18,6 +18,7 @@ while a model call or a worker runs.
 | `messages` | Conversation projection: user/assistant/system messages; `message`/`notice` events write here in the same transaction |
 | `events` | The single idempotent event stream (`UNIQUE (source, external_id)`): `message`, `trigger`, `report`, `submission`, `worker_failed`, `work_filed`, `notice`, `tick`; status `pending` / `processing` / `done` / `ignored` / `failed`; attempts and `available_at` backoff |
 | `works` | Work items: code `W-XXXXXX`, `session_id` (required project session), `thread_id` (origin conversation), title, summary, status, acceptance, scope, `plan_first`, origin event |
+| `work_projects` | Target repository project and repository slug for each work (`work_id`, `project`, `repository`); one conversation and project session can hold works for several projects |
 | `worker_sessions` | One live worker session per work (status, branch, head, summary) |
 | `subscriptions` | Active/released direct-through subscriptions (`thread_id`, `session_id`) |
 | `session_inbox` | Queued `steer`/`direct` input per worker session with `delivered_at` |
@@ -38,14 +39,14 @@ default database.
   Hub registry, project links, architecture snapshots and audit live under `hub_*`. The
   Project Hub policy (connections, execution profiles, modeling and logs) is a private JSON
   configuration file managed by the operator outside the public checkout.
-- **Project execution layer**: each ready Hub project has its own AgentStore, worktree root
-  and worker driver. With SQLite that is `projects/<project id>/control.db`; with MySQL every
-  table gets a deterministic `p_<sha1(project id)[:12]>_` prefix in the shared MySQL
-  database. A deployment without an executable project uses `agent_*` prefixes in MySQL.
+- **Project execution layer**: all repositories share the single global AgentStore and Super
+  Agent. Each ready Hub project supplies its own worker driver, worktree root
+  (`projects/<project id>/workers/`), verification, acceptance, delivery and architecture
+  context; `work_projects` records the target project/repository of each work item.
 - **Memory scopes**: `work` memories belong to one work item, `session` memories follow the
-  project session (including session merge/split), and `global` is global within that
-  AgentStore / project. Conversations and memories are isolated per project; cross-project
-  sharing would need a platform-level table and is not implicit today.
+  project session (including session merge/split), and `global` is global across the one
+  shared AgentStore. Conversations, project sessions and memories are not isolated per
+  repository; project sessions group goals that may span several repositories.
 - **Runtime / disposable layer**: worker worktrees and per-session homes are created next to
   the database (`projects/<project id>/workers/` or `SKEIN_AGENT_WORKTREES`), removed by the driver
   when a session is released, and never backed up. Approved branches stay in the Git

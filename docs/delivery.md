@@ -183,8 +183,8 @@ or container execution, independent acceptance, verification and delivery:
 Execution connections require one branch, one non-inspect mode and an absolute
 `checkout_root`. Enabling execution for a project calls the connection runner with
 `operation: "provision"`, verifies that the prepared checkout at `checkout_root/<project id>`
-reports the expected main-branch commit, builds the project config and activates its core.
-Importing a repository enables execution automatically when exactly one authorized execution
+reports the expected main-branch commit, builds the project config and registers its runtime
+on the single shared Super Agent. Importing a repository enables execution automatically when exactly one authorized execution
 connection matches; otherwise an administrator calls `POST /internal/hub/{key}/execution`
 with `{"connection": "<connection id>"}`. Failed provisioning or activation is stored as a
 visible execution error that can be retried.
@@ -194,12 +194,13 @@ permissions are shared. Use separate instances for different trust or access bou
 Restrict access to the policy as tightly as to executable code. Keep delivery credentials
 out of workers, tests and preview guests.
 
-Each project owns a database and worktrees under `projects/<project id>/` beside `SKEIN_DB`.
-Back up these databases separately. Select the project in Chat before starting a thread.
-The API uses `/internal/projects/<project id>/agent`; `/internal/agent` addresses the first
-ready project (or the base agent when none is ready). A passed submission launches its
-configured adapter. Approving the matching preview invokes integration against the
-adapter's configured target. A changed target requires a new check and human decision.
+All projects share one conversation list, Router, store and `/internal/agent` API; each work
+item records its target project (`work_projects`) and uses that project's driver, worktrees
+under `projects/<project id>/workers/` beside `SKEIN_DB`, verification, acceptance and
+delivery adapter. One conversation can dispatch works to several repositories. A passed
+submission launches its project's configured adapter. Approving the matching preview invokes
+integration against the adapter's configured target. A changed target requires a new check
+and human decision.
 
 For embedded previews only, add `"preview_handler": "trusted_module:serve"` alongside
 `agent` in the connection's `profile`. Install that module on the control process import

@@ -862,7 +862,7 @@ class Hub:
         if proc.returncode or raw.strip() != sha.encode():
             raise HTTPException(409, "工作目录版本不匹配")
 
-    def routes(self, require, agent, runtimes, activate):
+    def routes(self, require, agent, activate):
         router = APIRouter(prefix="/internal/hub")
         manage = require(access.PROJECT_MANAGE)
         preview_access = require(access.PROJECT_MANAGE, access.WORK_REVIEW)
@@ -991,10 +991,10 @@ class Hub:
                     result["ok"] = False
                 if result["ok"] and data.get("embedded") is True:
                     end = data.get("expires_at")
-                    runtime = runtimes.get(key) if resource.get("profile") else None
+                    runtime = agent.runtime_for(key) if resource.get("profile") else None
                     if (type(end) is not int or not time.time() < end <= time.time() + 86400
-                            or (not digest and (not runtime or not runtime[1].delivery
-                                                or not runtime[1].delivery.preview_handler))):
+                            or (not digest and (not runtime or not runtime.delivery
+                                                or not runtime.delivery.preview_handler))):
                         raise HTTPException(502, "请核对预览连接及有效期")
                     if digest:
                         result["bundle_sha"] = digest
@@ -1022,8 +1022,8 @@ class Hub:
             if not result.get("ok") or result.get("expires_at", 0) <= time.time():
                 raise HTTPException(410, "试跑已结束，请重新试跑")
             resource = self.resource(p, plan)
-            runtime = runtimes.get(key) if resource.get("profile") else None
-            handler = runtime and runtime[1].delivery and runtime[1].delivery.preview_handler
+            runtime = agent.runtime_for(key) if resource.get("profile") else None
+            handler = runtime and runtime.delivery and runtime.delivery.preview_handler
             if not handler and not resource.get("read_api"):
                 raise HTTPException(409, "连接未提供预览入口")
             body = None
@@ -1120,7 +1120,7 @@ class Hub:
             if (
                 self.execution_ready(p)
                 and p.get("execution", {}).get("connection") == body.connection
-                and key in runtimes
+                and agent.runtime_for(key) is not None
             ):
                 return self.view(p, actor)
             async with self.locks.setdefault(key, asyncio.Lock()):
@@ -1178,14 +1178,15 @@ class Hub:
         @router.get("/{key}/sandboxes")
         async def sandboxes(key: str, actor=manage):
             p = self.project(key, actor)
-            runtime = runtimes.get(p["id"])
+            runtime = agent.runtime_for(p["id"])
             items = []
-            if runtime:
-                core = runtime[1]
-                for work in core.store.list_works(limit=100, statuses=["review"]):
-                    sub = core.store.pending_submission_for_work(work["id"])
-                    if sub and core.delivery:
-                        state = core.delivery.public(sub)
+            if runtime and runtime.delivery:
+                for work in agent.store.list_works(limit=100, statuses=["review"]):
+                    if str(work.get("project") or "") != str(p["id"]):
+                        continue
+                    sub = agent.store.pending_submission_for_work(work["id"])
+                    if sub:
+                        state = runtime.delivery.public(sub)
                         items.append({"work": work["code"], "title": work["title"], "state": state["state"],
                                       "sha": sub["head_sha"], "expires": state.get("expires_at")})
             return {"items": items}

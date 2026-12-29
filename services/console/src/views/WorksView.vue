@@ -128,7 +128,10 @@ const createAllow = ref("");
 const createDeny = ref("");
 const createPlanFirst = ref(true);
 const createSession = ref("");
+const createProject = ref("");
 const creating = ref(false);
+const availableProjects = computed(() => store.projects);
+const projectRequired = computed(() => availableProjects.value.length > 1 && !createProject.value);
 
 const selectedRef = computed(() => (typeof route.params.ref === "string" ? route.params.ref : ""));
 
@@ -441,12 +444,17 @@ function resetCreate() {
   createDeny.value = "";
   createPlanFirst.value = true;
   createSession.value = "";
+  createProject.value = availableProjects.value.length === 1 ? availableProjects.value[0].id : "";
 }
 
 async function submitCreate() {
   sheetError.value = "";
   const title = createTitle.value.trim();
   if (!title || creating.value) return;
+  if (projectRequired.value) {
+    sheetError.value = "请选择目标项目";
+    return;
+  }
   creating.value = true;
   try {
     const created = await fileAgentWork({
@@ -459,6 +467,7 @@ async function submitCreate() {
       scope: { allow: splitList(createAllow.value), deny: splitList(createDeny.value) },
       plan_first: createPlanFirst.value,
       session: createSession.value,
+      project: createProject.value || (availableProjects.value.length === 1 ? availableProjects.value[0].id : ""),
     });
     message.success(`已建 ${created.code}，交给调度助手安排`);
     createOpen.value = false;
@@ -680,7 +689,14 @@ async function decideReport(
   }
 }
 
+watch(() => availableProjects.value.map(p => p.id).join(","), () => {
+  if (!createProject.value && availableProjects.value.length === 1) {
+    createProject.value = availableProjects.value[0].id;
+  }
+});
+
 onMounted(() => {
+  if (availableProjects.value.length === 1) createProject.value = availableProjects.value[0].id;
   void loadSessions();
   void loadWorks("load");
   void loadReports();
@@ -733,7 +749,16 @@ onBeforeUnmount(() => {
             <input v-model="createTitle" class="input" type="text" placeholder="一句话说清要做什么" maxlength="200" />
           </label>
           <label class="field">
-            归属项目（可选）
+            目标项目 / 仓库
+            <select v-model="createProject" class="select" :required="projectRequired">
+              <option v-if="availableProjects.length !== 1" value="">请选择目标仓库</option>
+              <option v-for="project in availableProjects" :key="project.id" :value="project.id">
+                {{ project.title }}
+              </option>
+            </select>
+          </label>
+          <label class="field">
+            归属任务组（可选）
             <select v-model="createSession" class="select">
               <option value="">自动（按标题归入或新建）</option>
               <option v-for="session in activeSessions" :key="session.code" :value="session.code">
@@ -767,7 +792,7 @@ onBeforeUnmount(() => {
           </label>
           <div class="create__actions">
             <button type="button" class="btn" @click="createOpen = false">取消</button>
-            <button type="submit" class="btn btn--primary" :disabled="creating || !createTitle.trim()">
+            <button type="submit" class="btn btn--primary" :disabled="creating || !createTitle.trim() || projectRequired">
               {{ creating ? "创建中" : "创建并安排" }}
             </button>
           </div>
@@ -881,6 +906,7 @@ onBeforeUnmount(() => {
           >
             <span class="work-row__top">
               <StatusTag :status="work.status" :label="workStatusLabel(work.status)" :tone="workTone(work.status)" />
+              <span v-if="work.project_title || work.repository" class="chip">{{ work.project_title || work.repository }}</span>
               <span v-if="projectById.get(work.session_id)" class="muted">{{ projectById.get(work.session_id) }}</span>
             </span>
             <span class="work-row__title">{{ work.title }}</span>
@@ -920,8 +946,11 @@ onBeforeUnmount(() => {
               <p class="muted detail__meta">
                 <template v-if="!phone">创建 {{ formatShort(detail.work.created_at) }} · </template>
                 更新 {{ formatShort(detail.work.updated_at) }}
+                <template v-if="detail.work.project_title || detail.work.repository">
+                  · 目标 <strong>{{ detail.work.project_title || detail.work.repository }}</strong>
+                </template>
                 <template v-if="detail.project_session">
-                  · 项目
+                  · 任务组
                   <router-link :to="`/works?session=${encodeURIComponent(detail.project_session.code)}`" class="detail__meta-link">
                     {{ detail.project_session.title }}
                   </router-link>

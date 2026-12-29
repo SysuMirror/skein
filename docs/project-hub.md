@@ -122,7 +122,8 @@ prepare an independent, idempotent Git clone at `checkout_root/<project id>`.
 
 Enabling execution (`POST /internal/hub/{key}/execution` with
 `{"connection": "<connection id>"}`) invokes `provision`, verifies the checkout HEAD matches
-the project's main-branch `sha`, builds the project config and activates its core. Importing
+the project's main-branch `sha`, builds the project config and registers the project runtime
+on the single shared Super Agent. Importing
 a repository enables the single matching execution connection automatically; when several
 connections match, the console's 项目 page offers the choice and a 启用执行 button.
 Execution state is exposed on every project as `execution`:
@@ -130,12 +131,16 @@ Execution state is exposed on every project as `execution`:
 `enabled_at`, `ready` and the authorized `choices`. A failed enable or activation keeps the
 project unready and records the visible error for retry.
 
-Ready projects are rebuilt at startup and each gets an isolated store and worktrees under
-`projects/<project id>/`, mounted at `/internal/projects/<project id>/agent`; the first ready
-project is the default `/internal/agent` core. Visibility stays scoped to the importing
-administrator and site owners (`project_visible`). A connection without an execution profile
-never makes a project runnable. Changing a live execution binding requires operator
-intervention; the model cannot migrate active work.
+Ready projects are registered at startup as execution runtimes on the one global Super
+Agent: one conversation list, one Router, one store and one `/internal/agent` API cover all
+projects. Each work item stores its target project and receives that project's checkout,
+worktrees (`projects/<project id>/workers/`), verification, acceptance, delivery, `.arch`
+model and log hint; one conversation or project session can dispatch works to several
+repositories. `/api/session` lists the ready project targets for the direct work form and
+the console header, while Hub management views stay scoped to the importing administrator
+and site owners (`project_visible`). A connection without an execution profile never makes
+a project runnable. Changing a live execution binding requires operator intervention; the
+model cannot migrate active work.
 
 The registry and audit history live in `project-hub.db` next to the control database.
 Use one control process. Operator policy changes require a restart. Never reassign a

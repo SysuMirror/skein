@@ -326,6 +326,11 @@ class LocalWorktreeWorkerDriver:
             f"Acceptance: {json.dumps(work.acceptance, ensure_ascii=False)}\n"
             f"Scope: {json.dumps(work.scope, ensure_ascii=False)}"
         )
+        if getattr(work, "project", "") or getattr(work, "repository", ""):
+            brief += (
+                f"\nTarget repository: {work.repository or work.project or 'workspace'}"
+                f" (project {work.project or 'default'})"
+            )
         if work.session_memory:
             brief += "\nProject memory:\n" + "\n".join(
                 f"- {item}" for item in work.session_memory

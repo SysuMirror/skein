@@ -50,6 +50,8 @@ def snapshot_from_dict(kind: str, data: dict[str, Any]) -> Snapshot:
             session_memory=payload["session_memory"],
             architecture=dict(payload.get("architecture") or {}),
             runtime_note=str(payload.get("runtime_note") or ""),
+            project=str(payload.get("project") or ""),
+            repository=str(payload.get("repository") or ""),
         )
     if kind == "report":
         return ReportSnapshot(

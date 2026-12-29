@@ -46,6 +46,103 @@ def _summarize_architecture(data: dict[str, Any] | None) -> dict[str, Any]:
     return architecture.summarize_changes(data or {})
 
 
+class RuntimeCore:
+    """Per-project facade bound to a worker driver; delegates state to the one core."""
+
+    def __init__(self, agent: SuperAgent, runtime: ProjectRuntime) -> None:
+        object.__setattr__(self, "_agent", agent)
+        object.__setattr__(self, "_runtime", runtime)
+
+    def __getattr__(self, name: str) -> Any:
+        runtime = object.__getattribute__(self, "_runtime")
+        if hasattr(runtime, name):
+            return getattr(runtime, name)
+        return getattr(object.__getattribute__(self, "_agent"), name)
+
+
+class ProjectRuntime:
+    """One executable repository target behind the single global Super Agent.
+
+    The conversation, Router, store and worker lifecycle are shared; only the execution
+    adapter (driver, verification, acceptance, delivery, architecture, logs) is per target.
+    """
+
+    def __init__(
+        self,
+        agent: SuperAgent,
+        key: str,
+        title: str = "",
+        *,
+        repository: str = "",
+        checkout: str = "",
+        workspace: dict[str, Any] | None = None,
+        driver: WorkerDriver | None = None,
+        delivery_command: list[str] | None = None,
+        preview_handler: Any = None,
+        acceptance_mode: str = "off",
+        case_runners: dict[str, dict] | None = None,
+        max_concurrent: int = 2,
+        architecture_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+        worker_note_provider: Callable[[dict[str, Any]], str | None] | None = None,
+    ) -> None:
+        self.key = str(key or "")
+        self.title = str(title or "")
+        self.repository = str(repository or "")
+        self.checkout = str(checkout or "")
+        if workspace is not None:
+            self.workspace = dict(workspace)
+        elif self.title or self.repository:
+            self.workspace = {"project": self.title, "repository": self.repository}
+        else:
+            self.workspace = {}
+        self.driver = driver
+        self.delivery = Delivery(agent.store, delivery_command) if delivery_command else None
+        if self.delivery is not None and preview_handler is not None:
+            self.delivery.preview_handler = preview_handler
+        self.acceptance_mode = str(acceptance_mode or "off")
+        self.case_runners = dict(case_runners or {})
+        self.max_concurrent = max(1, int(max_concurrent or 1))
+        self.architecture_provider = architecture_provider
+        self.worker_note_provider = worker_note_provider
+        self.core = RuntimeCore(agent, self)
+        if self.driver is not None:
+            if hasattr(self.driver, "bind"):
+                self.driver.bind(self.core)
+            elif hasattr(self.driver, "core"):
+                self.driver.core = self.core
+
+    def architecture_summary(self) -> dict[str, Any]:
+        provider = self.architecture_provider
+        if not callable(provider):
+            return {}
+        try:
+            ctx = provider({}) or {}
+        except Exception:  # noqa: BLE001 - an unreachable model must not break Router turns
+            return {}
+        if not (isinstance(ctx, dict) and ctx.get("status") == "ready"):
+            return {}
+        return {
+            key: ctx.get(key)
+            for key in ("status", "source", "revision", "summary", "diagrams")
+            if ctx.get(key) is not None
+        }
+
+    def describe(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "id": self.key,
+            "title": self.title or self.key or "默认项目",
+            "repository": self.repository or str(self.workspace.get("repository") or ""),
+            "workers": self.driver is not None,
+        }
+        arch = self.architecture_summary()
+        if arch:
+            diagrams = arch.get("diagrams")
+            if isinstance(diagrams, list) and len(diagrams) > 12:
+                arch = {**arch, "diagrams": diagrams[:12], "diagrams_truncated": len(diagrams)}
+            data["architecture"] = arch
+        return data
+
+
 class RateLimitError(Exception):
     """An external source exceeded its per-minute intake budget."""
 
@@ -90,10 +187,6 @@ class SuperAgent:
         self.store = store
         self.model_client = model_client
         self.model = model
-        self.driver = driver
-        self.delivery = Delivery(store, delivery_command) if delivery_command else None
-        self.acceptance_mode = acceptance_mode
-        self.case_runners = case_runners or {}
         self.reviewer = AcceptanceAgent(model_client, reviewer_model.strip() or model)
         self.chat_wait_s = max(0.0, float(chat_wait_s))
         self.thread_messages = max(1, int(thread_messages))
@@ -102,25 +195,219 @@ class SuperAgent:
         self.pulse_interval_s = max(0.0, float(pulse_interval_s))
         self.feedback_cooldown_s = max(0.0, float(feedback_cooldown_s))
         self.waiting_remind_after_s = max(0.0, float(waiting_remind_after_s))
-        self.max_concurrent = max(1, int(max_concurrent))
         self.intake_rules = dict(intake_rules or {})
         self.intake_rate_limit = max(0, int(intake_rate_limit))
         self._intake_hits: dict[str, deque[float]] = {}
         self.watchdog = str(watchdog or "off").strip().lower()
         self.watchdog_interval_s = max(0.0, float(watchdog_interval_s))
         self.watchdog_model = str(watchdog_model or "").strip()
-        self.architecture_provider = architecture_provider
-        self.worker_note_provider = worker_note_provider
-        self.workspace: dict[str, Any] = {}
+        self._runtimes: dict[str, ProjectRuntime] = {}
+        self._worker_runtime: dict[str, str] = {}
+        self.default_runtime = ProjectRuntime(
+            self, "", "",
+            driver=driver,
+            delivery_command=delivery_command,
+            acceptance_mode=acceptance_mode,
+            case_runners=case_runners,
+            max_concurrent=max_concurrent,
+            architecture_provider=architecture_provider,
+            worker_note_provider=worker_note_provider,
+        )
+        self._runtimes[""] = self.default_runtime
         self.router = RouterLoop(self, store, model_client, model)
-        if driver is not None and hasattr(driver, "bind"):
-            driver.bind(self)
         self._wake = asyncio.Event()
         self._stop = asyncio.Event()
         self._running = False
         self._closing = False
         self._turn_lock = asyncio.Lock()
         self._worker_tasks: dict[str, asyncio.Task[None]] = {}
+
+    @property
+    def driver(self) -> WorkerDriver | None:
+        return self.default_runtime.driver
+
+    @driver.setter
+    def driver(self, value: WorkerDriver | None) -> None:
+        self._set_default("driver", value)
+        if value is not None:
+            if hasattr(value, "bind"):
+                value.bind(self.default_runtime.core)
+            elif hasattr(value, "core"):
+                value.core = self.default_runtime.core
+
+    @property
+    def delivery(self) -> Delivery | None:
+        return self.default_runtime.delivery
+
+    @delivery.setter
+    def delivery(self, value: Delivery | None) -> None:
+        self._set_default("delivery", value)
+
+    @property
+    def acceptance_mode(self) -> str:
+        return self.default_runtime.acceptance_mode
+
+    @acceptance_mode.setter
+    def acceptance_mode(self, value: str) -> None:
+        self._set_default("acceptance_mode", str(value or "off"))
+
+    @property
+    def case_runners(self) -> dict[str, dict]:
+        return self.default_runtime.case_runners
+
+    @case_runners.setter
+    def case_runners(self, value: dict[str, dict] | None) -> None:
+        self._set_default("case_runners", dict(value or {}))
+
+    @property
+    def max_concurrent(self) -> int:
+        return self.default_runtime.max_concurrent
+
+    @max_concurrent.setter
+    def max_concurrent(self, value: int) -> None:
+        self._set_default("max_concurrent", max(1, int(value)))
+
+    @property
+    def architecture_provider(self) -> Callable[[dict[str, Any]], dict[str, Any] | None] | None:
+        return self.default_runtime.architecture_provider
+
+    @architecture_provider.setter
+    def architecture_provider(self, value: Any) -> None:
+        self._set_default("architecture_provider", value)
+
+    @property
+    def worker_note_provider(self) -> Callable[[dict[str, Any]], str | None] | None:
+        return self.default_runtime.worker_note_provider
+
+    @worker_note_provider.setter
+    def worker_note_provider(self, value: Any) -> None:
+        self._set_default("worker_note_provider", value)
+
+    @property
+    def workspace(self) -> dict[str, Any]:
+        return self.default_runtime.workspace
+
+    @workspace.setter
+    def workspace(self, value: dict[str, Any] | None) -> None:
+        self._set_default("workspace", dict(value or {}))
+
+    def _set_default(self, name: str, value: Any) -> None:
+        runtime = getattr(self, "default_runtime", None)
+        if runtime is not None:
+            setattr(runtime, name, value)
+
+    # ---------------- project execution targets ----------------
+
+    def register_project(
+        self,
+        key: str,
+        title: str,
+        *,
+        repository: str = "",
+        checkout: str = "",
+        workspace: dict[str, Any] | None = None,
+        driver: WorkerDriver | None = None,
+        delivery_command: list[str] | None = None,
+        preview_handler: Any = None,
+        acceptance_mode: str = "off",
+        case_runners: dict[str, dict] | None = None,
+        max_concurrent: int = 2,
+        architecture_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+        worker_note_provider: Callable[[dict[str, Any]], str | None] | None = None,
+    ) -> ProjectRuntime:
+        """Add or replace one repository execution target on the shared core."""
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", key):
+            raise ValueError("invalid project id")
+        runtime = ProjectRuntime(
+            self, key, title,
+            repository=repository, checkout=checkout, workspace=workspace,
+            driver=driver, delivery_command=delivery_command,
+            preview_handler=preview_handler, acceptance_mode=acceptance_mode,
+            case_runners=case_runners, max_concurrent=max_concurrent,
+            architecture_provider=architecture_provider,
+            worker_note_provider=worker_note_provider,
+        )
+        self._runtimes[key] = runtime
+        return runtime
+
+    def runtime_for(self, key: str = "") -> ProjectRuntime | None:
+        return self._runtimes.get(str(key or ""))
+
+    def runtime_for_work(self, work: Any) -> ProjectRuntime | None:
+        key = str(work.get("project") or "") if isinstance(work, dict) else str(
+            getattr(work, "project", "") or ""
+        )
+        return self._runtimes.get(key)
+
+    def delivery_for_work(self, work: Any) -> Delivery | None:
+        runtime = self.runtime_for_work(work)
+        return runtime.delivery if runtime is not None else None
+
+    def deliveries(self) -> list[Delivery]:
+        return [rt.delivery for rt in self._runtimes.values() if rt.delivery is not None]
+
+    def project_summaries(self) -> list[dict[str, Any]]:
+        """Catalog shown to the Router; one shared conversation can target any of these."""
+        return [
+            rt.describe() for key, rt in self._runtimes.items() if key and rt.driver is not None
+        ]
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        rows = [
+            {"id": rt.key, "title": rt.title or rt.key,
+             "repository": rt.repository, "default": False}
+            for key, rt in self._runtimes.items() if key
+        ]
+        if rows:
+            rows[0]["default"] = True
+        return rows
+
+    def project_info(self, key: str) -> dict[str, Any]:
+        runtime = self.runtime_for(key)
+        return {
+            "project_title": runtime.title if runtime else "",
+            "repository": runtime.repository if runtime else "",
+        }
+
+    def work_view(self, work: dict[str, Any]) -> dict[str, Any]:
+        info = self.project_info(str(work.get("project") or ""))
+        return {
+            **work,
+            "project_title": info["project_title"],
+            "repository": str(work.get("repository") or info["repository"]),
+        }
+
+    def _select_runtime(self, raw: str = "", session: dict[str, Any] | None = None) -> ProjectRuntime:
+        named = [rt for key, rt in self._runtimes.items() if key]
+        text = str(raw or "").strip()
+        if text:
+            runtime = self._runtimes.get(text)
+            if runtime is not None and (runtime.key or not named):
+                return runtime
+            for runtime in named:
+                if text.lower() in (
+                    runtime.key.lower(), runtime.title.lower(), runtime.repository.lower(),
+                ):
+                    return runtime
+            raise ValueError("project_not_found")
+        if session and session.get("id"):
+            works = self.store.works_in_session(str(session["id"]), limit=50)
+            keys = {str(work.get("project") or "") for work in works}
+            if len(keys) == 1:
+                runtime = self._runtimes.get(next(iter(keys)))
+                if runtime is not None:
+                    return runtime
+        if not named:
+            return self.default_runtime
+        runnable = [rt for rt in named if rt.driver is not None]
+        if len(named) == 1:
+            return named[0]
+        if len(runnable) == 1:
+            return runnable[0]
+        raise ValueError("project_required")
+
+    def _any_driver(self) -> bool:
+        return any(rt.driver is not None for rt in self._runtimes.values())
 
     @classmethod
     def open(
@@ -258,7 +545,9 @@ class SuperAgent:
         delivered: list[str] = []
         for sub in subs:
             session_id = str(sub["session_id"])
-            if self.delivery and sub["work_id"] in self.delivery.busy:
+            sub_work = self.store.get_work(str(sub["work_id"]))
+            sub_delivery = self.delivery_for_work(sub_work) if sub_work else None
+            if sub_delivery and sub["work_id"] in sub_delivery.busy:
                 continue
             try:
                 self.store.enqueue_inbox(
@@ -399,7 +688,7 @@ class SuperAgent:
         data = self.thread_summary(thread)
         data["messages"] = self.store.thread_messages(thread_id, limit=200)
         data["questions"] = self.store.list_questions(thread_id)
-        data["works"] = self.store.thread_works(thread_id)
+        data["works"] = [self.work_view(w) for w in self.store.thread_works(thread_id)]
         data["subscriptions"] = [
             {
                 "id": str(row["subscription_id"]),
@@ -518,6 +807,7 @@ class SuperAgent:
         plan_first: bool = True,
         thread_key: str = "work",
         session_ref: str = "",
+        project: str = "",
     ) -> dict[str, Any]:
         """A person files work directly, without the Router: the model-free fallback."""
         clean_actor = str(actor or "").strip()
@@ -534,6 +824,7 @@ class SuperAgent:
             attached = self.store.list_project_sessions_for_thread(str(thread["id"]))
             if attached:
                 session = attached[0]
+        runtime = self._select_runtime(project, session)
         if session is None:
             session = self.store.create_project_session(title=title)
             self.store.attach_thread(str(session["id"]), str(thread["id"]))
@@ -551,6 +842,8 @@ class SuperAgent:
             acceptance=acceptance,
             scope=scope,
             plan_first=plan_first,
+            project=runtime.key,
+            repository=runtime.repository,
         )
         event, _ = self.store.enqueue_event(
             source="console",
@@ -558,18 +851,23 @@ class SuperAgent:
             event_type=models.EVENT_WORK_FILED,
             thread_id=str(thread["id"]),
             actor=clean_actor,
-            text=f"{clean_actor} filed work {work['code']}: {work['title']}",
+            text=f"{clean_actor} filed work {work['code']}: {work['title']}"
+                 f" [{runtime.title or runtime.key or 'default'}]",
             payload={
                 "work_id": str(work["id"]),
                 "work_code": str(work["code"]),
                 "session_id": str(session["id"]),
                 "session_code": str(session["code"]),
+                "project": runtime.key,
+                "project_title": runtime.title,
+                "repository": runtime.repository,
             },
         )
         self.store.record_decision(
             actor=clean_actor,
             action="file_work",
-            args={"title": title, "plan_first": plan_first, "session": session["code"]},
+            args={"title": title, "plan_first": plan_first, "session": session["code"],
+                  "project": runtime.key},
             result={
                 "ok": True,
                 "work_id": str(work["id"]),
@@ -577,13 +875,15 @@ class SuperAgent:
                 "event_id": str(event["id"]),
                 "session_id": str(session["id"]),
                 "session_code": str(session["code"]),
+                "project": runtime.key,
             },
             event_id=str(event["id"]),
             work_id=str(work["id"]),
         )
         self.store.touch_project_session(str(session["id"]))
         self.wake()
-        return {**work, "event_id": str(event["id"]), "session_code": str(session["code"])}
+        return {**self.work_view(work), "event_id": str(event["id"]),
+                "session_code": str(session["code"])}
 
     def merge_project_sessions(
         self, source_ref: str, target_ref: str, *, actor: str = "user"
@@ -664,15 +964,21 @@ class SuperAgent:
         return updated
 
     def state(self) -> dict[str, Any]:
+        drivers = [rt.driver for rt in self._runtimes.values() if rt.driver is not None]
+        driver = self.driver or (drivers[0] if drivers else None)
+        capacity = sum(
+            rt.max_concurrent for rt in self._runtimes.values() if rt.driver is not None
+        ) or self.max_concurrent
         return {
             "running": self._running,
-            "driver": type(self.driver).__name__ if self.driver is not None else "",
+            "driver": type(driver).__name__ if driver is not None else "",
             "model": self.model,
             "pending_events": self.store.pending_event_count(),
             "failed_events": self.store.failed_event_count(),
             "workers": self._running_worker_count(),
             "queued_works": self.store.count_queued_works(),
-            "max_concurrent": self.max_concurrent,
+            "max_concurrent": capacity,
+            "projects": len([key for key in self._runtimes if key]),
             "open_reports": len(self.store.list_open_reports(limit=100)),
             "open_findings": self.store.open_finding_count(),
             "works": self.store.work_counts(),
@@ -715,7 +1021,7 @@ class SuperAgent:
                 if self._running_worker_count():
                     await self.wait_workers()
                     continue
-                if self.driver is not None and self.store.count_queued_works():
+                if self._any_driver() and self.store.count_queued_works():
                     await self._promote_queued()
                     if self._running_worker_count():
                         continue
@@ -772,6 +1078,20 @@ class SuperAgent:
                 self.pulse_once()
             except Exception:
                 log.warning("pulse failed", exc_info=True)
+
+    async def run_delivery_reaper(self) -> None:
+        """Reap expired previews across every project runtime's delivery adapter."""
+        while not self._stop.is_set():
+            for delivery in self.deliveries():
+                try:
+                    await delivery.reap()
+                except Exception:
+                    log.warning("preview reap failed", exc_info=True)
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=30)
+                break
+            except asyncio.TimeoutError:
+                pass
 
     def _announced_submissions(self, thread_id: str) -> set[str]:
         """Avoid repeating a review request while it is still at the end of the chat."""
@@ -854,7 +1174,9 @@ class SuperAgent:
                 self.store.last_worker_activity(session_id, str(work["id"])),
             )
             # The local driver can still be editing without emitting a report.
-            stall_window = float(getattr(self.driver, "stall_timeout_s", 0.0) or 0.0)
+            runtime = self.runtime_for_work(work)
+            driver = runtime.driver if runtime is not None else None
+            stall_window = float(getattr(driver, "stall_timeout_s", 0.0) or 0.0)
             if current - last < max(threshold, stall_window):
                 continue
             items.append(
@@ -944,7 +1266,7 @@ class SuperAgent:
             self._worker_failed(str(session["id"]), work_snapshot(work), "control plane restarted")
             await self._release(str(session["id"]), work_snapshot(work), "control plane restarted")
         promoted = 0
-        if self.driver is not None and not self._closing:
+        if self._any_driver() and not self._closing:
             promoted = await self._promote_queued()
         if events or lost:
             log.info(
@@ -1180,6 +1502,10 @@ class SuperAgent:
                     and set(other["scope"].get("allow", [])) == files
                 ):
                     raise ConflictError(f"same_files_in_progress: {other['code']}")
+        raw_project = str(
+            action.get("project") or action.get("project_id") or action.get("repository") or ""
+        ).strip()
+        runtime = self._select_runtime(raw_project, session)
         if session is None:
             title = str(action.get("title") or "").strip() or "未命名项目"
             session = self.create_project_session(
@@ -1198,6 +1524,8 @@ class SuperAgent:
             scope=action.get("scope") if isinstance(action.get("scope"), dict) else {},
             plan_first=action.get("plan_first") is True,
             origin_event_id=event_id,
+            project=runtime.key,
+            repository=runtime.repository,
         )
         self.store.touch_project_session(str(session["id"]))
         result: dict[str, Any] = {
@@ -1206,6 +1534,9 @@ class SuperAgent:
             "work_status": work["status"],
             "session_id": str(session["id"]),
             "session_code": str(session["code"]),
+            "project": runtime.key,
+            "project_title": runtime.title,
+            "repository": runtime.repository,
         }
         ids = {"event_id": event_id, "work_id": work["id"], "session_id": "", "report_id": ""}
         if action.get("dispatch") is True:
@@ -1727,8 +2058,13 @@ class SuperAgent:
 
     # ---------------- worker runs ----------------
 
-    def _running_worker_count(self) -> int:
-        return sum(1 for task in self._worker_tasks.values() if not task.done())
+    def _running_worker_count(self, project: str | None = None) -> int:
+        if project is None:
+            return sum(1 for task in self._worker_tasks.values() if not task.done())
+        return sum(
+            1 for session_id, task in self._worker_tasks.items()
+            if not task.done() and self._worker_runtime.get(session_id, "") == project
+        )
 
     def _running_for(self, session_id: str) -> bool:
         task = self._worker_tasks.get(session_id)
@@ -1749,8 +2085,9 @@ class SuperAgent:
         return out
 
     def _brief(self, work: dict[str, Any]) -> WorkSnapshot:
+        runtime = self.runtime_for_work(work) or self.default_runtime
         context_data: dict[str, Any] = {}
-        provider = self.architecture_provider
+        provider = runtime.architecture_provider
         if callable(provider):
             try:
                 context_data = provider(work) or {}
@@ -1763,7 +2100,7 @@ class SuperAgent:
         ):
             context_data = {}
         runtime_note = ""
-        note_provider = self.worker_note_provider
+        note_provider = runtime.worker_note_provider
         if callable(note_provider):
             try:
                 runtime_note = str(note_provider(work) or "").strip()
@@ -1827,13 +2164,19 @@ class SuperAgent:
         session_id = str(session["id"])
         if self._running_for(session_id):
             raise ConflictError("worker_busy")
+        runtime = self.runtime_for_work(work)
+        if runtime is None:
+            raise WorkerUnavailable("project_runtime_unavailable")
+        if runtime.driver is None:
+            raise WorkerUnavailable("worker_driver_not_configured")
+        self._worker_runtime[session_id] = runtime.key
         self._worker_tasks[session_id] = asyncio.create_task(
             self._watch_worker(session_id, self._brief(work), run)
         )
 
     def _drain_inbox_and_run(self, session_id: str) -> bool:
         """If a live active session is idle and has queued input, start the next run."""
-        if self.driver is None or self._running_for(session_id):
+        if self._running_for(session_id):
             return False
         session = self.store.get_session(session_id)
         if session is None or session["status"] != models.SESSION_ACTIVE:
@@ -1845,9 +2188,12 @@ class SuperAgent:
         work = self.store.get_work(str(session["work_id"]))
         if work is None:
             return False
+        runtime = self.runtime_for_work(work)
+        if runtime is None or runtime.driver is None:
+            return False
         snap = session_snapshot(session)
         brief = self._brief(work)
-        driver = self.driver
+        driver = runtime.driver
         self._spawn_worker(session, work, lambda: driver.steer(snap, brief, text))
         return True
 
@@ -1867,7 +2213,8 @@ class SuperAgent:
                 if not text:
                     break
                 work_row = self.store.get_work(str(session["work_id"]))
-                if work_row is None or self.driver is None:
+                runtime = self.runtime_for_work(work_row) if work_row is not None else None
+                if work_row is None or runtime is None or runtime.driver is None:
                     break
                 work = self._brief(work_row)
                 self.store.record_decision(
@@ -1879,7 +2226,7 @@ class SuperAgent:
                     session_id=session_id,
                 )
                 snap = session_snapshot(session)
-                driver = self.driver
+                driver = runtime.driver
                 current_run = lambda snap=snap, work=work, text=text, driver=driver: driver.steer(
                     snap, work, text
                 )
@@ -1892,6 +2239,7 @@ class SuperAgent:
         finally:
             if self._worker_tasks.get(session_id) is task:
                 del self._worker_tasks[session_id]
+                self._worker_runtime.pop(session_id, None)
             if not self._closing:
                 await self._promote_queued()
 
@@ -1909,7 +2257,8 @@ class SuperAgent:
                 work_id=work.id,
                 session_id=session_id,
             )
-        driver = self.driver
+        runtime = self.runtime_for_work(work)
+        driver = runtime.driver if runtime is not None else None
         if session is None or driver is None:
             return
         try:
@@ -2036,11 +2385,16 @@ class SuperAgent:
             "summary": latest_summary or architecture.summarize_changes({}),
         }
 
-    def list_architecture_works(self, *, limit: int = 100) -> list[dict[str, Any]]:
+    def list_architecture_works(
+        self, *, limit: int = 100, project: str = ""
+    ) -> list[dict[str, Any]]:
         """Works whose submissions changed the architecture model, newest first."""
         bounded = models.bounded_limit(limit, 100, 200)
+        project_key = str(project or "").strip()
         items: list[dict[str, Any]] = []
         for work in self.store.list_works(limit=200):
+            if project_key and str(work.get("project") or "") != project_key:
+                continue
             submissions = self.store.list_submissions_for_work(str(work["id"]), limit=50)
             evidence_list = [
                 submission for submission in submissions
@@ -2100,6 +2454,8 @@ class SuperAgent:
         for other in self.store.works_in_session(str(work["session_id"]), limit=100):
             if other["id"] == work["id"] or other["status"] == models.WORK_CANCELLED:
                 continue
+            if str(other.get("project") or "") != str(work.get("project") or ""):
+                continue
             other_scope = other.get("scope") if isinstance(other.get("scope"), dict) else {}
             if not own_scope or not other_scope:
                 continue
@@ -2121,6 +2477,8 @@ class SuperAgent:
         for other in self.store.works_in_session(str(work["session_id"]), limit=100):
             if other["id"] == work["id"]:
                 continue
+            if str(other.get("project") or "") != str(work.get("project") or ""):
+                continue
             if other["status"] not in (
                 models.WORK_QUEUED,
                 models.WORK_ACTIVE,
@@ -2133,7 +2491,10 @@ class SuperAgent:
         return overlap
 
     def _start_work_now(self, work: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        driver = self.driver
+        runtime = self.runtime_for_work(work)
+        if runtime is None:
+            raise WorkerUnavailable("project_runtime_unavailable")
+        driver = runtime.driver
         if driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
         session = self.store.start_session(str(work["id"]))
@@ -2149,18 +2510,20 @@ class SuperAgent:
     async def _dispatch_work(
         self, work_ref: str, *, autonomous: bool = False
     ) -> dict[str, Any]:
-        driver = self.driver
-        if driver is None:
-            raise WorkerUnavailable("worker_driver_not_configured")
         work = self.store.get_work(work_ref)
         if work is None:
             raise ValueError("work_not_found")
+        runtime = self.runtime_for_work(work)
+        if runtime is None:
+            raise WorkerUnavailable("project_runtime_unavailable")
+        if runtime.driver is None:
+            raise WorkerUnavailable("worker_driver_not_configured")
         if work["status"] != models.WORK_OPEN:
             raise ConflictError(f"work_not_open:{work['status']}")
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "dispatch")
         overlap = self._overlap_work_codes(work)
-        if self._running_worker_count() >= self.max_concurrent:
+        if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
             if not self.store.update_work_status(
                 str(work["id"]), models.WORK_QUEUED, from_states=(models.WORK_OPEN,)
             ):
@@ -2171,6 +2534,7 @@ class SuperAgent:
                 "work_status": models.WORK_QUEUED,
                 "session_id": "",
                 "session_status": "",
+                "project": runtime.key,
                 "overlap_with": overlap,
             }
         session, work_now = self._start_work_now(work)
@@ -2180,6 +2544,7 @@ class SuperAgent:
             "work_status": str(work_now["status"]),
             "session_id": str(session["id"]),
             "session_status": str(session["status"]),
+            "project": runtime.key,
             "overlap_with": overlap,
         }
 
@@ -2196,28 +2561,38 @@ class SuperAgent:
         return result
 
     async def _promote_queued(self) -> int:
-        if self.driver is None or self._closing:
+        if not self._any_driver() or self._closing:
             return 0
         promoted = 0
-        while self._running_worker_count() < self.max_concurrent:
-            queued = self.store.queued_works(limit=1)
+        while True:
+            queued = self.store.queued_works(limit=50)
             if not queued:
                 break
-            work = queued[0]
-            try:
-                session, work_now = self._start_work_now(work)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("could not promote queued work %s: %s", work["code"], exc)
+            started = False
+            for work in queued:
+                runtime = self.runtime_for_work(work)
+                if runtime is None or runtime.driver is None:
+                    continue
+                if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
+                    continue
+                try:
+                    session, work_now = self._start_work_now(work)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not promote queued work %s: %s", work["code"], exc)
+                    continue
+                started = True
+                promoted += 1
+                self.store.record_decision(
+                    actor="system",
+                    action="work_promoted",
+                    args={"work": work["code"], "from": models.WORK_QUEUED},
+                    result={"ok": True, "work_status": str(work_now["status"]), "session_id": str(session["id"])},
+                    work_id=str(work["id"]),
+                    session_id=str(session["id"]),
+                )
                 break
-            promoted += 1
-            self.store.record_decision(
-                actor="system",
-                action="work_promoted",
-                args={"work": work["code"], "from": models.WORK_QUEUED},
-                result={"ok": True, "work_status": str(work_now["status"]), "session_id": str(session["id"])},
-                work_id=str(work["id"]),
-                session_id=str(session["id"]),
-            )
+            if not started:
+                break
         return promoted
 
     async def worker_report(
@@ -2319,7 +2694,8 @@ class SuperAgent:
         )
         review = verification.get("acceptance") if isinstance(verification, dict) else None
         notice = ":"
-        if self.acceptance_mode != "off" and isinstance(review, dict):
+        runtime = self.runtime_for_work(work) or self.default_runtime
+        if runtime.acceptance_mode != "off" and isinstance(review, dict):
             gaps = [i["evidence"] for i in review.get("items", []) if i["state"] != "met"]
             gaps.extend(
                 c["reason"] for c in review.get("quality", {}).get("checks", [])
@@ -2376,7 +2752,7 @@ class SuperAgent:
         )
         self.store.touch_project_session(str(work["session_id"]))
         self.wake()
-        if self.delivery and self.delivery.eligible(submission):
+        if runtime.delivery and runtime.delivery.eligible(submission):
             try:
                 await self.deliver(work["code"], "preview", actor="system",
                                    head_sha=head_sha, submission_id=submission["id"])
@@ -2442,7 +2818,8 @@ class SuperAgent:
             }
         if work["status"] != models.WORK_WAITING or session["status"] != models.SESSION_WAITING:
             raise ConflictError("plan_subject_not_waiting")
-        driver = self.driver
+        runtime = self.runtime_for_work(work)
+        driver = runtime.driver if runtime is not None else None
         if value != "reject" and driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
         if autonomous and value != "reject":
@@ -2544,7 +2921,8 @@ class SuperAgent:
         session = self.store.live_session_for_work(str(work["id"]))
         if session is None or session["status"] not in models.LIVE_SESSION_STATUSES:
             raise ConflictError("no_active_worker")
-        driver = self.driver
+        runtime = self.runtime_for_work(work)
+        driver = runtime.driver if runtime is not None else None
         if driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
         if autonomous:
@@ -2586,19 +2964,21 @@ class SuperAgent:
     async def deliver(
         self, work_ref: str, action: str, *, actor: str, head_sha: str, submission_id: str,
     ) -> dict:
-        if not self.delivery:
-            raise ConflictError("delivery_disabled")
         work = self.store.get_work(work_ref)
         if not work:
             raise ValueError("work_not_found")
+        runtime = self.runtime_for_work(work)
+        delivery = runtime.delivery if runtime is not None else None
+        if not delivery:
+            raise ConflictError("delivery_disabled")
         sub = self.store.latest_submission_for_work(work["id"])
         if not sub:
             raise ConflictError("no_pending_submission")
-        self.delivery.check(sub, head_sha, submission_id)
+        delivery.check(sub, head_sha, submission_id)
         if action == "preview" and work["status"] == models.WORK_REVIEW:
-            return await self.delivery.preview(sub, actor)
+            return await delivery.preview(sub, actor)
         if action == "release" and work["status"] == models.WORK_DONE:
-            return await self.delivery.release(sub, actor)
+            return await delivery.release(sub, actor)
         raise ConflictError("delivery_invalid_state")
 
     @serialized
@@ -2631,11 +3011,13 @@ class SuperAgent:
         submission = self.store.pending_submission_for_work(str(work["id"]))
         if submission is None:
             raise ConflictError("no_pending_submission")
-        driver = self.driver
+        runtime = self.runtime_for_work(work)
+        driver = runtime.driver if runtime is not None else None
+        delivery = runtime.delivery if runtime is not None else None
         if value == "request_changes" and driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
-        if self.delivery:
-            self.delivery.check(submission, head_sha, submission_id)
+        if delivery:
+            delivery.check(submission, head_sha, submission_id)
             if override:
                 raise ConflictError("gate_blocked")
             if self._running_for(submission["session_id"]):
@@ -2655,9 +3037,9 @@ class SuperAgent:
             if blocked_reasons and override and not clean_note:
                 raise ValueError("note is required for override")
         session = self.store.get_session(str(submission["session_id"]))
-        if self.delivery:
+        if delivery:
             if value == "approve":
-                result = await self.delivery.integrate(submission, clean_actor)
+                result = await delivery.integrate(submission, clean_actor)
                 if result["state"] in ("conflict", "stale"):
                     require_base = getattr(driver, "require_base", None)
                     if not callable(require_base):
@@ -2667,7 +3049,7 @@ class SuperAgent:
                     reason = "合并冲突" if result["state"] == "conflict" else "目标分支已更新"
                     clean_note = f"{reason}，请合入最新基线，保留双方改动并重新提交验收。"
             if value != "approve":
-                await self.delivery.close(submission, clean_actor)
+                await delivery.close(submission, clean_actor)
         status = {
             "approve": models.SUBMISSION_APPROVED,
             "reject": models.SUBMISSION_REJECTED,
@@ -2788,7 +3170,8 @@ class SuperAgent:
         submission = self.store.pending_submission_for_work(str(work["id"]))
         if submission is None:
             raise ConflictError("no_pending_submission")
-        driver = self.driver
+        runtime = self.runtime_for_work(work)
+        driver = runtime.driver if runtime is not None else None
         if driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
         verify_fn = getattr(driver, "verify", None)
@@ -2819,20 +3202,21 @@ class SuperAgent:
                 rerun[key] = data[key]
         # Test reruns cannot erase a semantic failure on the submitted revision.
         previous = models.effective_verification(submission).get("acceptance") or original.get("acceptance")
+        acceptance_mode = runtime.acceptance_mode if runtime is not None else self.acceptance_mode
         if previous:
             rerun["acceptance"] = previous
-            if previous.get("independent") and self.acceptance_mode == "off":
+            if previous.get("independent") and acceptance_mode == "off":
                 rerun["state"] = "failed"
                 rerun["log_tail"] = "Independent checks are disabled. Restore the original settings."
             if (
-                self.acceptance_mode != "off"
+                acceptance_mode != "off"
                 and not any(i["state"] == "missing" for i in previous["items"])
                 and not acceptance.quality_blockers(previous)
                 and rerun["state"] == "passed" and not self.store.pending_inbox(session["id"])
             ):
                 await acceptance.assess(
-                    self, self.driver, self._brief(work), session["id"], submission["head_sha"],
-                    submission["changed_files"], rerun, rerun=True,
+                    runtime.core, runtime.driver, self._brief(work), session["id"],
+                    submission["head_sha"], submission["changed_files"], rerun, rerun=True,
                 )
             if rerun["acceptance"]["state"] != "passed" or rerun["state"] != "passed":
                 rerun["state"] = "failed"
@@ -2845,13 +3229,14 @@ class SuperAgent:
             work_id=str(work["id"]),
             session_id=str(submission["session_id"]),
         )
+        delivery = runtime.delivery if runtime is not None else None
         if (
-            self.delivery and self.delivery.current(updated)["state"] == "waiting"
-            and self.delivery.eligible(updated)
+            delivery and delivery.current(updated)["state"] == "waiting"
+            and delivery.eligible(updated)
         ):
             # verify_submission already owns the work lock.
             try:
-                await self.delivery.preview(updated, "system")
+                await delivery.preview(updated, "system")
             except ConflictError:
                 pass  # Same retryable deployment failure as a first submission.
         return updated
@@ -2880,8 +3265,10 @@ class SuperAgent:
                 )
         submission = self.store.pending_submission_for_work(work_id)
         if submission is not None:
-            if self.delivery:
-                await self.delivery.close(submission, clean_actor)
+            runtime = self.runtime_for_work(work)
+            delivery = runtime.delivery if runtime is not None else None
+            if delivery:
+                await delivery.close(submission, clean_actor)
             self.store.resolve_submission(
                 str(submission["id"]),
                 status=models.SUBMISSION_REJECTED,
@@ -3319,11 +3706,15 @@ class SuperAgent:
                     "summary": f"Worker for {item['work_code']} has been idle for {item['idle_seconds']}s",
                     "detail": item,
                 }
-        if brief["queued_works"] and self.driver is None:
+        blocked_queued = [
+            work for work in brief["queued_works"]
+            if (rt := self.runtime_for_work(work)) is None or rt.driver is None
+        ]
+        if blocked_queued:
             findings["queued_without_driver"] = {
                 "severity": "error",
-                "summary": f"{len(brief['queued_works'])} queued work(s) but no worker driver is configured",
-                "detail": {"works": [w["code"] for w in brief["queued_works"][:20]]},
+                "summary": f"{len(blocked_queued)} queued work(s) have no worker driver configured",
+                "detail": {"works": [w["code"] for w in blocked_queued[:20]]},
             }
         recent_failures = brief["recent_worker_failures"]
         if len(recent_failures) >= 3:

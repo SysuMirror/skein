@@ -117,9 +117,14 @@ def test_dynamic_frontend_provision_survives_restart(hub, tmp_path):
         assert key.startswith("p-")
         assert project["execution"]["ready"] is True
         path = BASE + "/" + key
-        route = "/internal/projects/" + key + "/agent/threads"
-        assert c.get(route).status_code == 200
-        assert c.get(route, headers=signed_in("other", "admin")).status_code == 403
+        assert c.get("/internal/agent/threads").status_code == 200
+        assert c.get(path + "/sandboxes").status_code == 200
+        filed = c.post("/internal/agent/works", json={
+            "title": "Cross-project work", "project": key, "plan_first": False,
+        })
+        assert filed.status_code == 201, filed.text
+        assert filed.json()["project"] == key
+        assert filed.json()["project_title"] == "Demo"
 
         ver = {"draft": c.post(path + "/plan", json={"message": "只跑前端，接测试后端"}).json()["draft"]["id"]}
         state["result"] = {"checks": {"frontend": True, "backend": True, "readonly": 1}}
@@ -129,9 +134,11 @@ def test_dynamic_frontend_provision_survives_restart(hub, tmp_path):
         applied = c.post(path + "/apply", json=ver).json()
         assert applied["execution"]["ready"] is True
     with TestClient(build(cfg)[0], headers=ADMIN) as c:
-        assert c.get(route).status_code == 200
         assert c.get("/api/session").json()["projects"][0]["id"] == key
         assert c.get("/api/session").json()["projects"][0]["default"] is True
+        works = c.get("/internal/agent/works").json()["works"]
+        assert works[0]["project"] == key and works[0]["code"] == filed.json()["code"]
+        assert c.get("/internal/agent/works/" + filed.json()["code"]).json()["work"]["project"] == key
 
 
 async def preview(sid, sha, user, body):

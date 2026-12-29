@@ -428,7 +428,7 @@ function query() {
 }
 function jump(path: string) {
   const url = new URL(location.href);
-  url.searchParams.set("project", current.value!.id);
+  url.searchParams.delete("project");
   url.hash = path; location.assign(url.href);
 }
 function enableExecution() {
@@ -517,7 +517,7 @@ function formatTime(ts: number) {
               @click="enableExecution">
               {{ current.execution?.status === 'failed' ? "重试启用" : (current.execution?.ready ? "重新启用" : "启用执行") }}
             </button>
-            <button v-if="current.execution?.ready" class="btn" @click="jump('/chat')">进入项目对话 →</button>
+            <button v-if="current.execution?.ready" class="btn" @click="jump('/chat')">与调度助手对话 →</button>
           </span>
         </div>
 

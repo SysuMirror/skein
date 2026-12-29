@@ -183,6 +183,7 @@ def build_router_context(
     max_decisions: int = 6,
     architecture: dict[str, Any] | None = None,
     workspace: dict[str, Any] | None = None,
+    projects: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the Router's current workspace context within a character budget."""
     budget = max(1_000, int(max_chars))
@@ -287,6 +288,8 @@ def build_router_context(
             "summary": _clip(work["summary"], MAX_WORK_SUMMARY),
             "acceptance": work["acceptance"][:6],
             "scope": work["scope"],
+            "project": work.get("project", ""),
+            "repository": work.get("repository", ""),
             **({"followups": receipt} if (receipt := store.followups_for_work(work["id"])) else {}),
         }
         for work in store.list_works(limit=max_works)
@@ -329,6 +332,7 @@ def build_router_context(
     bundle: dict[str, Any] = {
         **({"workspace": workspace} if workspace else {}),
         **({"architecture": architecture} if architecture else {}),
+        **({"projects": projects} if projects else {}),
         "events": event_items,
         "threads": thread_items,
         "messages": message_items,

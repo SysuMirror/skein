@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from skein import __version__, access, architecture, logbuf, metrics
+from skein import __version__, access, logbuf, metrics
 from skein.agent import SuperAgent
 from skein.agent.api import create_agent_router
 from skein.auth import Authenticator, AuthUnavailable, Principal
@@ -23,6 +23,7 @@ from skein.auth_middleware import AuthMiddleware
 from skein.background import TaskSupervisor
 from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.project_hub import Hub
+from skein.projects import register_project_runtime
 
 
 def create_app(
@@ -33,9 +34,7 @@ def create_app(
     body_limit: int = 256 * 1024,
     docs: bool = False,
     console_dir: str | None = None,
-    projects: dict[str, tuple[str, SuperAgent]] | None = None,
     hub: Hub | None = None,
-    build_agent: Any = None,
 ) -> FastAPI:
     app = FastAPI(
         title="skein-control",
@@ -45,18 +44,12 @@ def create_app(
         openapi_url="/openapi.json" if docs else None,
     )
     app.state.agent = agent
-    projects = projects or {}
-    instances = [agent, *(other for _, other in projects.values() if other is not agent)]
-    catalog = [
-        {"id": key, "title": title, "default": other is agent}
-        for key, (title, other) in projects.items()
-    ]
-    owners = {p["id"]: p["owner"] for p in hub.all() if p["id"] in projects} if hub else {}
+    instances = [agent]
     app.state.authenticator = authenticator
     supervisor = TaskSupervisor("skein-control")
     app.state.background_tasks = supervisor.tasks
 
-    def require(*permissions: str, project: str = "") -> Any:
+    def require(*permissions: str) -> Any:
         async def dependency(request: Request) -> Principal:
             principal = getattr(request.state, "principal", None)
             if principal is None:
@@ -67,8 +60,6 @@ def create_app(
                 )
                 detail = "sign_in_required" if human_only else "forbidden"
                 raise HTTPException(status_code=403, detail=detail)
-            if project in owners and not access.project_visible(principal, owners[project]):
-                raise HTTPException(status_code=403, detail="forbidden")
             return principal
 
         return Depends(dependency)
@@ -85,10 +76,7 @@ def create_app(
             **provider_fields(),
             "user": principal.as_dict(),
             "permissions": principal.permissions(),
-            **({"projects": [
-                row for row in catalog if row["id"] not in owners
-                or access.project_visible(principal, owners[row["id"]])
-            ]} if catalog else {}),
+            "projects": agent.list_projects(),
             **({"project_hub": True} if hub and principal.allows(access.PROJECT_MANAGE) else {}),
         }
 
@@ -147,8 +135,8 @@ def create_app(
     async def start_agent(agent: SuperAgent) -> None:
         await agent.recover()
         supervisor.spawn(agent.run_forever(), name="agent-loop")
-        if getattr(agent, "delivery", None):
-            supervisor.spawn(agent.delivery.run_reaper(), name="preview-cleanup")
+        if agent.deliveries():
+            supervisor.spawn(agent.run_delivery_reaper(), name="preview-cleanup")
         if getattr(agent, "pulse_interval_s", 0) > 0:
             supervisor.spawn(agent.run_pulse(), name="pulse")
         run_watchdog = getattr(agent, "run_watchdog_forever", None)
@@ -178,37 +166,14 @@ def create_app(
 
     app.include_router(create_agent_router(agent, require))
 
-    def mount_project(key, instance):
-        def scoped(*permissions):
-            return require(*permissions, project=key)
-
-        app.include_router(create_agent_router(instance, scoped, prefix=f"/internal/projects/{key}/agent"))
-
-    for key, (_, instance) in projects.items():
-        mount_project(key, instance)
-
     async def activate(key, profile, owner):
-        instance = build_agent(profile.config)
-        instance.delivery.preview_handler = profile.handler
-        instance.architecture_provider = architecture.make_provider(
-            repo=profile.config.agent_repo,
-            resolver=(lambda: hub.architecture_context(key)) if hub else None,
-        )
-        instance.workspace = {
-            "project": profile.title,
-            "repository": str(profile.config.agent_repo or ""),
-        }
-        if hub:
-            instance.worker_note_provider = lambda key=key: hub.worker_logs_note(key)
-        await start_agent(instance)
-        owners[key] = owner
-        instances.append(instance)
-        projects[key] = (profile.title, instance)
-        mount_project(key, instance)
-        catalog.append({"id": key, "title": profile.title, "default": False})
+        item = hub.project_by_id(key) if hub is not None else {}
+        if not item:
+            raise RuntimeError("project_not_found")
+        register_project_runtime(agent, hub, item, profile)
 
     if hub:
-        app.include_router(hub.routes(require, agent, projects, activate))
+        app.include_router(hub.routes(require, agent, activate))
 
     @app.get("/internal/logs", dependencies=[require(access.READ)])
     def internal_logs(limit: int = 200, level: str = "", component: str = "") -> dict:

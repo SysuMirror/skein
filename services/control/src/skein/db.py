@@ -26,6 +26,7 @@ AGENT_TABLES = (
     "messages",
     "events",
     "works",
+    "work_projects",
     "worker_sessions",
     "subscriptions",
     "session_inbox",
@@ -249,6 +250,20 @@ def agent_mysql_schema(prefix: str) -> str:
                 "KEY `idx_works_status` (`status`, `updated_at`)",
                 "KEY `idx_works_session` (`session_id`, `status`)",
                 "KEY `idx_works_thread` (`thread_id`, `updated_at`)",
+            ],
+        ),
+        _mysql_table(
+            prefix,
+            "work_projects",
+            [
+                MySQLColumn("work_id", _ID),
+                MySQLColumn("project", "VARCHAR(64) NOT NULL DEFAULT ''"),
+                MySQLColumn("repository", _VARCHAR),
+                MySQLColumn("created_at", _TIME),
+            ],
+            [
+                "UNIQUE KEY `uk_work_projects_work` (`work_id`)",
+                "KEY `idx_work_projects_project` (`project`)",
             ],
         ),
         _mysql_table(

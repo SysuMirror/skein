@@ -19,7 +19,7 @@ Booleans accept `1/0`, `true/false`, `yes/no`.
 | `SKEIN_DB` | `data/skein.db` | SQLite file of the Super Agent core; fresh-only schema. When MySQL is configured this path is still the local data root for worktrees and project directories |
 | `SKEIN_MYSQL_HOST` | empty | MySQL host; setting it switches the control plane from SQLite to MySQL. Requires database and user. Uses TLS |
 | `SKEIN_MYSQL_PORT` | `3306` | MySQL port |
-| `SKEIN_MYSQL_DATABASE` | empty | MySQL database for all control-plane tables; each project's AgentStore gets a dedicated table prefix |
+| `SKEIN_MYSQL_DATABASE` | empty | MySQL database for all control-plane tables; one shared AgentStore serves every project. |
 | `SKEIN_MYSQL_USER` | empty | MySQL user |
 | `SKEIN_MYSQL_PASSWORD` | empty | MySQL password |
 | `SKEIN_HOST` / `SKEIN_PORT` | `127.0.0.1` / `7800` | Listen address |
@@ -133,7 +133,7 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_WORKTREES` | empty | Where worker worktrees and their per-session homes are created; empty = `worktrees/` next to `SKEIN_DB` |
 | `SKEIN_AGENT_TIMEOUT` | `900` | Seconds before a coding-agent run is killed (with its whole process tree/container) and reported as a failed worker |
 | `SKEIN_AGENT_STALL_TIMEOUT` | `0` | Seconds without edits or commits during implementation before pausing for a recovery plan. Zero disables the pause. Must be below the agent timeout when enabled |
-| `SKEIN_PROJECT_HUB` | empty | Private [project management policy](project-hub.md) path (repository connections, execution profiles, modeling and logs). Empty disables onboarding and per-project execution cores. |
+| `SKEIN_PROJECT_HUB` | empty | Private [project management policy](project-hub.md) path (repository connections, execution profiles, modeling and logs). Empty disables onboarding and per-project execution runtimes. |
 | `SKEIN_AGENT_DELIVERY` | `[]` | Optional JSON command array for a trusted [delivery adapter](delivery.md). Requires local or container workers and independent acceptance. |
 | `SKEIN_AGENT_ACCEPTANCE` | `off` | Local and container workers only. `review` sends redacted requests, test tails and source diffs and baseline policy files to the acceptance agent for separate coverage and code reviews. `repair` also permits up to two follow-up runs per worker session for identified gaps. Requires executable verification for a passing result. Enable only if the model may receive repository code. |
 | `SKEIN_AGENT_REVIEWER_MODEL` | empty | Optional reviewer model ID on the configured gateway. Empty uses the Router model in fresh conversations. With acceptance enabled the model may receive redacted base-commit `AGENTS.md` files on changed paths, root `CONTRIBUTING.md` and `.skein/review.md`. |

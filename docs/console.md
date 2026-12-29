@@ -2,7 +2,7 @@
 
 > Vue 3 + naive-ui; built into `services/console/dist` and served by the control plane at
 > `/console/`. The console is the Super Agent workbench and calls `/internal/agent/*`
-> (or `/internal/projects/<key>/agent/*` for a selected project), `/internal/hub/*` and
+> (one global surface for all projects), `/internal/hub/*` and
 > `/api/session`; there is no other core. UI copy is Chinese today; English-first is roadmap.
 
 ## Pages
@@ -10,8 +10,8 @@
 | Route | Page | Data | What you can do |
 | --- | --- | --- | --- |
 | `/projects` | 项目 | `/internal/hub`, `/internal/agent/architecture/works` | One workspace card with three top tabs. 架构模型: modeling status (未建模 / 后台建模中 / 已就绪 / 建模失败), refresh or restart modeling, open-annotation summary by kind, `.arch` diagram tree by layer with kind badges, the selected diagram rendered as a Mermaid graph with a 图形/源码 toggle, and a collapsible 批注与讨论 panel. 工单架构改动: works that changed `.arch` with a 按工单/按图谱 toggle (the per-diagram view groups works by changed diagram and deep-links to that diagram), revision badges (与当前模型一致 / 基于旧版模型) and each row linking to its 架构改动 tab. 仓库设置: sub-pills 关联仓库 (jump to coupled projects and derived shared-environment siblings; add/remove manual links), 联调方案 (connection draft 只读检查 / 前端联调 / 整套验收, trial and preview, restore, apply), 验收沙箱, 节点日志, 配置历史 (sign-in with `project.manage` / `project.logs`). |
-| `/chat/:threadId?` | 对话 | `/threads`, `/threads/{id}`, `/threads/{id}/messages`, `/questions`, `/questions/{id}/answer`, `/todos`, `/works/{ref}`, `/sessions`, `/sessions/{ref}` | Search and archive conversations, attach project sessions, choose the project for the conversation (search is separate from project selection), and follow the current conversation in 后台追踪. Open a project session for its shared tasks, threads, and memory. Open a task or an execution for its timeline. 全部待办 covers all conversations.  对话页显示当前处理项目；Router 不确定时通过确认弹窗（单选/多选/补充说明）向用户提问，回答后继续执行。 |
-| `/works`, `/works/:ref` | 任务 | `/works`, `/works/{ref}`, `/works/{ref}/architecture`, `/reports`, `/sessions` | Filter by status or project, search, file and dispatch tasks, send instructions, decide reports, check overlaps, verify and review submissions, and in delivery mode open the preview, integrate by submission revision and release. 概览 contains the controls. 执行轨迹 filters the timeline by worker session. 架构改动 shows what each submission changed under `.arch` (file status, node add/modify/remove chips, annotation changes) with a 图谱/对比 toggle switching between the rendered after-state Mermaid graph and the line diff, the `.arch` tree revisions at base → after, and whether the worker ran with a ready architecture model or from the original code; `?diagram=<path>` deep-links the selected diagram. 调度记录 lists decisions. |
+| `/chat/:threadId?` | 对话 | `/threads`, `/threads/{id}`, `/threads/{id}/messages`, `/questions`, `/questions/{id}/answer`, `/todos`, `/works/{ref}`, `/sessions`, `/sessions/{ref}` | One global conversation list: search and archive conversations, attach project sessions, and follow the current conversation in 后台追踪. A conversation can control several projects and tasks; the Router picks target repositories per work and uses the confirmation dialog (single/multiple choice plus free text) when the target is ambiguous. Open a project session for its shared tasks, threads, and memory. Open a task or an execution for its timeline. 全部待办 covers all conversations. |
+| `/works`, `/works/:ref` | 任务 | `/works`, `/works/{ref}`, `/works/{ref}/architecture`, `/reports`, `/sessions` | Filter by status or task group, search, file and dispatch tasks (choosing the target project/repository), send instructions, decide reports, check overlaps, verify and review submissions, and in delivery mode open the preview, integrate by submission revision and release. 概览 contains the controls. 执行轨迹 filters the timeline by worker session. 架构改动 shows what each submission changed under `.arch` (file status, node add/modify/remove chips, annotation changes) with a 图谱/对比 toggle switching between the rendered after-state Mermaid graph and the line diff, the `.arch` tree revisions at base → after, and whether the worker ran with a ready architecture model or from the original code; `?diagram=<path>` deep-links the selected diagram. 调度记录 lists decisions. |
 | `/memories` | 记忆 | `/internal/agent/memories`, `/sessions`, `/works` | Filter by visible scope (global / project session / work) and pinned-only, keyword recall, add with scope target and pin, edit content/tags, toggle pin, forget |
 | `/activity` | 动态 | `/internal/agent/state`, `/events`, `/decisions`, `/watchdog/findings` | Events (type, source, actor, status, payload; failed events offer 「重试」 to an operator), decision ledger, Watchdog findings with resolve/reopen |
 | `/about` | 使用说明 | — | The three session layers, proactive feedback and guarantees (readable signed out) |
@@ -44,10 +44,10 @@
   status filter (`/works?status=waiting`) and a project session (`/works?session=S-XXXXXX`).
 - **Architecture.** The 项目 page polls `/architecture` only while modeling is running
   (1.5 s) and stops on tab hide or unmount. A work that changed architecture is listed in
-  the project's 工单架构改动 and links to its work detail with `?project=<project id>` so the
-  selected core follows the jump. The 项目 page shows each project's execution state and
-  lets an administrator enable or retry an authorized execution connection before entering
-  the project conversation.
+  the project's 工单架构改动 and links to its work detail; the work detail shows its target
+  project. The 项目 page shows each project's execution state and lets an administrator
+  enable or retry an authorized execution connection; its 与调度助手对话 button opens the
+  same global conversation list (no project is bound to a conversation).
 
 ## What each role sees
 

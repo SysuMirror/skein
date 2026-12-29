@@ -129,20 +129,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **Unified project model.** Project Hub repository entries are now the only projects the
-  platform manages. The separate `SKEIN_PROJECTS_FILE` catalog and the Hub `runtime`
-  binding branch are removed: an authorized operator connection with a `profile` (execution
-  profile) provisions a checkout (`operation: "provision"` verified against the main-branch
-  `sha`) and activates the project core under `projects/<project id>/` with its own
-  database, worktrees, worker driver, verification, acceptance and delivery adapter.
-  Importing enables the single matching execution connection automatically; otherwise
-  `POST /internal/hub/{key}/execution` enables or retries it and project views expose
-  `execution` status (`absent`/`ready`/`failed`), error and authorized choices. Startup
-  builds every ready Hub project with the first ready project as the default
-  `/internal/agent` core; `/api/session` lists ready projects. The console 项目 page shows
-  execution state with enable/retry controls and jumps to the project conversation using
-  the project id. Built-in modeling and worker briefs read `.arch` and logs through the same
-  Hub project records.
+- **Unified project model with one cross-project Super Agent.** Project Hub repository
+  entries are now the only projects the platform manages, and the single global Super Agent
+  stays in charge of all of them: one conversation list, one Router, one store and one
+  `/internal/agent` API. The separate `SKEIN_PROJECTS_FILE` catalog, Hub `runtime` binding
+  and per-project routers under `/internal/projects/<key>/agent` are removed. An authorized
+  operator connection with a `profile` (execution profile) provisions a checkout
+  (`operation: "provision"` verified against the main-branch `sha`) and registers one
+  execution runtime per project (worktrees, worker driver, verification, acceptance,
+  delivery, `.arch` model and log hints); a work item records its target project in
+  `work_projects` and the Router context carries every ready project so one request can
+  create/dispatch works to several repositories. Importing enables the single matching
+  execution connection automatically; otherwise `POST /internal/hub/{key}/execution`
+  enables or retries it and project views expose `execution` status
+  (`absent`/`ready`/`failed`), error and authorized choices. `/api/session` lists ready
+  project targets for the work form. The console conversation page no longer asks for a
+  project or filters threads by project; the work form selects the target project and the
+  项目 page shows execution state with enable/retry controls.
 - Control-plane database schema is now v2: `submissions` gains an `architecture` column for
   the per-work architecture evidence (fresh-only; discard an older data directory).
 - Router prompt now warns about overlapping branch scopes, asks Pulse reminders about

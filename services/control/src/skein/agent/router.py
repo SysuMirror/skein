@@ -49,6 +49,8 @@ class RouterLoop:
         try:
             summary = getattr(self._core, "architecture_summary", None)
             architecture = summary() if callable(summary) else None
+            directory = getattr(self._core, "project_summaries", None)
+            projects = directory() if callable(directory) else None
             bundle = context.build_router_context(
                 self._store,
                 events,
@@ -56,6 +58,7 @@ class RouterLoop:
                 memory_inline=int(getattr(self._core, "memory_inline", 12)),
                 architecture=architecture,
                 workspace=getattr(self._core, "workspace", None) or None,
+                projects=projects or None,
             )
             messages = prompts.router_messages(context.render_for_prompt(bundle))
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(

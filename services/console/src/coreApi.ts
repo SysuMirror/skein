@@ -31,6 +31,9 @@ export interface AgentWork {
   acceptance: string[];
   scope: AgentScope;
   plan_first: boolean;
+  project?: string;
+  project_title?: string;
+  repository?: string;
   created_at: number;
   updated_at: number;
 }
@@ -504,6 +507,7 @@ export function fileAgentWork(payload: {
   plan_first?: boolean;
   thread_key?: string;
   session?: string;
+  project?: string;
 }): Promise<AgentWork> {
   return request<AgentWork>("/internal/agent/works", {
     method: "POST",
@@ -631,9 +635,7 @@ export function fetchArchitectureWorks(
   project?: string,
 ): Promise<{ works: ArchitectureWorkItem[] }> {
   return request<{ works: ArchitectureWorkItem[] }>(
-    withQuery("/internal/agent/architecture/works", { limit }),
-    {},
-    project,
+    withQuery("/internal/agent/architecture/works", { limit, project }),
   );
 }
 
@@ -642,19 +644,17 @@ export function fetchArchitectureWorks(
 export function fetchAgentThreads(
   limit = 50,
   includeArchived = false,
-  project?: string,
 ): Promise<{ threads: AgentThread[] }> {
   return request<{ threads: AgentThread[] }>(
     withQuery("/internal/agent/threads", { limit, include_archived: includeArchived || undefined }),
-    {}, project,
   );
 }
 
-export function createAgentThread(title = "", project?: string): Promise<{ thread: AgentThread }> {
+export function createAgentThread(title = ""): Promise<{ thread: AgentThread }> {
   return request<{ thread: AgentThread }>("/internal/agent/threads", {
     method: "POST",
     body: JSON.stringify({ title }),
-  }, project);
+  });
 }
 
 export function fetchAgentThread(threadId: string): Promise<AgentThreadDetail> {

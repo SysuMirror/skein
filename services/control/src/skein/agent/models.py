@@ -232,6 +232,8 @@ class WorkSnapshot:
     session_memory: tuple[str, ...] = ()
     architecture: dict[str, Any] = field(default_factory=dict)
     runtime_note: str = ""
+    project: str = ""
+    repository: str = ""
 
 
 @dataclass(frozen=True)
@@ -278,6 +280,8 @@ def work_snapshot(
         session_memory=tuple(session_memory),
         architecture=dict(architecture or {}),
         runtime_note=str(runtime_note or ""),
+        project=str(work.get("project") or ""),
+        repository=str(work.get("repository") or ""),
     )
 
 

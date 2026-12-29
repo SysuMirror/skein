@@ -14,14 +14,12 @@ import uvicorn
 
 from skein import __version__, architecture, logbuf
 from skein.agent import AgentStore, SuperAgent
-from skein.agent.container_driver import ContainerWorkerDriver
-from skein.agent.local_driver import LocalWorktreeWorkerDriver
-from skein.agent.remote_daemon_driver import RemoteDaemonWorkerDriver
 from skein.api import create_app
 from skein.auth_providers import build as build_authenticator
 from skein.config import Config
-from skein.llm import build_model_client, profile_from_config, worker_model_env
+from skein.llm import build_model_client, profile_from_config
 from skein.project_hub import Hub
+from skein.projects import build_driver, register_project_runtime
 
 USAGE = """usage: python -m skein [COMMAND]
 
@@ -35,48 +33,7 @@ def build_agent(cfg: Config) -> SuperAgent:
     db_path = Path(cfg.db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     model_profile = profile_from_config(cfg)
-    worker_env = worker_model_env(model_profile)
-    driver = None
-    worktree_root = (
-        Path(cfg.agent_worktrees) if cfg.agent_worktrees else db_path.parent / "worktrees"
-    )
-    if cfg.agent_worker == "local":
-        driver = LocalWorktreeWorkerDriver(
-            repo_path=cfg.agent_repo,
-            worktree_root=worktree_root,
-            agent_command=cfg.agent_command,
-            verify_command=cfg.agent_verify,
-            verify_rules=cfg.agent_verify_rules,
-            stall_timeout_s=cfg.agent_stall_timeout_s,
-            pass_through=cfg.agent_env,
-            model_env=worker_env,
-            agent_timeout_s=cfg.agent_timeout_s,
-            verify_timeout_s=cfg.agent_verify_timeout_s,
-        )
-    elif cfg.agent_worker == "container":
-        driver = ContainerWorkerDriver(
-            image=cfg.agent_container_image,
-            repo_path=cfg.agent_repo,
-            worktree_root=worktree_root,
-            agent_command=cfg.agent_command,
-            verify_command=cfg.agent_verify,
-            verify_rules=cfg.agent_verify_rules,
-            stall_timeout_s=cfg.agent_stall_timeout_s,
-            pass_through=cfg.agent_env,
-            model_env=worker_env,
-            agent_timeout_s=cfg.agent_timeout_s,
-            verify_timeout_s=cfg.agent_verify_timeout_s,
-            runtime=cfg.agent_container_runtime,
-            network=cfg.agent_container_network,
-            workdir=cfg.agent_container_workdir,
-            container_options=cfg.agent_container_options,
-        )
-    elif cfg.agent_worker == "daemon":
-        driver = RemoteDaemonWorkerDriver(
-            base_url=cfg.agent_daemon_url,
-            token=cfg.agent_daemon_token,
-            timeout_s=cfg.agent_daemon_timeout_s,
-        )
+    driver = build_driver(cfg)
     mysql = (
         {
             "host": cfg.mysql_host,
@@ -136,8 +93,13 @@ def build(cfg: Config | None = None) -> tuple:
         cfg = cfg if cfg is not None else Config.from_env()
         authenticator = build_authenticator(cfg)
         hub = Hub(cfg) if cfg.project_hub else None
-        projects: dict[str, tuple[str, SuperAgent]] = {}
-        default_key = ""
+        agent = build_agent(cfg)
+        agent.architecture_provider = architecture.make_provider(
+            repo=cfg.agent_repo,
+            resolver=(lambda: hub.architecture_context("")) if hub else None,
+        )
+        if cfg.agent_repo:
+            agent.workspace = {"project": "", "repository": str(cfg.agent_repo)}
         if hub:
             for item in hub.all():
                 if not hub.execution_ready(item):
@@ -145,35 +107,11 @@ def build(cfg: Config | None = None) -> tuple:
                 key = str(item["id"])
                 try:
                     profile = hub.profile(item)
+                    register_project_runtime(agent, hub, item, profile)
                 except Exception as exc:  # noqa: BLE001 - one broken project must not stop others
                     logging.getLogger("skein").warning(
                         "project %s unavailable: %s", key, exc
                     )
-                    continue
-                project = build_agent(profile.config)
-                if project.delivery:
-                    project.delivery.preview_handler = profile.handler
-                project.architecture_provider = architecture.make_provider(
-                    repo=profile.config.agent_repo,
-                    resolver=(lambda key=key: hub.architecture_context(key)) if hub else None,
-                )
-                project.workspace = {
-                    "project": item["title"],
-                    "repository": str(item["repository"]),
-                }
-                project.worker_note_provider = lambda key=key: hub.worker_logs_note(key)
-                projects[key] = (profile.title, project)
-                if not default_key:
-                    default_key = key
-        if default_key:
-            agent = projects[default_key][1]
-        else:
-            agent = build_agent(cfg)
-            agent.architecture_provider = architecture.make_provider(
-                repo=cfg.agent_repo,
-                resolver=(lambda: hub.architecture_context("")) if hub else None,
-            )
-            agent.workspace = {"project": "", "repository": str(cfg.agent_repo or "")}
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc
 
@@ -184,9 +122,7 @@ def build(cfg: Config | None = None) -> tuple:
         authenticator=authenticator,
         docs=cfg.api_docs,
         console_dir=cfg.console_dir or None,
-        projects=projects,
         hub=hub,
-        build_agent=build_agent,
     )
     return app, cfg
 
@@ -212,7 +148,7 @@ def serve() -> None:
             "model gateway is not configured: set SKEIN_LLM_BASE, SKEIN_LLM_KEY and"
             " SKEIN_AGENT_MODEL, otherwise Router turns report errors"
         )
-    if cfg.agent_worker == "off" and getattr(app.state.agent, "driver", None) is None:
+    if not app.state.agent._any_driver():
         log.warning(
             "no worker driver configured (SKEIN_AGENT_WORKER=off): work can be filed and"
             " planned but not executed"

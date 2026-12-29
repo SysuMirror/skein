@@ -115,6 +115,13 @@ CREATE TABLE IF NOT EXISTS works (
 CREATE INDEX IF NOT EXISTS idx_works_status ON works (status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_works_session ON works (session_id, status);
 CREATE INDEX IF NOT EXISTS idx_works_thread ON works (thread_id, updated_at);
+CREATE TABLE IF NOT EXISTS work_projects (
+    work_id    TEXT PRIMARY KEY,
+    project    TEXT NOT NULL DEFAULT '',
+    repository TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_work_projects_project ON work_projects (project);
 CREATE TABLE IF NOT EXISTS worker_sessions (
     id         TEXT PRIMARY KEY,
     work_id    TEXT NOT NULL REFERENCES works(id),
@@ -433,10 +440,24 @@ class AgentStore:
             "processed_at": row["processed_at"],
         }
 
-    @staticmethod
-    def _work(row: sqlite3.Row) -> dict[str, Any]:
+    def _work(
+        self, row: sqlite3.Row, targets: dict[str, tuple[str, str]] | None = None
+    ) -> dict[str, Any]:
+        work_id = str(row["id"])
+        if targets is not None:
+            project, repository = targets.get(work_id, ("", ""))
+        else:
+            try:
+                target = self._conn.execute(
+                    "SELECT project, repository FROM work_projects WHERE work_id = ?",
+                    (work_id,),
+                ).fetchone()
+            except sqlite3.Error:
+                target = None
+            project = str(target["project"] or "") if target is not None else ""
+            repository = str(target["repository"] or "") if target is not None else ""
         return {
-            "id": str(row["id"]),
+            "id": work_id,
             "code": str(row["code"]),
             "session_id": str(row["session_id"]),
             "thread_id": str(row["thread_id"] or ""),
@@ -447,9 +468,26 @@ class AgentStore:
             "scope": _json_object(row["scope"]),
             "plan_first": bool(row["plan_first"]),
             "origin_event_id": str(row["origin_event_id"]),
+            "project": project,
+            "repository": repository,
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
+
+    def _work_list(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        ids = [str(row["id"]) for row in rows]
+        targets: dict[str, tuple[str, str]] = {}
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            for item in self._conn.execute(
+                f"SELECT work_id, project, repository FROM work_projects"
+                f" WHERE work_id IN ({marks})",
+                ids,
+            ).fetchall():
+                targets[str(item["work_id"])] = (
+                    str(item["project"] or ""), str(item["repository"] or "")
+                )
+        return [self._work(row, targets) for row in rows]
 
     @staticmethod
     def _session(row: sqlite3.Row) -> dict[str, Any]:
@@ -1584,8 +1622,12 @@ class AgentStore:
         scope: dict[str, Any] | None = None,
         plan_first: bool = False,
         origin_event_id: str = "",
+        project: str = "",
+        repository: str = "",
     ) -> dict[str, Any]:
         clean_title = " ".join(str(title or "").split())[:200]
+        clean_project = str(project or "").strip()[:64]
+        clean_repository = str(repository or "").strip()[:200]
         if not clean_title:
             raise ValueError("work title is required")
         now = time.time()
@@ -1625,6 +1667,11 @@ class AgentStore:
                     now,
                 ),
             )
+            tx.execute(
+                "INSERT INTO work_projects (work_id, project, repository, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (work_id, clean_project, clean_repository, now),
+            )
             row = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
         return self._work(row)
 
@@ -1645,9 +1692,12 @@ class AgentStore:
             """
             SELECT w.id, w.code, w.title, w.status, w.session_id, w.origin_event_id,
                    p.title AS project_title, p.code AS project_code,
+                   COALESCE(wp.project, '') AS project,
+                   COALESCE(wp.repository, '') AS repository,
                    ws.id AS run_id, ws.status AS run_status, ws.updated_at
             FROM works w
             JOIN project_sessions p ON p.id = w.session_id
+            LEFT JOIN work_projects wp ON wp.work_id = w.id
             LEFT JOIN worker_sessions ws ON ws.work_id = w.id
             WHERE w.thread_id = ? OR w.id IN (
                 SELECT r.work_id FROM subscriptions s
@@ -1665,7 +1715,7 @@ class AgentStore:
                 works[row["id"]] = {
                     **{key: row[key] for key in (
                         "id", "code", "title", "status", "session_id", "origin_event_id",
-                        "project_title", "project_code",
+                        "project_title", "project_code", "project", "repository",
                     )},
                     "runs": [],
                 }
@@ -1696,14 +1746,14 @@ class AgentStore:
             "SELECT * FROM works" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             params,
         ).fetchall()
-        return [self._work(row) for row in rows]
+        return self._work_list(rows)
 
     def queued_works(self, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM works WHERE status = 'queued' ORDER BY updated_at ASC, rowid ASC LIMIT ?",
             (models.bounded_limit(limit, 50, 100),),
         ).fetchall()
-        return [self._work(row) for row in rows]
+        return self._work_list(rows)
 
     def search_works(
         self, query: str, *, status: str = "", session_id: str = "", limit: int = 5
@@ -1732,7 +1782,7 @@ class AgentStore:
             "SELECT * FROM works" + where + " ORDER BY updated_at DESC, rowid DESC LIMIT ?",
             params,
         ).fetchall()
-        return [self._work(row) for row in rows]
+        return self._work_list(rows)
 
     def search_threads(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         terms = [" ".join(part.split()) for part in str(query or "").split() if part.strip()][:8]
@@ -1778,7 +1828,7 @@ class AgentStore:
                 "SELECT * FROM works WHERE session_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
                 (session_id, models.bounded_limit(limit, 50, 200)),
             ).fetchall()
-        return [self._work(row) for row in rows]
+        return self._work_list(rows)
 
     def _set_status(
         self,

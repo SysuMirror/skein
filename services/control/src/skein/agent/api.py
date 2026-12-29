@@ -100,6 +100,7 @@ class WorkIn(StrictModel):
     plan_first: bool = True
     thread_key: str = Field(default="work", min_length=1, max_length=200)
     session: str = Field(default="", max_length=64)
+    project: str = Field(default="", max_length=64)
 
 
 class SteerIn(StrictModel):
@@ -413,9 +414,12 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
                 raise HTTPException(status_code=404, detail="session_not_found")
             session_id = str(item["id"])
         return {
-            "works": core.store.list_works(
-                limit=limit, statuses=[status] if status else None, session_id=session_id
-            )
+            "works": [
+                core.work_view(work)
+                for work in core.store.list_works(
+                    limit=limit, statuses=[status] if status else None, session_id=session_id
+                )
+            ]
         }
 
     @router.post("/works", status_code=201)
@@ -430,6 +434,7 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
             plan_first=body.plan_first,
             thread_key=body.thread_key,
             session_ref=body.session.strip(),
+            project=body.project.strip(),
         )
 
     @router.get("/works/{ref}")
@@ -442,15 +447,16 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
         session = core.store.get_project_session(str(work["session_id"]))
         thread = core.store.get_thread(str(work["thread_id"])) if work.get("thread_id") else None
         latest = core.store.latest_submission_for_work(work_id)
+        delivery = core.delivery_for_work(work)
         return {
-            "work": work,
+            "work": core.work_view(work),
             "project_session": session,
             "thread": thread,
             "sessions": core.store.list_sessions(work_id=work_id, limit=None),
             "reports": core.store.list_reports_for_work(work_id, limit=50),
             "submissions": core.store.list_submissions_for_work(work_id, limit=50),
             "latest_submission": latest,
-            "delivery": core.delivery.public(latest) if core.delivery and latest else None,
+            "delivery": delivery.public(latest) if delivery and latest else None,
             "events": core.store.events_for_work(work_id, limit=200),
             "decisions": core.store.list_decisions(work_id=work_id, limit=100),
             "overlaps": core.work_overlaps(work_id),
@@ -464,8 +470,8 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
 
     @router.get("/architecture/works")
     @guarded
-    async def architecture_works(limit: int = 100, _: Any = read) -> dict:
-        return {"works": core.list_architecture_works(limit=limit)}
+    async def architecture_works(limit: int = 100, project: str = "", _: Any = read) -> dict:
+        return {"works": core.list_architecture_works(limit=limit, project=project.strip())}
 
     @router.post("/works/{ref}/dispatch")
     @guarded
@@ -512,17 +518,21 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     async def open_preview(
         ref: str, sid: str, head: str, request: Request, principal: Any = review,
     ) -> Response:
-        if not core.delivery:
+        work = core.store.get_work(ref)
+        if work is None:
+            raise ValueError("work_not_found")
+        delivery = core.delivery_for_work(work)
+        if not delivery:
             raise ConflictError("delivery_disabled")
         entry = request.method == "GET"
-        current = core.delivery.open_preview(ref, sid, head, principal.label, audit=entry)
-        if current.get("embedded") and core.delivery.preview_handler:
+        current = delivery.open_preview(ref, sid, head, principal.label, audit=entry)
+        if current.get("embedded") and delivery.preview_handler:
             if not entry and request.headers.get("content-type", "").split(";")[0] != "application/json":
                 raise HTTPException(415, "json_required")
             # Never forward control-plane cookies, authorization headers or a raw Request.
             body = None if entry else await request.body()
             try:
-                response = await core.delivery.preview_handler(sid, head, principal.sub, body)
+                response = await delivery.preview_handler(sid, head, principal.sub, body)
             except Exception:  # noqa: BLE001 - keep adapter diagnostics private
                 raise HTTPException(502, "preview_unavailable") from None
         elif entry and current.get("preview_url"):
