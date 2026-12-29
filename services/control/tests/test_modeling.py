@@ -157,3 +157,11 @@ def test_read_checkout_context_skips_vendored_and_binary(tmp_path):
     assert set(context["files"]) == {"README.md", "src/main.py"}
     assert "node_modules/pkg/index.js" in context["manifest"]
     assert "src/main.py" in modeling._select_paths(context["manifest"])
+
+
+def test_validate_diagram_rejects_composite_state_blocks():
+    source = "stateDiagram-v2\n  [*] --> 待扫码\n  state 待扫码 {\n    note right : TTL\n  }\n"
+    with pytest.raises(ValueError, match="state 子块"):
+        modeling._validate_diagram("impl/state-qr-login.mmd", {"source": source})
+    flat = "stateDiagram-v2\n  [*] --> 待扫码\n  note right of 待扫码 : TTL\n  待扫码 --> [*]\n"
+    assert modeling._validate_diagram("impl/state-qr-login.mmd", {"source": flat}) == flat.strip()
