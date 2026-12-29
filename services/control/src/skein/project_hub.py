@@ -1191,7 +1191,9 @@ class Hub:
                     if sub:
                         state = runtime.delivery.public(sub)
                         items.append({"work": work["code"], "title": work["title"], "state": state["state"],
-                                      "sha": sub["head_sha"], "expires": state.get("expires_at")})
+                                      "submission_id": sub["id"], "head_sha": sub["head_sha"],
+                                      "sha": sub["head_sha"], "expires": state.get("expires_at"),
+                                      **({"reason": state["reason"]} if state.get("reason") else {})})
             return {"items": items}
 
         return router

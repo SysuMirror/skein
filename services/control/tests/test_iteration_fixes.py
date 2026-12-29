@@ -213,6 +213,11 @@ def test_submission_keeps_delivery_obligation_across_restart(tmp_path):
         )
         with pytest.raises(ConflictError, match="delivery_stale"):
             asyncio.run(restarted.review(work["code"], "approve", actor="person"))
+        with pytest.raises(ConflictError, match="preview_not_verified"):
+            asyncio.run(restarted.review(work["code"], "approve", **_version(sub)))
+        restarted.runtime_for("p-b").delivery.mark_opened(
+            work["code"], sub["id"], sub["head_sha"], "person",
+        )
         result = asyncio.run(restarted.review(work["code"], "approve", **_version(sub)))
         assert result["work_status"] == "done"
         assert log.read_text().splitlines() == ["preview", "integrate"]
@@ -256,6 +261,7 @@ def test_followup_during_integration_is_rejected_not_dropped(tmp_path, monkeypat
             return await original(action, submission)
 
         monkeypatch.setattr(runtime.delivery, "_call", delayed)
+        runtime.delivery.mark_opened(work["code"], sub["id"], sub["head_sha"], "person")
         approval = asyncio.create_task(core.review(work["code"], "approve", **_version(sub)))
         await asyncio.wait_for(started.wait(), 2)
         with pytest.raises(ConflictError, match="delivery_busy"):
@@ -577,6 +583,27 @@ def test_correct_work_keeps_old_record_and_carries_request(tmp_path):
         decision = next(d for d in store.list_decisions() if d["action"] == "correct_work")
         assert decision["args"]["old_rules"]["scope"] == {"allow": ["src/**"]}
         assert decision["args"]["new_rules"]["scope"] == {"allow": ["frontend/src/views/LoginView.vue"]}
+
+
+def test_chat_plan_approval_records_client_as_decider(tmp_path):
+    with make_core(tmp_path) as (core, store, _driver):
+        work = core.file_work(
+            title="Plan work", actor="alice", plan_first=True, plan_approval="human",
+        )
+        run(core, core.dispatch_work(work["code"], actor="alice"))
+        report = store.list_open_reports()[0]
+        event, _ = core.post_message(work["thread_id"], "批准方案，继续实施", actor="alice")
+        result = asyncio.run(core.apply_router_action(
+            {"type": "decide_report", "event": event["id"], "report": report["id"],
+             "decision": "approve"},
+            [store.get_event(event["id"])], turn_id="t1",
+        ))
+        assert result["ok"] is True and result["resumed"] is True
+        resolved = store.get_report(report["id"])
+        assert resolved["status"] == "approved" and resolved["decided_by"] == "alice"
+        assert store.get_work(work["id"])["status"] == "review"
+        with pytest.raises(ConflictError, match="report_already_resolved"):
+            run(core, core.decide_report(report["id"], "approve", actor="alice"))
 
 
 # ---------------- 16 delivery requirement split and preview eligibility ----------------

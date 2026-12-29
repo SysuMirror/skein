@@ -64,6 +64,10 @@ def version(sub):
     return {"head_sha": sub["head_sha"], "submission_id": sub["id"], "actor": "person"}
 
 
+def open_preview(core, wid, sub, actor="person"):
+    core.delivery.mark_opened(wid, sub["id"], sub["head_sha"], actor)
+
+
 def test_first_successful_rerun_starts_waiting_preview_once(delivery, monkeypatch):
     core, wid, _ = delivery
 
@@ -95,6 +99,9 @@ def test_repair_requires_new_preview_and_verdict(delivery):
             await core.review(wid, "approve", actor="person")
         with pytest.raises(ConflictError, match="gate_blocked"):
             await core.review(wid, "approve", override=True, **version(old))
+        with pytest.raises(ConflictError, match="preview_not_verified"):
+            await core.review(wid, "approve", **version(old))
+        open_preview(core, wid, old)
         result = await core.review(wid, "approve", **version(old))
         assert result["resumed"]
         await core.wait_workers()
@@ -107,6 +114,7 @@ def test_repair_requires_new_preview_and_verdict(delivery):
             await core.review(wid, "approve", **version(old))
         with pytest.raises(ConflictError):
             await core.deliver(wid, "release", **version(new))
+        open_preview(core, wid, new)
         result = await core.review(wid, "approve", **version(new))
         assert result["work_status"] == "done"
         assert core.delivery.current(new)["state"] == "integrated"
@@ -227,6 +235,7 @@ def test_busy_verdict_excludes_concurrent_mutations(delivery, monkeypatch):
             return {"state": "integrated"}
 
         monkeypatch.setattr(core.delivery, "_call", delayed)
+        open_preview(core, wid, sub)
         approval = asyncio.create_task(core.review(wid, "approve", **version(sub)))
         await asyncio.wait_for(started.wait(), 2)
         with pytest.raises(ConflictError, match="delivery_busy"):

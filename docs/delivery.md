@@ -194,6 +194,13 @@ permissions are shared. Use separate instances for different trust or access bou
 Restrict access to the policy as tightly as to executable code. Keep delivery credentials
 out of workers, tests and preview guests.
 
+Interactive previews are served from isolated artifacts built at the submitted commit.
+Opening the authenticated preview route records `preview_opened_sha` and
+`preview_opened_by`; approving a ready submission requires that evidence for the matching
+`submission_id` and `head_sha` (`preview_not_verified` otherwise), while `pr_url` remains
+the separate code-review link. Adapters that cannot build a real interactive preview return
+`preview_failed` with a reason rather than a code page.
+
 Submissions record their target project and delivery obligation (`delivery_required` and
 the delivery command) in `submission_targets`. Approval requires the matching
 `submission_id` + `head_sha`, fails closed with `delivery_target_unavailable` or

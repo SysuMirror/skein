@@ -349,6 +349,12 @@ export interface Delivery {
   expires_at?: number;
   preview_only?: boolean;
   pr_url?: string;
+  embedded?: boolean;
+  reason?: string;
+  preview_opened_at?: number;
+  preview_opened_by?: string;
+  preview_opened_sha?: string;
+  preview_opened_submission?: string;
 }
 
 export interface AgentWorkDetail {

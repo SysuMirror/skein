@@ -129,6 +129,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Preview sandbox, preview verification and chat plan approval.** Delivery previews for
+  UniSSO now build the frontend from the exact submitted commit inside the isolated preview
+  sandbox and package every asset into a self-contained, sandboxed iframe page served by a
+  trusted embedded preview handler; repositories without a configured interactive preview
+  return `preview_failed` with a reason instead of using a GitHub commit page as a fake
+  preview. Opening the exact ready preview through the authenticated preview route records
+  `preview_opened_sha` / `preview_opened_by`; `review` approval requires that evidence for
+  the current submission revision (`preview_not_verified` otherwise), so merely clicking a
+  bad link cannot enable merge and re-entering the task keeps the verified state. The task
+  page separates 进入验收（沙箱） from 查看改动（GitHub commit） and the project 验收沙箱 list
+  exposes the same direct preview link and failure reason. Chat/ask_user plan approvals now
+  invoke `decide_report` with the client message event so the decision is actually recorded
+  under the client's identity, and a second decision is rejected; the work list keeps the
+  currently open task visible under status/session filters.
+
 - **Review-driven safety and workflow iteration.** The Router now blocks every write action
   in a clarification turn whenever any `ask_user` action is present, and work creation
   requires an explicit target project when several repositories exist (no inheritance from

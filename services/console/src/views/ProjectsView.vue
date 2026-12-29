@@ -61,7 +61,10 @@ type ArchitectureDetail = Omit<ArchitectureMeta, "summary"> & {
     error: string; diagrams: number; revision: string;
   }[];
 };
-type Sandbox = { work: string; title: string; state: string; sha: string; expires?: number };
+type Sandbox = {
+  work: string; title: string; state: string; sha: string; expires?: number;
+  submission_id?: string; head_sha?: string; reason?: string;
+};
 
 const store = useConsoleStore();
 const message = useMessage();
@@ -417,6 +420,11 @@ function loadSandboxes() {
   return run("查询预览", async () => {
     boxes.value = (await request<{ items: Sandbox[] }>(endpoint() + "/sandboxes")).items;
   });
+}
+function sandboxPreviewLink(box: Sandbox) {
+  if (box.state !== "ready" || !box.submission_id || !box.head_sha) return "";
+  const parts = [box.work, "preview", box.submission_id, box.head_sha].map(encodeURIComponent);
+  return controlPath("/internal/agent/works/" + parts.join("/"));
 }
 function query() {
   return run("查询脱敏摘要", async () => {
@@ -812,8 +820,14 @@ function formatTime(ts: number) {
             <div v-for="b in boxes" :key="b.work" class="row-item">
               <div class="row-item__main">
                 <strong>{{ b.title }}</strong>
-                <p class="ws-meta">{{ b.sha.slice(0,8) }} · {{ b.state==='ready'?'可以验收':'查看检查详情' }} {{ b.expires ? ' · '+new Date(b.expires*1000).toLocaleString()+' 回收' : '' }}</p>
+                <p class="ws-meta">
+                  {{ b.sha.slice(0,8) }} ·
+                  {{ b.state === 'ready' ? '沙箱预览就绪，可体验后验收' : b.state === 'preview_failed' ? ('预览未就绪' + (b.reason ? '：' + b.reason : '')) : '查看检查详情' }}
+                  {{ b.expires ? ' · '+new Date(b.expires*1000).toLocaleString()+' 回收' : '' }}
+                </p>
               </div>
+              <a v-if="sandboxPreviewLink(b)" class="btn btn--primary" :href="sandboxPreviewLink(b)"
+                 target="_blank" rel="noopener noreferrer">打开预览 ↗</a>
               <button class="btn" @click="jump('/works/'+b.work)">进入任务</button>
             </div>
           </template>

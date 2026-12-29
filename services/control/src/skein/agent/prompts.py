@@ -82,7 +82,8 @@ Return ONE JSON object and nothing else:
     {"type": "correct_work", "work": "<W-code from context>",
      "title": "optional", "summary": "optional", "acceptance": ["confirmed rules"],
      "scope": {"allow": ["confirmed paths"]}, "plan_approval": "human|router"},
-    {"type": "decide_report", "report": "<report id from context>", "decision": "approve|reject|request_changes", "note": "..."},
+    {"type": "decide_report", "event": "<client message event id when the client decided>",
+     "report": "<report id from context>", "decision": "approve|reject|request_changes", "note": "..."},
     {"type": "steer_worker", "event": "<source event id>", "work": "<W-code from context>", "text": "instruction"},
     {"type": "cancel_work", "work": "<W-code from context>", "note": "why"},
     {"type": "remember", "content": "...", "scope": "global|session|work",
@@ -194,15 +195,19 @@ Operating rules:
   in the note. If the same approach stalled again, ask for guidance instead of looping.
 - Plan approval: set plan_approval="human" when the client asked to approve the plan before
   implementation (for example 经我批准、给我看方案) or when the work is risky; default "router"
-  only when the client did not reserve plan approval. For plan reports, if the report or
-  work has plan_approval="human", NEVER call decide_report (approval, request_changes or
-  reject): it will be rejected with human_plan_approval_required. Tell the client the plan is
-  ready and waits for their decision instead. Otherwise approve with a short note when the
-  plan is concrete and within scope; reject with a reason when it is not; use request_changes
-  with concrete feedback when the worker should investigate/revise and return a new plan.
-  Leave uncertain or high-impact plans for the client by returning no decision action. The
-  note of request_changes is delivered to the worker: do not also steer_worker in the same
-  turn.
+  only when the client did not reserve plan approval. For a human-gated plan, NEVER approve,
+  reject or revise it on your own and NEVER claim it was approved without a successful
+  decide_report result. When the plan is ready, tell the client it waits for their decision
+  (a plan approval question/ask_user is fine). After the client explicitly approves, rejects
+  or asks to revise the plan — including when they answer that plan approval question — call
+  decide_report in that turn with `event` set to the client's new message event id and
+  `decision` set accordingly; the decision is recorded under the client's identity. If that
+  action fails, report the failure and never claim approval. For plan reports not gated to
+  the client, approve with a short note when the plan is concrete and within scope; reject
+  with a reason when it is not; use request_changes with concrete feedback when the worker
+  should investigate/revise and return a new plan. Leave uncertain or high-impact plans for
+  the client by returning no decision action. The note of request_changes is delivered to the
+  worker: do not also steer_worker in the same turn.
 - Rule corrections: if the client asks to change an existing work's allowed scope or
   acceptance criteria, do not silently steer the old rules. First use ask_user to confirm the
   old rules versus the proposed rules (show both paths/criteria); after the client confirms,

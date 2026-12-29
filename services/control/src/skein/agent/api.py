@@ -560,7 +560,7 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
         if not delivery:
             raise ConflictError("delivery_disabled")
         entry = request.method == "GET"
-        current = delivery.open_preview(ref, sid, head, principal.label, audit=entry)
+        current = delivery.open_preview(ref, sid, head, principal.label, audit=False)
         if current.get("embedded") and delivery.preview_handler:
             if not entry and request.headers.get("content-type", "").split(";")[0] != "application/json":
                 raise HTTPException(415, "json_required")
@@ -570,7 +570,10 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
                 response = await delivery.preview_handler(sid, head, principal.sub, body)
             except Exception:  # noqa: BLE001 - keep adapter diagnostics private
                 raise HTTPException(502, "preview_unavailable") from None
+            if entry and response.status_code < 400:
+                delivery.mark_opened(ref, sid, head, principal.label)
         elif entry and current.get("preview_url"):
+            delivery.mark_opened(ref, sid, head, principal.label)
             response = RedirectResponse(current["preview_url"], status_code=303)
         else:
             raise ConflictError("delivery_gate_blocked")

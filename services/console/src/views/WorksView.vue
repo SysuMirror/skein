@@ -93,8 +93,7 @@ const projectById = computed(() => {
 const activeSessions = computed(() => sessions.value.filter((item) => item.status === "active"));
 const filteredWorks = computed(() => {
   const needle = search.value.trim().toLowerCase();
-  if (!needle) return works.value;
-  return works.value.filter((work) => {
+  const matched = !needle ? [...works.value] : works.value.filter((work) => {
     const haystack = [
       work.code,
       work.title,
@@ -105,6 +104,12 @@ const filteredWorks = computed(() => {
       .toLowerCase();
     return haystack.includes(needle);
   });
+  // Keep the open work visible even when a status/session filter excludes it.
+  const current = detail.value?.work;
+  if (current && !matched.some(work => work.id === current.id)) {
+    matched.unshift(current);
+  }
+  return matched;
 });
 
 const detail = ref<AgentWorkDetail | null>(null);
@@ -652,15 +657,33 @@ const previewLink = computed(() => {
   const parts = [workCode.value, "preview", d.submission_id, d.head_sha].map(encodeURIComponent);
   return controlPath("/internal/agent/works/" + parts.join("/"));
 });
-const opened = ref("");
+const previewVerified = computed(() => {
+  const d = delivery.value;
+  return !!d && d.state === "ready"
+    && d.preview_opened_sha === d.head_sha
+    && d.preview_opened_submission === d.submission_id;
+});
 const canIntegrate = computed(() => {
   const d = delivery.value;
   if (deliveryError.value) return false;
   if (!d) return true;
   if (gateBlocked.value) return false;
-  if (d.state === "ready") return opened.value === d.submission_id;
+  if (d.state === "ready") return previewVerified.value;
   return ["integrating", "integrate_failed", "integrated", "conflict", "stale"].includes(d.state);
 });
+const approveTitle = computed(() => {
+  if (deliveryError.value) return deliveryError.value;
+  if (!canIntegrate.value) {
+    const d = delivery.value;
+    if (d?.state === "ready") return "请先打开本次预览并核对交互，再通过并合入";
+    return gateReason.value;
+  }
+  return "";
+});
+function schedulePreviewRefresh() {
+  window.setTimeout(() => { void loadDetail(); }, 800);
+  window.setTimeout(() => { void loadDetail(); }, 2200);
+}
 
 function deliver(action: "preview" | "release") {
   const d = delivery.value;
@@ -668,13 +691,12 @@ function deliver(action: "preview" | "release") {
   if (!d || busy.value) return;
   async function submit() {
     if (!d || busy.value) return;
-    opened.value = "";
     busy.value = action;
     try {
       await deliverAgentWork(code, action, d);
       message.success(action === "preview" ? "预览已就绪" : "已发布");
-    } catch {
-      message.error(action === "preview" ? "请核对验收结果和预览部署状态" : "请核对集成分支最新版本和发布状态");
+    } catch (err) {
+      message.error(action === "preview" ? `预览未就绪：${errorText(err)}` : `请核对集成分支最新版本和发布状态：${errorText(err)}`);
     } finally {
       busy.value = "";
       await refreshAll();
@@ -767,7 +789,12 @@ watch(() => availableProjects.value.map(p => p.id).join(","), () => {
   }
 });
 
+function onWindowFocus() {
+  if (selectedRef.value) void loadDetail();
+}
+
 onMounted(() => {
+  window.addEventListener("focus", onWindowFocus);
   if (availableProjects.value.length === 1) createProject.value = availableProjects.value[0].id;
   void loadSessions();
   void loadWorks("load");
@@ -783,6 +810,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("focus", onWindowFocus);
   alive = false;
   if (pollTimer !== undefined) window.clearInterval(pollTimer);
 });
@@ -1058,8 +1086,10 @@ onBeforeUnmount(() => {
             <span v-if="delivery.state === 'ready' && delivery.expires_at" class="muted">
               {{ formatShort(delivery.expires_at) }} 回收
             </span>
-            <a v-if="previewLink" class="btn btn--primary" :href="previewLink"
-               target="_blank" rel="noopener noreferrer" @click="opened = delivery.submission_id">进入验收 ↗</a>
+            <span v-if="delivery.state === 'ready' && previewVerified" class="muted">已打开本次预览{{ delivery.preview_opened_by ? ' · ' + delivery.preview_opened_by : '' }}</span>
+            <span v-else-if="delivery.reason" class="muted">{{ delivery.reason }}</span>
+            <a v-if="previewLink" class="btn btn--primary" :href="previewLink" data-preview-link
+               target="_blank" rel="noopener noreferrer" @click="schedulePreviewRefresh">进入验收 · 打开沙箱 ↗</a>
             <a v-if="delivery.pr_url" class="btn" :href="delivery.pr_url"
                target="_blank" rel="noopener noreferrer">查看改动 ↗</a>
             <button v-if="canReview && !deliveryError && ['waiting', 'preparing', 'preview_failed', 'expired', 'expire_failed'].includes(delivery.state)"
@@ -1462,7 +1492,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="btn btn--primary"
                   :disabled="!!busy || !canIntegrate"
-                  :title="deliveryError || (!canIntegrate ? gateReason : '')"
+                  :title="approveTitle"
                   @click="reviewWork('approve')"
                 >
                   {{ delivery && !delivery.preview_only ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}

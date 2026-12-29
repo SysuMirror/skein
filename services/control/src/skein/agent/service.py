@@ -1387,7 +1387,7 @@ class SuperAgent:
             elif kind == "dispatch_work":
                 result, ids = await self._action_dispatch_work(action)
             elif kind == "decide_report":
-                result, ids = await self._action_decide_report(action)
+                result, ids = await self._action_decide_report(action, events)
             elif kind == "steer_worker":
                 source = by_id.get(str(action.get("event") or ""))
                 if not source and len(events) == 1:
@@ -1641,22 +1641,41 @@ class SuperAgent:
             "report_id": "",
         }
 
+    @staticmethod
+    def _human_decision_actor(
+        action: dict[str, Any], events: list[dict[str, Any]]
+    ) -> tuple[str, str]:
+        ref = str(action.get("event") or "").strip()
+        source = next((event for event in events if str(event.get("id")) == ref), None) if ref else None
+        if source is None and not ref and len(events) == 1:
+            source = events[0]
+        if (
+            isinstance(source, dict)
+            and source.get("type") == models.EVENT_MESSAGE
+            and str(source.get("source") or "") == "console"
+        ):
+            actor = str(source.get("actor") or "").strip()
+            if actor and actor not in ("system", "router", "reviewer", "machine"):
+                return actor, str(source.get("id") or "")
+        return "", ""
+
     async def _action_decide_report(
-        self, action: dict[str, Any]
+        self, action: dict[str, Any], events: list[dict[str, Any]]
     ) -> tuple[dict[str, Any], dict[str, str]]:
         report_ref = str(action.get("report") or "").strip()
         if not report_ref:
             raise ValueError("report is required")
+        human_actor, source_event = self._human_decision_actor(action, events)
         result = await self._decide_report(
             report_ref,
             str(action.get("decision") or ""),
-            actor="router",
+            actor=human_actor or "router",
             note=str(action.get("note") or ""),
-            autonomous=True,
+            autonomous=not bool(human_actor),
         )
         report = result.get("report") or {}
         return result, {
-            "event_id": "",
+            "event_id": source_event,
             "work_id": str(result.get("work_id") or report.get("work_id") or ""),
             "session_id": str(result.get("worker_session_id") or report.get("session_id") or ""),
             "report_id": str(report.get("id") or report_ref),
@@ -3190,6 +3209,10 @@ class SuperAgent:
                 raise ConflictError("gate_blocked")
             if self._running_for(submission["session_id"]):
                 raise ConflictError("worker_busy")
+            if value == "approve":
+                state = delivery.current(submission)
+                if state.get("state") == "ready" and not delivery.preview_verified(submission, state):
+                    raise ConflictError("preview_not_verified")
         blocked_reasons: list[str] = []
         if value == "approve":
             verification = models.effective_verification(submission)

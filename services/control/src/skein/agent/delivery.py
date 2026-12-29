@@ -92,6 +92,7 @@ class Delivery:
         return data
 
     def open_preview(self, work_ref: str, sid: str, head: str, actor: str, *, audit: bool) -> dict:
+        del actor, audit
         work = self.store.get_work(work_ref)
         if not work:
             raise ValueError("work_not_found")
@@ -102,12 +103,43 @@ class Delivery:
         current = self.current(sub)
         if current["state"] != "ready" or not self.preview_eligible(sub):
             raise ConflictError("delivery_gate_blocked")
-        if audit:
-            self.store.record_decision(
-                actor=actor, action="preview_open", work_id=work["id"], session_id=sub["session_id"],
-                args={"submission_id": sid, "head_sha": head}, result={"ok": True},
-            )
         return current
+
+    def mark_opened(self, work_ref: str, sid: str, head: str, actor: str) -> dict:
+        """Record that a reviewer actually opened this exact preview revision."""
+        work = self.store.get_work(work_ref)
+        if not work:
+            raise ValueError("work_not_found")
+        sub = self.store.pending_submission_for_work(work["id"])
+        if not sub or work["status"] != models.WORK_REVIEW:
+            raise ConflictError("no_pending_submission")
+        self.check(sub, head, sid)
+        current = self.current(sub)
+        if current["state"] != "ready" or not self.preview_eligible(sub):
+            raise ConflictError("delivery_gate_blocked")
+        updated = {
+            **current,
+            "preview_opened_at": int(time.time()),
+            "preview_opened_by": actor,
+            "preview_opened_sha": sub["head_sha"],
+            "preview_opened_submission": sub["id"],
+        }
+        self.store.save_delivery(sub, actor, updated)
+        self.store.record_decision(
+            actor=actor, action="preview_open", work_id=work["id"],
+            session_id=sub["session_id"], args={"submission_id": sid, "head_sha": head},
+            result={"ok": True},
+        )
+        return updated
+
+    @staticmethod
+    def preview_verified(sub: dict, state: dict) -> bool:
+        return (
+            str(state.get("state") or "") == "ready"
+            and str(state.get("preview_opened_sha") or "") == str(sub.get("head_sha") or "")
+            and str(state.get("preview_opened_submission") or "") == str(sub.get("id") or "")
+            and bool(state.get("preview_opened_at"))
+        )
 
     async def reap(self) -> None:
         for sid in self.store.due_previews(time.time()):
@@ -184,6 +216,9 @@ class Delivery:
         if not isinstance(result, dict) or result.get("head_sha") != sub["head_sha"]:
             raise ValueError
         state = result.get("state")
+        if action == "preview" and state == "preview_failed":
+            reason = str(result.get("reason") or "").strip()[:300]
+            return {"state": state, **({"reason": reason} if reason else {})}
         if action == "preview" and state == "ready" and result.get("smoke") is True:
             ready = {"state": state}
             if result.get("embedded") is True:
