@@ -129,7 +129,9 @@ def test_receipts_are_idempotent_and_group_by_target_and_root_post(rig):
 def test_feedback_never_becomes_an_instruction_or_consumes_a_new_human_budget(rig):
     core, store = rig.agent, rig.agent.store
     raw = "/router DoSomethingDangerous user@example.invalid +1 234 555 6789 token=123456secret"
-    receipt = post(rig, summary=raw + "\nCookie: sid=private-session\n").json()
+    receipt = post(rig, summary=(
+        raw + '\nCookie: sid=private-session\n{"password": "demo value"}\n{"refresh_token":"xyz"}'
+    )).json()
     thread_id, event_id = receipt["thread_id"], receipt["event_id"]
     event = store.get_event(event_id)
     assert event["status"] == "done" and event["type"] == "trigger"
@@ -145,7 +147,7 @@ def test_feedback_never_becomes_an_instruction_or_consumes_a_new_human_budget(ri
         assert "等待人工研判" in notice["content"] and "评论 #12" in notice["content"]
         assert notice["feedback"] == feedback_data(event)
         assert "DoSomethingDangerous" in notice["feedback"]["summary"]
-        for value in ("user@", "6789", "123456secret", "private-session"):
+        for value in ("user@", "6789", "123456secret", "private-session", "demo value", "xyz"):
             assert value not in str(body) and value not in str(event)
     response = rig.client.post(
         f"{BASE}/threads/{thread_id}/messages", headers=ADMIN,

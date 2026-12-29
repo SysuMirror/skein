@@ -36,7 +36,12 @@ def projects(core: SuperAgent) -> list[dict[str, str]]:
 
 
 def _summary(text: str) -> str:
-    text = re.sub(r"(?i)\b(?:cookie|authorization)\s*[:=][^\r\n]*", "[redacted]", text)
+    # Drop the rest of a credential-bearing line, including JSON quotes and spaces.
+    text = re.sub(
+        r"""(?i)\b(?:cookie|authorization|api[_-]?key|(?:(?:auth|access|refresh)[_-]?)?token|"""
+        r"""secret|password|passwd|pwd)["']?\s*[:=][^\r\n]*""",
+        "[redacted]", text,
+    )
     text = redact.redact_text(" ".join(text.split()))
     text = re.sub(r"(?i)https?://\S+", "[link]", text)
     text = re.sub(r"[\w.+-]+@[\w.-]+\.\w+", "[email]", text)
