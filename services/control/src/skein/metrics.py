@@ -67,6 +67,10 @@ def render(snapshot: dict[str, Any]) -> str:
         "Work items waiting for a worker slot.",
         int(snapshot.get("queued_works", 0)),
     )
+    _total(lines, "skein_events_processing", "Events claimed by the Router.",
+           int(snapshot.get("events_processing", 0)))
+    _total(lines, "skein_operations_active", "Router turns, worker runs and delivery operations.",
+           int(snapshot.get("operations_active", 0)))
     _total(lines, "skein_turns_total", "Router turns recorded.", int(snapshot.get("turns", 0)))
     lines.append("# HELP skein_uptime_seconds Seconds since the control plane started.")
     lines.append("# TYPE skein_uptime_seconds counter")

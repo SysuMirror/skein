@@ -222,3 +222,80 @@ def test_ordinary_question_still_reaches_the_model_when_two_plans_wait(pair):
     run(core, core.run_once())
     assert core.store.reply_for_event(msg["id"]) == "Two plans."
     assert len(_cards(core, thread)) == 2
+
+
+@pytest.mark.parametrize("kind", [
+    "dispatch_work", "cancel_work", "correct_work", "steer_worker", "decide_report",
+    "subscribe", "unsubscribe", "remember",
+])
+def test_selected_project_binds_every_work_action_in_the_same_thread(pair, kind):
+    core, thread, drivers, works, plans = pair
+    event, _ = core.post_message(thread, "Web only", actor="client", to_router=True, target_project="web")
+    action = {
+        "type": kind, "work": works["api"]["code"], "report": plans["api"]["id"],
+        "decision": "approve", "scope": "work", "text": "change", "content": "preference",
+    }
+    result = run(core, core.apply_router_action(action, [event], turn_id="t"))
+    assert result["request_mismatch"] and "target_project_mismatch" in result["error"]
+    assert not drivers["api"].resumed and not core.store.pending_inbox(plans["api"]["session_id"])
+    assert len(_cards(core, thread)) == 2 and len(core.store.list_works()) == 2
+
+
+def test_subscriptions_cannot_move_followups_between_unrelated_conversations(pair):
+    core, thread, _, works, plans = pair
+    foreign = core.create_thread()["id"]
+    other, _ = core.post_message(foreign, "Other thread", to_router=True)
+    local, _ = core.post_message(thread, "Change subscription", to_router=True)
+    for kind in ("subscribe", "unsubscribe"):
+        for event, override in ((other, {}), (local, {"thread_id": foreign}), (local, {"thread": foreign})):
+            action = {"type": kind, "work_code": works["api"]["code"], **override}
+            refused = run(core, core.apply_router_action(action, [event], turn_id="t"))
+            assert "work_thread_mismatch" in refused["error"]
+    # A legacy subscription must not become a delivery route after upgrading.
+    core.store.subscribe(foreign, plans["api"]["session_id"])
+    message, _ = core.post_message(foreign, "New request")
+    assert message["status"] == "pending"
+    assert not core.store.pending_inbox(plans["api"]["session_id"])
+    action = {"type": "unsubscribe", "work_id": works["api"]["id"]}
+    result = run(core, core.apply_router_action(action, [local], turn_id="t"))
+    assert result["released"] == 1
+    assert [s["work_code"] for s in core.store.active_subscriptions_for_thread(thread)] == [works["web"]["code"]]
+
+
+def test_batches_with_different_targets_need_explicit_source_events(pair):
+    core, thread, _, _, _ = pair
+    events = [
+        core.post_message(thread, project, to_router=True, target_project=project)[0]
+        for project in ("web", "api")
+    ]
+    create = {"type": "create_work", "title": "Another task"}
+    core.model_client.outputs.append({"actions": [
+        create, {**create, "event": events[0]["id"], "repository": "team/api"},
+        {**create, "event": events[1]["id"]},
+        {**create, "event": events[0]["id"], "repository": "team/web"},
+    ]})
+    implicit, wrong, api, web = run(core, core.run_once())["actions"]
+    assert "event_required" in implicit["error"] and "target_project_mismatch" in wrong["error"]
+    assert api["project"] == "api" and web["project"] == "web"
+    assert len(core.store.list_works()) == 4 and not core.store.pending_event_count()
+
+
+def test_clarification_preserves_target_and_malformed_target_cannot_fall_back(pair):
+    core, thread, _, _, _ = pair
+    core.post_message(thread, "Change something", to_router=True, target_project="web")
+    core.model_client.outputs.append({"actions": [
+        {"type": "ask_user", "question": "Which setting?", "allow_text": True},
+    ]})
+    run(core, core.run_once())
+    card, = [q for q in _cards(core, thread) if not q["report_id"]]
+    answer = core.answer_question(card["id"], [], "Theme")
+    assert core.store.get_event(answer["event_id"])["payload"]["target_project"] == "web"
+    for project in ("web", "missing"):
+        if project == "missing":
+            core.post_message(thread, "Next change", to_router=True, target_project=project)
+        core.model_client.outputs.append({"actions": [
+            {"type": "create_work", "title": "Wrong", "project": "api", "dispatch": True},
+        ]})
+        refused, = run(core, core.run_once())["actions"]
+        assert refused["request_mismatch"] and not core.store.pending_event_count()
+    assert len(core.store.list_works()) == 2

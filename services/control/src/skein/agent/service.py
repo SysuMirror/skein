@@ -210,7 +210,6 @@ class SuperAgent:
         self.watchdog_interval_s = max(0.0, float(watchdog_interval_s))
         self.watchdog_model = str(watchdog_model or "").strip()
         self._runtimes: dict[str, ProjectRuntime] = {}
-        self._worker_runtime: dict[str, str] = {}
         self._busy_works: set[str] = set()
         self._delivery_queues: dict[tuple[str, str], asyncio.Lock] = {}
         self.default_runtime = ProjectRuntime(
@@ -230,7 +229,7 @@ class SuperAgent:
         self._running = False
         self._closing = False
         self._turn_lock = asyncio.Lock()
-        self._worker_tasks: dict[str, asyncio.Task[None]] = {}
+        self._workers: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
     @property
     def driver(self) -> WorkerDriver | None:
@@ -550,7 +549,7 @@ class SuperAgent:
             clean_payload = {}
         # Intake callers can supply their own channel name, including "console".
         # Only the chat path below can vouch for a signed-in message or card answer.
-        for key in ("chat_origin", "plan_answer", "sole_plan_id", "request_mode", "feedback_event_id"):
+        for key in ("chat_origin", "plan_answer", "request_mode", "feedback_event_id"):
             clean_payload.pop(key, None)
         stripped, prefixed = split_router_prefix(clean_text)
         if prefixed and stripped:
@@ -713,15 +712,6 @@ class SuperAgent:
         target = str(target_project or "").strip()[:64]
         if target:
             payload["target_project"] = target
-        if channel == "console" and not question_id and mode == "auto":
-            # Snapshot the sole candidate before other approvals or revisions can
-            # change what a free-form message might refer to while it is queued.
-            plans = self.store.open_plans(thread_id)
-            if len(plans) == 1:
-                only = plans[0]
-                refs = set(re.findall(r"W-[A-F0-9]{6}", clean_text.upper()))
-                if (not target or target == only["project"]) and refs <= {only["work_code"]}:
-                    payload["sole_plan_id"] = only["report_id"]
         event, message, created = self.store.ingest_event(
             source=channel,
             external_id=external_id,
@@ -1111,8 +1101,23 @@ class SuperAgent:
             "works": self.store.work_counts(),
         }
 
+    def metrics(self) -> dict[str, Any]:
+        return {
+            **self.store.metrics(),
+            "operations_active": int(self._turn_lock.locked()) + self._running_worker_count()
+            + len(self._busy_works),
+        }
+
+    async def drain(self) -> None:
+        """Stop intake from background loops, allowing a claimed turn to finish."""
+        self.stop()
+        async with self._turn_lock:
+            pass
+
     async def run_once(self, *, max_batch: int = 8) -> dict[str, Any] | None:
         async with self._turn_lock:
+            if self._stop.is_set():
+                return None
             turn = await self.router.process_pending(max_batch=max_batch)
             if turn and turn.get("ok"):
                 threads: set[str] = set()
@@ -1162,7 +1167,7 @@ class SuperAgent:
         return turns
 
     async def wait_workers(self) -> bool:
-        tasks = [task for task in self._worker_tasks.values() if not task.done()]
+        tasks = [task for _, task in self._workers.values() if not task.done()]
         if not tasks:
             return False
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1177,12 +1182,14 @@ class SuperAgent:
         self._stop.set()
 
     async def run_forever(self, *, poll_interval: float = 0.5) -> None:
-        self._running = True
+        self._running = not self._stop.is_set()
         try:
             while self._running:
                 turn = await self.run_once()
                 if turn is not None:
                     continue
+                if self._running and self.store.count_queued_works() and not self._running_worker_count():
+                    await self._promote_queued()
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=poll_interval)
                 except asyncio.TimeoutError:
@@ -1290,7 +1297,7 @@ class SuperAgent:
                 }
             )
 
-        for session_id, task in list(self._worker_tasks.items()):
+        for session_id, (_, task) in list(self._workers.items()):
             if task.done():
                 continue
             session = self.store.get_session(session_id)
@@ -1387,7 +1394,7 @@ class SuperAgent:
     async def recover(self) -> dict[str, int]:
         """Requeue what a crash left in flight; call once before the loop starts."""
         events = self.store.requeue_processing_events()
-        lost = self.store.list_sessions(statuses=(models.SESSION_ACTIVE,))
+        lost = self.store.list_sessions(statuses=(models.SESSION_ACTIVE,), limit=None)
         for session in lost:
             work = self.store.get_work(str(session["work_id"]))
             if work is None:
@@ -1410,7 +1417,7 @@ class SuperAgent:
         """Stop loops, cancel in-flight worker runs, release them and close the store."""
         self._closing = True
         self.stop()
-        for session_id, task in list(self._worker_tasks.items()):
+        for session_id, (_, task) in list(self._workers.items()):
             if task.done():
                 continue
             session = self.store.get_session(session_id)
@@ -1426,67 +1433,43 @@ class SuperAgent:
 
     # ---------------- Router action execution ----------------
 
-    def _check_work_thread(
-        self, action: dict[str, Any], by_id: dict[str, dict[str, Any]],
-    ) -> None:
-        """A comparison may reveal a work code, never grant control of its thread."""
-        ref = str(action.get("event") or "").strip()
-        sources = [by_id[ref]] if ref else list(by_id.values())
-        threads = {event.get("thread_id") for event in sources}
-        if action["type"] == "decide_report":
-            report = self.store.get_report(str(action.get("report") or "").strip())
-            work = self.store.get_work(report["work_id"]) if report else None
-            if not sources and work and work["plan_approval"] == "human":
-                raise ConflictError("human_plan_approval_required")
-        else:
-            work = self.store.get_work(str(action.get("work") or "").strip())
-        if work and (not work["thread_id"] or threads != {work["thread_id"]}):
-            raise ConflictError("work_thread_mismatch")
-
     async def apply_router_action(
         self,
         action: dict[str, Any],
         events: list[dict[str, Any]],
         *,
         turn_id: str,
+        later: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         by_id = {str(event["id"]): event for event in events}
         kind = models.action_kind(action)
-        if kind:
-            action = {**action, "type": kind}
+        action = {**action, "type": kind}
         try:
-            if action.get("event") and str(action["event"]).strip() not in by_id:
-                raise ValueError("event_not_in_batch")
-            if kind in ("dispatch_work", "decide_report", "steer_worker", "cancel_work", "correct_work"):
-                self._check_work_thread(action, by_id)
+            source = self.router.bind_action(action, events, by_id)
             if kind == "create_session":
-                result, ids = self._action_create_session(action, events, by_id)
+                result, ids = self._action_create_session(action, source)
             elif kind == "use_session":
-                result, ids = self._action_use_session(action, events, by_id)
+                result, ids = self._action_use_session(action, source)
             elif kind == "create_work":
-                result, ids = await self._action_create_work(action, events, by_id)
+                remaining = self.router.remaining_creates(action["event"], later or [], events, by_id)
+                result, ids = await self._action_create_work(action, source, remaining)
             elif kind == "dispatch_work":
                 result, ids = await self._action_dispatch_work(action)
             elif kind == "decide_report":
-                result, ids = await self._action_decide_report(action, events)
+                result, ids = await self._action_decide_report(action, source)
             elif kind == "steer_worker":
-                source = by_id.get(str(action.get("event") or ""))
-                if not source and len(events) == 1:
-                    source = events[0]
                 source_id = source["id"] if source and source["type"] == models.EVENT_MESSAGE else ""
                 result, ids = await self._action_steer_worker(action, source_id)
             elif kind == "cancel_work":
                 result, ids = await self._action_cancel_work(action)
             elif kind == "remember":
                 result, ids = self._action_remember(action, by_id)
-            elif kind == "subscribe":
-                result, ids = self._action_subscribe(action, events, by_id)
-            elif kind == "unsubscribe":
-                result, ids = self._action_unsubscribe(action, events, by_id)
+            elif kind in ("subscribe", "unsubscribe"):
+                result, ids = self._action_subscription(action)
             elif kind == "ignore":
-                result, ids = self._action_ignore(action, events, by_id)
+                result, ids = self._action_ignore(action, source)
             elif kind == "ask_user":
-                result, ids = self._action_ask_user(action, events, by_id)
+                result, ids = self._action_ask_user(action, source)
             elif kind == "correct_work":
                 result, ids = await self._action_correct_work(action)
             else:
@@ -1498,6 +1481,10 @@ class SuperAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             if isinstance(exc, ConflictError) and str(exc) == "plan_choice_required":
                 result["needs_plan_choice"] = True
+            if str(exc) in (
+                "work_thread_mismatch", "target_project_mismatch", "event_required", "event_not_in_batch",
+            ):
+                result["request_mismatch"] = True
             ids = self._action_ids(action, by_id, {})
         decision = self.store.record_decision(
             actor="router",
@@ -1542,28 +1529,9 @@ class SuperAgent:
             "report_id": report_id,
         }
 
-    @staticmethod
-    def _event_for_action(
-        action: dict[str, Any],
-        events: list[dict[str, Any]],
-        by_id: dict[str, dict[str, Any]],
-    ) -> dict[str, Any] | None:
-        event_id = str(action.get("event") or "")
-        if event_id:
-            event = by_id.get(event_id)
-            if event is None:
-                raise ValueError("event_not_in_batch")
-            return event
-        for preferred in (models.EVENT_MESSAGE, models.EVENT_TRIGGER, models.EVENT_WORK_FILED, models.EVENT_TICK):
-            for event in events:
-                if event.get("type") == preferred:
-                    return event
-        return events[0] if events else None
-
     def _action_create_session(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+        self, action: dict[str, Any], event: dict[str, Any] | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
         title = str(action.get("title") or "").strip()
@@ -1589,9 +1557,8 @@ class SuperAgent:
         )
 
     def _action_use_session(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+        self, action: dict[str, Any], event: dict[str, Any] | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
         ref = str(action.get("session") or action.get("code") or action.get("session_id") or "").strip()
@@ -1623,10 +1590,9 @@ class SuperAgent:
     async def _action_create_work(
         self,
         action: dict[str, Any],
-        events: list[dict[str, Any]],
-        by_id: dict[str, dict[str, Any]],
+        event: dict[str, Any] | None,
+        remaining: list[dict[str, Any]],
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
         event_id = str(event["id"])
@@ -1680,6 +1646,7 @@ class SuperAgent:
             scope=action.get("scope") if isinstance(action.get("scope"), dict) else {},
             plan_first=action.get("plan_first") is True or action.get("plan_approval") == "human",
             origin_event_id=event_id,
+            dispatch=action.get("dispatch") is True, remaining=remaining,
             project=runtime.key,
             repository=runtime.repository,
             plan_approval=str(action.get("plan_approval") or "router"),
@@ -1727,63 +1694,40 @@ class SuperAgent:
             "report_id": "",
         }
 
-    def _human_decision_actor(
-        self, action: dict[str, Any], events: list[dict[str, Any]]
-    ) -> tuple[str, str]:
-        ref = str(action.get("event") or "").strip()
-        source = next((event for event in events if str(event.get("id")) == ref), None) if ref else None
-        if source is None and not ref and len(events) == 1:
-            source = events[0]
-        if not source or source.get("type") != models.EVENT_MESSAGE or source.get("source") != "console":
-            return "", ""
-        payload = source.get("payload")
-        if not isinstance(payload, dict) or payload.get("chat_origin") not in ("message", "answer"):
-            return "", ""
-        report = self.store.get_report(str(action["report"]).strip())
-        if payload["chat_origin"] == "answer" and (
-            "plan_answer" in payload or (report and report["kind"] == models.REPORT_PLAN)
-        ):
-            answer = models.plan_answer(source)
-            if not answer or any(action.get(k) != answer[k] for k in ("report", "decision", "note")):
-                raise ConflictError("plan_answer_mismatch")
-        work = self.store.get_work(report["work_id"]) if report else None
-        if work and work["thread_id"] != source.get("thread_id"):
-            raise ConflictError("report_thread_mismatch")
-        if (
-            report and report["kind"] == models.REPORT_PLAN and report["status"] == models.REPORT_OPEN
-            and work and payload["chat_origin"] == "message"
-        ):
-            # A competing assignment may have appeared after the message was queued.
-            _, conflict = self._coordinate_work(work)
-            if conflict or (work["plan_approval"] == "human" and (
-                payload.get("sole_plan_id") != report["id"] or self.store.requires_plan_choice(work["id"])
-            )):
-                raise ConflictError("plan_choice_required")
-        actor = str(source.get("actor") or "").strip()
-        if actor and actor not in ("system", "router", "reviewer", "machine"):
-            return actor, str(source["id"])
-        return "", ""
-
     async def _action_decide_report(
-        self, action: dict[str, Any], events: list[dict[str, Any]]
+        self, action: dict[str, Any], source: dict[str, Any] | None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Only a signed-in, structured plan answer can act as the human."""
+        assert source is not None
         report_ref = str(action.get("report") or "").strip()
-        if not report_ref:
-            raise ValueError("report is required")
-        human_actor, source_event = self._human_decision_actor(action, events)
+        report = self.store.get_report(report_ref)
+        if report is None:
+            raise ValueError("report_not_found")
+        answer = models.plan_answer(source)
+        origin = source["payload"].get("chat_origin")
+        if answer and any(action.get(k) != answer[k] for k in ("report", "decision", "note")):
+            raise ConflictError("plan_answer_mismatch")
+        if report["kind"] == models.REPORT_PLAN and not answer:
+            if origin == "answer":
+                raise ConflictError("plan_answer_mismatch")
+            if origin == "message" and report["status"] == models.REPORT_OPEN:
+                work = self.store.get_work(report["work_id"])
+                if work:
+                    self._coordinate_work(work)
+                    if work["plan_approval"] == "human":
+                        raise ConflictError("plan_choice_required")
         result = await self._decide_report(
             report_ref,
             str(action.get("decision") or ""),
-            actor=human_actor or "router",
+            actor=source["actor"] if answer else "router",
             note=str(action.get("note") or ""),
-            autonomous=not bool(human_actor),
+            autonomous=not bool(answer),
         )
-        report = result.get("report") or {}
         return result, {
-            "event_id": source_event,
-            "work_id": str(result.get("work_id") or report.get("work_id") or ""),
-            "session_id": str(result.get("worker_session_id") or report.get("session_id") or ""),
-            "report_id": str(report.get("id") or report_ref),
+            "event_id": source["id"],
+            "work_id": str(result["work_id"]),
+            "session_id": str(result["worker_session_id"]),
+            "report_id": report_ref,
         }
 
     async def _action_steer_worker(
@@ -1850,94 +1794,35 @@ class SuperAgent:
             {"event_id": event_id, "work_id": "", "session_id": "", "report_id": ""},
         )
 
-    def _action_work_and_session(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
-    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None]:
-        event_id = str(action.get("event") or "")
-        event = by_id.get(event_id) if event_id else None
-        work_ref = str(
-            action.get("work") or action.get("work_code") or action.get("work_id") or ""
-        ).strip()
-        if not work_ref and event is not None:
-            work_ref = str((event.get("payload") or {}).get("work_id") or "")
-        if not work_ref:
-            raise ValueError("work is required")
-        work = self.store.get_work(work_ref)
+    def _action_subscription(
+        self, action: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        work = self.store.get_work(action["work"])
         if work is None:
             raise ValueError("work_not_found")
-        session = self.store.live_session_for_work(str(work["id"]))
+        session = self.store.live_session_for_work(work["id"])
         if session is None or session["status"] not in models.LIVE_SESSION_STATUSES:
             raise ConflictError("no_active_worker")
-        return (
-            work,
-            session,
-            {
-                "event_id": event_id if event is not None else "",
-                "work_id": str(work["id"]),
-                "session_id": str(session["id"]),
-                "report_id": "",
-            },
-            event,
-        )
-
-    def _action_subscribe(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
-    ) -> tuple[dict[str, Any], dict[str, str]]:
-        work, session, ids, event = self._action_work_and_session(action, events, by_id)
-        thread_id = str(action.get("thread_id") or action.get("thread") or "").strip()
-        if not thread_id and event is not None:
-            thread_id = str(event.get("thread_id") or "")
-        if not thread_id:
-            thread_id = str(work.get("thread_id") or "")
-        if not thread_id:
-            raise ValueError("thread is required")
-        if self.store.get_thread(thread_id) is None:
-            raise ValueError("thread_not_found")
-        self.store.subscribe(thread_id, str(session["id"]))
-        return (
-            {
-                "work_id": str(work["id"]),
-                "work_code": str(work["code"]),
-                "session_id": str(session["id"]),
-                "thread_id": thread_id,
-                "subscribed": True,
-            },
-            ids,
-        )
-
-    def _action_unsubscribe(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
-    ) -> tuple[dict[str, Any], dict[str, str]]:
-        work, session, ids, _ = self._action_work_and_session(action, events, by_id)
-        thread_id = str(action.get("thread_id") or action.get("thread") or "").strip()
-        if thread_id:
-            released = self.store.release_subscription(str(session["id"]), thread_id)
+        thread_id = work["thread_id"]
+        result = {
+            "work_id": work["id"], "work_code": work["code"],
+            "session_id": session["id"], "thread_id": thread_id,
+        }
+        if action["type"] == "subscribe":
+            self.store.subscribe(thread_id, session["id"])
+            result["subscribed"] = True
         else:
-            released = self.store.release_subscriptions(str(session["id"]))
-        return (
-            {
-                "work_id": str(work["id"]),
-                "work_code": str(work["code"]),
-                "session_id": str(session["id"]),
-                "thread_id": thread_id,
-                "released": released,
-                "unsubscribed": True,
-            },
-            ids,
-        )
+            result["released"] = self.store.release_subscription(session["id"], thread_id)
+            result["unsubscribed"] = True
+        return result, {
+            "event_id": action["event"], "work_id": work["id"],
+            "session_id": session["id"], "report_id": "",
+        }
 
     def _action_ask_user(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+        self, action: dict[str, Any], event: dict[str, Any] | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
         report_id = str(action.get("report") or "").strip()
-        if report_id and not action.get("event"):
-            # Match by report within this batch, never by position or title.
-            event = next((
-                item for item in events if item["source"] == "worker" and item["type"] == "report"
-                and isinstance(item.get("payload"), dict) and item["payload"].get("report_id") == report_id
-            ), None)
-        else:
-            event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
         if report_id:
@@ -2011,8 +1896,7 @@ class SuperAgent:
         actor: str = "user",
         thread_id: str = "",
     ) -> dict[str, Any]:
-        questions = self.store.list_questions(for_answer=question_id)
-        question = next((item for item in questions if item["id"] == question_id), None)
+        question = self.store.question_for_answer(question_id)
         if question is None:
             raise ValueError("question_not_found")
         if thread_id and str(question["thread_id"]) != str(thread_id):
@@ -2052,9 +1936,12 @@ class SuperAgent:
                 "report": question["report_id"], "decision": decision,
                 "note": redact.redact_text(extra),
             }
+        # Resolving a clarification is a continuation of the same targeted request.
+        original = self.store.get_event(question["event_id"])
+        target_project = str(original["payload"].get("target_project") or "") if original else ""
         event, message = self.post_message(
             thread_id, content, actor=actor, to_router=True,
-            question_id=question_id, plan_answer=plan_answer,
+            question_id=question_id, plan_answer=plan_answer, target_project=target_project,
         )
         self.store.record_decision(
             actor=actor,
@@ -2107,9 +1994,8 @@ class SuperAgent:
         }
 
     def _action_ignore(
-        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+        self, action: dict[str, Any], event: dict[str, Any] | None
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
         self.store.mark_event_status(str(event["id"]), models.EVENT_IGNORED)
@@ -2397,15 +2283,17 @@ class SuperAgent:
     # ---------------- worker runs ----------------
 
     def _running_worker_count(self, project: str | None = None) -> int:
-        if project is None:
-            return sum(1 for task in self._worker_tasks.values() if not task.done())
         return sum(
-            1 for session_id, task in self._worker_tasks.items()
-            if not task.done() and self._worker_runtime.get(session_id, "") == project
+            1 for key, task in self._workers.values()
+            if not task.done() and (project is None or project == key)
         )
 
+    def _worker_task(self, session_id: str) -> asyncio.Task[None] | None:
+        entry = self._workers.get(session_id)
+        return entry[1] if entry else None
+
     def _running_for(self, session_id: str) -> bool:
-        task = self._worker_tasks.get(session_id)
+        task = self._worker_task(session_id)
         return task is not None and not task.done()
 
     def _session_memory(self, session_id: str, limit: int = 10) -> list[str]:
@@ -2496,43 +2384,63 @@ class SuperAgent:
     def _consume_inbox_text(self, session_id: str) -> str:
         return self._merge_inbox(self.store.consume_inbox(session_id))
 
-    def _spawn_worker(
-        self, session: dict[str, Any], work: dict[str, Any], run: WorkerRun
-    ) -> None:
-        session_id = str(session["id"])
-        if self._running_for(session_id):
-            raise ConflictError("worker_busy")
-        runtime = self.runtime_for_work(work)
-        if runtime is None:
-            raise WorkerUnavailable("project_runtime_unavailable")
-        if runtime.driver is None:
-            raise WorkerUnavailable("worker_driver_not_configured")
-        self._worker_runtime[session_id] = runtime.key
-        self._worker_tasks[session_id] = asyncio.create_task(
-            self._watch_worker(session_id, self._brief(work), run)
+    def _has_slot(self, runtime: ProjectRuntime, session_id: str = "") -> bool:
+        """One admission rule for dispatch, continued decisions and idle inboxes."""
+        return (
+            not self._closing and runtime.driver is not None
+            and self._running_worker_count(runtime.key) < runtime.max_concurrent
+            and not self._running_for(session_id)
         )
 
+    def _spawn_worker(self, session_id: str, work: WorkSnapshot, run: WorkerRun) -> None:
+        # Admission, database transition and task registration never yield to the loop.
+        runtime = self.runtime_for_work(work)
+        if not runtime or not self._has_slot(runtime, session_id):
+            raise ConflictError("worker_busy")
+        task = asyncio.create_task(self._watch_worker(session_id, work, run))
+        self._workers[session_id] = (runtime.key, task)
+
     def _drain_inbox_and_run(self, session_id: str) -> bool:
-        """If a live active session is idle and has queued input, start the next run."""
-        if self._running_for(session_id):
-            return False
         session = self.store.get_session(session_id)
-        if session is None or session["status"] != models.SESSION_ACTIVE:
+        if not session or session["status"] != models.SESSION_ACTIVE:
             return False
-        items = self.store.consume_inbox(session_id)
-        text = self._merge_inbox(items)
+        work = self.store.get_work(session["work_id"])
+        runtime = self.runtime_for_work(work) if work else None
+        if not runtime or not self._has_slot(runtime, session_id):
+            return False
+        text = self._consume_inbox_text(session_id)
         if not text:
             return False
-        work = self.store.get_work(str(session["work_id"]))
-        if work is None:
-            return False
+        snap, brief = session_snapshot(session), self._brief(work)
+        self._spawn_worker(session_id, brief, lambda: runtime.driver.steer(snap, brief, text))
+        return True
+
+    def _resume_if_available(self, work: dict, session: dict) -> bool:
+        """Resume the frozen decision on the same session, now or on FIFO promotion."""
         runtime = self.runtime_for_work(work)
-        if runtime is None or runtime.driver is None:
+        if not runtime or not self._has_slot(runtime, session["id"]):
             return False
-        snap = session_snapshot(session)
-        brief = self._brief(work)
-        driver = runtime.driver
-        self._spawn_worker(session, work, lambda: driver.steer(snap, brief, text))
+        try:
+            current, verdict, inbox = self.store.continue_queued(work["id"], session["id"])
+        except Exception:
+            # The decision has committed. Rollback of the separate slot claim
+            # leaves a durable queued continuation; don't ask for another vote.
+            if (self.store.get_work(work["id"]) or {}).get("status") != models.WORK_QUEUED:
+                raise
+            log.warning("could not resume queued work %s", work["code"], exc_info=True)
+            return False
+        snap = session_snapshot(current)
+        brief = self._brief({**work, "status": models.WORK_ACTIVE})
+        extra = self._merge_inbox(inbox)
+        note = verdict.get("decision_note", verdict.get("review_note", ""))
+        note = f"{note}\n\n{extra}".strip() if extra else note
+        if session["status"] == models.SESSION_WAITING:
+            plan = report_snapshot(verdict)
+            self._spawn_worker(session["id"], brief, lambda: runtime.driver.resume(
+                snap, brief, plan, verdict["decision"], note,
+            ))
+        else:
+            self._spawn_worker(session["id"], brief, lambda: runtime.driver.steer(snap, brief, note))
         return True
 
     async def _watch_worker(
@@ -2575,9 +2483,8 @@ class SuperAgent:
             self._worker_failed(session_id, work, f"{type(exc).__name__}: {exc}")
             await self._release(session_id, work, "worker failed")
         finally:
-            if self._worker_tasks.get(session_id) is task:
-                del self._worker_tasks[session_id]
-                self._worker_runtime.pop(session_id, None)
+            if self._worker_task(session_id) is task:
+                del self._workers[session_id]
             if not self._closing:
                 await self._promote_queued()
 
@@ -2614,23 +2521,9 @@ class SuperAgent:
             return
         work_id = str(session["work_id"])
         reason = error[:1000]
-        for report in self.store.list_reports_for_work(work_id, limit=20):
-            if report["status"] == models.REPORT_OPEN and str(report["session_id"]) == session_id:
-                self.store.resolve_report(
-                    str(report["id"]),
-                    status=models.REPORT_REJECTED,
-                    decision="reject",
-                    actor=session_id,
-                    note=f"worker failed: {reason}",
-                )
-        self.store.update_session_status(session_id, models.SESSION_FAILED)
-        current = self.store.get_work(work_id)
-        if current is not None and current["status"] in (models.WORK_ACTIVE, models.WORK_WAITING):
-            self.store.update_work_status(
-                work_id,
-                models.WORK_OPEN,
-                from_states=(models.WORK_ACTIVE, models.WORK_WAITING),
-            )
+        self.store.stop_work(
+            work_id, session_id, actor=session_id, note=f"worker failed: {reason}", failed=True,
+        )
         failures = self.store.consecutive_worker_failures(work_id)
         event, _ = self.store.enqueue_event(
             source="worker",
@@ -2814,7 +2707,7 @@ class SuperAgent:
         brief = self._brief(work_now)
         if note:
             brief = replace(brief, runtime_note=f"{note}\n{brief.runtime_note}".strip())
-        self._spawn_worker(session, work_now, lambda: driver.start(started, brief))
+        self._spawn_worker(session["id"], brief, lambda: driver.start(started, brief))
         return session, work_now
 
     async def _dispatch_work(
@@ -2836,7 +2729,7 @@ class SuperAgent:
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "dispatch")
         overlap, note = self._coordinate_work(work)
-        if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
+        if not self._has_slot(runtime):
             if not self.store.update_work_status(
                 str(work["id"]), models.WORK_QUEUED, from_states=(models.WORK_OPEN,)
             ):
@@ -2884,7 +2777,8 @@ class SuperAgent:
             return 0
         promoted = 0
         while True:
-            queued = self.store.queued_works(limit=50)
+            available = tuple(key for key, rt in self._runtimes.items() if self._has_slot(rt))
+            queued = self.store.queued_works(projects=available)
             if not queued:
                 break
             started = False
@@ -2892,15 +2786,20 @@ class SuperAgent:
                 runtime = self.runtime_for_work(work)
                 if runtime is None or runtime.driver is None:
                     continue
-                if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
+                if not self._has_slot(runtime):
                     continue
                 try:
-                    await coordination.check_goals(self.store, self.model_client, self.model, work)
-                    if (self._closing or self.runtime_for_work(work) is not runtime
-                            or self._running_worker_count(runtime.key) >= runtime.max_concurrent):
-                        continue
-                    _, note = self._coordinate_work(work)
-                    session, work_now = self._start_work_now(work, note)
+                    session = self.store.live_session_for_work(work["id"])
+                    if session:
+                        if not self._resume_if_available(work, session):
+                            continue
+                        work_now = {**work, "status": models.WORK_ACTIVE}
+                    else:
+                        await coordination.check_goals(self.store, self.model_client, self.model, work)
+                        if self.runtime_for_work(work) is not runtime or not self._has_slot(runtime):
+                            continue
+                        _, note = self._coordinate_work(work)
+                        session, work_now = self._start_work_now(work, note)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("could not promote queued work %s: %s", work["code"], exc)
                     continue
@@ -2917,6 +2816,8 @@ class SuperAgent:
                 break
             if not started:
                 break
+        for sid in self.store.runnable_inboxes():
+            self._drain_inbox_and_run(sid)
         return promoted
 
     async def worker_report(
@@ -3182,51 +3083,16 @@ class SuperAgent:
         if resolved is None:
             raise ConflictError("report_already_resolved")
         if value == "reject":
-            if not self.store.update_work_status(
-                str(work["id"]), models.WORK_CANCELLED, from_states=(models.WORK_WAITING,)
-            ) or not self.store.update_session_status(
-                str(session["id"]), models.SESSION_RELEASED, from_states=(models.SESSION_WAITING,)
-            ):
-                raise ConflictError("plan_subject_not_waiting")
-            await self._release(str(session["id"]), self._brief(work), "plan rejected")
-            resolved = self.store.get_report(str(report["id"])) or resolved
-            return {
-                "ok": True,
-                "report": resolved,
-                "work_id": str(work["id"]),
-                "work_code": str(work["code"]),
-                "work_status": models.WORK_CANCELLED,
-                "worker_session_id": str(session["id"]),
-                "session_status": models.SESSION_RELEASED,
-                "resumed": False,
-            }
-        if not self.store.update_work_status(
-            str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_WAITING,)
-        ) or not self.store.update_session_status(
-            str(session["id"]), models.SESSION_ACTIVE, from_states=(models.SESSION_WAITING,)
-        ):
-            raise ConflictError("plan_subject_not_waiting")
-        work_now = self.store.get_work(str(work["id"])) or work
-        session_now = self.store.get_session(str(session["id"])) or session
-        extra = self._consume_inbox_text(str(session["id"]))
-        effective_note = f"{note}\n\n{extra}".strip() if extra else note
-        resumed_session = session_snapshot(session_now)
-        resumed_work = self._brief(work_now)
-        plan = report_snapshot(resolved)
-        self._spawn_worker(
-            session_now,
-            work_now,
-            lambda: driver.resume(resumed_session, resumed_work, plan, value, effective_note),
-        )
+            await self._release(session["id"], self._brief(work), "plan rejected")
+            resumed = False
+        else:
+            resumed = self._resume_if_available(work, session)
         return {
-            "ok": True,
-            "report": self.store.get_report(str(report["id"])) or resolved,
-            "work_id": str(work["id"]),
-            "work_code": str(work_now["code"]),
-            "work_status": str(work_now["status"]),
-            "worker_session_id": str(session["id"]),
-            "session_status": str(session_now["status"]),
-            "resumed": True,
+            "ok": True, "report": resolved, "work_id": work["id"], "work_code": work["code"],
+            "work_status": self.store.get_work(work["id"])["status"],
+            "worker_session_id": session["id"],
+            "session_status": self.store.get_session(session["id"])["status"],
+            "resumed": resumed,
         }
 
     async def decide_report(
@@ -3276,14 +3142,7 @@ class SuperAgent:
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "steer_worker")
         self.store.enqueue_inbox(str(session["id"]), clean, kind="steer", source_event_id=source_id)
-        queued = True
-        if session["status"] == models.SESSION_ACTIVE and not self._running_for(str(session["id"])):
-            items = self.store.consume_inbox(str(session["id"]))
-            combined = self._merge_inbox(items)
-            snap = session_snapshot(session)
-            brief = self._brief(work)
-            self._spawn_worker(session, work, lambda: driver.steer(snap, brief, combined))
-            queued = False
+        queued = not self._drain_inbox_and_run(session["id"])
         return {
             "work_id": str(work["id"]),
             "work_code": str(work["code"]),
@@ -3429,62 +3288,7 @@ class SuperAgent:
         )
         if resolved is None:
             raise ConflictError("submission_already_resolved")
-        if value == "request_changes":
-            if not self.store.update_work_status(
-                str(work["id"]), models.WORK_ACTIVE, from_states=(models.WORK_REVIEW,)
-            ) or not self.store.update_session_status(
-                str(submission["session_id"]),
-                models.SESSION_ACTIVE,
-                from_states=(models.SESSION_SUBMITTED,),
-            ):
-                raise ConflictError("submission_subject_not_review")
-            work_now = self.store.get_work(str(work["id"])) or work
-            session_now = self.store.get_session(str(submission["session_id"])) or session
-            if session_now is None:
-                raise RuntimeError("session_not_found")
-            self.store.record_decision(
-                actor=clean_actor,
-                action="review",
-                args={"work": work_ref, "decision": value, "note": clean_note},
-                result={
-                    "ok": True,
-                    "work_status": str(work_now["status"]),
-                    "submission_id": resolved["id"],
-                    "submission_status": resolved["status"],
-                    "resumed": True,
-                },
-                work_id=str(work["id"]),
-                session_id=str(submission["session_id"]),
-            )
-            extra = self._consume_inbox_text(str(session_now["id"]))
-            effective_note = f"{clean_note}\n\n{extra}".strip() if extra else clean_note
-            active_session = session_snapshot(session_now)
-            active_work = self._brief(work_now)
-            self._spawn_worker(
-                session_now,
-                work_now,
-                lambda: driver.steer(active_session, active_work, effective_note),
-            )
-            return {
-                "ok": True,
-                "work_id": str(work["id"]),
-                "work_code": str(work_now["code"]),
-                "work_status": str(work_now["status"]),
-                "submission": resolved,
-                "session_id": str(submission["session_id"]),
-                "session_status": str(session_now["status"]),
-                "resumed": True,
-            }
-        work_target = models.WORK_DONE if value == "approve" else models.WORK_CANCELLED
-        if not self.store.update_work_status(
-            str(work["id"]), work_target, from_states=(models.WORK_REVIEW,)
-        ):
-            raise ConflictError("work_not_in_review")
-        self.store.update_session_status(
-            str(submission["session_id"]),
-            models.SESSION_RELEASED,
-            from_states=(models.SESSION_SUBMITTED,),
-        )
+        resumed = value == "request_changes" and self._resume_if_available(work, session)
         work_now = self.store.get_work(str(work["id"])) or work
         session_now = self.store.get_session(str(submission["session_id"])) or session
         result = {
@@ -3493,6 +3297,7 @@ class SuperAgent:
             "work_code": str(work_now["code"]),
             "work_status": str(work_now["status"]),
             "submission": resolved,
+            "resumed": resumed,
             "session_id": str(submission["session_id"]),
             "session_status": str(session_now["status"]) if session_now else "",
         }
@@ -3505,6 +3310,7 @@ class SuperAgent:
                 "work_status": result["work_status"],
                 "submission_id": resolved["id"],
                 "submission_status": resolved["status"],
+                "resumed": resumed,
                 "override": bool(resolved.get("review_override")),
             },
             work_id=str(work["id"]),
@@ -3519,7 +3325,7 @@ class SuperAgent:
                 work_id=str(work["id"]),
                 session_id=str(submission["session_id"]),
             )
-        if session is not None:
+        if session is not None and value != "request_changes":
             await self._release(
                 str(session["id"]), self._brief(work_now), f"review {value}"
             )
@@ -3619,42 +3425,16 @@ class SuperAgent:
             raise ConflictError(f"work_already_closed:{work['status']}")
         session = self.store.live_session_for_work(work_id)
         closing_note = note or "work cancelled"
-        for report in self.store.list_reports_for_work(work_id, limit=50):
-            if report["status"] == models.REPORT_OPEN:
-                self.store.resolve_report(
-                    str(report["id"]),
-                    status=models.REPORT_REJECTED,
-                    decision="reject",
-                    actor=clean_actor,
-                    note=closing_note,
-                )
         submission = self.store.pending_submission_for_work(work_id)
         if submission is not None:
-            runtime = self.runtime_for_work(work)
-            delivery = runtime.delivery if runtime is not None else None
+            delivery = self.delivery_for_work(work)
             if delivery:
                 await delivery.close(submission, clean_actor)
-            self.store.resolve_submission(
-                str(submission["id"]),
-                status=models.SUBMISSION_REJECTED,
-                actor=clean_actor,
-                note=closing_note,
-            )
-        if not self.store.update_work_status(
-            work_id,
-            models.WORK_CANCELLED,
-            from_states=(
-                models.WORK_OPEN,
-                models.WORK_QUEUED,
-                models.WORK_ACTIVE,
-                models.WORK_WAITING,
-                models.WORK_REVIEW,
-            ),
-        ):
-            raise ConflictError("work_already_closed")
+        self.store.stop_work(
+            work_id, session["id"] if session else "", actor=clean_actor, note=closing_note,
+        )
         if session is not None:
-            self.store.update_session_status(str(session["id"]), models.SESSION_RELEASED)
-            running = self._worker_tasks.get(str(session["id"]))
+            running = self._worker_task(str(session["id"]))
             if running is not None and not running.done():
                 running.cancel()
                 await asyncio.gather(running, return_exceptions=True)
@@ -3892,41 +3672,31 @@ class SuperAgent:
 
     def todos(self) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
-        cache_sessions: dict[str, dict[str, Any] | None] = {}
 
-        def session_info(session_id: str) -> dict[str, Any]:
-            if session_id not in cache_sessions:
-                cache_sessions[session_id] = self.store.get_project_session(session_id)
-            session = cache_sessions[session_id] or {}
-            return {"id": session_id, "code": session.get("code", ""), "title": session.get("title", "")}
+        def subject(row: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": row["id"], "work_id": row["work_id"], "work_code": row["work_code"],
+                "thread_id": row["thread_id"] or "",
+                "project_session": {
+                    "id": row["session_id"], "code": row["session_code"], "title": row["session_title"],
+                },
+                "created_at": row["created_at"],
+                "age_seconds": max(0.0, time.time() - float(row["created_at"])),
+            }
 
-        for report in self.store.list_open_reports(limit=200):
-            if report["kind"] == models.REPORT_PROGRESS:
-                continue
-            work = self.store.get_work(str(report["work_id"]))
-            if work is None:
-                continue
+        for report in self.store.todo_reports():
             items.append(
                 {
+                    **subject(report),
                     "kind": "report",
                     "report_kind": report["kind"],
-                    "id": str(report["id"]),
                     "title": str(report["summary"])[:160],
-                    "work_id": str(work["id"]),
-                    "work_code": str(work["code"]),
-                    "project_session": session_info(str(work["session_id"])),
-                    "thread_id": str(work.get("thread_id") or ""),
-                    "created_at": report["created_at"],
-                    "age_seconds": max(0.0, time.time() - float(report["created_at"])),
                 }
             )
-        for work in self.store.list_works(statuses=[models.WORK_REVIEW], limit=200):
-            submission = self.store.pending_submission_for_work(str(work["id"]))
-            if submission is None:
-                continue
+        for submission in self.store.todo_submissions():
             verification = models.effective_verification(submission)
             scope = models.effective_scope(submission)
-            pending = self.store.followups_for_work(str(work["id"])).get("pending", 0)
+            pending = submission["pending_followups"]
             blocked = (
                 pending > 0
                 or str(verification.get("state") or "skipped") == "failed"
@@ -3934,19 +3704,13 @@ class SuperAgent:
             )
             items.append(
                 {
+                    **subject(submission),
                     "kind": "submission",
-                    "id": str(submission["id"]),
-                    "title": str(work["title"])[:160],
-                    "work_id": str(work["id"]),
-                    "work_code": str(work["code"]),
-                    "project_session": session_info(str(work["session_id"])),
-                    "thread_id": str(work.get("thread_id") or ""),
+                    "title": str(submission["title"])[:160],
                     "verification_state": str(verification.get("state") or "skipped"),
                     "scope_state": str(scope.get("state") or "skipped"),
                     "blocked": blocked,
                     "pending_followups": pending,
-                    "created_at": submission["created_at"],
-                    "age_seconds": max(0.0, time.time() - float(submission["created_at"])),
                 }
             )
         for event in self.store.recent_events(limit=200):
@@ -3976,10 +3740,8 @@ class SuperAgent:
                     "age_seconds": max(0.0, time.time() - float(finding["created_at"])),
                 }
             )
-        listed_reports = {item["id"] for item in items if item["kind"] == "report"}
-        for question in self.store.list_questions():
-            if question.get("report_id") in listed_reports:
-                continue  # One plan has two entry points but only one pending decision.
+        # A plan's report is already listed above, independently of its chat card.
+        for question in self.store.list_questions(include_plans=False):
             items.append(
                 {
                     "kind": "question",
@@ -4137,7 +3899,7 @@ class SuperAgent:
         now = time.time()
         threshold = self.waiting_remind_after_s
         stalled: list[dict[str, Any]] = []
-        for session_id, task in list(self._worker_tasks.items()):
+        for session_id, (_, task) in list(self._workers.items()):
             if task.done():
                 continue
             session = self.store.get_session(session_id)

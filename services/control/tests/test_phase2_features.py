@@ -123,6 +123,11 @@ def test_router_subscribe_and_unsubscribe_actions_manage_fast_path(tmp_path):
             thread_key=thread["id"],
             event_type=models.EVENT_TRIGGER,
         )
+        wrong = asyncio.run(core.apply_router_action(
+            {"type": "unsubscribe", "work": work["code"]}, [event], turn_id="t1",
+        ))
+        assert "work_thread_mismatch" in wrong["error"]
+        event, _ = core.post_message(thread["id"], "Unsubscribe", actor="u1", to_router=True)
         out = asyncio.run(core.apply_router_action({"type": "unsubscribe", "work": work["code"]}, [event], turn_id="t1"))
         assert out["ok"] is True and out["released"] == 1
         assert not store.active_subscriptions_for_thread(thread["id"])

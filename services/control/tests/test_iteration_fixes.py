@@ -585,20 +585,25 @@ def test_correct_work_keeps_old_record_and_carries_request(tmp_path):
         assert decision["args"]["new_rules"]["scope"] == {"allow": ["frontend/src/views/LoginView.vue"]}
 
 
-def test_chat_plan_approval_records_client_as_decider(tmp_path):
-    with make_core(tmp_path) as (core, store, _driver):
+@pytest.mark.parametrize("message", ["批准方案，继续实施", "进度如何？不要批准。"])
+def test_human_plan_requires_a_card_even_when_there_is_only_one_candidate(tmp_path, message):
+    with make_core(tmp_path) as (core, store, driver):
         work = core.file_work(
             title="Plan work", actor="alice", plan_first=True, plan_approval="human",
         )
-        run(core, core.dispatch_work(work["code"], actor="alice"))
-        report = store.list_open_reports()[0]
-        event, _ = core.post_message(work["thread_id"], "批准方案，继续实施", actor="alice")
-        result = asyncio.run(core.apply_router_action(
-            {"type": "decide_report", "event": event["id"], "report": report["id"],
-             "decision": "approve"},
-            [store.get_event(event["id"])], turn_id="t1",
-        ))
-        assert result["ok"] is True and result["resumed"] is True
+        report, card = ask_for_plan(core, store, work)
+        event, _ = core.post_message(work["thread_id"], message, actor="alice", to_router=True)
+        assert "sole_plan_id" not in event["payload"]
+        core.model_client.outputs.append({"reply": "Approved", "actions": [
+            {"type": "decide_report", "report": report["id"], "decision": "approve"}
+        ]})
+        turn = run(core, core.run_once())
+        assert turn["actions"][0]["needs_plan_choice"]
+        assert "方案卡" in store.reply_for_event(event["id"])
+        assert store.get_report(report["id"])["status"] == "open"
+        assert not driver.resumed and not store.pending_event_count()
+        core.answer_question(card["id"], ["批准"], actor="alice")
+        run(core, core.run_once())
         resolved = store.get_report(report["id"])
         assert resolved["status"] == "approved" and resolved["decided_by"] == "alice"
         assert store.get_work(work["id"])["status"] == "review"
@@ -778,7 +783,7 @@ def test_console_card_in_trigger_thread_works_without_model_or_channel_upgrade(t
         assert ordinary["source"] == "tracker"
 
 
-def test_plain_chat_plan_revision_and_separate_work_correction(tmp_path):
+def test_plain_chat_cannot_revise_a_human_plan_but_can_correct_a_separate_work(tmp_path):
     model = ScriptedModel([])
     with make_core(tmp_path, model=model) as (core, store, driver):
         first = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
@@ -793,10 +798,11 @@ def test_plain_chat_plan_revision_and_separate_work_correction(tmp_path):
              "decision": "request_changes", "note": "Keep checking keyboard behavior."},
         ]})
         turn = run(core, core.run_once())
-        assert [item["ok"] for item in turn["actions"]] == [True, True]
+        assert turn["actions"][0]["needs_plan_choice"] and turn["actions"][1]["ok"]
         assert store.get_work(first["id"])["status"] == "waiting"
         assert store.get_work(other["id"])["status"] == "cancelled"
-        assert len(driver.resumed) == 1
+        assert store.get_report(report["id"])["status"] == "open"
+        assert not driver.resumed
 
 
 @pytest.mark.parametrize("forged", [True, False, "approve", [1], None])

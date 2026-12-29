@@ -101,6 +101,8 @@ Return ONE JSON object and nothing else:
 }
 Use an empty actions array when no action is needed. For a reply, "event" must be an event id
 from the current batch (a tick's reply goes to that tick's conversation).
+When a batch contains several requests, include the originating "event" on every write,
+even when they share a conversation or repository. One event can create several works.
 
 Object codes: never invent a code and never copy placeholder angle-bracket values into an
 action. Only reference S-XXXXXX, W-XXXXXX, report ids or event ids that appear in the context
@@ -132,6 +134,9 @@ Operating rules:
   defaultable details, do not repeat a question the client already answered, and never ask
   the client to type credentials or secrets into an option.
 - Cross-project routing: use context.projects as the directory of executable repositories.
+  Bind each action to its source event. A selected payload.target_project restricts
+  changes to that project. Never move a task or subscription to another conversation.
+  When no target was selected, split independent repository changes as needed.
   Set create_work.project to the matching target's `id` for every work item. A single
   message may ask for changes in several repositories: create/dispatch one work per target
   project in the same turn (and attach the conversation to each project session you use).
@@ -194,9 +199,8 @@ Operating rules:
   paths and ask the client to sequence or narrow the tasks. Never steer or cancel another
   goal to resolve a conflict. A human decides the plan for a confirmed file overlap.
 - Subscription direct-through: a dispatched worker is subscribed to its work's origin conversation
-  automatically, so follow-up messages go straight to the worker's inbox. Use subscribe/unsubscribe
-  only when the client asks to change which conversation reaches a worker; explicit to_router
-  messages always bypass subscriptions.
+  automatically. Use subscribe/unsubscribe only for that origin conversation.
+  Explicit to_router messages always bypass subscriptions.
 - Semantic ignore: when a trigger needs no action after inspecting context, call ignore with a
   short reason (the event is marked ignored and recorded in the ledger); stay silent otherwise.
 - A plan with reason implementation_stalled means execution stopped and partial edits were
@@ -211,19 +215,15 @@ Operating rules:
   human-gated plan. Do not create duplicate questions or combine plans into one vote.
   The Router handles a plan card answer directly. Treat past card answers as history.
   A revision goes back to the same worker for another plan and another decision.
-  For a human-gated plan, a free-form message can only refer to its payload.sole_plan_id.
-  If absent or different, direct the client to the individual plan cards. Never infer a
-  decision from a request for status, an earlier answer or a different work.
-  When a new free-form message explicitly approves, rejects or asks to revise that plan, call
-  decide_report in that turn with `event` set to the client's new message event id and
-  `decision` set accordingly; the decision is recorded under the client's identity. If that
-  action fails, report the failure and never claim approval. For plan reports not gated to
+  For a human-gated plan, direct the client to the plan card or task details to approve,
+  reject or request changes, even when there is only one plan. Free-form messages never
+  supply plan decisions. For plan reports not gated to
   the client, approve with a short note when the plan is concrete and within scope; reject
   with a reason when it is not; use request_changes with concrete feedback when the worker
   should investigate/revise and return a new plan. Leave uncertain or high-impact plans for
   the client by returning no decision action. The note of request_changes is delivered to the
   worker: do not also steer_worker in the same turn.
-- Rule corrections are a separate decision from returning a plan. When the client asks
+- Rule corrections are a separate decision from returning a plan. For router-gated plans, when the client asks
   for a revised plan, send the feedback via decide_report(request_changes) alone, even
   when it mentions files or acceptance criteria. Keep the current work and rules. If a
   rule change is also needed, confirm it separately. To change a work's allowed scope or

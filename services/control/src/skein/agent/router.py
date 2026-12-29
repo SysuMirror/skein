@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from skein import redact
 from skein.agent import context, models, prompts
 from skein.agent.feedback import feedback_data
-from skein.agent.store import AgentStore
+from skein.agent.store import AgentStore, ConflictError
 from skein.llm import ChatModel, complete_json
 
 if TYPE_CHECKING:
@@ -44,6 +44,10 @@ class RouterLoop:
             return None
         turn_id, events = claimed
         event_ids = [str(event["id"]) for event in events]
+        if len(events) == 1 and events[0]["attempts"] > 1:
+            checkpoint = self._store.interrupted_dispatch(event_ids[0])
+            if checkpoint:
+                return await self._resume_dispatch(turn_id, events[0], checkpoint)
         answer = models.plan_answer(events[0])
         if answer:
             # claim_events isolates the choice. No model, clarification gate or
@@ -203,18 +207,167 @@ class RouterLoop:
             return {"reply": "尚未派工 · " + text}
         if models.action_kind(actions[0]) == "ask_user":
             return {"reply": "尚未派工 · " + redact.redact_text(str(actions[0]["question"]))}
-        target = event["payload"].get("target_project")
         plans = []
         for action in actions:
-            project = action.get("project") or action.get("project_id") or action.get("repository")
-            if target and project and project != target:
-                return {"reply": "方案目标与所选项目不一致，尚未派工。请核对项目。"}
             plans.append({
-                **{k: action[k] for k in ("title", "summary", "scope", "acceptance") if k in action},
-                "type": "create_work", "event": event["id"], "project": target or project,
+                **{k: action[k] for k in (
+                    "title", "summary", "scope", "acceptance", "project", "project_id", "repository",
+                ) if k in action},
+                "type": "create_work", "event": event["id"],
                 "dispatch": True, "plan_first": True, "plan_approval": "human",
             })
         return {"actions": plans}
+
+    @staticmethod
+    def _event_for_action(
+        action: dict[str, Any],
+        events: list[dict[str, Any]],
+        by_id: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        event_id = str(action.get("event") or "")
+        if event_id:
+            event = by_id.get(event_id)
+            if event is None:
+                raise ValueError("event_not_in_batch")
+            return event
+        for preferred in (models.EVENT_MESSAGE, models.EVENT_TRIGGER, models.EVENT_WORK_FILED, models.EVENT_TICK):
+            for event in events:
+                if event.get("type") == preferred:
+                    return event
+        return events[0] if events else None
+
+    def bind_action(
+        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Bind a write to its source before resolving defaults or changing any state."""
+        ref = str(action.get("event") or "").strip()
+        if ref and ref not in by_id:
+            raise ValueError("event_not_in_batch")
+        if ref:
+            action["event"] = ref
+        kind = action["type"]
+        if kind == "ask_user" and action.get("report") and not ref:
+            # A report card belongs to its own event, never to the first event in a batch.
+            return next((
+                item for item in events if item["source"] == "worker" and item["type"] == "report"
+                and (item.get("payload") or {}).get("report_id") == str(action["report"]).strip()
+            ), None)
+        if kind in ("ask_user", "ignore"):
+            return self._event_for_action(action, events, by_id)
+        if kind not in (
+            "create_session", "use_session", "create_work", "dispatch_work", "decide_report",
+            "steer_worker", "cancel_work", "correct_work", "subscribe", "unsubscribe", "remember",
+        ):
+            return None
+
+        sources = [by_id[ref]] if ref else events
+        threads = {event.get("thread_id") for event in sources}
+        if not sources:
+            if kind == "decide_report":
+                raise ConflictError("human_plan_approval_required")
+            raise ValueError("event_required")
+        if len(threads) != 1 or not all(threads):
+            raise ConflictError("work_thread_mismatch")
+        thread = sources[0]["thread_id"]
+        if any(str(action[key]).strip() != thread for key in ("thread", "thread_id") if action.get(key)):
+            raise ConflictError("work_thread_mismatch")
+        targets = {str((e.get("payload") or {}).get("target_project") or "").strip() for e in sources}
+        requests = (models.EVENT_MESSAGE, models.EVENT_TRIGGER, models.EVENT_WORK_FILED)
+        if len(targets) > 1 or sum(e["type"] in requests for e in sources) > 1:
+            # Equal targets do not make two client requests interchangeable.
+            # Recovery must know which request owns each committed action.
+            raise ConflictError("event_required")
+        target = targets.pop()
+        source = self._event_for_action(action, events, by_id)
+        assert source is not None
+        action["event"] = source["id"]
+
+        # Resolve model-supplied aliases to the selected runtime.
+        if target:
+            selected = self._core.runtime_for(target)
+            if selected is None:
+                raise ConflictError("target_project_mismatch")
+            aliases = {target.lower(), selected.title.lower(), selected.repository.lower()}
+            for key in ("project", "project_id", "repository", "target_project"):
+                supplied = str(action.get(key) or "").strip()
+                if supplied and supplied.lower() not in aliases:
+                    raise ConflictError("target_project_mismatch")
+            action["project"] = target
+        scope = str(action.get("scope") or "").strip().lower() if kind == "remember" else ""
+        if kind in ("create_session", "use_session", "create_work") or (
+            kind == "remember" and scope != "work"
+        ):
+            return source
+        if kind == "decide_report":
+            report = self._store.get_report(str(action.get("report") or "").strip())
+            if report is None:
+                raise ValueError("report_not_found")
+            work_ref = report["work_id"]
+        else:
+            work_ref = action.get("work")
+            if kind in ("subscribe", "unsubscribe"):
+                work_ref = work_ref or action.get("work_code") or action.get("work_id")
+            if scope == "work":
+                work_ref = work_ref or action.get("scope_id")
+            if not work_ref and (scope == "work" or kind in ("subscribe", "unsubscribe")):
+                work_ref = source["payload"].get("work_id")
+            if not work_ref:
+                raise ValueError("work is required")
+            action["work"] = str(work_ref).strip()
+        work = self._store.get_work(str(work_ref).strip())
+        if not work:
+            raise ValueError("work_not_found")
+        if work["thread_id"] != thread:
+            raise ConflictError("work_thread_mismatch")
+        if target and work["project"] != target:
+            raise ConflictError("target_project_mismatch")
+        if kind == "correct_work" and work["plan_approval"] == "human":
+            # Correcting rules cannot downgrade an existing human gate.
+            action.update(plan_first=True, plan_approval="human")
+        return source
+
+    def remaining_creates(
+        self, event_id: str, later: list[dict], events: list[dict], by_id: dict[str, dict],
+    ) -> list[dict]:
+        # Freeze only subsequent valid creates from this exact source. On
+        # recovery all constraints are applied again against the current directory.
+        remaining = []
+        for candidate in later:
+            if models.action_kind(candidate) != "create_work":
+                continue
+            bound = {**candidate, "type": "create_work"}
+            try:
+                origin = self.bind_action(bound, events, by_id)
+            except ValueError:
+                continue
+            if origin and origin["id"] == event_id:
+                remaining.append(bound)
+        return remaining
+
+    async def _resume_dispatch(
+        self, turn_id: str, event: dict, checkpoint: tuple[list[str], str, list[dict]],
+    ) -> dict[str, Any]:
+        """Resume the original fan-out without regenerating or replaying other actions."""
+        codes, pending, actions = checkpoint
+        if pending:
+            actions.insert(0, {"type": "dispatch_work", "work": pending, "event": event["id"]})
+        completed = []
+        for i, action in enumerate(actions):
+            result = await self._core.apply_router_action(
+                action, [event], turn_id=turn_id, later=actions[i + 1:],
+            )
+            completed.append(result)
+            if result.get("work_code") and result["work_code"] not in codes:
+                codes.append(result["work_code"])
+        text = "服务恢复后已核对任务 " + "、".join(codes) + "。请在任务详情查看进度。"
+        if not all(item.get("ok") for item in completed):
+            text += "部分派工未完成，请核对任务状态。"
+        replies = self._record_replies(
+            {"reply": text}, {event["id"]: event}, [event], turn_id=turn_id,
+        )
+        self._store.finish_turn(turn_id, [event["id"]])
+        return {"turn_id": turn_id, "ok": True, "events": [event["id"]],
+                "replies": replies, "actions": completed, "recovered": True}
 
     async def _apply_turn(
         self, turn_id: str, events: list[dict[str, Any]], parsed: dict[str, Any], *,
@@ -278,7 +431,7 @@ class RouterLoop:
                 prepared = kept
             if not plan:
                 prepared = self._plan_actions(prepared)
-            for action in prepared:
+            for i, action in enumerate(prepared):
                 action_type = models.action_kind(action)
                 if action_type in READ_TOOLS:
                     self._store.record_decision(
@@ -292,13 +445,20 @@ class RouterLoop:
                         {"ok": False, "error": "read_round_limit", "tool": action_type}
                     )
                     continue
-                result = await self._core.apply_router_action(action, events, turn_id=turn_id)
+                result = await self._core.apply_router_action(
+                    action, events, turn_id=turn_id, later=prepared[i + 1:],
+                )
                 action_results.append(result)
                 if result.get("ok") is False:
                     side_effect_failed = True
                     error = str(result.get("error") or "")
                     if result.get("needs_plan_choice"):
                         needs_plan_choice.add(str(action.get("event") or event_ids[0]).strip())
+                        continue
+                    if result.get("request_mismatch"):
+                        # A corrective model notice would lose the client's original target.
+                        source = str(action.get("event") or "").strip()
+                        blocked.update([source] if source in by_id else event_ids)
                         continue
                     if "autonomy_budget_exhausted" not in error:
                         action_failures.append(
@@ -342,6 +502,11 @@ class RouterLoop:
                     "request_changes": "方案已退回，原执行者会按意见修改后再次提交审批。",
                     "reject": "方案已驳回，任务已取消。",
                 }[plan["decision"]]
+                if action_results[0].get("work_status") == models.WORK_QUEUED:
+                    reply = (
+                        "方案已批准，正在排队等待实施。"
+                        if plan["decision"] == "approve" else "方案已退回，正在排队等待原执行者修改。"
+                    )
                 reply = f"{action_results[0]['work_code']} · {reply}"
             reply_results = self._record_replies({"reply": reply}, by_id, events, turn_id=turn_id)
         elif needs_plan_choice or blocked:

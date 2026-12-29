@@ -1513,6 +1513,12 @@ class AgentStore:
             for row in rows:
                 if row["thread_id"] != thread_id:
                     continue
+                # Isolate retries: their previous turn may already have created work.
+                if row["attempts"] and not event_ids:
+                    event_ids.append(str(row["id"]))
+                    break
+                if row["attempts"]:
+                    break
                 # A decision or restricted request owns its turn. Never widen
                 # its authority by batching with an ordinary request.
                 if row["type"] == models.EVENT_MESSAGE:
@@ -1562,6 +1568,10 @@ class AgentStore:
                     f" processed_at = ?, updated_at = ? WHERE id IN ({marks})"
                     " AND status = 'processing'",
                     (now, now, *event_ids),
+                )
+                tx.execute(
+                    f"DELETE FROM agent_meta WHERE key IN ({marks})",
+                    tuple("dispatch:" + event_id for event_id in event_ids),
                 )
             tx.execute(
                 "UPDATE turns SET status = 'done', prompt_tokens = ?,"
@@ -1759,6 +1769,8 @@ class AgentStore:
         scope: dict[str, Any] | None = None,
         plan_first: bool = False,
         origin_event_id: str = "",
+        dispatch: bool = False,
+        remaining: list[dict] | None = None,
         project: str = "",
         repository: str = "",
         plan_approval: str = "router",
@@ -1818,8 +1830,38 @@ class AgentStore:
                 " VALUES (?, ?, ?)",
                 (work_id, approver, now),
             )
+            if origin_event_id and remaining is not None:
+                # The work and the exact remaining fan-out share a commit. A crash
+                # during goal comparison must not send the same request to a model again.
+                checkpoint = {"work": work_id, "dispatch": dispatch, "remaining": remaining}
+                tx.execute(
+                    "INSERT OR REPLACE INTO agent_meta(key, value) VALUES (?, ?)",
+                    ("dispatch:" + origin_event_id, json.dumps(checkpoint, ensure_ascii=False)),
+                )
             row = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
         return self._work(row, {work_id: (clean_project, clean_repository)}, {work_id: approver})
+
+    def interrupted_dispatch(self, event_id: str) -> tuple[list[str], str, list[dict]] | None:
+        """Find the last committed work. Never redispatch a run that already started."""
+        rows = self._conn.execute(
+            "SELECT id, code, status FROM works WHERE origin_event_id = ? ORDER BY rowid",
+            (event_id,),
+        ).fetchall()
+        if not rows:
+            return None
+        checkpoint = self._conn.execute(
+            "SELECT value FROM agent_meta WHERE key = ?", ("dispatch:" + event_id,),
+        ).fetchone()
+        # Corrections inherit origin_event_id for history, but only an original
+        # create action owns the cursor for this request.
+        saved = _json_object(checkpoint["value"]) if checkpoint else {}
+        current = next((row for row in rows if row["id"] == saved.get("work")), None)
+        resume = (
+            current and saved.get("dispatch") and current["status"] == models.WORK_OPEN
+            and not self.list_sessions(work_id=current["id"], limit=1)
+        )
+        pending = current["id"] if resume else ""
+        return [row["code"] for row in rows], pending, saved.get("remaining", [])
 
     def get_work(self, ref: str) -> dict[str, Any] | None:
         value = str(ref or "").strip().lstrip("#")
@@ -1848,7 +1890,8 @@ class AgentStore:
             WHERE w.thread_id = ? OR w.id IN (
                 SELECT r.work_id FROM subscriptions s
                 JOIN worker_sessions r ON r.id = s.session_id
-                WHERE s.thread_id = ? AND s.status = 'active'
+                JOIN thread_sessions t ON t.thread_id = s.thread_id
+                WHERE s.thread_id = ? AND s.status = 'active' AND t.session_id = w.session_id
                 AND r.status IN ('active', 'waiting', 'submitted')
             )
             ORDER BY w.updated_at DESC, w.rowid DESC, ws.created_at, ws.rowid
@@ -1896,53 +1939,86 @@ class AgentStore:
         ).fetchall()
         return self._work_list(rows)
 
-    def queued_works(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def queued_works(
+        self, *, limit: int = 50, projects: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Apply capacity before pagination so a saturated project cannot hide other queues."""
+        sql = "SELECT w.* FROM works w"
+        if projects is not None:
+            if not projects:
+                return []
+            sql += " LEFT JOIN work_projects p ON p.work_id = w.id"
+        sql += " WHERE w.status = 'queued'"
+        if projects:
+            sql += " AND COALESCE(p.project, '') IN (" + ",".join("?" for _ in projects) + ")"
         rows = self._conn.execute(
-            "SELECT * FROM works WHERE status = 'queued' ORDER BY updated_at ASC, rowid ASC LIMIT ?",
-            (models.bounded_limit(limit, 50, 100),),
+            sql + " ORDER BY w.updated_at ASC, w.rowid ASC LIMIT ?",
+            (*(projects or ()), models.bounded_limit(limit, 50, 100)),
         ).fetchall()
         return self._work_list(rows)
+
+    def _peer_snapshot(
+        self, targets: list[dict[str, Any]], *, include_open: bool = False,
+    ) -> tuple[list[sqlite3.Row], dict[tuple[str, str], dict]]:
+        """Share live candidates and their latest pairwise evidence across visible cards."""
+        projects = {str(t.get("project") or "") for t in targets}
+        repositories = {str(t.get("repository") or "").lower() for t in targets} - {""}
+        predicates = ["p.project IN (" + ",".join("?" for _ in projects) + ")"]
+        if repositories:
+            predicates.append("LOWER(p.repository) IN (" + ",".join("?" for _ in repositories) + ")")
+        rows = self._conn.execute(
+            "SELECT w.id, w.code, w.title, w.status, w.updated_at, w.scope, w.summary,"
+            " w.acceptance, s.changed_files, p.project, p.repository"
+            " FROM works w JOIN work_projects p ON p.work_id = w.id"
+            " LEFT JOIN submissions s ON s.work_id = w.id AND s.status = 'pending'"
+            " WHERE (w.status IN ('active','waiting','review','queued')"
+            + (" OR w.status = 'open'" if include_open else "")
+            + ") AND (" + " OR ".join(predicates) + ") ORDER BY w.updated_at DESC, w.rowid DESC",
+            (*projects, *repositories),
+        ).fetchall()
+        subjects = {t["id"] for t in targets}
+        ids = subjects.union(row["id"] for row in rows)
+        if len(ids) < 2:
+            return [], {}
+        # Rules are immutable: a correction has a new work ID. Reuse a comparison
+        # in either direction, but only while the other work is still live.
+        marks = ",".join("?" for _ in ids)
+        checks = {}
+        for decision in self._conn.execute(
+            "SELECT work_id, result FROM decisions WHERE action = 'compare_goals' AND actor = 'system'"
+            f" AND work_id IN ({marks}) ORDER BY created_at, rowid", tuple(ids),
+        ):
+            source = decision["work_id"]
+            for other, check in _json_object(decision["result"]).get("checks", {}).items():
+                if source in subjects and other in ids:
+                    checks[source, other] = check
+                if other in subjects:
+                    if check["kind"] == "intent":
+                        check = {**check, "current": check["peer"], "peer": check["current"]}
+                    checks[other, source] = check
+        return rows, checks
 
     def repository_peers(self, work: dict[str, Any], *, include_open: bool = False) -> list[dict[str, Any]]:
         """Private comparison inputs for this target across chats, goals and aliases."""
         if work["status"] in (models.WORK_DONE, models.WORK_CANCELLED):
             return []
+        return self._peers_for(work, *self._peer_snapshot([work], include_open=include_open))
+
+    def _peers_for(
+        self, work: dict[str, Any], rows: list[sqlite3.Row], checks: dict[tuple[str, str], dict],
+    ) -> list[dict[str, Any]]:
         repository = str(work.get("repository") or "").lower()
         project = str(work.get("project") or "")
-        rows = self._conn.execute(
-            "SELECT w.id, w.code, w.title, w.status, w.updated_at, w.scope, w.summary,"
-            " w.acceptance, s.changed_files"
-            " FROM works w JOIN work_projects p ON p.work_id = w.id"
-            " LEFT JOIN submissions s ON s.work_id = w.id AND s.status = 'pending'"
-            " WHERE w.id <> ? AND (w.status IN ('active','waiting','review','queued')"
-            + (" OR w.status = 'open'" if include_open else "")
-            + ") AND ((? <> '' AND LOWER(p.repository) = ?)"
-            " OR ((? = '' OR p.repository = '') AND p.project = ?))"
-            " ORDER BY w.updated_at DESC, w.rowid DESC",
-            (work["id"], repository, repository, repository, project),
-        ).fetchall()
-        if not rows:
-            return []
-        # Rules are immutable: a correction has a new work ID. Reuse a comparison
-        # in either direction, but only while the other work is still live.
-        ids = [work["id"], *(row["id"] for row in rows)]
-        marks = ",".join("?" for _ in ids)
-        checks = {}
-        for decision in self._conn.execute(
-            "SELECT work_id, result FROM decisions WHERE action = 'compare_goals' AND actor = 'system'"
-            f" AND work_id IN ({marks}) ORDER BY created_at, rowid", ids,
-        ):
-            outcomes = _json_object(decision["result"]).get("checks", {})
-            if decision["work_id"] == work["id"]:
-                checks.update(outcomes)
-            elif work["id"] in outcomes:
-                check = outcomes[work["id"]]
-                if check["kind"] == "intent":
-                    check["current"], check["peer"] = check["peer"], check["current"]
-                checks[decision["work_id"]] = check
         pending = self.pending_submission_for_work(work["id"]) if work["status"] == models.WORK_REVIEW else None
         peers = []
         for row in rows:
+            if row["id"] == work["id"]:
+                continue
+            if repository and row["repository"]:
+                if repository != row["repository"].lower():
+                    continue
+            elif project != row["project"]:
+                continue
             scope = _json_object(row["scope"])
             if row["status"] == models.WORK_OPEN and not (scope and work["scope"]):
                 continue
@@ -1953,14 +2029,18 @@ class AgentStore:
             peers.append({
                 **{k: row[k] for k in ("id", "code", "title", "status", "updated_at", "summary")},
                 "acceptance": _json_list(row["acceptance"]), "shared": shared,
-                "check": checks.get(row["id"]) if row["status"] != models.WORK_OPEN else None,
+                "check": checks.get((work["id"], row["id"])) if row["status"] != models.WORK_OPEN else None,
             })
         return peers
 
     def overlapping_works(self, work: dict[str, Any], *, include_open: bool = False) -> list[dict[str, Any]]:
         """Expose scope and intent warnings without exposing other chats' briefs."""
+        return self._overlaps(work, self.repository_peers(work, include_open=include_open))
+
+    @staticmethod
+    def _overlaps(work: dict[str, Any], peers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         overlaps = []
-        for peer in self.repository_peers(work, include_open=include_open):
+        for peer in peers:
             check = peer["check"] or {}
             reason = models.goal_reason(work, peer, check)
             if peer["shared"] is None and not reason:
@@ -2165,8 +2245,8 @@ class AgentStore:
         if statuses:
             clauses.append("status IN (" + ",".join("?" for _ in statuses) + ")")
             params.extend(statuses)
-        # Detail views need stable numbering across retries, including released sessions.
-        no_limit = bool(work_id and limit is None)
+        # Restart recovery and work history must not be truncated by UI page limits.
+        no_limit = limit is None
         if not no_limit:
             params.append(models.bounded_limit(limit, 50, 500))
         rows = self._conn.execute(
@@ -2234,7 +2314,7 @@ class AgentStore:
             " FROM subscriptions AS s"
             " JOIN worker_sessions AS ws ON ws.id = s.session_id"
             " JOIN works AS w ON w.id = ws.work_id"
-            " WHERE s.thread_id = ? AND s.status = 'active'"
+            " WHERE s.thread_id = ? AND s.status = 'active' AND w.thread_id = s.thread_id"
             " AND ws.status IN ('active', 'waiting', 'submitted')"
             " ORDER BY s.created_at ASC",
             (thread_id,),
@@ -2273,6 +2353,14 @@ class AgentStore:
             )
             row = tx.execute("SELECT * FROM session_inbox WHERE id = ?", (inbox_id,)).fetchone()
         return dict(row)
+
+    def runnable_inboxes(self) -> list[str]:
+        """An idle worker may have received input while its project was full."""
+        return [row["session_id"] for row in self._conn.execute(
+            "SELECT DISTINCT i.session_id FROM session_inbox i"
+            " JOIN worker_sessions s ON s.id = i.session_id"
+            " WHERE i.delivered_at IS NULL AND s.status = 'active'"
+        )]
 
     def followups_for_work(self, work_id: str) -> dict[str, Any]:
         """Bounded delivery receipt for the current worker, never a completion claim."""
@@ -2444,22 +2532,24 @@ class AgentStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def consume_inbox(self, session_id: str) -> list[dict[str, Any]]:
-        now = time.time()
-        with self.tx() as tx:
-            rows = tx.execute(
-                "SELECT * FROM session_inbox WHERE session_id = ? AND delivered_at IS NULL"
-                " ORDER BY created_at ASC, rowid ASC",
-                (session_id,),
-            ).fetchall()
-            if not rows:
-                return []
+    @staticmethod
+    def _consume_inbox_tx(tx: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+        rows = tx.execute(
+            "SELECT * FROM session_inbox WHERE session_id = ? AND delivered_at IS NULL"
+            " ORDER BY created_at ASC, rowid ASC",
+            (session_id,),
+        ).fetchall()
+        if rows:
             ids = [str(row["id"]) for row in rows]
             marks = ",".join("?" for _ in ids)
             tx.execute(
-                f"UPDATE session_inbox SET delivered_at = ? WHERE id IN ({marks})", (now, *ids)
+                f"UPDATE session_inbox SET delivered_at = ? WHERE id IN ({marks})", (time.time(), *ids)
             )
         return [dict(row) for row in rows]
+
+    def consume_inbox(self, session_id: str) -> list[dict[str, Any]]:
+        with self.tx() as tx:
+            return self._consume_inbox_tx(tx, session_id)
 
     def clear_inbox(self, session_id: str) -> int:
         with self.tx() as tx:
@@ -2593,6 +2683,93 @@ class AgentStore:
         ).fetchall()
         return [self._report(row) for row in rows]
 
+    @staticmethod
+    def _transition_tx(
+        tx: sqlite3.Connection, work_id: str, session_id: str, *,
+        work_from: str, session_from: str, work_to: str, session_to: str, now: float,
+    ) -> None:
+        """Compare and move both subjects or roll back their decision as well."""
+        changed = tx.execute(
+            "UPDATE works SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+            (work_to, now, work_id, work_from),
+        )
+        if changed.rowcount != 1:
+            raise ConflictError("work_state_changed")
+        changed = tx.execute(
+            "UPDATE worker_sessions SET status = ?, updated_at = ?"
+            " WHERE id = ? AND work_id = ? AND status = ?",
+            (session_to, now, session_id, work_id, session_from),
+        )
+        if changed.rowcount != 1:
+            raise ConflictError("worker_state_changed")
+
+    def stop_work(
+        self, work_id: str, session_id: str, *, actor: str, note: str, failed: bool = False,
+    ) -> None:
+        """Close every outstanding decision in the same transaction as cancellation/failure."""
+        now = time.time()
+        with self.tx() as tx:
+            work = tx.execute("SELECT status FROM works WHERE id = ?", (work_id,)).fetchone()
+            if not work or work["status"] in (models.WORK_DONE, models.WORK_CANCELLED):
+                raise ConflictError("work_already_closed")
+            run = tx.execute(
+                "SELECT id, status FROM worker_sessions WHERE work_id = ?"
+                " AND status IN ('active','waiting','submitted')", (work_id,),
+            ).fetchone()
+            if (run["id"] if run else "") != session_id:
+                raise ConflictError("worker_state_changed")
+            if run:
+                self._transition_tx(
+                    tx, work_id, session_id, work_from=work["status"], session_from=run["status"],
+                    work_to=models.WORK_OPEN if failed else models.WORK_CANCELLED,
+                    session_to=models.SESSION_FAILED if failed else models.SESSION_RELEASED, now=now,
+                )
+            else:
+                tx.execute("UPDATE works SET status = 'cancelled', updated_at = ? WHERE id = ?", (now, work_id))
+            tx.execute(
+                "UPDATE reports SET status = 'rejected', decision = 'reject', decision_note = ?,"
+                " decided_by = ?, decided_at = ?, updated_at = ? WHERE work_id = ? AND status = 'open'",
+                (note[:2000], actor[:200], now, now, work_id),
+            )
+            tx.execute(
+                "UPDATE submissions SET status = 'rejected', reviewed_by = ?, review_note = ?,"
+                " reviewed_at = ?, updated_at = ? WHERE work_id = ? AND status = 'pending'",
+                (actor[:200], note[:2000], now, now, work_id),
+            )
+
+    def continue_queued(self, work_id: str, session_id: str) -> tuple[dict, dict, list[dict]]:
+        """Claim a continuation using the original session and its durable verdict."""
+        with self.tx() as tx:
+            prior = tx.execute(
+                "SELECT status FROM worker_sessions WHERE id = ? AND work_id = ?",
+                (session_id, work_id),
+            ).fetchone()
+            if prior and prior["status"] == models.SESSION_WAITING:
+                row = tx.execute(
+                    "SELECT * FROM reports WHERE session_id = ? AND kind = 'plan'"
+                    " ORDER BY created_at DESC, rowid DESC LIMIT 1", (session_id,),
+                ).fetchone()
+                if not row or row["status"] not in (models.REPORT_APPROVED, models.REPORT_REVISING):
+                    raise ConflictError("plan_not_decided")
+                verdict = self._report(row)
+            elif prior and prior["status"] == models.SESSION_SUBMITTED:
+                row = tx.execute(
+                    "SELECT * FROM submissions WHERE session_id = ?"
+                    " ORDER BY created_at DESC, rowid DESC LIMIT 1", (session_id,),
+                ).fetchone()
+                if not row or row["status"] != models.SUBMISSION_REVISING:
+                    raise ConflictError("submission_not_revising")
+                verdict = self._submission(row)
+            else:
+                raise ConflictError("worker_state_changed")
+            self._transition_tx(
+                tx, work_id, session_id, work_from=models.WORK_QUEUED, session_from=prior["status"],
+                work_to=models.WORK_ACTIVE, session_to=models.SESSION_ACTIVE, now=time.time(),
+            )
+            session = tx.execute("SELECT * FROM worker_sessions WHERE id = ?", (session_id,)).fetchone()
+            inbox = self._consume_inbox_tx(tx, session_id)
+        return self._session(session), verdict, inbox
+
     def resolve_report(
         self,
         report_id: str,
@@ -2619,6 +2796,14 @@ class AgentStore:
                 " JOIN works AS w ON w.id = r.work_id WHERE r.id = ?",
                 (report_id,),
             ).fetchone()
+            if row["kind"] == models.REPORT_PLAN:
+                rejected = status == models.REPORT_REJECTED
+                self._transition_tx(
+                    tx, row["work_id"], row["session_id"],
+                    work_from=models.WORK_WAITING, session_from=models.SESSION_WAITING,
+                    work_to=models.WORK_CANCELLED if rejected else models.WORK_QUEUED,
+                    session_to=models.SESSION_RELEASED if rejected else models.SESSION_WAITING, now=now,
+                )
         return self._report(row)
 
     def create_submission(
@@ -2818,6 +3003,19 @@ class AgentStore:
             row = tx.execute(
                 "SELECT * FROM submissions WHERE id = ?", (submission_id,)
             ).fetchone()
+            targets = {
+                models.SUBMISSION_APPROVED: models.WORK_DONE,
+                models.SUBMISSION_REJECTED: models.WORK_CANCELLED,
+                models.SUBMISSION_REVISING: models.WORK_QUEUED,
+            }
+            self._transition_tx(
+                tx, row["work_id"], row["session_id"],
+                work_from=models.WORK_REVIEW, session_from=models.SESSION_SUBMITTED,
+                work_to=targets[status],
+                session_to=(models.SESSION_SUBMITTED if status == models.SUBMISSION_REVISING
+                            else models.SESSION_RELEASED),
+                now=now,
+            )
         return self._submission(row)
 
     def set_verification_rerun(
@@ -2928,12 +3126,41 @@ class AgentStore:
     def recent_decisions(self, *, limit: int = 6) -> list[dict[str, Any]]:
         return self.list_decisions(limit=models.bounded_limit(limit, 6, 50))
 
-    def open_plans(self, thread_id: str = "") -> list[dict[str, Any]]:
+    def todo_reports(self) -> list[dict[str, Any]]:
+        """One row per open decision, without hydrating proposals or chat cards."""
+        return [dict(row) for row in self._conn.execute(
+            "SELECT r.id, r.kind, r.summary, r.created_at, w.id AS work_id, w.code AS work_code,"
+            " w.thread_id, w.session_id, p.code AS session_code, p.title AS session_title"
+            " FROM reports r JOIN works w ON w.id = r.work_id"
+            " JOIN project_sessions p ON p.id = w.session_id"
+            " WHERE r.status = 'open' AND r.kind <> 'progress' ORDER BY r.created_at, r.rowid"
+        )]
+
+    def todo_submissions(self) -> list[dict[str, Any]]:
+        """Fetch the current review gates and outstanding follow-ups together."""
+        rows = self._conn.execute(
+            "SELECT s.id, s.verification, s.scope_check, s.created_at, w.title,"
+            " w.id AS work_id, w.code AS work_code, w.thread_id, w.session_id,"
+            " p.code AS session_code, p.title AS session_title,"
+            " (SELECT COUNT(*) FROM session_inbox i JOIN worker_sessions ws ON ws.id = i.session_id"
+            " WHERE ws.work_id = w.id AND ws.status IN ('active','waiting','submitted')"
+            " AND i.delivered_at IS NULL) AS pending_followups"
+            " FROM works w JOIN submissions s ON s.work_id = w.id AND s.status = 'pending'"
+            " JOIN project_sessions p ON p.id = w.session_id"
+            " WHERE w.status = 'review' ORDER BY w.updated_at DESC, w.rowid DESC LIMIT 200"
+        )
+        return [
+            {**dict(row), "verification": _json_object(row["verification"]),
+             "scope_check": _json_object(row["scope_check"])}
+            for row in rows
+        ]
+
+    def open_plans(self, thread_id: str = "", *, report_id: str = "") -> list[dict[str, Any]]:
         """Use the original worker event and current waiting subjects as the authority."""
         rows = self._conn.execute(
             "SELECT r.id AS report_id, r.summary, r.proposal, r.created_at, e.id AS event_id, w.thread_id,"
             " w.id AS work_id, w.code AS work_code, w.title AS work_title,"
-            " p.project, p.repository, a.approver"
+            " p.project, p.repository, a.approver, w.scope, w.summary AS work_summary, w.acceptance"
             " FROM reports r JOIN works w ON w.id = r.work_id"
             " JOIN worker_sessions s ON s.id = r.session_id AND s.work_id = w.id"
             " JOIN events e ON e.source = 'worker' AND e.external_id = CONCAT('report:', r.id)"
@@ -2942,18 +3169,76 @@ class AgentStore:
             " JOIN work_plan_approval a ON a.work_id = w.id"
             " WHERE r.kind = 'plan' AND r.status = 'open' AND w.status = 'waiting' AND s.status = 'waiting'"
             + (" AND w.thread_id = ?" if thread_id else "")
+            + (" AND r.id = ?" if report_id else "")
             + " ORDER BY r.created_at, r.rowid",
-            (thread_id,) if thread_id else (),
+            tuple(value for value in (thread_id, report_id) if value),
         )
         return [dict(row) for row in rows]
 
-    def list_questions(self, thread_id: str = "", *, for_answer: str = "") -> list[dict[str, Any]]:
+    def _question_source(self, question_id: str) -> tuple[str, str] | None:
+        """Resolve the one event whose aliases and pending votes must be checked."""
+        prefix = models.plan_question_id("")
+        if question_id.startswith(prefix):
+            report_id = question_id[len(prefix):]
+            row = self._conn.execute(
+                "SELECT id FROM events WHERE source = 'worker' AND external_id = ? AND type = 'report'",
+                (f"report:{report_id}",),
+            ).fetchone()
+            if row and report_id:
+                return row["id"], report_id
+        # Old cards and clarifications only store their random ID inside JSON.
+        # Narrow the ledger on both SQL dialects, then compare the exact decoded field.
+        rows = self._conn.execute(
+            "SELECT id, event_id, report_id, result FROM decisions WHERE action = 'ask_user'"
+            " AND (id = ? OR INSTR(result, ?) > 0) ORDER BY created_at, rowid",
+            (question_id, json.dumps(question_id, ensure_ascii=False)),
+        )
+        for row in rows:
+            result = _json_object(row["result"])
+            if row["event_id"] and result.get("ok", True) and (result.get("question_id") or row["id"]) == question_id:
+                return row["event_id"], row["report_id"]
+        return None
+
+    def question_for_answer(self, question_id: str) -> dict[str, Any] | None:
+        if not question_id:
+            return None
+        return next(iter(self.list_questions(for_answer=question_id)), None)
+
+    def _pending_plan_votes(
+        self, plans: list[dict[str, Any]], aliases: dict[str, dict[str, dict]], answered: dict[str, str],
+    ) -> set[str]:
+        """An in-flight vote hides both the current card and any earlier aliases."""
+        ids = list({
+            answered[qid] for plan in plans
+            for qid in (models.plan_question_id(plan["report_id"]), *aliases.get(plan["event_id"], {}))
+            if answered.get(qid)
+        })
+        pending = set()
+        for start in range(0, len(ids), 400):
+            batch = ids[start:start + 400]
+            marks = ",".join("?" for _ in batch)
+            pending.update(row["id"] for row in self._conn.execute(
+                f"SELECT id FROM events WHERE status IN ('pending', 'processing') AND id IN ({marks})",
+                batch,
+            ))
+        return pending
+
+    def list_questions(
+        self, thread_id: str = "", *, for_answer: str = "", include_plans: bool = True,
+    ) -> list[dict[str, Any]]:
         """Ordinary clarifications come from the ledger, human approvals from live plans.
 
         A plan can arrive without a model reply, with duplicate questions or in a
         batch with other plans. Its identity and choices always come from the report.
         Submission questions, including older cards, are audit history only.
         """
+        event_id, target_report = "", ""
+        if for_answer:
+            source = self._question_source(for_answer)
+            if not source:
+                return []
+            event_id, target_report = source
+            include_plans = bool(target_report)
         rows = self._conn.execute(
             "SELECT d.id AS decision_id, d.action AS action, d.args AS args,"
             " d.result AS result, d.event_id AS event_id, d.created_at AS created_at,"
@@ -2962,8 +3247,10 @@ class AgentStore:
             " WHERE d.action IN ('ask_user', 'answer_question')"
             " AND NOT (e.source = 'worker' AND e.type = 'submission')"
             + (" AND e.thread_id = ?" if thread_id else "")
+            + (" AND d.event_id = ?" if event_id else "")
+            + ("" if include_plans else " AND d.report_id = ''")
             + " ORDER BY d.created_at ASC, d.rowid ASC",
-            (thread_id,) if thread_id else (),
+            tuple(value for value in (thread_id, event_id) if value),
         ).fetchall()
         answered: dict[str, str] = {}
         aliases: dict[str, dict[str, dict]] = {}
@@ -2985,7 +3272,7 @@ class AgentStore:
                     "report_id": row["report_id"], "options": args.get("options") or [],
                 }
                 continue
-            if question_id in answered:
+            if question_id in answered or (for_answer and question_id != for_answer):
                 continue
             options = []
             for option in args.get("options") or []:
@@ -3007,7 +3294,21 @@ class AgentStore:
                 "allow_text": bool(args.get("allow_text", True)) or not options,
                 "created_at": float(row["created_at"] or 0),
             })
-        for plan in self.open_plans(thread_id):
+        if not include_plans:
+            return items
+        plans = [
+            plan for plan in self.open_plans(thread_id, report_id=target_report)
+            if plan["approver"] == "human" or plan["event_id"] in aliases
+        ]
+        if not plans:
+            return items
+        pending = self._pending_plan_votes(plans, aliases, answered)
+        # Answers validate choices and scope. Peer evidence is display-only.
+        snapshot = None if for_answer else self._peer_snapshot([
+            {"id": plan["work_id"], "project": plan["project"], "repository": plan["repository"]}
+            for plan in plans
+        ])
+        for plan in plans:
             report_id = plan["report_id"]
             legacy = {
                 qid: ref for qid, ref in aliases.get(plan["event_id"], {}).items()
@@ -3016,20 +3317,23 @@ class AgentStore:
             if plan.pop("approver") != "human" and not legacy:
                 continue
             question_id = models.plan_question_id(report_id)
+            if for_answer and for_answer != question_id and for_answer not in legacy:
+                continue
             # Hide an in-flight answer. If it failed and the plan is still open,
             # keep a usable decision card instead of losing the approval entry.
-            if any(
-                qid in answered and (self.get_event(answered[qid]) or {}).get("status")
-                in (models.EVENT_PENDING, models.EVENT_PROCESSING)
-                for qid in (question_id, *legacy)
-            ):
+            if any(answered.get(qid) in pending for qid in (question_id, *legacy)):
                 continue
             # Project live warnings onto the card so closed peers disappear and
             # later arrivals show up without altering the worker's original report.
-            work = self.get_work(plan["work_id"])
-            overlaps = self.overlapping_works(work) if work else []
+            work = {
+                "id": plan["work_id"], "title": plan["work_title"], "status": models.WORK_WAITING,
+                "project": plan["project"], "repository": plan["repository"],
+                "summary": plan.pop("work_summary"), "acceptance": _json_list(plan.pop("acceptance")),
+                "scope": _json_object(plan.pop("scope")),
+            }
+            overlaps = self._overlaps(work, self._peers_for(work, *snapshot)) if snapshot else []
             prefix = models.coordination_note(overlaps, evidence=True)
-            warning = models.plan_scope_warning(_json_object(plan.pop("proposal")), work["scope"] if work else {})
+            warning = models.plan_scope_warning(_json_object(plan.pop("proposal")), work["scope"])
             prompt = " ".join(filter(None, [warning, prefix, plan.pop("summary")]))
             form = models.plan_question(plan["work_code"], prompt)
             if for_answer in legacy and for_answer != question_id:
@@ -3344,6 +3648,9 @@ class AgentStore:
             "submissions": by("submissions", "status"),
             "events": by("events", "type"),
             "events_pending": self.pending_event_count(),
+            "events_processing": int(self._conn.execute(
+                "SELECT COUNT(*) AS total FROM events WHERE status = 'processing'"
+            ).fetchone()["total"]),
             "events_failed": self.failed_event_count(),
             "reports_open": int(
                 self._conn.execute(

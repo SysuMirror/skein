@@ -7,6 +7,8 @@ its router under ``/internal/agent`` and runs its loops in the app lifespan.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,8 @@ from skein.background import TaskSupervisor
 from skein.middlewares import BodyLimit, SameSiteOnly
 from skein.project_hub import Hub
 from skein.projects import register_project_runtime
+
+log = logging.getLogger(__name__)
 
 
 def create_app(
@@ -93,9 +97,9 @@ def create_app(
         return {"status": "ready"}
 
     @app.get("/metrics")
-    def prometheus() -> PlainTextResponse:
+    async def prometheus() -> PlainTextResponse:
         return PlainTextResponse(
-            metrics.render(agent.store.metrics()), media_type="text/plain; version=0.0.4"
+            metrics.render(agent.metrics()), media_type="text/plain; version=0.0.4"
         )
 
     @app.get("/api/session")
@@ -148,6 +152,11 @@ def create_app(
             supervisor.spawn(run_watchdog(), name="watchdog")
 
     async def shutdown() -> None:
+        for instance in instances:
+            try:
+                await asyncio.wait_for(instance.drain(), timeout=5)
+            except asyncio.TimeoutError:
+                log.warning("router still busy at shutdown; recovery will resume the turn")
         await supervisor.shutdown()
         close = getattr(authenticator, "aclose", None)
         if callable(close):
