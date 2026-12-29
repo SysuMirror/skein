@@ -230,6 +230,32 @@ def _scoped_decisions(
     return out
 
 
+def build_plan_context(
+    store: AgentStore, event: dict, projects: list[dict], *, thread_messages: int = 12,
+) -> dict[str, Any]:
+    """Planning needs the user's request, earlier conversation and project directory.
+
+    Do not load ambient work, architecture or future instructions. The assigned
+    worker inspects its own repository and checks peers after the target is bound.
+    """
+    payload = event["payload"]
+    anchor = payload.get("message_id")
+    history = store.model_history(
+        event["thread_id"], before=anchor, limit=min(thread_messages, 12),
+    ) if anchor else []
+    return {
+        "events": [{
+            "id": event["id"], "text": event["text"],
+            "payload": {"target_project": payload.get("target_project", "")},
+        }],
+        "messages": [
+            {"role": m["role"], "content": _clip(m["content"], MAX_MESSAGE_CHARS)}
+            for m in history if m["role"] in ("user", "assistant")
+        ],
+        "projects": projects,
+    }
+
+
 def build_router_context(
     store: AgentStore,
     events: list[dict[str, Any]],
@@ -498,4 +524,4 @@ def render_for_prompt(context: dict[str, Any]) -> str:
     return json.dumps(context, ensure_ascii=False, separators=(",", ":"))
 
 
-__all__ = ["DEFAULT_MAX_CHARS", "build_router_context", "focus_session_ids", "render_for_prompt"]
+__all__ = ["DEFAULT_MAX_CHARS", "build_plan_context", "build_router_context", "focus_session_ids", "render_for_prompt"]

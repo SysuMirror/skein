@@ -1129,9 +1129,11 @@ class AgentStore:
         ).fetchall()
         return [self._message(row) for row in rows]
 
-    def model_history(self, thread_id: str, *, after: str = "", limit: int = 12) -> list[dict[str, Any]]:
+    def model_history(
+        self, thread_id: str, *, after: str = "", before: str = "", limit: int = 12,
+    ) -> list[dict[str, Any]]:
         """Keep quoted forum evidence out of future tool-enabled turns and summaries."""
-        messages = self.thread_messages(thread_id, after=after, limit=limit)
+        messages = self.thread_messages(thread_id, after=after, before=before, limit=limit)
         for message in messages:
             if message["channel"] == models.FEEDBACK_SOURCE and message["role"] == "assistant":
                 message["content"] = "已完成反馈的只读研判。后续操作需由用户另行指定。"

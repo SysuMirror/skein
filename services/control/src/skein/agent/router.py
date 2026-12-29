@@ -59,19 +59,7 @@ class RouterLoop:
             outcome = self._store.fail_turn(turn_id, event_ids, error)
             return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids, **outcome}
         try:
-            summary = getattr(self._core, "architecture_summary", None)
-            architecture = summary() if callable(summary) else None
-            directory = getattr(self._core, "project_summaries", None)
-            projects = directory(events) if callable(directory) else None
-            bundle = context.build_router_context(
-                self._store,
-                events,
-                thread_messages=int(getattr(self._core, "thread_messages", 12)),
-                memory_inline=int(getattr(self._core, "memory_inline", 12)),
-                architecture=architecture,
-                workspace=getattr(self._core, "workspace", None) or None,
-                projects=projects or None,
-            )
+            bundle = {}
             mode = models.request_mode(events[0])
             evidence_id = events[0]["payload"].get("feedback_event_id")
             if mode == "investigate" and evidence_id:
@@ -87,12 +75,28 @@ class RouterLoop:
                     }, ensure_ascii=False)},
                 ]
             elif mode == "plan":
-                # Do not advertise the general Router's incompatible action menu.
+                bundle = context.build_plan_context(
+                    self._store, events[0], self._core.project_summaries(),
+                    thread_messages=self._core.thread_messages,
+                )
                 messages = [
                     {"role": "system", "content": prompts.PLAN_REQUEST},
                     {"role": "user", "content": "Workspace context:\n" + context.render_for_prompt(bundle)},
                 ]
             else:
+                summary = getattr(self._core, "architecture_summary", None)
+                architecture = summary() if callable(summary) else None
+                directory = getattr(self._core, "project_summaries", None)
+                projects = directory(events) if callable(directory) else None
+                bundle = context.build_router_context(
+                    self._store,
+                    events,
+                    thread_messages=int(getattr(self._core, "thread_messages", 12)),
+                    memory_inline=int(getattr(self._core, "memory_inline", 12)),
+                    architecture=architecture,
+                    workspace=getattr(self._core, "workspace", None) or None,
+                    projects=projects or None,
+                )
                 messages = prompts.router_messages(context.render_for_prompt(bundle))
                 if mode == "investigate":
                     messages[0]["content"] += "\n" + prompts.INVESTIGATION
@@ -605,22 +609,7 @@ class RouterLoop:
         client = self._model_client
         assert client is not None
         model = str(getattr(self._core, "model", "") or self._fallback_model)
-        reply = await complete_json(
-            client,
-            model,
-            messages,
-            repair=lambda _issue, text: [
-                *messages,
-                {"role": "assistant", "content": text},
-                {
-                    "role": "user",
-                    "content": (
-                        "Return only the JSON object described in the system"
-                        " prompt, with replies and actions. No prose."
-                    ),
-                },
-            ],
-        )
+        reply = await complete_json(client, model, messages)
         return reply.value, reply.text, reply.prompt_tokens, reply.completion_tokens
 
     def _record_replies(

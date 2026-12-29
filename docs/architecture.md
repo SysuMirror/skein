@@ -151,6 +151,11 @@ If no worker receives the message, it stays pending for the Router. The Router t
 `S-XXXXXX` code, attached session, `search`/`inspect`, or a new `create_session`; ambiguous
 messages call for clarification.
 
+**Planning context.** A plan request uses the current event once, the project directory
+and up to twelve earlier messages ending before the request. Later messages, unrelated
+work and architecture snapshots stay out of that prompt. A malformed answer must be
+repaired as a whole before a work item can be created.
+
 **Choosing a repository.** A message can span repositories when no target is selected.
 The Router creates one work item per target from `context.projects`. With a selection,
 `create_work` inherits any omitted target and a conflicting target is refused. Actions

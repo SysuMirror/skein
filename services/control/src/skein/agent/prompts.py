@@ -300,6 +300,7 @@ For a clear goal, return one JSON object with just one create_work per requested
 {"actions":[{"type":"create_work","project":"id from projects","title":"short goal",
 "summary":"requirements and constraints","scope":{"allow":["path"],"deny":[]},
 "acceptance":["checkable outcome"]}]}
+Use valid JSON strings. Use Chinese corner quotes 「」 for quoted UI labels in Chinese.
 Keep explicitly named file paths exact. Never broaden a stated scope. Preserve constraints
 and alternatives to compare. Omit project only in a single workspace without projects.
 The server handles grouping, assignment and mandatory human approval. No other actions,

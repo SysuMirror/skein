@@ -46,12 +46,14 @@ def parse_json_object(text: str) -> dict | None:
     index = raw.find("{")
     while index >= 0:
         try:
-            candidate, _ = decoder.raw_decode(raw, index)
+            candidate, end = decoder.raw_decode(raw, index)
         except ValueError:
-            candidate = None
+            # A broken envelope may contain valid nested examples. Never
+            # promote one to a standalone action. Request a complete repair.
+            return None
         if isinstance(candidate, dict) and ("reply" in candidate or "actions" in candidate):
             return candidate
-        index = raw.find("{", index + 1)
+        index = raw.find("{", end)
     return None
 
 
@@ -61,7 +63,10 @@ def _default_repair(messages: list[dict], text: str) -> list[dict]:
         {"role": "assistant", "content": text},
         {
             "role": "user",
-            "content": "Return only the JSON object described in the system prompt. No prose.",
+            "content": (
+                "Return only the complete JSON object described in the system prompt. "
+                "Escape double quotes and newlines inside strings. No prose or code fences."
+            ),
         },
     ]
 
