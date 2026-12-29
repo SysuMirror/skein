@@ -152,7 +152,9 @@ and `%% @review` annotation threads. Replies are validated (`.mmd` paths and siz
 diagram family per file name, annotation kinds) and repaired once before the run is marked
 `failed` with a visible message. No model gateway configured means a failed run with a
 clear error, never guessed diagrams. Repository access is read-only and repository code is
-never executed. When the control plane's egress needs an HTTP proxy for the raw file CDN, set
+never executed. Public repositories stream the source archive without API calls; the policy's
+`token_file` also authenticates native modeling so private repositories use an authenticated
+source archive. When the control plane's egress needs an HTTP proxy for the raw file CDN, set
 an optional `modeling.proxy` (`http://` or `https://`) in the policy; it applies to native
 modeling fetches only.
 

@@ -410,11 +410,25 @@ def _archive_entries(fileobj) -> tuple[list[str], dict[str, str]]:
     return manifest, texts
 
 
-async def _archive_context(repository: str, sha: str) -> dict[str, Any]:
-    """Stream the repository source archive (codeload) with zero GitHub API calls."""
-    url = f"https://codeload.github.com/{repository}/tar.gz/{sha}"
+async def _archive_context(
+    repository: str, sha: str, *, api_base: str = "https://api.github.com", token: str = "",
+) -> dict[str, Any]:
+    """Stream the repository source archive; authenticated tarball API when a token is set."""
+    api_base = api_base.rstrip("/")
+    if token:
+        url = f"{api_base}/repos/{repository}/tarball/{sha}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "skein-modeling",
+            "Authorization": "Bearer " + token,
+        }
+    else:
+        url = f"https://codeload.github.com/{repository}/tar.gz/{sha}"
+        headers = {"User-Agent": "skein-modeling"}
     timeout = httpx.Timeout(connect=10.0, read=240.0, write=10.0, pool=10.0)
-    async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout, trust_env=False, follow_redirects=True, headers=headers,
+    ) as client:
         with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as tmp:
             async with client.stream("GET", url) as response:
                 if response.status_code != 200:
@@ -445,7 +459,7 @@ async def repository_context(
     """Read-only repository snapshot: full manifest plus bounded interesting file text."""
     if _raw_base(api_base):
         try:
-            return await _archive_context(repository, sha)
+            return await _archive_context(repository, sha, api_base=api_base, token=token)
         except (httpx.HTTPError, tarfile.TarError, OSError, EOFError, ValueError):
             pass
     return await _api_context(repository, sha, api_base=api_base, token=token, proxy=proxy)
