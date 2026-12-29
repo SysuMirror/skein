@@ -872,6 +872,35 @@ def test_direct_rule_correction_still_works_with_a_waiting_plan(tmp_path):
 # ---------------- 16 delivery requirement split and preview eligibility ----------------
 
 
+def test_fanout_acceptance_is_scoped_before_and_after_sibling_dispatch(tmp_path):
+    from skein.agent import acceptance
+
+    with make_core(tmp_path) as (core, store, _):
+        thread, session = make_thread_session(core)
+        shared = "Rename the login label in auth. Add a paragraph in web."
+        event, _ = core.post_message(thread["id"], shared, actor="u1")
+
+        def create(project, text, remaining):
+            return store.create_work(
+                session_id=session["id"], thread_id=thread["id"], title=project,
+                project=project, summary=text, origin_event_id=event["id"], remaining=remaining,
+            )
+
+        def requirements(work):
+            return acceptance.requirements_for(store, _snapshot(core, work), "")
+
+        first = create("auth", "Rename the login label", [{"type": "create_work", "project": "web"}])
+        assert requirements(first) == [first["summary"]]
+        second = create("web", "Add a paragraph", [])
+        assert requirements(first) == [first["summary"]]
+        assert requirements(second) == [second["summary"]]
+
+        # A single assignment still retains original details missing from its summary.
+        event, _ = core.post_message(thread["id"], "Rename the label but retain autofill.", actor="u1")
+        single = create("auth", "Rename the label", [])
+        assert requirements(single) == ["Rename the label but retain autofill."]
+
+
 def test_delivery_requirement_is_not_a_functional_acceptance_criterion(tmp_path):
     from skein.agent import acceptance
     from skein.agent.delivery import Delivery

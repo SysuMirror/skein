@@ -182,6 +182,11 @@ one `decide_report` through the usual permission checks and decision ledger. Oth
 events remain queued. Returning a plan preserves the work, its rules and its worker.
 Changing those rules requires a separate confirmation.
 
+Case generation and acceptance share one requirements list. A single target retains
+the original message. For a request dispatched to multiple projects, each worker
+uses its own brief, criteria and chronological corrections. The existing dispatch
+checkpoint covers siblings still being created, before their target rows exist.
+
 ```text
 Conversation → shared queue → Router ┬─ free text → scoped actions ──────┐
                                     └─ plan card → report decision ────┴→ shared ledger

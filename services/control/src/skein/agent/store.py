@@ -2493,6 +2493,23 @@ class AgentStore:
                 return result["target_sha"], result["head_sha"]
         return None
 
+    def acceptance_request(self, work: models.WorkSnapshot) -> str:
+        """Use the full request only if it belongs to this target alone."""
+        if not work.origin_event_id:
+            return ""
+        row = self._conn.execute(
+            "SELECT e.text, m.value AS checkpoint FROM events e"
+            " LEFT JOIN agent_meta m ON m.key = ? WHERE e.id = ? AND e.type = ?"
+            " AND NOT EXISTS (SELECT 1 FROM works w JOIN work_projects p ON p.work_id = w.id"
+            " WHERE w.origin_event_id = e.id AND p.project <> ?)",
+            ("dispatch:" + work.origin_event_id, work.origin_event_id, models.EVENT_MESSAGE, work.project),
+        ).fetchone()
+        # The first worker can start preparing cases while the Router is still
+        # dispatching siblings. The existing crash-recovery cursor covers that gap.
+        if not row or _json_object(row["checkpoint"]).get("remaining"):
+            return ""
+        return str(row["text"])
+
     def acceptance_updates(self, session_id: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT coalesce(nullif(e.text, ''), i.text) AS text, i.created_at AS at FROM session_inbox i"

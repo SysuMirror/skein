@@ -160,8 +160,7 @@ async def revision_gap(
 
 
 def requirements_for(store: Any, work: models.WorkSnapshot, session_id: str) -> list[str]:
-    original = store.get_event(work.origin_event_id) if work.origin_event_id else None
-    request = original["text"] if original and original["type"] == models.EVENT_MESSAGE else ""
+    request = store.acceptance_request(work)
     texts = [request or work.summary or work.title, *work.acceptance]
     texts.extend(store.acceptance_updates(session_id))
     functional = [
