@@ -396,7 +396,11 @@ class Hub:
             raise ValueError("模型网关未配置，无法使用内置架构建模")
         if self._model is None:
             self._model = build_model_client(
-                replace(profile, timeout=max(profile.timeout, modeling.MODEL_TIMEOUT))
+                replace(
+                    profile,
+                    timeout=max(profile.timeout, modeling.MODEL_TIMEOUT),
+                    max_tokens=max(profile.max_tokens, modeling.MODEL_MAX_TOKENS),
+                )
             )
         token = ""
         token_file = self.policy.get("token_file")

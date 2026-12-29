@@ -33,6 +33,7 @@ MAX_DIAGRAM_CHARS = 8_000
 FETCH_CONCURRENCY = 6
 GENERATE_CONCURRENCY = 3
 MODEL_TIMEOUT = 240.0
+MODEL_MAX_TOKENS = 4096
 
 SKIP_DIRS = {
     ".git", ".github", ".venv", "venv", "node_modules", "vendor", "third_party",
@@ -86,7 +87,7 @@ ANNOTATION_KINDS = (
 
 PLAN_SYSTEM = """\
 你是架构建模器。按“架构驱动开发（ADD）/ arch-modeling”规范阅读仓库，为它规划 .arch/ 下的活体架构图谱（Mermaid）。
-只输出一个 JSON 对象，不要任何解释或 Markdown 围栏：
+只输出一个 JSON 对象，不要任何解释或 Markdown 围栏，也不要在 JSON 之前输出分析或总结文字：
 {"diagrams":[{"path":"context.mmd","purpose":"一句话说明这张图回答什么问题"}]}
 
 规则：
@@ -112,7 +113,8 @@ PLAN_SYSTEM = """\
 
 DIAGRAM_SYSTEM = """\
 你是架构建模器（arch-modeling）。只为指定的单个 .arch 图谱文件编写 Mermaid 源码。
-只输出一个 JSON 对象：{"source":"<Mermaid 源码>"}，不要任何解释或 Markdown 围栏。
+只输出一个 JSON 对象：{"source":"<Mermaid 源码>"}，不要任何解释或 Markdown 围栏；
+不要在 JSON 之前输出分析、要点或总结文字。
 
 写作规则：
 - 第一行必须是合法的图声明，并与文件名匹配：context-/flow- 用 flowchart LR 或 flowchart TD；
@@ -516,6 +518,21 @@ def _diagram_messages(
     ]
 
 
+async def _ask_validated(
+    client: ChatModel, model: str, messages: list[dict], validate,
+):
+    """One validated JSON completion with up to two independent rounds."""
+    last: Exception | None = None
+    for _ in range(2):
+        try:
+            return await complete_json(
+                client, model, messages, validate=validate, repair=_repair(messages),
+            )
+        except ValueError as exc:
+            last = exc
+    raise last if last is not None else ValueError("model did not return a JSON object")
+
+
 async def model_repository(
     client: ChatModel,
     model: str,
@@ -543,9 +560,8 @@ async def model_repository(
 
     plan_messages = _plan_messages(repository, branch, sha, digest)
     try:
-        plan_reply = await complete_json(
-            client, model, plan_messages, validate=_validate_plan,
-            repair=_repair(plan_messages),
+        plan_reply = await _ask_validated(
+            client, model, plan_messages, _validate_plan,
         )
     except (ModelError, ValueError) as exc:
         detail = str(exc).strip() or type(exc).__name__
@@ -558,10 +574,9 @@ async def model_repository(
         async with semaphore:
             messages = _diagram_messages(repository, branch, sha, plan, item, digest)
             try:
-                reply = await complete_json(
+                reply = await _ask_validated(
                     client, model, messages,
-                    validate=lambda parsed: _validate_diagram(item["path"], parsed),
-                    repair=_repair(messages),
+                    lambda parsed: _validate_diagram(item["path"], parsed),
                 )
             except (ModelError, ValueError) as exc:
                 detail = str(exc).strip() or type(exc).__name__
