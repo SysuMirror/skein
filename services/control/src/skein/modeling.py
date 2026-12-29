@@ -100,9 +100,11 @@ PLAN_SYSTEM = """\
    - dto-<主题>.mmd 或 class-<主题>.mmd（classDiagram，跨边界数据契约/组件契约）
    - flow-<机制>.mmd（flowchart，多路径决策流）
    普通 CRUD、简单透传不建图。
-3. 图谱语言无关、低熵：节点/类/状态只表达单一业务概念或原子动作，用中文短语；
-   不得出现函数名、类名、结构体/JSON 字面量、if 条件或私有辅助函数名。
-4. 源码是唯一事实来源：文档可能落后于实现，不要为源码中不存在的功能（已下线、仅文档描述）建图。
+3. 图谱语言无关、低熵：节点/类/状态只表达单一业务概念或原子动作，用中文短名词或动宾短语；
+   不得出现函数名、类名、字段名、表名、HTTP 路径、Redis 键名、结构体/JSON 字面量或 if 条件。
+4. 源码是唯一事实来源：文档区可能大幅落后于实现（仍然描述已经删除的功能）。
+   先看源码区的路由注册、处理器、仓储与迁移；只有源码中存在对应实现的功能才可入图，
+   仅存在于文档中的功能一律视为已下线，不要为它建图或写进节点/状态/流程。
 5. 全仓库共 3–12 张图（仓库简单时可更少），必须包含 context.mmd；不要重复建同构图。
 6. path 只能是相对 .arch/ 的 .mmd 文件（不带 .arch/ 前缀，不能含隐藏目录或 ..）。
 """
@@ -115,12 +117,12 @@ DIAGRAM_SYSTEM = """\
 - 第一行必须是合法的图声明，并与文件名匹配：context-/flow- 用 flowchart LR 或 flowchart TD；
   domain-/class-/dto- 用 classDiagram；impl/state- 用 stateDiagram-v2；impl/seq- 用 sequenceDiagram；
   impl/schema- 用 erDiagram 或 classDiagram。
-- 节点/类/状态/参与者只表达单一业务概念、状态或原子动作，标签用中文短语；
-  不写完整主谓句、分号拼接条款，也不写函数签名、结构体/JSON 字段字面量、if 表达式或私有辅助函数名。
+- 节点/类/状态/参与者只表达单一业务概念、状态或原子动作，标签用中文短名词或动宾短语；
+  不写完整主谓句、分号拼接条款，也不写函数名、类名、字段名、表名、HTTP 接口路径、Redis 键名或 if 表达式。
 - 用图的结构（subgraph、箭头、状态迁移、参与者生命线、类关系、实体基数）承载约束，
   不要把说明文字塞进方框。
-- 源码是唯一事实来源：文档可能落后于实现，只写当前源码可验证的结构、状态与流程，
-  不要绘制或提及已下线、仅文档描述的功能。
+- 源码是唯一事实来源：文档区可能落后于实现并描述已删除的功能。先核对源码区的路由、处理器与表结构，
+  只写当前源码可验证的结构、状态与流程；文档提到的功能若源码中不存在，不要绘制，也不要在批注里提及。
 - 只可为真实节点添加下钻跳转，且目标必须在本次图谱清单内：
   flowchart：click NodeId href "./flow-login.mmd" "下钻说明"
   classDiagram：click ClassId href "./impl/schema-x.mmd" "说明"
@@ -197,15 +199,24 @@ def _context_digest(manifest: list[str], files: dict[str, str]) -> str:
         lines.append("  " + path)
     if len(manifest) > MAX_MANIFEST:
         lines.append(f"  … 共 {len(manifest)} 个文件")
-    body: list[str] = []
+    source: list[str] = []
+    docs: list[str] = []
     used = 0
-    for path in sorted(files):
+    ordered = [p for p in files if not _is_prose(p)] + [p for p in files if _is_prose(p)]
+    for path in ordered:
         block = f"\n===== {path} =====\n{_clip(files[path])}\n"
         if used + len(block) > MAX_CONTEXT_CHARS:
             break
-        body.append(block)
+        (docs if _is_prose(path) else source).append(block)
         used += len(block)
-    return "\n".join(lines) + "\n" + "".join(body)
+    parts = ["\n".join(lines)]
+    if source:
+        parts.append("\n【源码与配置 · 唯一事实来源】" + "".join(source))
+    if docs:
+        parts.append(
+            "\n【文档 · 可能落后于实现，仅用于术语参考】" + "".join(docs)
+        )
+    return "\n".join(parts)
 
 
 def _read_checkout_context(root: str) -> dict[str, Any]:
