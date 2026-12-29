@@ -9,6 +9,22 @@ const detail = {
   decisions: [],
 };
 
+test("goal checks distinguish uncertainty and contradictory outcomes in the activity log", () => {
+  const checks = {
+    a: { kind: "intent", current: "g1", peer: "g2" },
+    b: { kind: "unverified" },
+    c: { kind: "no_model" },
+    d: { kind: "compatible" },
+  };
+  const { steps } = buildTrace({
+    ...detail,
+    events: [],
+    decisions: [{ id: "d", action: "compare_goals", args: {}, result: { checks }, created_at: 6 }],
+  });
+  assert.equal(steps[0].title, "核对同仓任务要求");
+  assert.equal(steps[0].body, "1 项可能冲突 · 2 项待核实 · 1 项相容");
+});
+
 test("number retries oldest first and keep unrelated project records out of a worker filter", () => {
   const { runs, steps } = buildTrace({
     ...detail,

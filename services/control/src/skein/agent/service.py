@@ -23,7 +23,7 @@ from dataclasses import replace
 from typing import Any
 
 from skein import architecture, redact
-from skein.agent import acceptance, context, models
+from skein.agent import acceptance, context, coordination, models
 from skein.agent.delivery import Delivery, serialized
 from skein.agent.models import (
     WorkSnapshot,
@@ -1426,6 +1426,23 @@ class SuperAgent:
 
     # ---------------- Router action execution ----------------
 
+    def _check_work_thread(
+        self, action: dict[str, Any], by_id: dict[str, dict[str, Any]],
+    ) -> None:
+        """A comparison may reveal a work code, never grant control of its thread."""
+        ref = str(action.get("event") or "").strip()
+        sources = [by_id[ref]] if ref else list(by_id.values())
+        threads = {event.get("thread_id") for event in sources}
+        if action["type"] == "decide_report":
+            report = self.store.get_report(str(action.get("report") or "").strip())
+            work = self.store.get_work(report["work_id"]) if report else None
+            if not sources and work and work["plan_approval"] == "human":
+                raise ConflictError("human_plan_approval_required")
+        else:
+            work = self.store.get_work(str(action.get("work") or "").strip())
+        if work and (not work["thread_id"] or threads != {work["thread_id"]}):
+            raise ConflictError("work_thread_mismatch")
+
     async def apply_router_action(
         self,
         action: dict[str, Any],
@@ -1440,6 +1457,8 @@ class SuperAgent:
         try:
             if action.get("event") and str(action["event"]).strip() not in by_id:
                 raise ValueError("event_not_in_batch")
+            if kind in ("dispatch_work", "decide_report", "steer_worker", "cancel_work", "correct_work"):
+                self._check_work_thread(action, by_id)
             if kind == "create_session":
                 result, ids = self._action_create_session(action, events, by_id)
             elif kind == "use_session":
@@ -1686,6 +1705,7 @@ class SuperAgent:
                     "worker_session_id": dispatched["session_id"],
                     "worker_session_status": dispatched["session_status"],
                     "overlap_with": dispatched.get("overlap_with", []),
+                    "coordination_note": dispatched["coordination_note"],
                     "plan_first": dispatched["plan_first"],
                     "plan_approval": dispatched["plan_approval"],
                 }
@@ -1735,7 +1755,9 @@ class SuperAgent:
         ):
             # A competing assignment may have appeared after the message was queued.
             _, conflict = self._coordinate_work(work)
-            if conflict or (work["plan_approval"] == "human" and payload.get("sole_plan_id") != report["id"]):
+            if conflict or (work["plan_approval"] == "human" and (
+                payload.get("sole_plan_id") != report["id"] or self.store.requires_plan_choice(work["id"])
+            )):
                 raise ConflictError("plan_choice_required")
         actor = str(source.get("actor") or "").strip()
         if actor and actor not in ("system", "router", "reviewer", "machine"):
@@ -2344,7 +2366,7 @@ class SuperAgent:
                 "work": self._work_brief(work, full=True),
                 # A different goal may be outside this turn's visible context.
                 "overlaps": [
-                    {k: item[k] for k in ("code", "status", "files") if k in item}
+                    {k: item[k] for k in ("code", "status", "files", "kind") if k in item}
                     for item in self.store.overlapping_works(work, include_open=True)[:8]
                 ],
                 "session_code": session["code"] if session else "",
@@ -2768,16 +2790,12 @@ class SuperAgent:
         return self.store.overlapping_works(work, include_open=True)
 
     def _coordinate_work(self, work: dict[str, Any]) -> tuple[list[str], str]:
-        """Return warnings and require human approval for shared concrete files."""
+        """Final synchronous gate for overlapping files or competing goals."""
         overlaps = self.store.overlapping_works(work)
-        peer = next((item for item in overlaps if item.get("files")), None)
-        note = ""
-        if peer:
-            if not work["plan_first"] or work["plan_approval"] != "human":
-                self.store.require_human_plan(work["id"])
-                work.update(plan_first=True, plan_approval="human")
-            path = peer["files"][0][:100]
-            note = f"与 {peer['code']} 涉及同一文件 {path}。请先核对两项要求和实施顺序。"
+        note = models.coordination_note(overlaps)
+        if note and not self.store.requires_plan_choice(work["id"]):
+            self.store.require_human_plan(work["id"])
+            work.update(plan_first=True, plan_approval="human")
         return [item["code"] for item in overlaps], note
 
     def _start_work_now(self, work: dict[str, Any], note: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -2812,6 +2830,9 @@ class SuperAgent:
             raise WorkerUnavailable("worker_driver_not_configured")
         if work["status"] != models.WORK_OPEN:
             raise ConflictError(f"work_not_open:{work['status']}")
+        await coordination.check_goals(self.store, self.model_client, self.model, work)
+        if self._closing or self.runtime_for_work(work) is not runtime:
+            raise WorkerUnavailable("project_runtime_unavailable")
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "dispatch")
         overlap, note = self._coordinate_work(work)
@@ -2828,6 +2849,7 @@ class SuperAgent:
                 "session_status": "",
                 "project": runtime.key,
                 "overlap_with": overlap,
+                "coordination_note": note,
                 "plan_first": work["plan_first"],
                 "plan_approval": work["plan_approval"],
             }
@@ -2840,6 +2862,7 @@ class SuperAgent:
             "session_status": str(session["status"]),
             "project": runtime.key,
             "overlap_with": overlap,
+            "coordination_note": note,
             "plan_first": work_now["plan_first"],
             "plan_approval": work_now["plan_approval"],
         }
@@ -2872,6 +2895,10 @@ class SuperAgent:
                 if self._running_worker_count(runtime.key) >= runtime.max_concurrent:
                     continue
                 try:
+                    await coordination.check_goals(self.store, self.model_client, self.model, work)
+                    if (self._closing or self.runtime_for_work(work) is not runtime
+                            or self._running_worker_count(runtime.key) >= runtime.max_concurrent):
+                        continue
                     _, note = self._coordinate_work(work)
                     session, work_now = self._start_work_now(work, note)
                 except Exception as exc:  # noqa: BLE001
@@ -2908,9 +2935,7 @@ class SuperAgent:
             work and work["status"] == models.WORK_ACTIVE and session["status"] == models.SESSION_ACTIVE
             and kind == models.REPORT_PLAN and str(summary or "").strip()
         ):
-            _, note = self._coordinate_work(work)
-            if note:
-                summary = f"{note} {summary}"
+            self._coordinate_work(work)
         report, event = self.store.create_report(
             work_id=str(session["work_id"]),
             session_id=str(session_id),

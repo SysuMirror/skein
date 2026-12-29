@@ -26,6 +26,7 @@ function work(code, version = "1") {
 async function setup(t, handlers = {}) {
   const route = vue.reactive({ params: {}, query: {} });
   const pushes = [];
+  const notices = [];
   const api = {
     fetchAgentWork: async code => work(code),
     fetchAgentWorks: async () => ({ works: [] }),
@@ -37,7 +38,11 @@ async function setup(t, handlers = {}) {
   const imports = {
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {} },
     "vue-router": { useRoute: () => route, useRouter: () => ({ push: path => pushes.push(path) }) },
-    "naive-ui": { useDialog: () => ({}), useMessage: () => ({ success() {}, warning() {}, error: assert.fail }) },
+    "naive-ui": { useDialog: () => ({}), useMessage: () => ({
+      success: text => notices.push(["success", text]),
+      warning: text => notices.push(["warning", text]),
+      error: assert.fail,
+    }) },
     "../phone": { usePhone: () => vue.ref(false) },
     "../store": { useConsoleStore: () => ({ can: () => true, projects: [] }) },
     "../labels": { WORK_STATUS_LABEL: {} },
@@ -57,8 +62,68 @@ async function setup(t, handlers = {}) {
     assert.equal(view.detail.value.work.code, code);
   }
   await open("A");
-  return { view, open, pushes };
+  return { view, open, pushes, notices };
 }
+
+test("different files can have contradictory goals without claiming a shared path", async t => {
+  const { view, open } = await setup(t);
+  const reason = "「默认展开说明」与「默认收起说明」可能无法同时满足。";
+  view.detail.value.overlaps = [{ code: "B", kind: "intent", reason }];
+  const card = view.coordination.value;
+  assert.match(card.title, /冲突/);
+  assert.match(card.hint, /哪项为准/);
+  assert.equal(card.items[0].code, "B");
+  assert.equal(card.items[0].reason, reason);
+  assert.doesNotMatch(JSON.stringify(card), /重叠|文件/);
+  await open("C");
+  assert.equal(view.coordination.value, null);
+});
+
+test("an unavailable comparison stays distinct from a conflict and from file evidence", async t => {
+  const { view } = await setup(t);
+  const reason = "未取得有效的需求比对结果。";
+  view.detail.value.overlaps = [{ code: "B", kind: "unverified", reason }];
+  const unknown = view.coordination.value;
+  assert.match(unknown.title, /待核实/);
+  assert.equal(unknown.items[0].reason, reason);
+  assert.doesNotMatch(JSON.stringify(unknown), /冲突|重叠|文件/);
+  view.detail.value.overlaps.push(
+    { code: "C", files: ["src/a", "src/b"] },
+    { code: "D", kind: "intent", reason: "行为相反", files: ["src/a"] },
+    { code: "E" },
+  );
+  const { items } = view.coordination.value;
+  assert.match(items[0].issue, /待核实/);
+  assert.equal(items[1].paths, "src/a、src/b");
+  assert.match(items[2].issue, /冲突/);
+  assert.equal(items[2].reason, "行为相反");
+  assert.equal(items[2].paths, "src/a");
+  assert.match(items[3].paths, /范围可能重叠/);
+});
+
+for (const status of ["active", "queued"]) {
+  test(`${status} assignments show the human plan gate before implementation`, async t => {
+    const note = "与 B 目标可能冲突。请先核对要求和实施顺序。";
+    const { view, notices } = await setup(t, {
+      dispatchAgentWork: async () => ({ work_status: status, overlap_with: ["B"], coordination_note: note }),
+    });
+    await view.dispatchWork(view.detail.value.work);
+    const [[type, text]] = notices;
+    assert.equal(type, "warning");
+    assert.match(text, /出方案.*需你批准/);
+    assert.ok(text.includes(note));
+    assert.equal(text.includes("排队"), status === "queued");
+    assert.doesNotMatch(text, /重叠|自动开工/);
+  });
+}
+
+test("a previous deployment without a coordination note still shows the scope warning", async t => {
+  const { view, notices } = await setup(t, {
+    dispatchAgentWork: async () => ({ work_status: "active", overlap_with: ["B", "C"] }),
+  });
+  await view.dispatchWork(view.detail.value.work);
+  assert.match(notices[0][1], /范围与 B、C 重叠/);
+});
 
 test("a correction opened on A cannot replace B", async t => {
   const calls = [];

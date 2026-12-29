@@ -1,0 +1,323 @@
+"""Different paths can still have incompatible product requirements."""
+
+import asyncio
+import json
+
+import pytest
+from agent_helpers import GatedWorker, PlanFirstWorker, ScriptedModel, run
+
+from skein.agent import AgentStore, SuperAgent, coordination
+from skein.agent.store import ConflictError
+from skein.llm import ChatResult
+
+
+@pytest.fixture
+def core():
+    agent = SuperAgent(AgentStore.open(":memory:"), model_client=ScriptedModel([]), pulse_interval_s=0)
+    for key, repository in (("site", "team/site"), ("alias", "Team/Site"), ("app", "team/app")):
+        agent.register_project(key, key, repository=repository, driver=PlanFirstWorker())
+    try:
+        yield agent
+    finally:
+        agent.close()
+
+
+def file(core, title, criterion, path, *, target="site", plan=False):
+    return core.file_work(
+        title=title, actor="user", thread_key=title, project=target,
+        scope={"allow": [path]}, acceptance=[criterion], plan_first=plan,
+    )
+
+
+def dispatch(core, work):
+    return run(core, core.dispatch_work(work["code"], actor="user"))
+
+
+def pair(core, *, plan=False):
+    first = file(core, "Guest link", "Guests can open invoices", "ui/link", plan=plan)
+    dispatch(core, first)
+    second = file(core, "Invoice policy", "Invoice access requires login", "api/policy", target="alias")
+    return first, second
+
+
+def conflict(peer):
+    return {"code": peer["code"], "relation": "conflict", "current": "g2", "peer": "g2"}
+
+
+def test_cross_thread_contradiction_gates_both_directions_and_survives_revision(core):
+    first, second = pair(core, plan=True)
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+    result = dispatch(core, second)
+    assert result["plan_first"] and result["plan_approval"] == "human"
+    assert first["code"] in result["coordination_note"]
+    assert result["overlap_with"] == [first["code"]]
+    assert first["thread_id"] != second["thread_id"]
+    driver = core.runtime_for("alias").driver
+    assert driver.work_briefs[-1].plan_first and first["code"] in driver.work_briefs[-1].runtime_note
+    assert first["acceptance"][0] not in driver.work_briefs[-1].runtime_note
+    ledger, = (d for d in core.store.list_decisions() if d["action"] == "compare_goals")
+    assert ledger["result"]["checks"][first["id"]] == {"kind": "intent", "current": "g2", "peer": "g2"}
+    for a, b in ((first, second), (second, first)):
+        overlap, = core.work_overlaps(a["id"])
+        assert overlap["kind"] == "intent" and overlap["code"] == b["code"]
+        assert "files" not in overlap and "summary" not in overlap
+        assert all(w["acceptance"][0] in overlap["reason"] for w in (first, second))
+        assert overlap["reason"].startswith(f"「{a['acceptance'][0]}」")
+        report, = core.store.list_reports_for_work(a["id"])
+        with pytest.raises(ConflictError, match="human_plan_approval_required"):
+            run(core, core._decide_report(report["id"], "approve", actor="router", autonomous=True))
+        message, _ = core.post_message(a["thread_id"], "yes", actor="client", to_router=True)
+        vote = {"type": "decide_report", "report": report["id"], "decision": "approve", "event": message["id"]}
+        assert run(core, core.apply_router_action(vote, [message], turn_id="t"))["needs_plan_choice"]
+        assert not core.store.pending_submission_for_work(a["id"])
+    card, = core.store.list_questions(second["thread_id"])
+    assert first["code"] in card["question"] and "Invoice access requires login" in card["question"]
+    run(core, core.decide_report(card["report_id"], "request_changes", actor="client", note="Compare"))
+    revised, = core.store.list_questions(second["thread_id"])
+    assert revised["id"] != card["id"] and first["code"] in revised["question"]
+    previous, = core.store.list_questions(first["thread_id"])
+    assert second["code"] in previous["question"]
+    assert core.model_client.calls == 1
+    run(core, core.decide_report(revised["report_id"], "reject", actor="client"))
+    assert not core.work_overlaps(first["id"]) and not core.work_overlaps(second["id"])
+    previous, = core.store.list_questions(first["thread_id"])
+    assert second["code"] not in previous["question"]
+    assert core.store.get_work(first["id"])["status"] == "waiting"
+
+
+def test_direct_opposites_match_without_keyword_false_positives(core):
+    core.model_client = None
+    first = file(core, "Help", "离线帮助默认展开", "ui/help", plan=True)
+    dispatch(core, first)
+    independent = file(core, "Menu", "导航菜单默认收起", "ui/menu")
+    assert dispatch(core, independent)["plan_first"] is False
+    other = file(core, "Private", "离线帮助默认收起", "ui/help", target="app")
+    assert dispatch(core, other)["plan_first"] is False
+    second = file(core, "Defaults", "离线帮助默认收起", "settings/defaults")
+    assert dispatch(core, second)["overlap_with"] == [first["code"]]
+    assert core.store.get_work(second["id"])["status"] == "waiting"
+
+
+@pytest.mark.parametrize("kind", ["cancel_work", "correct_work", "steer_worker", "decide_report"])
+def test_overlap_code_does_not_authorize_router_writes_in_another_chat(core, kind):
+    first, second = pair(core, plan=True)
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+    dispatch(core, second)
+    other, _ = core.post_message(first["thread_id"], "Status?", actor="client", to_router=True)
+    message, _ = core.post_message(second["thread_id"], "yes", actor="client", to_router=True)
+    report, = core.store.list_reports_for_work(first["id"])
+    action = {"type": kind, "work": first["code"], "text": "Change", "decision": "approve",
+              "report": report["id"]}
+    for explicit in (True, False):
+        attempt = {**action, "event": message["id"]} if explicit else action
+        out = run(core, core.apply_router_action(attempt, [other, message], turn_id="t"))
+        assert "work_thread_mismatch" in out["error"]
+    card, = core.store.list_questions(second["thread_id"])
+    vote = {"type": "decide_report", "report": card["report_id"], "decision": "approve", "event": message["id"]}
+    assert run(core, core.apply_router_action(vote, [message], turn_id="t"))["needs_plan_choice"]
+    assert all(w["status"] == "waiting" for w in core.store.list_works())
+    assert len(core.store.list_works()) == 2 and not core.store.pending_inbox(report["session_id"])
+
+
+def test_closed_peer_cannot_turn_a_chat_message_into_an_approval(core):
+    first, second = pair(core)
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+    dispatch(core, second)
+    message, _ = core.post_message(second["thread_id"], "yes", actor="client", to_router=True)
+    run(core, core.cancel_work(first["id"], actor="client"))
+    card, = core.store.list_questions(second["thread_id"])
+    vote = {"type": "decide_report", "report": card["report_id"], "decision": "approve", "event": message["id"]}
+    assert run(core, core.apply_router_action(vote, [message], turn_id="t"))["needs_plan_choice"]
+    assert core.store.get_work(second["id"])["status"] == "waiting"
+    answer = core.answer_question(card["id"], ["批准"], actor="client")
+    event = core.store.get_event(answer["event_id"])
+    chosen = {**vote, "event": event["id"], "note": ""}
+    assert run(core, core.apply_router_action(chosen, [event], turn_id="t"))["ok"]
+    assert core.store.get_work(second["id"])["status"] == "review"
+
+
+def test_router_cannot_dispatch_work_filed_in_another_chat(core):
+    first, second = pair(core)
+    action = {"type": "dispatch_work", "work": second["code"]}
+    wrong, _ = core.post_message(first["thread_id"], "start", actor="client", to_router=True)
+    result = run(core, core.apply_router_action(action, [wrong], turn_id="t"))
+    assert "work_thread_mismatch" in result["error"]
+    assert core.store.get_work(second["id"])["status"] == "open" and not core.model_client.calls
+    right, _ = core.post_message(second["thread_id"], "start", actor="client", to_router=True)
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+    result = run(core, core.apply_router_action({**action, "event": right["id"]}, [wrong, right], turn_id="t"))
+    assert result["ok"] and result["plan_approval"] == "human"
+
+
+def test_collision_restores_missing_legacy_approval_row(core):
+    first, second = pair(core)
+    with core.store.tx() as tx:
+        tx.execute("DELETE FROM work_plan_approval WHERE work_id = ?", (second["id"],))
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+    assert dispatch(core, second)["plan_approval"] == "human"
+    card, = core.store.list_questions(second["thread_id"])
+    run(core, core.decide_report(card["report_id"], "approve", actor="client"))
+    assert core.store.get_work(second["id"])["status"] == "review"
+
+
+def test_compatible_goals_do_not_serialize_other_work(core):
+    first = file(core, "Help", "Expand help on desktop", "ui/help", plan=True)
+    dispatch(core, first)
+    second = file(core, "Mobile", "Collapse help on mobile", "ui/mobile")
+    core.model_client.outputs.append({"checks": [{"code": first["code"], "relation": "compatible"}]})
+    result = dispatch(core, second)
+    assert not result["plan_first"] and not result["overlap_with"]
+    assert core.store.get_work(second["id"])["status"] == "review"
+    assert not core.work_overlaps(second["id"])
+
+
+@pytest.mark.parametrize("failure", ["error", "omitted", "foreign", "invalid", "duplicate", "action"])
+def test_failed_or_misbound_comparisons_cannot_authorize_a_change(core, failure):
+    first, second = pair(core)
+    ok = {"code": first["code"], "relation": "compatible"}
+    outcomes = {
+        "error": RuntimeError("private error text"),
+        "omitted": {"checks": []},
+        "foreign": {"checks": [{**ok, "code": "W-FFFFFE"}]},
+        "invalid": {"checks": [{**conflict(first), "peer": "forged instruction"}]},
+        "duplicate": {"checks": [ok, ok]},
+        "action": {"checks": [ok], "actions": [{"type": "cancel_work", "work": first["code"]}]},
+    }
+    core.model_client.outputs.append(outcomes[failure])
+    result = dispatch(core, second)
+    assert result["plan_first"] and result["plan_approval"] == "human"
+    overlap, = core.work_overlaps(second["id"])
+    assert overlap["kind"] == "unverified" and overlap["code"] == first["code"]
+    assert core.store.get_work(first["id"])["status"] == "review"
+    evidence = str([result, core.store.list_decisions(), core.store.list_questions()])
+    assert "private error text" not in evidence and "forged instruction" not in evidence
+
+
+def test_concurrent_arrival_is_compared_and_old_peer_is_removed(core):
+    first, second = pair(core, plan=True)
+    third = file(core, "Access", "Public invoices", "public/links", plan=True)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class Model:
+        async def complete(self, model, messages):
+            data = json.loads(messages[-1]["content"])
+            if data["current"]["g0"] == second["title"] and first["code"] in data["peers"]:
+                entered.set()
+                await release.wait()
+                check = {"code": first["code"], "relation": "compatible"}
+            else:
+                assert list(data["peers"]) == [third["code"]]
+                check = conflict(third)
+            return ChatResult(json.dumps({"checks": [check]}), 8, 5)
+
+    async def scenario():
+        core.model_client = Model()
+        task = asyncio.create_task(core.dispatch_work(second["id"], actor="client"))
+        await asyncio.wait_for(entered.wait(), 1)
+        await core.cancel_work(first["id"], actor="client")
+        await core.dispatch_work(third["id"], actor="client")
+        release.set()
+        result = await task
+        await core.wait_workers()
+        assert result["overlap_with"] == [third["code"]] and result["plan_approval"] == "human"
+        assert first["code"] not in result["coordination_note"]
+
+    asyncio.run(scenario())
+
+
+def test_cancel_during_comparison_does_not_launch_or_mutate_a_cancelled_work(core):
+    first, second = pair(core)
+
+    class Model:
+        async def complete(self, model, messages):
+            await core.cancel_work(second["id"], actor="client")
+            return ChatResult(json.dumps({"checks": [conflict(first)]}), 8, 5)
+
+    core.model_client = Model()
+    with pytest.raises(ConflictError, match="work_changed"):
+        dispatch(core, second)
+    assert core.store.get_work(second["id"])["status"] == "cancelled"
+    assert not core.runtime_for("alias").driver.started
+
+
+def test_queue_reuses_the_same_check_and_requires_human_before_implementation(core):
+    driver = GatedWorker()
+    core.register_project("site", "Site", repository="team/site", driver=driver, max_concurrent=1)
+
+    async def scenario():
+        first = file(core, "Browse", "Anyone can read", "ui/card", plan=True)
+        second = file(core, "Guard", "Require sign-in to read", "auth/read")
+        await core.dispatch_work(first["id"], actor="client")
+        core.model_client.outputs.append({"checks": [conflict(first)]})
+        result = await core.dispatch_work(second["id"], actor="client")
+        assert result["work_status"] == "queued" and result["plan_approval"] == "human"
+        driver.gate.set()
+        await core.wait_workers()
+        assert core.model_client.calls == 1
+        assert core.store.get_work(second["id"])["status"] == "waiting"
+        assert core.store.list_questions(second["thread_id"])[0]["work_code"] == second["code"]
+
+    asyncio.run(scenario())
+
+
+def test_missing_timeout_result_never_falls_through(core, monkeypatch):
+    first, second = pair(core)
+    monkeypatch.setattr(coordination, "TIMEOUT", 0)
+    assert dispatch(core, second)["plan_approval"] == "human"
+    assert core.store.get_work(first["id"])["status"] == "review"
+
+
+def test_driver_cannot_skip_an_independent_human_plan_to_submit_directly(core):
+    first, second = pair(core)
+    core.store.require_human_plan(second["id"])
+    session = core.store.start_session(second["id"])
+    with pytest.raises(ConflictError, match="human_plan_approval_required"):
+        run(core, core.worker_submit(session["id"], head_sha="not-approved"))
+    assert not core.store.pending_submission_for_work(second["id"])
+    assert core.store.pending_submission_for_work(first["id"])
+
+
+def test_promotion_rechecks_an_older_queue_without_an_assessment(core):
+    first, second = pair(core)
+    core.store.update_work_status(second["id"], "queued")
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+    assert run(core, core._promote_queued()) == 1
+    card, = core.store.list_questions(second["thread_id"])
+    assert first["code"] in card["question"]
+    assert core.store.get_work(second["id"])["plan_approval"] == "human"
+
+
+def test_manual_queue_is_checked_when_the_model_becomes_available(core):
+    first, second = pair(core)
+    run(core, coordination.check_goals(core.store, None, core.model, second))
+    core.store.update_work_status(second["id"], "queued")
+    core.model_client.outputs.append({"checks": [{**conflict(first), "current": "g0"}]})
+    assert run(core, core._promote_queued()) == 1
+    assert core.store.get_work(second["id"])["plan_approval"] == "human"
+    assert second["title"] in core.work_overlaps(first["id"])[0]["reason"]
+    assert first["acceptance"][0] in core.work_overlaps(second["id"])[0]["reason"]
+    assert first["acceptance"][0] not in str(core.store.list_decisions(work_id=second["id"]))
+
+
+def test_only_real_active_goals_go_to_model_and_comparison_has_a_bound(core, monkeypatch):
+    first, second = pair(core)
+    unrelated = file(core, "Other project", "Private text", "ui/other", target="app")
+    dispatch(core, unrelated)
+    core.store.append_message(first["thread_id"], "user", "Only in chat")
+    seen = []
+
+    class Model:
+        async def complete(self, model, messages):
+            seen.append(json.loads(messages[-1]["content"]))
+            return ChatResult(json.dumps({"checks": [conflict(first)]}), 8, 5)
+
+    core.model_client = Model()
+    dispatch(core, second)
+    data, = seen
+    assert list(data["peers"]) == [first["code"]]
+    assert "Only in chat" not in str(data) and "Private text" not in str(data)
+    monkeypatch.setattr(coordination, "MAX_GOAL_CHARS", 2)
+    third = file(core, "Third", "Consider alternate policies", "config/default")
+    assert dispatch(core, third)["plan_approval"] == "human"
+    assert len(seen) == 1
+    assert all(p["kind"] == "unverified" for p in core.work_overlaps(third["id"]))

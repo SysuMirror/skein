@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any
 
+from skein import redact
+
 WORK_OPEN = "open"
 WORK_QUEUED = "queued"
 WORK_ACTIVE = "active"
@@ -108,6 +110,45 @@ def preview_expired(data: dict[str, Any]) -> bool:
 def plan_question_id(report_id: str) -> str:
     """Stable across polls and Router turns, distinct for every revised plan."""
     return f"q_plan_{report_id}"
+
+
+def goal_fields(work: dict[str, Any]) -> dict[str, str]:
+    """Only immutable, redacted requirements. Never include messages or worker output."""
+    fields = [work["title"], work["summary"], *work["acceptance"]]
+    return {
+        f"g{i}": redact.redact_text(" ".join(text.split()))
+        for i, text in enumerate(fields) if text.strip()
+    }
+
+
+def goal_reason(work: dict[str, Any], peer: dict[str, Any], check: dict[str, str]) -> str:
+    """Resolve references for the UI, keeping other conversations' text out of the ledger."""
+    if check.get("kind") != "intent":
+        return check.get("reason", "")
+
+    def excerpt(text: str) -> str:
+        return text if len(text) <= 72 else text[:45] + "…" + text[-26:]
+
+    a = goal_fields(work).get(check["current"])
+    b = goal_fields(peer).get(check["peer"])
+    if not a or not b:
+        return "两项要求可能无法同时满足。"
+    return f"「{excerpt(a)}」与「{excerpt(b)}」可能无法同时满足。"
+
+
+def coordination_note(overlaps: list[dict[str, Any]], *, evidence: bool = False) -> str:
+    """Only a human reviewing the card gets excerpts from another work's goals."""
+    notes = []
+    for peer in overlaps:
+        if peer.get("files"):
+            notes.append(f"与 {peer['code']} 涉及同一文件 {peer['files'][0][:100]}。")
+        elif peer.get("reason"):
+            issue = "目标可能冲突" if peer["kind"] == "intent" else "目标待核对"
+            notes.append(f"与 {peer['code']} {issue}。" + (peer["reason"] if evidence else ""))
+    if not notes:
+        return ""
+    more = f"另有 {len(notes) - 2} 项待核对。" if len(notes) > 2 else ""
+    return "".join(notes[:2]) + more + "请先核对要求和实施顺序。"
 
 
 def plan_question(work_code: str, summary: str) -> dict[str, Any]:

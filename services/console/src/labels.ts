@@ -100,6 +100,7 @@ export const ACTION_LABEL: Record<string, string> = {
   create_work: "创建任务",
   file_work: "人工创建任务",
   dispatch_work: "分配任务",
+  compare_goals: "核对同仓任务要求",
   work_queued: "排队",
   work_promoted: "开始执行排队任务",
   decide_report: "处理报告",
@@ -236,10 +237,19 @@ export const deliveryLabels: Record<string, string> = {
   closed: "预览已回收", conflict: "合并冲突", stale: "基线已更新",
 };
 
-export function decisionResultLabel(decision: { result: Record<string, unknown> }): string {
+export function decisionResultLabel(decision: { action?: string; result: Record<string, unknown> }): string {
   const result = decision.result ?? {};
   if (result.ok === false) return String(result.error ?? "失败");
   const parts: string[] = [];
+  if (decision.action === "compare_goals" && result.checks && typeof result.checks === "object") {
+    const checks = Object.values(result.checks);
+    const conflicts = checks.filter(check => check?.kind === "intent").length;
+    const compatible = checks.filter(check => check?.kind === "compatible").length;
+    const unknown = checks.length - conflicts - compatible;
+    if (conflicts) parts.push(`${conflicts} 项可能冲突`);
+    if (unknown) parts.push(`${unknown} 项待核实`);
+    if (compatible) parts.push(`${compatible} 项相容`);
+  }
   if (typeof result.session_title === "string") parts.push(result.session_title);
   if (typeof result.work_status === "string" && result.work_status) parts.push(workStatusLabel(result.work_status));
   else if (typeof result.session_status === "string" && result.session_status) parts.push(sessionStatusLabel(result.session_status));

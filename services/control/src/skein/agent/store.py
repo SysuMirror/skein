@@ -1899,14 +1899,15 @@ class AgentStore:
         ).fetchall()
         return self._work_list(rows)
 
-    def overlapping_works(self, work: dict[str, Any], *, include_open: bool = False) -> list[dict[str, Any]]:
-        """Compare live work on this repository, independent of chat and goal."""
+    def repository_peers(self, work: dict[str, Any], *, include_open: bool = False) -> list[dict[str, Any]]:
+        """Private comparison inputs for this target across chats, goals and aliases."""
         if work["status"] in (models.WORK_DONE, models.WORK_CANCELLED):
             return []
         repository = str(work.get("repository") or "").lower()
         project = str(work.get("project") or "")
         rows = self._conn.execute(
-            "SELECT w.id, w.code, w.title, w.status, w.updated_at, w.scope, s.changed_files"
+            "SELECT w.id, w.code, w.title, w.status, w.updated_at, w.scope, w.summary,"
+            " w.acceptance, s.changed_files"
             " FROM works w JOIN work_projects p ON p.work_id = w.id"
             " LEFT JOIN submissions s ON s.work_id = w.id AND s.status = 'pending'"
             " WHERE w.id <> ? AND (w.status IN ('active','waiting','review','queued')"
@@ -1916,8 +1917,27 @@ class AgentStore:
             " ORDER BY w.updated_at DESC, w.rowid DESC",
             (work["id"], repository, repository, repository, project),
         ).fetchall()
+        if not rows:
+            return []
+        # Rules are immutable: a correction has a new work ID. Reuse a comparison
+        # in either direction, but only while the other work is still live.
+        ids = [work["id"], *(row["id"] for row in rows)]
+        marks = ",".join("?" for _ in ids)
+        checks = {}
+        for decision in self._conn.execute(
+            "SELECT work_id, result FROM decisions WHERE action = 'compare_goals' AND actor = 'system'"
+            f" AND work_id IN ({marks}) ORDER BY created_at, rowid", ids,
+        ):
+            outcomes = _json_object(decision["result"]).get("checks", {})
+            if decision["work_id"] == work["id"]:
+                checks.update(outcomes)
+            elif work["id"] in outcomes:
+                check = outcomes[work["id"]]
+                if check["kind"] == "intent":
+                    check["current"], check["peer"] = check["peer"], check["current"]
+                checks[decision["work_id"]] = check
         pending = self.pending_submission_for_work(work["id"]) if work["status"] == models.WORK_REVIEW else None
-        overlaps = []
+        peers = []
         for row in rows:
             scope = _json_object(row["scope"])
             if row["status"] == models.WORK_OPEN and not (scope and work["scope"]):
@@ -1926,18 +1946,46 @@ class AgentStore:
                 work["scope"], scope, changed_first=pending and pending["changed_files"],
                 changed_second=_json_list(row["changed_files"]),
             )
-            if shared is not None:
-                item = {k: row[k] for k in ("id", "code", "title", "status", "updated_at")}
-                if shared:
-                    item["files"] = shared[:10]
-                overlaps.append(item)
-        return sorted(overlaps, key=lambda item: not item.get("files"))
+            peers.append({
+                **{k: row[k] for k in ("id", "code", "title", "status", "updated_at", "summary")},
+                "acceptance": _json_list(row["acceptance"]), "shared": shared,
+                "check": checks.get(row["id"]) if row["status"] != models.WORK_OPEN else None,
+            })
+        return peers
+
+    def overlapping_works(self, work: dict[str, Any], *, include_open: bool = False) -> list[dict[str, Any]]:
+        """Expose scope and intent warnings without exposing other chats' briefs."""
+        overlaps = []
+        for peer in self.repository_peers(work, include_open=include_open):
+            check = peer["check"] or {}
+            reason = models.goal_reason(work, peer, check)
+            if peer["shared"] is None and not reason:
+                continue
+            item = {k: peer[k] for k in ("id", "code", "title", "status", "updated_at")}
+            if peer["shared"]:
+                item["files"] = peer["shared"][:10]
+            if reason:
+                item.update(kind=check["kind"], reason=reason)
+            overlaps.append(item)
+        return sorted(overlaps, key=lambda item: (not item.get("files"), not item.get("reason")))
+
+    def requires_plan_choice(self, work_id: str) -> bool:
+        """A collision still needs an explicit choice after its counterpart closes."""
+        return self._conn.execute(
+            "SELECT 1 FROM decisions WHERE work_id = ? AND actor = 'system'"
+            " AND action = 'require_plan_choice' LIMIT 1", (work_id,),
+        ).fetchone() is not None
 
     def require_human_plan(self, work_id: str) -> None:
         """Make a collision decision durable before launching the worker."""
         with self.tx() as tx:
             tx.execute("UPDATE works SET plan_first = 1, updated_at = ? WHERE id = ?", (time.time(), work_id))
+            tx.execute(
+                "INSERT OR IGNORE INTO work_plan_approval (work_id, approver, created_at)"
+                " VALUES (?, 'human', ?)", (work_id, time.time()),
+            )
             tx.execute("UPDATE work_plan_approval SET approver = 'human' WHERE work_id = ?", (work_id,))
+            self._decision_tx(tx, actor="system", action="require_plan_choice", work_id=work_id)
 
     def search_works(
         self, query: str, *, status: str = "", session_id: str = "", limit: int = 5
@@ -2603,6 +2651,15 @@ class AgentStore:
                 raise ValueError("work_not_found")
             if str(work["status"]) != models.WORK_ACTIVE:
                 raise ConflictError(f"work_not_active:{work['status']}")
+            # A driver must not turn a planning assignment into a submission.
+            # An approval on a previous worker session does not apply here.
+            if work["plan_first"] and tx.execute(
+                "SELECT 1 FROM work_plan_approval a WHERE a.work_id = ? AND a.approver = 'human'"
+                " AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.work_id = a.work_id"
+                " AND r.session_id = ? AND r.kind = 'plan' AND r.status = 'approved')",
+                (work_id, session_id),
+            ).fetchone() is not None:
+                raise ConflictError("human_plan_approval_required")
             if tx.execute(
                 "SELECT 1 FROM submissions WHERE work_id = ? AND status = 'pending'", (work_id,)
             ).fetchone() is not None:
@@ -2963,7 +3020,12 @@ class AgentStore:
                 for qid in (question_id, *legacy)
             ):
                 continue
-            form = models.plan_question(plan["work_code"], plan.pop("summary"))
+            # Project live warnings onto the card so closed peers disappear and
+            # later arrivals show up without altering the worker's original report.
+            work = self.get_work(plan["work_id"])
+            overlaps = self.overlapping_works(work) if work else []
+            prefix = models.coordination_note(overlaps, evidence=True)
+            form = models.plan_question(plan["work_code"], f"{prefix} {plan.pop('summary')}".strip())
             if for_answer in legacy and for_answer != question_id:
                 # A browser may still be showing an older, randomly named card.
                 # Its original choices must pass the same validation on answer.

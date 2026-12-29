@@ -41,8 +41,29 @@ conversation. A new comment never authorizes an action on a running task.
    event and a chat notice together. The open report supplies the card and todo directly.
    Neither the report nor a reminder asks the Router to decide for the user.
    A revision produces a new card before implementation can proceed.
-   Automatic routing considers risk and contradictory goals, but semantic classification
-   is fallible. Use explicit planning when approval before implementation is required.
+   Use explicit planning whenever implementation requires prior approval.
+
+### Can two changes coexist?
+
+```text
+New work → same repository, including aliases → live peers in any conversation
+    ├─ shared concrete path ────────────────────────────→ human plan
+    └─ different or unknown paths → compare outcomes
+                                     ├─ conflicting or uncertain → human plan
+                                     └─ compatible → independent dispatch
+```
+
+The comparison reads titles, summaries and acceptance criteria, without tools.
+It must cite the work and the incompatible clauses. The decision ledger records
+references so the console can show the actual requirements. Workers see a warning
+and a work code. When a peer finishes, its warning disappears. A queued job checks
+again before it starts. A collision still requires an explicit plan choice after
+the other work closes. Seeing the other work code does not authorize the Router
+to dispatch, steer, cancel, correct or approve work in that conversation.
+Missing, invalid or late model results require a decision
+when a comparison was requested. Unconfigured models and unnamed legacy workspaces
+only detect a short list of exact opposite defaults. Semantic judgments can be wrong.
+The person chooses which behavior to keep, how to revise it, or when to proceed.
 
 Three kinds of sessions connect a request to its execution.
 
@@ -88,6 +109,7 @@ same decision ledger.
 | `logbuf.py` | In-process log ring (`GET /internal/logs`) and optional JSON line format |
 | `metrics.py` | Prometheus text counts rendered from the store snapshot |
 | `agent/models.py` | Minimal vocabulary: work/session/report/submission/event statuses, snapshots, acceptance/scope cleaners, `check_scope`, `effective_verification`, `MAX_AUTONOMOUS_LAUNCHES` |
+| `agent/coordination.py` | Cross-file goal comparison, bounded inputs, evidence references and a final check after model calls |
 | `agent/store.py` | Shared store (`SCHEMA_VERSION = 2`, fresh-only) for `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`, `work_projects` (work target project/repository), `work_plan_approval` (human or router plan approval), `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `submission_targets` (frozen delivery obligation), `memories`, `decisions`, `turns`, `watchdog_findings`, `agent_meta`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; session merge/split moves works, thread links and memories |
 | `agent/context.py` | Bounded Router context bundle (`events`, `threads`, `messages`, executable `projects`, focus `sessions`, `works`, `open_reports`, visible-scope `memories`, `recent_decisions`, `refs`, `budget`, `truncated`) with deterministic clipping; focus sessions (≤3) expand goal/summary/works/memory, payloads clip to 600 chars keeping small keys |
 | `agent/prompts.py` | The Router prompt covers session layers, routing precedence, the JSON envelope (`replies` + `actions`), target selection from `context.projects`, clarification via `ask_user`, subscriptions, read-only tools, proactive feedback and memory rules |

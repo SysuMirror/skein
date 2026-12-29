@@ -353,6 +353,8 @@ export interface AgentFinding {
 }
 
 export interface AgentWorkOverlap {
+  kind?: "intent" | "unverified";
+  reason?: string;
   files?: string[];
   id: string;
   code: string;
@@ -496,6 +498,7 @@ export interface AgentActionAck {
   session_status?: string;
   queued?: boolean;
   overlap_with?: string[];
+  coordination_note?: string;
 }
 
 function withQuery(path: string, params: Record<string, string | number | boolean | undefined>): string {

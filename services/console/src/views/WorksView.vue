@@ -118,6 +118,28 @@ const detail = ref<AgentWorkDetail | null>(null);
 const detailError = ref<string | null>(null);
 const detailLoading = ref(false);
 
+const coordination = computed(() => {
+  const peers = detail.value?.overlaps;
+  if (!peers?.length) return null;
+  const conflict = peers.some(item => item.kind === "intent");
+  const uncertain = peers.some(item => item.kind === "unverified");
+  const files = peers.some(item => item.files?.length);
+  return {
+    title: conflict ? "同仓任务的要求可能冲突"
+      : uncertain ? "同仓任务的要求待核实"
+        : files ? "其他任务也涉及这些文件" : "同仓库有其他任务可能涉及相同范围",
+    hint: conflict ? "打开下方任务，对照适用场景。若两项要求互斥，请先确定以哪项为准，必要时退回修改。"
+      : uncertain ? "打开下方任务，核对两项要求能否同时满足，再决定是否批准方案。"
+        : "请先核对目标是否一致。若要求相互矛盾，请确定实施顺序或缩小修改范围。",
+    items: peers.map(item => ({
+      ...item,
+      issue: item.kind === "intent" ? "要求可能冲突" : item.kind === "unverified" ? "要求待核实" : "",
+      // An omitted file list only implies a possible scope overlap on legacy rows.
+      paths: item.files?.join("、") || (item.kind ? "" : "范围可能重叠，具体文件待确认"),
+    })),
+  };
+});
+
 // Lock only the work being mutated. Navigating changes the visible lock, never
 // the owner of an outstanding request.
 const workBusy = ref(new Map<string, string>());
@@ -587,6 +609,12 @@ async function runWorkAction(work: AgentWork, action: string, run: () => Promise
 function dispatchWork(work: AgentWork) {
   return runWorkAction(work, "dispatch", async () => {
     const result = await dispatchAgentWork(work.code);
+    const note = result.coordination_note?.trim();
+    if (note) {
+      const step = result.work_status === "queued" ? "已排队，轮到后先出方案" : "已安排出方案";
+      message.warning(`${work.code} ${step}，实施前需你批准。${note}`);
+      return;
+    }
     const overlap = result.overlap_with?.length
       ? `，范围与 ${result.overlap_with.join("、")} 重叠`
       : "";
@@ -1090,21 +1118,21 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="detail.work.summary && (!phone || detailTab === 'overview')" class="detail__summary">{{ detail.work.summary }}</p>
 
-          <div v-if="detail.overlaps?.length && (!phone || detailTab === 'overview')" class="overlap-alert" role="note">
+          <div v-if="coordination && (!phone || detailTab === 'overview')" class="overlap-alert" role="note">
             <Icon name="link" :size="17" />
             <div>
-              <strong>{{ detail.overlaps.some(item => item.files?.length) ? "其他任务也涉及这些文件" : "同仓库有其他任务可能涉及相同范围" }}</strong>
-              <p>
-                请先核对目标是否一致。若要求相互矛盾，请确定实施顺序或缩小修改范围。
-              </p>
-              <div v-for="item in detail.overlaps" :key="item.id" class="overlap-item">
+              <strong>{{ coordination.title }}</strong>
+              <p>{{ coordination.hint }}</p>
+              <div v-for="item in coordination.items" :key="item.id" class="overlap-item">
                 <router-link
                   :to="`/works/${encodeURIComponent(item.code)}`"
                   class="overlap-link"
                 >
                   {{ item.code }} · {{ item.title }} · {{ workStatusLabel(item.status) }}
                 </router-link>
-                <span>{{ item.files?.join("、") || "范围可能重叠，具体文件待确认" }}</span>
+                <strong v-if="item.issue">{{ item.issue }}</strong>
+                <span v-if="item.paths">{{ item.paths }}</span>
+                <p v-if="item.reason">{{ item.reason }}</p>
               </div>
             </div>
           </div>
@@ -1953,6 +1981,10 @@ onBeforeUnmount(() => {
   margin-top: 2px;
 }
 
+.overlap-alert > div {
+  min-width: 0;
+}
+
 .overlap-alert strong {
   font-weight: 680;
 }
@@ -1968,6 +2000,11 @@ onBeforeUnmount(() => {
   gap: 4px 8px;
   overflow-wrap: anywhere;
   margin-top: 5px;
+}
+
+.overlap-item p {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 .overlap-link {

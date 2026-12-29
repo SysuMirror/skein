@@ -274,7 +274,7 @@
       mod: 'events · UNIQUE(source, external_id)', desc: '所有事件（message、trigger、report、submission、worker_failed、work_filed、notice）的唯一队列：幂等去重、attempts、available_at 退避、batch_id。失败 5 次后置 failed 并发出一次性 notice，可经 retry 接口重新入队（notice 自身永久重试）。'},
 
     router: {label: '统一调度', sub: '只读排查 · 先出方案 · 自动调度', x: 630, y: 84, w: 280, h: 74,
-      mod: 'agent/router.py · agent/prompts.py', desc: '只读排查在对话中交付证据和未知项。先出方案只创建需本人审批的工作项。这两类消息及审批决定单独处理。自动调度可按仓库拆分工作，执行者独立运行。同仓明确涉及相同文件时，执行前交由人裁决。'},
+      mod: 'agent/router.py · agent/prompts.py · agent/coordination.py', desc: '只读排查给出证据与未知项，先出方案须本人批准。调度器按仓库拆分任务，跨对话检查在途工单。涉及相同文件时先审批。文件不同时，对照目标和验收标准。要求互斥或比对结果不可靠时，审批卡列出对照工单，请人决定如何处理。排队任务启动前再次检查。'},
     context: {label: 'Context Bundle · Inline & Spill', sub: '按会话消息/摘要 · payload 截断 · 预算', x: 630, y: 188, w: 280, h: 78,
       mod: 'agent/context.py', desc: '按当前批次涉及的对话/项目会话组装：对话摘要 + 最近消息；挂接项目会话全部列 code/title，但只有焦点会话（@S-… / 当前 Work 所属 / 有待办，最多 3 个）展开 goal/summary/Works/会话记忆；open_reports、按可见域与配额过滤的记忆（global + 焦点 session + 当前 work，≤12 条、pinned 优先，recall ≤10 条）、最近决策；长文截断保留引用 ID 与续读入口（Spill），超预算先丢最旧的工作项/上报/消息/记忆/决策，保留最新，payload 截到 600 字符。默认 12k 字符预算，记录 truncated/actual_chars。'},
     tools: {label: '只读工具 / 链式召回', sub: 'search · inspect · recall（≤2 轮）', x: 630, y: 296, w: 280, h: 60,
