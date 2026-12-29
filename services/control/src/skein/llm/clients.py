@@ -109,7 +109,7 @@ class _CompatModel:
         except ModelError:
             raise
         except (httpx.HTTPError, ValueError) as exc:
-            raise ModelError(str(exc)) from exc
+            raise ModelError(str(exc) or type(exc).__name__) from exc
         if not isinstance(data, dict):
             raise ModelError("model gateway returned an invalid response")
         return data

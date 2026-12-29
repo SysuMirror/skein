@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import time
+from dataclasses import replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
@@ -394,7 +395,9 @@ class Hub:
         if not profile.configured or not profile.model:
             raise ValueError("模型网关未配置，无法使用内置架构建模")
         if self._model is None:
-            self._model = build_model_client(profile)
+            self._model = build_model_client(
+                replace(profile, timeout=max(profile.timeout, modeling.MODEL_TIMEOUT))
+            )
         token = ""
         token_file = self.policy.get("token_file")
         if token_file:

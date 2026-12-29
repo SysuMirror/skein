@@ -30,8 +30,9 @@ MAX_CONTEXT_CHARS = 130_000
 MAX_MANIFEST = 600
 MAX_PLAN_DIAGRAMS = 14
 MAX_DIAGRAM_CHARS = 8_000
-FETCH_CONCURRENCY = 4
+FETCH_CONCURRENCY = 6
 GENERATE_CONCURRENCY = 3
+MODEL_TIMEOUT = 240.0
 
 SKIP_DIRS = {
     ".git", ".github", ".venv", "venv", "node_modules", "vendor", "third_party",
@@ -269,23 +270,13 @@ def _raw_base(api_base: str) -> str:
     return ""
 
 
-async def _fetch_text(
-    client: httpx.AsyncClient, *, api_base: str, repository: str, sha: str,
-    entry: dict[str, Any], raw_base: str, token: str,
+async def _fetch_blob(
+    client: httpx.AsyncClient, *, api_base: str, repository: str, entry: dict[str, Any],
 ) -> str:
-    path = str(entry.get("path") or "")
-    if raw_base:
-        try:
-            response = await client.get(f"{raw_base}/{repository}/{sha}/{quote(path, safe='/')}")
-            if response.status_code == 200:
-                text = response.text
-                return "" if "\x00" in text[:1024] else text
-        except httpx.HTTPError:
-            pass
     blob = str(entry.get("sha") or "")
     if not blob:
         return ""
-    response = await client.get(f"{api_base.rstrip('/')}/repos/{repository}/git/blobs/{blob}")
+    response = await client.get(f"{api_base}/repos/{repository}/git/blobs/{blob}")
     response.raise_for_status()
     data = response.json()
     if data.get("encoding") != "base64":
@@ -295,6 +286,10 @@ async def _fetch_text(
     return "" if "\x00" in text[:1024] else text
 
 
+def _raw_url(raw_base: str, repository: str, sha: str, path: str) -> str:
+    return f"{raw_base}/{repository}/{sha}/{quote(path, safe='/')}"
+
+
 async def repository_context(
     repository: str, sha: str, *, api_base: str, token: str = "",
 ) -> dict[str, Any]:
@@ -302,8 +297,10 @@ async def repository_context(
     base = api_base.rstrip("/")
     raw_base = _raw_base(api_base)
     headers = _api_token_headers(token)
+    blob_timeout = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=10.0)
+    raw_timeout = httpx.Timeout(connect=3.0, read=8.0, write=5.0, pool=5.0)
     try:
-        async with httpx.AsyncClient(headers=headers, timeout=30, trust_env=False) as client:
+        async with httpx.AsyncClient(headers=headers, timeout=blob_timeout, trust_env=False) as client:
             response = await client.get(f"{base}/repos/{repository}/git/trees/{sha}?recursive=1")
             response.raise_for_status()
             tree = response.json()
@@ -318,14 +315,38 @@ async def repository_context(
             by_path = {str(entry["path"]): entry for entry in entries}
             manifest = sorted(by_path)
             selected = _select_paths(manifest)
+            # The raw CDN is not reachable from every network; probe once with a short
+            # timeout and fall back to the API blob endpoint for the whole batch.
+            raw_text: dict[str, str] = {}
+            if raw_base and selected:
+                try:
+                    probe = await client.get(
+                        _raw_url(raw_base, repository, sha, selected[0]), timeout=raw_timeout
+                    )
+                    if probe.status_code == 200 and "\x00" not in probe.text[:1024]:
+                        raw_text[selected[0]] = probe.text
+                except httpx.HTTPError:
+                    pass
+            use_raw = bool(raw_text)
             semaphore = asyncio.Semaphore(FETCH_CONCURRENCY)
 
             async def one(path: str) -> tuple[str, str]:
                 async with semaphore:
+                    if path in raw_text:
+                        return path, raw_text[path]
+                    if use_raw:
+                        try:
+                            raw = await client.get(
+                                _raw_url(raw_base, repository, sha, path), timeout=raw_timeout
+                            )
+                            if raw.status_code == 200:
+                                text = raw.text
+                                return path, "" if "\x00" in text[:1024] else text
+                        except httpx.HTTPError:
+                            pass
                     try:
-                        return path, await _fetch_text(
-                            client, api_base=base, repository=repository, sha=sha,
-                            entry=by_path[path], raw_base=raw_base, token=token,
+                        return path, await _fetch_blob(
+                            client, api_base=base, repository=repository, entry=by_path[path]
                         )
                     except (httpx.HTTPError, ValueError):
                         return path, ""
@@ -497,7 +518,8 @@ async def model_repository(
             repair=_repair(plan_messages),
         )
     except (ModelError, ValueError) as exc:
-        raise ValueError(f"架构建模计划失败：{str(exc)[:200]}") from None
+        detail = str(exc).strip() or type(exc).__name__
+        raise ValueError(f"架构建模计划失败：{detail[:200]}") from None
     plan = plan_reply.value
 
     semaphore = asyncio.Semaphore(GENERATE_CONCURRENCY)
@@ -512,7 +534,8 @@ async def model_repository(
                     repair=_repair(messages),
                 )
             except (ModelError, ValueError) as exc:
-                raise ValueError(f"生成图谱 {item['path']} 失败：{str(exc)[:200]}") from None
+                detail = str(exc).strip() or type(exc).__name__
+                raise ValueError(f"生成图谱 {item['path']} 失败：{detail[:200]}") from None
             return item["path"], str(reply.value)
 
     results = await asyncio.gather(*(generate(item) for item in plan))
