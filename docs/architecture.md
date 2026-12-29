@@ -37,7 +37,10 @@ conversation. A new comment never authorizes an action on a running task.
    `feedback_event_id` restricts analysis to that same conversation's evidence without
    tools. The original text and resulting assessment stay out of future Router prompts.
 3. Planning accepts only new work with a human plan gate. It cannot steer, cancel or
-   decide another task. The user can request revisions before authorizing implementation.
+   decide another task. For human approval the store records the report, its handled
+   event and a chat notice together. The open report supplies the card and todo directly.
+   Neither the report nor a reminder asks the Router to decide for the user.
+   A revision produces a new card before implementation can proceed.
    Automatic routing considers risk and contradictory goals, but semantic classification
    is fallible. Use explicit planning when approval before implementation is required.
 

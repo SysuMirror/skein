@@ -110,6 +110,28 @@ def test_planning_only_needs_a_goal_and_scope_on_a_new_thread(tmp_path):
         assert work["code"] in store.reply_for_event(event["id"])
 
 
+def test_human_plan_goes_straight_to_its_card_even_after_revision(tmp_path):
+    with make_core(tmp_path, waiting_remind_after_s=5) as (core, store, driver):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread, plan_first=True, plan_approval="human")
+        run(core, core.dispatch_work(work["code"], actor="client"))
+        first, = store.list_questions(thread["id"])
+        for revision in (False, True):
+            if revision:
+                core.answer_question(first["id"], ["退回修改"], "Compare both options", actor="client")
+                run(core, core.run_once())
+            card, = store.list_questions(thread["id"])
+            assert (card["id"] != first["id"]) == revision
+            event = store.get_event(card["event_id"])
+            assert event["status"] == "done"
+            notice = store.thread_messages(thread["id"])
+            assert any(m["event_id"] == event["id"] and work["code"] in m["content"] for m in notice)
+            assert not core.pulse_once(now=event["created_at"] + 60)
+            assert not store.pending_event_count() and core.model_client.calls == 0
+            assert not store.pending_submission_for_work(work["id"])
+        assert len(driver.resumed) == 1 and driver.resumed[0][2] == "request_changes"
+
+
 def test_invalid_mixed_plan_gets_one_restricted_retry_before_any_writes(tmp_path):
     with make_core(tmp_path) as (core, store, driver):
         core.register_project("web", "Web", repository="team/web", driver=driver)

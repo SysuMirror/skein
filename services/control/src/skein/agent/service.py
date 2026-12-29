@@ -1257,6 +1257,9 @@ class SuperAgent:
             work = self.store.get_work(str(report["work_id"]))
             if work is None or not work.get("thread_id"):
                 continue
+            if report["kind"] == models.REPORT_PLAN and work["plan_approval"] == "human":
+                # The persistent card and todo already notify the decision maker.
+                continue
             items.append(
                 {
                     "key": f"report:{report['id']}",

@@ -2444,9 +2444,13 @@ class AgentStore:
                 raise ValueError("session_work_mismatch")
             if str(session["status"]) not in models.LIVE_SESSION_STATUSES:
                 raise ConflictError(f"session_not_live:{session['status']}")
-            work = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
+            work = tx.execute(
+                "SELECT w.*, a.approver FROM works w LEFT JOIN work_plan_approval a"
+                " ON a.work_id = w.id WHERE w.id = ?", (work_id,),
+            ).fetchone()
             if work is None:
                 raise ValueError("work_not_found")
+            human_plan = kind == models.REPORT_PLAN and work["approver"] == "human"
             if kind == models.REPORT_PLAN:
                 if tx.execute(
                     "SELECT 1 FROM reports WHERE work_id = ? AND kind = 'plan' AND status = 'open'",
@@ -2496,9 +2500,17 @@ class AgentStore:
                     "session_id": session_id,
                     "kind": kind,
                 },
-                status=models.EVENT_PENDING,
+                status=models.EVENT_DONE if human_plan else models.EVENT_PENDING,
                 now=now,
             )
+            # The live report already supplies its own decision card. A second
+            # model turn could treat the worker's report as a request to approve.
+            if human_plan and work["thread_id"]:
+                self._insert_message_tx(
+                    tx, thread_id=work["thread_id"], role="system", event_id=event_id,
+                    content=f"{work['code']} · 方案已提交，请在方案卡或任务详情中确认。",
+                    channel="system", author="system", now=now,
+                )
             report = tx.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
             event_row = tx.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
         return self._report(report), self._event(event_row)
