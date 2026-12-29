@@ -212,7 +212,7 @@ def serve() -> None:
             "model gateway is not configured: set SKEIN_LLM_BASE, SKEIN_LLM_KEY and"
             " SKEIN_AGENT_MODEL, otherwise Router turns report errors"
         )
-    if cfg.agent_worker == "off":
+    if cfg.agent_worker == "off" and getattr(app.state.agent, "driver", None) is None:
         log.warning(
             "no worker driver configured (SKEIN_AGENT_WORKER=off): work can be filed and"
             " planned but not executed"
