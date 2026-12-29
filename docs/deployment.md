@@ -37,7 +37,7 @@ install or restart a supervisor.
 ```text
 HTTP → persistent gateway → shared request lock → one control process
                                                       ↑
-hook → build → snapshot → preflight → exclusive lock → switch → readiness + version
+hook → build → snapshot → warm imports → exclusive lock → switch → readiness + version
                                                       ↓ failure
                                                 restore previous
 ```
@@ -47,6 +47,14 @@ hook → build → snapshot → preflight → exclusive lock → switch → read
    Initially point `root/current` at that directory. Resolve the link **once** per
    process start for both the Python import path and the console directory. Keep
    credentials, storage, project worktrees and dependencies outside snapshots.
+   For a shorter handover on Linux, the existing supervised control command can
+   run `serve_control(root, launch)`. Have the supervisor stop the whole process
+   group. The launcher passes a private socket file descriptor to its child. That
+   child imports the application, sends the byte `R`, then waits for `G` before
+   opening storage, starting HTTP or recovering any work. EOF cancels the candidate.
+   Keep the release directory private and read `.server.pid` to verify the actual
+   child and its parent. The publisher uses this protocol automatically when the
+   launcher is present. The original supervised restart remains the cold fallback.
 2. Wrap the complete upstream exchange in `request_gate(root)` at the gateway.
    Wait before forwarding any request. Never replay a partially submitted operation.
 3. Serialize publishers, build and stage the revision, then verify imports and the

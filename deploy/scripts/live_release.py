@@ -11,6 +11,8 @@ from __future__ import annotations
 import fcntl
 import os
 import shutil
+import socket
+import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -89,6 +91,129 @@ def _point(link: Path, target: Path) -> None:
         os.replace(pointer, link)
 
 
+def _verify_snapshot(root: Path, path: Path) -> Path:
+    target = path.resolve(strict=True)
+    if target.parent != root or not target.is_dir() or not target.name.isalnum():
+        raise ValueError("release must be a staged directory")
+    return target
+
+
+@contextmanager
+def prepared_restart(root: Path, target: Path, restart: Callable[[], None]) -> Iterator[Callable[[], None]]:
+    """Warm the imports outside the traffic gate. A disconnected publisher cancels preparation."""
+    root = root.resolve(strict=True)
+    target = _verify_snapshot(root, target)
+    path = root / ".prepare.sock"
+    if not path.exists() or (root / "current").resolve() == target:
+        yield restart  # first installation, rollback or an already active release
+        return
+    with socket.socket(socket.AF_UNIX) as channel:
+        channel.settimeout(45)
+        channel.connect(str(path))
+        channel.sendall(target.name.encode("ascii") + b"\n")
+        if channel.recv(1) != b"R":
+            raise ConnectionError("candidate did not finish preparing")
+        used = False
+
+        def switch() -> None:
+            nonlocal used
+            if used or (root / "current").resolve() != target:
+                channel.close()
+                restart()
+                return
+            used = True
+            channel.sendall(b"G")
+            if channel.recv(1) != b"G":
+                raise ConnectionError("control handover failed")
+
+        yield switch
+
+
+def serve_control(root: Path, launch: Callable[[Path, int], subprocess.Popen]) -> None:
+    """Supervise a single server. A staged child cannot serve or recover work until granted ownership.
+
+    launch receives a private socket fd. After importing code the child sends R,
+    waits for G, then starts its normal, exclusive control lifecycle. The existing
+    supervisor must stop the entire process group if its launcher is terminated.
+    """
+    root = root.resolve(strict=True)
+    current = root / "current"
+    path = root / ".prepare.sock"
+
+    def stop(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    def handover(channel: socket.socket | None, old: subprocess.Popen | None) -> subprocess.Popen:
+        if channel is None:
+            target = _verify_snapshot(root, current)
+        else:
+            channel.settimeout(65)
+            with channel.makefile("rb") as request:
+                name = request.readline(100).decode("ascii").strip()
+            if not name.isalnum():
+                raise ValueError("invalid release")
+            target = _verify_snapshot(root, root / name)
+        control, child = socket.socketpair()
+        with control, child:
+            control.settimeout(40)
+            proc = launch(target, child.fileno())
+            child.close()
+            try:
+                if control.recv(1) != b"R":
+                    raise ConnectionError("candidate import failed")
+                if channel is not None:
+                    channel.sendall(b"R")
+                    if channel.recv(1) != b"G" or current.resolve() != target:
+                        raise ConnectionAbortedError("candidate withdrawn")
+                if proc.poll() is not None:
+                    raise ConnectionError("candidate exited before handover")
+                if old is not None:
+                    stop(old)
+                control.sendall(b"G")
+                with tempfile.TemporaryDirectory(dir=root) as tmp:
+                    pid = Path(tmp) / "pid"
+                    pid.write_text(str(proc.pid))
+                    os.replace(pid, root / ".server.pid")
+                if channel is not None:
+                    channel.sendall(b"G")
+                return proc
+            except BaseException:
+                stop(proc)
+                raise
+
+    with socket.socket(socket.AF_UNIX) as listener:
+        path.unlink(missing_ok=True)
+        active = handover(None, None)
+        try:
+            listener.bind(str(path))
+            path.chmod(0o600)
+            listener.listen(1)
+            listener.settimeout(0.25)
+            while active.poll() is None:
+                try:
+                    channel, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                with channel:
+                    try:
+                        active = handover(channel, active)
+                    except (OSError, ValueError) as exc:
+                        if active.poll() is not None:
+                            raise
+                        if not isinstance(exc, ConnectionAbortedError):
+                            print(f"preparation failed: {type(exc).__name__}", flush=True)
+        finally:
+            path.unlink(missing_ok=True)
+            stop(active)
+    raise RuntimeError("control server exited")
+
+
 def activate(
     root: Path, candidate: Path, *, restart: Callable[[], None],
     running: Callable[[], Path | None], ready: Callable[[], bool],
@@ -104,14 +229,11 @@ def activate(
     current, good = root / "current", root / "last-good"
 
     def snapshot(path: Path) -> Path:
-        target = path.resolve(strict=True)
-        if target.parent != root or not target.is_dir():
-            raise ValueError("release must be a staged directory")
-        return target
+        return _verify_snapshot(root, path)
 
-    def switch(target: Path) -> None:
+    def switch(target: Path, start: Callable[[], None] = restart) -> None:
         _point(current, target)
-        restart()
+        start()
         deadline = time.monotonic() + timeout
         while not (ready() and running() == target):
             if time.monotonic() >= deadline:
@@ -149,14 +271,14 @@ def activate(
 
     upgrading = previous == legacy
     _check_drain(metrics, legacy=upgrading)
-    with request_gate(root, exclusive=True):
+    with prepared_restart(root, candidate, restart) as commit, request_gate(root, exclusive=True):
         if upgrading:
             time.sleep(2)
         if running() != previous:
             raise ConnectionError("control process changed during drain")
         _check_drain(metrics, legacy=upgrading)
         try:
-            switch(candidate)
+            switch(candidate, commit)
             _point(good, candidate)
         except BaseException:
             switch(previous)
