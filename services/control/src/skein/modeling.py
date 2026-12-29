@@ -123,7 +123,8 @@ DIAGRAM_SYSTEM = """\
 - 第一行必须是合法的图声明，并与文件名匹配：全景边界/业务流- 用 flowchart LR 或 flowchart TD；
   领域概念/class-/dto- 用 classDiagram；impl/state- 用 stateDiagram-v2；impl/seq- 用 sequenceDiagram；
   impl/schema- 用 erDiagram 或 classDiagram。
-- flowchart 节点统一写成 `Id["中文标签"]`（Id 用 ASCII 字母数字下划线），不要把含空格的中文短语直接当节点 ID。
+- flowchart 节点统一写成 `Id["中文标签"]`（Id 用 ASCII 字母数字下划线），不要把含空格的中文短语直接当节点 ID；
+  节点形状括号必须成对，如 A["标签"]、B{"判断?"}、C(["开始"])，不要漏写右括号或右方括号。
 - stateDiagram-v2 只使用顶层状态转移和顶层注解；注解必须写成块形式：
   note right of 状态名
     第一行
@@ -563,6 +564,20 @@ def _flowchart_space_issue(text: str) -> str:
     return ""
 
 
+def _flowchart_bracket_issue(text: str) -> str:
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or _FLOW_SKIP.match(stripped):
+            continue
+        cleaned = re.sub(r'"[^"]*"|\'[^\']*\'', "", stripped)
+        cleaned = re.sub(r"\|[^|]*\|", "", cleaned)
+        pairs = (("[", "]"), ("(", ")"), ("{", "}"))
+        for left, right in pairs:
+            if cleaned.count(left) != cleaned.count(right):
+                return f"第 {number} 行节点形状括号 {left}{right} 未成对闭合"
+    return ""
+
+
 def _sequence_note_issue(text: str) -> str:
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
@@ -584,10 +599,6 @@ def _validate_diagram(path: str, parsed: dict) -> str:
     text = _normalize_source(parsed["source"])
     if not text:
         raise ValueError("图谱源码为空")
-    if "\\n" in text:
-        raise ValueError(
-            f"{path}: 图谱源码含字面量反斜杠 n，换行必须是真实换行（JSON 字符串中写一次 \\n）"
-        )
     if len(text) > MAX_DIAGRAM_CHARS:
         raise ValueError(f"图谱超过 {MAX_DIAGRAM_CHARS} 字符，请精简")
     try:
@@ -619,7 +630,7 @@ def _validate_diagram(path: str, parsed: dict) -> str:
         if issue:
             raise ValueError(f"{path}: {issue}")
     if kind in ("OVERVIEW", "FLOW"):
-        issue = _flowchart_space_issue(text)
+        issue = _flowchart_space_issue(text) or _flowchart_bracket_issue(text)
         if issue:
             raise ValueError(f"{path}: {issue}")
     if kind in ("CLASS", "DATA", "DOMAIN"):

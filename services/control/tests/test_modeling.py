@@ -275,6 +275,16 @@ def test_validate_diagram_normalizes_double_escaped_newlines():
     assert modeling._validate_diagram("领域概念.mmd", {"source": raw}) == (
         "classDiagram\nclass 账号 {\n  +邮箱\n}"
     )
-    mixed = 'flowchart LR\n  A[开始] --> B[结束]\\n  B --> C[完成]'
-    with pytest.raises(ValueError, match="字面量反斜杠"):
-        modeling._validate_diagram("业务流-登录.mmd", {"source": mixed})
+    note = "sequenceDiagram\n  Note right of A: 第一行\\n第二行\n"
+    assert modeling._validate_diagram("impl/seq-x.mmd", {"source": note}) == note.strip()
+
+
+def test_validate_diagram_rejects_unbalanced_flowchart_node_shape():
+    bad = 'flowchart TD\n  Start(["候选人投递岗位"] --> Check{"开启?"}\n'
+    with pytest.raises(ValueError, match="括号"):
+        modeling._validate_diagram("impl/flow-决策.mmd", {"source": bad})
+    good = (
+        'flowchart TD\n  Start(["候选人投递岗位"]) --> Check{"开启?"}\n'
+        '  Check -->|"是"| Done(["已加入部门"])\n'
+    )
+    assert modeling._validate_diagram("impl/flow-决策.mmd", {"source": good}) == good.strip()
