@@ -26,7 +26,13 @@ export function questionState(question: AgentQuestion | null, answers: string[],
   const complete = question?.report_id
     ? answers.length === 1 && !!selection?.decision && (!needsNote || !!text.trim())
     : !!question && (answers.length > 0 || !!text.trim());
-  return { complete, needsNote };
+  let submitLabel = "确认并继续";
+  if (question?.report_id) {
+    submitLabel = selection?.decision === "approve" ? "确认批准方案"
+      : selection?.decision === "reject" ? "驳回并取消任务"
+        : needsNote ? "确认退回修改" : "请选择处理方式";
+  }
+  return { complete, needsNote, submitLabel };
 }
 
 export function questionLabel(question: AgentQuestion, works: ThreadWork[] = []) {

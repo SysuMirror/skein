@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildTrace } from "../src/trace.ts";
+import { actionErrorLabel, decisionResultLabel } from "../src/labels.ts";
 
 const detail = {
   work: { session_id: "project" },
@@ -8,6 +9,20 @@ const detail = {
   reports: [],
   decisions: [],
 };
+
+test("API and activity log give the same next step for rejected actions", () => {
+  for (const [code, expected] of [
+    ["work_thread_mismatch", /来源对话/],
+    ["target_project_mismatch", /目标仓库/],
+    ["plan_choice_required", /审批卡/],
+    ["plan_out_of_scope", /范围外/],
+  ]) {
+    const text = actionErrorLabel(code);
+    assert.match(text, expected);
+    assert.equal(decisionResultLabel({ result: { ok: false, error: "ConflictError: " + code } }), text);
+  }
+  assert.equal(actionErrorLabel("unknown"), "unknown");
+});
 
 test("goal checks distinguish uncertainty and contradictory outcomes in the activity log", () => {
   const checks = {

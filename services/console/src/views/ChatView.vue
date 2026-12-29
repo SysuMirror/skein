@@ -104,29 +104,30 @@ const targetProjectId = computed(() => typeof route.query.target === "string" ? 
 const projects = computed(() => store.projects);
 const targetTitle = computed(() => projects.value.find(p => p.id === targetProjectId.value)?.title || targetProjectId.value);
 // A message belongs to the selected conversation and target, including an explicit broadcast.
-const drafts = ref(new Map<string, string>());
+const drafts = ref(new Map<string, { text: string; mode?: RequestMode }>());
 const inFlight = ref(new Set<string>());
 const messageKey = (thread: string, target: string) => JSON.stringify([thread, target]);
 const composer = computed(() => messageKey(routeThreadId.value, targetProjectId.value));
-const modes = ref(new Map<string, RequestMode>());
+const input = computed(() => drafts.value.get(composer.value));
 const requestMode = computed<RequestMode>({
-  get: () => modes.value.get(composer.value)
+  get: () => input.value?.mode
     ?? (activeThread.value?.channel === "feedback:forum" ? "investigate" : "auto"),
   set: mode => {
-    modes.value.set(composer.value, mode);
+    drafts.value.set(composer.value, { text: input.value?.text ?? "", mode });
     if (mode !== "auto") toRouter.value = true;
   },
 });
 const modeHint = computed(() => {
   if (requestMode.value === "investigate") return "仅分析现有记录，给出证据和建议，不派工";
-  if (requestMode.value === "plan") return "先让执行者出方案，等你批准再实施";
+  if (requestMode.value === "plan") return "先出方案，在审批卡上批准后才会实施";
+  if (cards.value.some(card => card.question.report_id)) return "请在审批卡上决定方案，聊天消息不会批准方案";
   return "";
 });
 const sending = computed(() => inFlight.value.has(composer.value));
 const draft = computed({
-  get: () => drafts.value.get(composer.value) ?? "",
+  get: () => input.value?.text ?? "",
   set: (value: string) => {
-    if (value) drafts.value.set(composer.value, value);
+    if (value || input.value?.mode) drafts.value.set(composer.value, { text: value, mode: input.value?.mode });
     else drafts.value.delete(composer.value);
   },
 });
@@ -424,8 +425,8 @@ function openThread(threadId: string) {
 
 function clearTarget() {
   const general = messageKey(routeThreadId.value, "");
-  if (draft.value && !sending.value && !drafts.value.has(general)) {
-    drafts.value.set(general, draft.value);
+  if (input.value && !sending.value && !inFlight.value.has(general) && !drafts.value.get(general)?.text) {
+    drafts.value.set(general, { text: draft.value, mode: requestMode.value });
     drafts.value.delete(composer.value);
   }
   return router.replace({ path: route.path, query: { ...route.query, target: undefined } });
@@ -502,16 +503,16 @@ async function send() {
       inFlight.value.delete(key);
       key = messageKey(id, target);
       inFlight.value.add(key);
-      drafts.value.set(key, draft.value);
-      modes.value.set(key, mode);
-      draft.value = "";
+      drafts.value.set(key, { text: draft.value, mode });
+      drafts.value.delete(composer.value);
       await selectThread(id);
       if (!alive || composer.value !== key) return;
     }
     const result = mode === "auto"
       ? await postAgentMessage(id, body, viaRouter, target)
       : await postAgentMessage(id, body, true, target, mode);
-    drafts.value.delete(key);
+    if (drafts.value.get(key)?.mode) drafts.value.set(key, { text: "", mode });
+    else drafts.value.delete(key);
     if (!alive || composer.value !== key) return;
     if (target && mode === "auto") await clearTarget();
     if (!alive || routeThreadId.value !== id || (mode === "auto" && targetProjectId.value)) return;
@@ -867,7 +868,7 @@ onBeforeUnmount(() => {
           <button v-if="cards.length > 1" type="button" class="btn" @click="queue.defer(true)">全部暂缓</button>
           <button type="button" class="btn" @click="queue.defer()">稍后回答</button>
           <button type="button" class="btn btn--primary" :disabled="activeCard.busy || !answerState.complete"
-            @click="submitQuestion">{{ activeCard.busy ? "提交中…" : "确认并继续" }}</button>
+            @click="submitQuestion">{{ activeCard.busy ? "提交中…" : answerState.submitLabel }}</button>
         </footer>
       </section>
     </div>

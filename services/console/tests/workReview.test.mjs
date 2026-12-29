@@ -51,6 +51,14 @@ function work(code, version = "1") {
   };
 }
 
+function architecture(code, version = "1") {
+  return {
+    work: { id: "id-" + code, code },
+    history: [{ submission_id: code + version, head_sha: "head-" + version }],
+    diagrams: [{ path: code + version + ".mmd" }],
+  };
+}
+
 async function setup(t, handlers = {}) {
   const route = vue.reactive({ params: {}, query: {} });
   const pushes = [];
@@ -60,7 +68,7 @@ async function setup(t, handlers = {}) {
     fetchAgentWorks: async () => ({ works: [] }),
     fetchAgentReports: async () => ({ reports: [] }),
     fetchAgentSessions: async () => ({ sessions: [] }),
-    fetchWorkArchitecture: async () => ({ diagrams: [] }),
+    fetchWorkArchitecture: async code => architecture(code),
     ...handlers,
   };
   const imports = {
@@ -92,6 +100,56 @@ async function setup(t, handlers = {}) {
   await open("A");
   return { view, open, pushes, notices };
 }
+
+test("old diagrams disappear immediately when switching tasks, including a late response", async t => {
+  const pending = Promise.withResolvers();
+  const { view, open } = await setup(t, {
+    fetchWorkArchitecture: code => code === "B" ? pending.promise : Promise.resolve(architecture(code)),
+  });
+  assert.equal(view.workArch.value.work.code, "A");
+  await open("B");
+  assert.equal(view.workArch.value, null);
+  assert.equal(view.archLoading.value, true);
+  await open("C");
+  pending.resolve(architecture("B"));
+  await vue.nextTick();
+  assert.equal(view.workArch.value.work.code, "C");
+});
+
+test("architecture follows the submission, rejects stale evidence and retries on refresh", async t => {
+  let calls = 0;
+  let version = "1";
+  const { view } = await setup(t, {
+    fetchAgentWork: async code => work(code, version),
+    fetchWorkArchitecture: async code => architecture(code, ++calls < 3 ? "1" : version),
+  });
+  await view.loadDetail();
+  assert.equal(calls, 1);
+  version = "2";
+  await view.loadDetail();
+  assert.equal(view.workArch.value, null);
+  assert.match(view.archError.value, /当前提交/);
+  await view.refreshAll();
+  assert.equal(view.workArch.value.diagrams[0].path, "A2.mmd");
+  assert.equal(view.archError.value, null);
+});
+
+test("queued plan and submission decisions never claim to have integrated or started", async t => {
+  const queued = async () => ({ work_status: "queued", resumed: false });
+  const { view, notices } = await setup(t, { reviewAgentWork: queued, decideAgentReport: queued });
+  view.detail.value.delivery = { state: "ready", submission_id: "A1", head_sha: "head-1" };
+  await view.reviewWork("approve");
+  view.reviewNote.value = "retry";
+  await view.reviewWork("request_changes");
+  await view.decideReport({ id: "p1" }, "approve", "");
+  await view.decideReport({ id: "p2" }, "request_changes", "retry");
+  assert.equal(notices.length, 4);
+  assert.match(notices[0][1], /尚未合入/);
+  for (const [, text] of notices) {
+    assert.match(text, /排队/);
+    assert.doesNotMatch(text, /已合入|已开始/);
+  }
+});
 
 test("different files can have contradictory goals without claiming a shared path", async t => {
   const { view, open } = await setup(t);

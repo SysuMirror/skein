@@ -101,6 +101,7 @@ export const ACTION_LABEL: Record<string, string> = {
   file_work: "人工创建任务",
   dispatch_work: "分配任务",
   compare_goals: "核对同仓任务要求",
+  require_plan_choice: "要求人工审批方案",
   work_queued: "排队",
   work_promoted: "开始执行排队任务",
   decide_report: "处理报告",
@@ -237,9 +238,21 @@ export const deliveryLabels: Record<string, string> = {
   closed: "预览已回收", conflict: "合并冲突", stale: "基线已更新",
 };
 
+export function actionErrorLabel(error: string): string {
+  switch (error.replace(/^(?:ConflictError|ValueError): /, "")) {
+    case "plan_out_of_scope": return "方案包含任务范围外的文件，无法批准。请退回修改或驳回方案。";
+    case "target_project_mismatch": return "任务与所选项目不符。请核对目标仓库后再发送。";
+    case "work_thread_mismatch": return "此任务属于其他对话，请回到来源对话处理。";
+    case "event_required": return "无法确定指令来自哪条消息，请在来源对话中重新发送。";
+    case "plan_choice_required":
+    case "human_plan_approval_required": return "方案需要本人确认，请在审批卡或任务页选择处理方式。";
+    default: return error;
+  }
+}
+
 export function decisionResultLabel(decision: { action?: string; result: Record<string, unknown> }): string {
   const result = decision.result ?? {};
-  if (result.ok === false) return String(result.error ?? "失败");
+  if (result.ok === false) return actionErrorLabel(String(result.error ?? "失败"));
   const parts: string[] = [];
   if (decision.action === "compare_goals" && result.checks && typeof result.checks === "object") {
     const checks = Object.values(result.checks);

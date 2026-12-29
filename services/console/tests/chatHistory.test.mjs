@@ -31,8 +31,11 @@ test("a plan requires an explicit choice, and returning it requires a nonblank n
     { label: "A", decision: "approve" }, { label: "B", decision: "request_changes" },
   ] };
   assert.equal(questionState(plan, [], "text").complete, false);
+  assert.equal(questionState(plan, ["A"], "").submitLabel, "确认批准方案");
   assert.equal(questionState(plan, ["A"], "").complete, true);
-  assert.deepEqual(questionState(plan, ["B"], " "), { complete: false, needsNote: true });
+  assert.deepEqual(questionState(plan, ["B"], " "), {
+    complete: false, needsNote: true, submitLabel: "确认退回修改",
+  });
   assert.equal(questionState(plan, ["B"], "change").complete, true);
   assert.equal(questionState(plan, ["old"], "text").complete, false);
   assert.equal(questionState({ options: [] }, [], "free text").complete, true);
@@ -58,6 +61,7 @@ test("a restricted plan can only be returned with a note or rejected, even after
   queue.active.value.text = "移除范围外的文件";
   assert.equal(await queue.submit(send), true);
   queue.pick("驳回");
+  assert.equal(queue.state.value.submitLabel, "驳回并取消任务");
   assert.equal(await queue.submit(send), true);
   assert.deepEqual(calls, [
     ["A", { answers: ["退回修改"], text: "移除范围外的文件", thread_id: "conversation" }],

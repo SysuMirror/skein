@@ -194,53 +194,48 @@ watch(
 
 function setDetailTab(tab: DetailTab) {
   detailTab.value = tab;
-  if (tab === "architecture" && !workArch.value && !archLoading.value) void loadWorkArchitecture();
   void router.replace({
     query: { ...route.query, tab: tab === "overview" ? undefined : tab },
   });
 }
 
+const submission = computed<AgentSubmission | null>(() => detail.value?.latest_submission ?? null);
+const versionKey = computed(() => {
+  const current = submission.value;
+  return current ? `${detail.value?.work.id}:${current.id}:${current.head_sha}` : "";
+});
 const workArch = ref<WorkArchitecture | null>(null);
 const archError = ref<string | null>(null);
 const archLoading = ref(false);
-const archDiagram = ref("");
-let archSeq = 0;
+const archRetry = ref(0);
+const archDiagram = computed(() => typeof route.query.diagram === "string" ? route.query.diagram : "");
 
-watch(
-  () => route.query.diagram,
-  (value) => {
-    const wanted = typeof value === "string" ? value : "";
-    if (!wanted || !workArch.value) return;
-    if (workArch.value.diagrams.some((item) => item.path === wanted)) archDiagram.value = wanted;
-  },
-);
-
-async function loadWorkArchitecture() {
-  const ref = selectedRef.value;
-  const seq = ++archSeq;
-  if (!ref) {
-    workArch.value = null;
-    archError.value = null;
-    archLoading.value = false;
-    archDiagram.value = "";
-    return;
-  }
-  archLoading.value = true;
+// A diagram belongs to one submission. A poll of the same version can reuse it.
+watch([versionKey, archRetry], async ([key], _, onCleanup) => {
+  workArch.value = null;
   archError.value = null;
+  archLoading.value = !!key;
+  const work = detail.value?.work;
+  const version = submission.value;
+  if (!key || !work || !version) return;
+  let current = true;
+  onCleanup(() => { current = false; });
   try {
-    const result = await fetchWorkArchitecture(ref);
-    if (!alive || seq !== archSeq) return;
+    const result = await fetchWorkArchitecture(work.code);
+    if (!current) return;
+    const latest = result.history.at(-1);
+    const sameVersion = latest?.submission_id === version.id && latest.head_sha === version.head_sha;
+    if (result.work.id !== work.id || ((latest || result.diagrams.length) && !sameVersion)) {
+      archError.value = "架构记录与当前提交不一致，请刷新任务。";
+      return;
+    }
     workArch.value = result;
-    const wanted = typeof route.query.diagram === "string" ? route.query.diagram : "";
-    archDiagram.value = wanted && result.diagrams.some((item) => item.path === wanted) ? wanted : "";
   } catch (err) {
-    if (!alive || seq !== archSeq) return;
-    workArch.value = null;
-    archError.value = errorText(err);
+    if (current) archError.value = errorText(err);
   } finally {
-    if (alive && seq === archSeq) archLoading.value = false;
+    if (current) archLoading.value = false;
   }
-}
+}, { flush: "sync" });
 
 let alive = true;
 let worksSeq = 0;
@@ -301,8 +296,6 @@ async function loadDetail() {
     detail.value = null;
     detailError.value = null;
     detailLoading.value = false;
-    workArch.value = null;
-    archError.value = null;
     return;
   }
   if (!detail.value || detail.value.work.code.toUpperCase() !== ref.toUpperCase()) {
@@ -314,7 +307,6 @@ async function loadDetail() {
     const result = await fetchAgentWork(ref);
     if (!alive || seq !== detailSeq) return;
     detail.value = result;
-    void loadWorkArchitecture();
   } catch (err) {
     if (!alive || seq !== detailSeq) return;
     if (isNotFound(err)) detailError.value = `没有找到任务 ${ref}`;
@@ -331,8 +323,9 @@ async function refreshWork(workId?: string) {
   await Promise.all([loadWorks("refresh"), loadReports(), active && loadDetail()]);
 }
 
-function refreshAll() {
-  return refreshWork();
+async function refreshAll() {
+  await refreshWork();
+  if (archError.value) archRetry.value++;
 }
 
 function applyFilter(value: string) {
@@ -469,11 +462,7 @@ function scopeText(work: AgentWork): string {
 }
 
 const workCode = computed(() => detail.value?.work.code ?? "");
-const submission = computed<AgentSubmission | null>(() => detail.value?.latest_submission ?? null);
-const reviewKey = computed(() => {
-  const current = submission.value;
-  return current?.status === "pending" ? `${detail.value?.work.id}:${current.id}:${current.head_sha}` : "";
-});
+const reviewKey = computed(() => submission.value?.status === "pending" ? versionKey.value : "");
 const reviewDrafts = ref(new Map<string, string>());
 const reviewNote = computed({
   get: () => reviewDrafts.value.get(reviewKey.value) ?? "",
@@ -761,7 +750,11 @@ async function reviewWork(decision: "approve" | "reject" | "request_changes") {
       submission_id: candidate.id, head_sha: candidate.head_sha,
     });
     let status: string;
-    if (version && decision === "approve") {
+    if (result.work_status === "queued") {
+      status = decision === "approve"
+        ? "尚未合入，已退回原执行者排队修改，提交后需重新验收"
+        : "已退回修改，原执行者正在排队";
+    } else if (version && decision === "approve") {
       status = result.resumed ? "基线已变化，原执行者将合并修改并重新提交验收"
         : version.preview_only ? "已记录验收并回收环境" : "已合入集成分支";
     } else {
@@ -784,10 +777,11 @@ async function decideReport(
   reportBusy.value.add(report.id);
   const label = report.work_code || report.id;
   try {
-    await decideAgentReport(report.id, decision, note);
+    const result = await decideAgentReport(report.id, decision, note);
     const status = decision === "approve" ? "已批准"
       : decision === "request_changes" ? "已退回修改，将重新出方案" : "已拒绝";
-    message.success(`${label} · ${status}`);
+    const queue = result.work_status === "queued" ? "，原执行者正在排队" : "";
+    message.success(`${label} · ${status}${queue}`);
     await refreshWork(report.work_id);
   } catch (err) {
     const notice = `${label} · ${errorText(err)}`;
@@ -1577,8 +1571,10 @@ onBeforeUnmount(() => {
                 <h4>架构改动</h4>
                 <span v-if="workArch" class="chip">{{ workArch.modeled ? "建模已就绪" : "基于原代码" }}</span>
               </div>
-              <p v-if="archLoading && !workArch" class="muted trace-empty">读取架构改动…</p>
-              <p v-else-if="archError" class="muted trace-empty">{{ archError }}</p>
+              <p v-if="archLoading" class="muted trace-empty">读取架构改动…</p>
+              <p v-else-if="archError" class="muted trace-empty">
+                {{ archError }} <button type="button" class="btn btn--sm" @click="refreshAll">刷新任务</button>
+              </p>
               <template v-else-if="workArch">
                 <p v-if="workArch.diagrams.length" class="muted arch-note">
                   本次任务的提交改动了 {{ workArch.summary.diagrams }} 张架构图

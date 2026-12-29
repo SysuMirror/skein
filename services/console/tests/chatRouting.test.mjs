@@ -56,6 +56,21 @@ async function setup(t, { post, threadId = "thread", target = "A" } = {}) {
 }
 
 for (const mode of ["investigate", "plan"]) {
+  test("removing a target preserves the " + mode + " restriction with the text", async t => {
+    const calls = [];
+    const { view } = await setup(t, { post: async (...args) => {
+      calls.push(args);
+      return { event: { status: "pending" } };
+    } });
+    view.requestMode.value = mode;
+    view.draft.value = "check";
+    await view.clearTarget();
+    assert.equal(view.draft.value, "check");
+    assert.equal(view.requestMode.value, mode);
+    await view.send();
+    assert.deepEqual(calls, [["thread", "check", true, "", mode]]);
+  });
+
   test(mode + " stays scoped to the selected target and bypasses direct delivery", async t => {
     const calls = [];
     const { view, route } = await setup(t, { post: async (...args) => {
@@ -75,6 +90,21 @@ for (const mode of ["investigate", "plan"]) {
     assert.equal(view.requestMode.value, mode);
   });
 }
+
+test("removing a target cannot replace a separate untargeted draft or its mode", async t => {
+  const { view, route } = await setup(t, { target: "" });
+  view.requestMode.value = "investigate";
+  view.draft.value = "original";
+  route.query.target = "A";
+  view.draft.value = "targeted";
+  view.requestMode.value = "plan";
+  await view.clearTarget();
+  assert.equal(view.requestMode.value, "investigate");
+  assert.equal(view.draft.value, "original");
+  route.query.target = "A";
+  assert.equal(view.requestMode.value, "plan");
+  assert.equal(view.draft.value, "targeted");
+});
 
 test("feedback review sends only the bound reference and keeps the user's draft", async t => {
   const calls = [];
