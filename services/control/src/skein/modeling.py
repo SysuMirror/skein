@@ -122,12 +122,14 @@ DIAGRAM_SYSTEM = """\
 - 第一行必须是合法的图声明，并与文件名匹配：context-/flow- 用 flowchart LR 或 flowchart TD；
   domain-/class-/dto- 用 classDiagram；impl/state- 用 stateDiagram-v2；impl/seq- 用 sequenceDiagram；
   impl/schema- 用 erDiagram 或 classDiagram。
+- flowchart 节点统一写成 `Id["中文标签"]`（Id 用 ASCII 字母数字下划线），不要把含空格的中文短语直接当节点 ID。
 - stateDiagram-v2 只使用顶层状态转移和顶层注解；注解必须写成块形式：
   note right of 状态名
     第一行
     第二行
   end note
   禁止 `state X { ... }` 子块、`note right of X : 行内文字` 以及字面量 \\n；状态名用不含空格和标点的短语。
+- sequenceDiagram 的注解只能写成单行 `Note right of 参与者: 说明`（或 `Note over A,B: 说明`），不要用多行块或 `end note`。
 - 节点/类/状态/参与者只表达单一业务概念、状态或原子动作，标签用中文短名词或动宾短语；
   不写完整主谓句、分号拼接条款，也不写函数名、类名、字段名、表名、HTTP 接口路径、Redis 键名或 if 表达式。
 - 用图的结构（subgraph、箭头、状态迁移、参与者生命线、类关系、实体基数）承载约束，
@@ -508,6 +510,57 @@ def _normalize_source(raw: str) -> str:
     return text.strip()
 
 
+_FLOW_ARROW = re.compile(
+    r"\s*(?:<-->|<--|-->|---|==>|===|-\.->|-\.-|--x|--o|x--x|o--o)\s*"
+)
+_FLOW_SKIP = re.compile(
+    r"^(?:%%|flowchart\b|graph\b|subgraph\b|end\b|direction\b|click\b|style\b"
+    r"|classDef\b|class\b|linkStyle\b)"
+)
+
+
+def _flowchart_space_issue(text: str) -> str:
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or _FLOW_SKIP.match(stripped):
+            continue
+        stripped = re.sub(r"\s-\.\s+.*?\s+\.->", " -.->", stripped)
+        stripped = re.sub(r"\s==\s+.*?\s+==>", " ==>", stripped)
+        stripped = re.sub(r"\s--\s+.*?\s+-->", " -->", stripped)
+        for segment in _FLOW_ARROW.split(stripped):
+            piece = re.sub(r"^\|[^|]*\|\s*", "", segment.strip())
+            if not piece:
+                continue
+            for node in piece.split("&"):
+                node = node.strip()
+                if not node:
+                    continue
+                cleaned = re.sub(r'"[^"]*"|\'[^\']*\'', "", node)
+                for pattern in (r"\[[^\]]*\]", r"\([^)]*\)", r"\{[^}]*\}"):
+                    cleaned = re.sub(pattern, "", cleaned)
+                if re.search(r"\S\s+\S", cleaned.strip()):
+                    return (
+                        f"第 {number} 行节点「{node[:40]}」含未加引号的空格，"
+                        '请改用 ASCII 节点 ID 加引号标签，如 A["中文 标签"]'
+                    )
+    return ""
+
+
+def _sequence_note_issue(text: str) -> str:
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if re.match(r"(?i)^note\b", stripped) and not re.match(
+            r"(?i)^note\s+(?:(?:right|left)\s+of|over)\s+[^:]+:.+", stripped
+        ):
+            return (
+                f"第 {number} 行时序图注解格式无效，须写成单行 "
+                "Note right of 参与者: 说明 或 Note over A,B: 说明"
+            )
+        if re.match(r"(?i)^end\s+note\b", stripped):
+            return f"第 {number} 行：时序图不支持 end note 多行块注解"
+    return ""
+
+
 def _validate_diagram(path: str, parsed: dict) -> str:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("source"), str):
         raise ValueError("缺少 source 字符串字段")  # noqa: TRY004
@@ -540,6 +593,14 @@ def _validate_diagram(path: str, parsed: dict) -> str:
             raise ValueError(f"{path}: 状态图不支持 click 语法，请改用批注说明关联关系")
     if kind == "SEQUENCE" and re.search(r"^\s*click\s+", text, re.MULTILINE):
         raise ValueError(f"{path}: 时序图不支持 click 语法，请改用批注说明关联关系")
+    if kind == "SEQUENCE":
+        issue = _sequence_note_issue(text)
+        if issue:
+            raise ValueError(f"{path}: {issue}")
+    if kind in ("OVERVIEW", "FLOW"):
+        issue = _flowchart_space_issue(text)
+        if issue:
+            raise ValueError(f"{path}: {issue}")
     if kind in ("CLASS", "DATA", "DOMAIN"):
         depth = 0
         er = first.startswith("erdiagram")

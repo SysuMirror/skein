@@ -217,3 +217,27 @@ def test_validate_diagram_rejects_click_in_state_and_sequence():
     sequence = "sequenceDiagram\n  A->>B: 调用\n  click A href \"./flow-x.mmd\" \"说明\"\n"
     with pytest.raises(ValueError, match="不支持 click"):
         modeling._validate_diagram("impl/seq-x.mmd", {"source": sequence})
+
+
+def test_validate_diagram_rejects_unquoted_spaces_in_flowchart_nodes():
+    bad = "flowchart TD\n  A[开始] -->|是| 取活动皮肤 ID\n"
+    with pytest.raises(ValueError, match="未加引号的空格"):
+        modeling._validate_diagram("impl/flow-x.mmd", {"source": bad})
+    good = (
+        "flowchart TD\n"
+        "  A[\"开始\"] --> B{\"缓存命中?\"}\n"
+        "  B -- 是 --> C[\"恢复缓存\"]\n"
+        "  click A href \"./context.mmd\" \"说明\"\n"
+    )
+    assert modeling._validate_diagram("impl/flow-x.mmd", {"source": good}) == good.strip()
+
+
+def test_validate_diagram_requires_single_line_sequence_notes():
+    block = "sequenceDiagram\n  A->>B: 调用\n  note right of A\n    说明\n  end note\n"
+    with pytest.raises(ValueError, match="单行"):
+        modeling._validate_diagram("impl/seq-x.mmd", {"source": block})
+    inline = (
+        "sequenceDiagram\n  participant A as 请求层\n  participant B as 后端\n"
+        "  A->>B: 调用\n  Note right of A: 统一拦截\n  Note over A,B: 说明\n"
+    )
+    assert modeling._validate_diagram("impl/seq-x.mmd", {"source": inline}) == inline.strip()
