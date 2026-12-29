@@ -126,6 +126,7 @@ def test_driver_brief_includes_architecture_only_when_present():
     assert "Architecture model:" in brief and "ARCH_TEXT" in brief
     without = LocalWorktreeWorkerDriver._work_brief(WorkSnapshot(**base))
     assert "Architecture model:" not in without
+    assert "Workspace rule:" in without and "repository mismatch" in without
 
 
 def test_submission_records_architecture_and_http_reads_it(tmp_path):

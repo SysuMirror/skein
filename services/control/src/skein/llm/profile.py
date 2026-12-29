@@ -50,6 +50,7 @@ class ModelProfile:
     api_key: str = ""
     model: str = ""
     max_tokens: int = DEFAULT_MAX_TOKENS
+    context_tokens: int = 0
     extra_body: dict = field(default_factory=dict)
     timeout: float = DEFAULT_TIMEOUT
     reviewer_model: str = ""
@@ -84,6 +85,7 @@ def profile_from_config(config: Any) -> ModelProfile:
         api_key=str(getattr(config, "llm_key", "") or "").strip(),
         model=str(getattr(config, "agent_model", "") or "").strip(),
         max_tokens=max(1, max_tokens),
+        context_tokens=max(0, int(getattr(config, "llm_context_tokens", 0) or 0)),
         extra_body=dict(getattr(config, "llm_extra_body", {}) or {}),
         reviewer_model=str(getattr(config, "agent_reviewer_model", "") or "").strip(),
         watchdog_model=str(getattr(config, "watchdog_model", "") or "").strip(),

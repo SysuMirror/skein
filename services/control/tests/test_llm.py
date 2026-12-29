@@ -155,6 +155,7 @@ def test_profile_and_client_selection_from_config(tmp_path, monkeypatch):
         "SKEIN_MODEL_PROTOCOL": "anthropic",
         "SKEIN_LLM_BASE": "https://gateway.example/api/anthropic/v1/messages/",
         "SKEIN_LLM_KEY": "k",
+        "SKEIN_MODEL_CONTEXT_TOKENS": "1000000",
         "SKEIN_AGENT_MODEL": "m",
         "SKEIN_AGENT_REVIEWER_MODEL": "review-m",
         "SKEIN_AGENT_WORKER": "local",
@@ -166,6 +167,7 @@ def test_profile_and_client_selection_from_config(tmp_path, monkeypatch):
     assert profile.protocol == "anthropic"
     assert profile.normalized_base_url == "https://gateway.example/api/anthropic"
     assert profile.model_for("reviewer") == "review-m"
+    assert profile.context_tokens == 1000000
     assert isinstance(build_model_client(profile), AnthropicCompatModel)
 
     openai_profile = profile_from_config(Config.from_env({
@@ -183,6 +185,7 @@ def test_profile_and_client_selection_from_config(tmp_path, monkeypatch):
     try:
         assert core.driver.model_env["ANTHROPIC_BASE_URL"] == "https://gateway.example/api/anthropic"
         assert core.driver.model_env["ANTHROPIC_MODEL"] == "m"
+        assert core.driver.model_env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "1000000"
     finally:
         core.close()
 
@@ -268,10 +271,12 @@ def test_worker_model_env_and_driver_precedence(tmp_path, monkeypatch):
         "OPENAI_MODEL": "m",
     }
 
+    assert "CLAUDE_CODE_MAX_CONTEXT_TOKENS" not in openai_env
     anthropic_env = worker_model_env(ModelProfile(
         protocol="anthropic", base_url="https://gateway.example/api/anthropic/", api_key="k",
-        model="m",
+        model="m", context_tokens=1000000,
     ))
+    assert anthropic_env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "1000000"
     assert anthropic_env["SKEIN_MODEL_PROTOCOL"] == "anthropic"
     assert anthropic_env["ANTHROPIC_BASE_URL"] == "https://gateway.example/api/anthropic"
     assert anthropic_env["ANTHROPIC_AUTH_TOKEN"] == "k"

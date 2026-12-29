@@ -146,6 +146,7 @@ class Config:
     llm_base: str = ""
     llm_key: str = ""
     llm_max_tokens: int = 1200
+    llm_context_tokens: int = 0
     llm_extra_body: dict = field(default_factory=dict)
     agent_model: str = ""
 
@@ -385,6 +386,11 @@ class Config:
         llm_max_tokens = _integer(source, "SKEIN_LLM_MAX_TOKENS", base.llm_max_tokens)
         if llm_max_tokens < 1:
             raise ValueError("SKEIN_LLM_MAX_TOKENS must be at least 1")
+        llm_context_tokens = _integer(
+            source, "SKEIN_MODEL_CONTEXT_TOKENS", base.llm_context_tokens
+        )
+        if llm_context_tokens < 0:
+            raise ValueError("SKEIN_MODEL_CONTEXT_TOKENS must be zero or positive")
         port = _integer(source, "SKEIN_PORT", base.port)
         mysql_host = (source.get("SKEIN_MYSQL_HOST", base.mysql_host) or "").strip()
         mysql_port = _integer(source, "SKEIN_MYSQL_PORT", base.mysql_port)
@@ -417,6 +423,7 @@ class Config:
             llm_base=source.get("SKEIN_LLM_BASE", base.llm_base),
             llm_key=source.get("SKEIN_LLM_KEY", base.llm_key),
             llm_max_tokens=llm_max_tokens,
+            llm_context_tokens=llm_context_tokens,
             llm_extra_body=_json(source, "SKEIN_LLM_EXTRA_BODY"),
             agent_model=str(source.get("SKEIN_AGENT_MODEL", base.agent_model) or "").strip(),
             agent_worker=worker,

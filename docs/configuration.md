@@ -90,12 +90,14 @@ agents. Only the base URL, key, model and (optionally) the protocol are needed.
 | `SKEIN_AGENT_MODEL` | empty | Model name used for Router turns and, unless overridden, reviews, summaries and workers |
 | `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one control-plane model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
 | `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every control-plane model request, for example `{"thinking":{"type":"disabled"}}` when a gateway supports turning thinking off for short structured calls |
+| `SKEIN_MODEL_CONTEXT_TOKENS` | `0` (unset) | Real context window of the configured model. When positive, worker environments receive `CLAUDE_CODE_MAX_CONTEXT_TOKENS` so Claude Code does not assume a 1M window for an unrecognized gateway model ID |
 
 **Worker model inheritance.** `build_agent` derives the worker coding-agent environment from
 the same profile: `SKEIN_MODEL_PROTOCOL`, `SKEIN_MODEL_BASE_URL`, `SKEIN_MODEL_API_KEY` and
 `SKEIN_MODEL_MODEL`, plus the protocol-standard names (`OPENAI_BASE_URL`, `OPENAI_API_KEY`,
 `OPENAI_MODEL` for `openai`; `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
-`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` for `anthropic`). Explicitly configured worker `env`
+`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` for `anthropic`), plus
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS` when `SKEIN_MODEL_CONTEXT_TOKENS` is set. Explicitly configured worker `env`
 overrides these, and an explicitly forwarded `SKEIN_AGENT_ENV` name from the host
 environment overrides them too. Remote `daemon` workers do not receive the key over HTTP;
 export the same protocol variables on the daemon host and forward their names with its

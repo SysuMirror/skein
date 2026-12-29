@@ -147,6 +147,26 @@ def test_untrusted_or_incomplete_verdict_never_passes_or_relaunches(tmp_path, ba
         assert not store.repair_heads("sid")
 
 
+def test_quality_block_repairs_even_when_requirement_uncertain(tmp_path):
+    checks = clean_checks()
+    checks["checks"][1].update(
+        verdict="block", line=5, reason="改错了组件", fix="Edit the login email input",
+    )
+    model = ScriptedModel([
+        {"items": [item(1, "met", line=5), item(2, "uncertain", line=0)]},
+        checks,
+    ])
+    with make_core(tmp_path, model=model, acceptance_mode="repair") as (core, store, _):
+        thread, session = make_thread_session(core)
+        work = make_work(core, session, thread)
+        check = {"state": "passed"}
+        feedback = asyncio.run(acceptance.assess(
+            core, Evidence(), core._brief(work), "sid", "head", ["src/a"], check,
+        ))
+        assert feedback and "Edit the login email input" in feedback
+        assert check["state"] == "failed" and store.repair_heads("sid") == ["head"]
+
+
 def test_repair_limit_and_same_head_do_not_loop(tmp_path):
     response = {"items": [item(1, "missing"), item(2)]}
     with make_core(tmp_path, model=ScriptedModel([response, clean_checks()] * 4), acceptance_mode="repair") as (core, store, _):

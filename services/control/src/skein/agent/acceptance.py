@@ -184,7 +184,10 @@ async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: 
     missing = [item for item in report["items"] if item["state"] == "missing"]
     repair = False
     blockers = quality_blockers(report)
-    uncertain = any(i["state"] == "uncertain" for i in report["items"]) or any(
+    # A concrete gap (missing requirement, quality block or failed example) can be
+    # repaired even when an unrelated criterion is merely uncertain; an uncertain
+    # quality verdict itself still blocks automatic repair.
+    quality_uncertain = any(
         c["verdict"] == "uncertain" for c in report.get("quality", {}).get("checks", [])
     )
     # After scope, integrity and requirements checks, a repeatable reference failure
@@ -195,7 +198,8 @@ async def assess(core: Any, driver: Any, work: models.WorkSnapshot, session_id: 
     if not reviewed:
         missing = []
     if (
-        not rerun and core.acceptance_mode == "repair" and report["items"] and not uncertain
+        not rerun and core.acceptance_mode == "repair" and report["items"]
+        and not quality_uncertain
         and (missing or blockers or failures)
         and not any(suite["state"] == "uncertain" for suite in independent)
     ):

@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Worker model window and workspace guard.** `SKEIN_MODEL_CONTEXT_TOKENS` projects the
+  configured model's real context window into worker environments as
+  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (no warning or 1M assumption for unrecognized gateway
+  model IDs). Worker briefs now include a workspace rule: when a request clearly targets a
+  different repository or product absent from the checkout, the worker stops without editing
+  and reports the mismatch instead of substituting a similar file. Acceptance repair can now
+  fix a concrete quality block or missing requirement even when an unrelated criterion is
+  merely uncertain.
 - **Pod log connections and worker log hints.** Project Hub logs connections can now be
   queried for imported projects without an applied plan (`POST /internal/hub/{key}/logs` with
   an allowed `logs` connection), and a connection may declare a `worker_hint` with

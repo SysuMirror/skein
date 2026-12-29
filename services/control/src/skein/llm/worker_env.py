@@ -22,6 +22,10 @@ def worker_model_env(profile: ModelProfile) -> dict[str, str]:
     }
     if profile.model:
         env["SKEIN_MODEL_MODEL"] = profile.model
+    if profile.context_tokens > 0:
+        # Gateways with custom model IDs: tell Claude Code the real window instead of
+        # letting it assume 1M tokens for an unrecognized ID.
+        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(profile.context_tokens)
     if profile.protocol == "anthropic":
         env["ANTHROPIC_BASE_URL"] = base
         env["ANTHROPIC_AUTH_TOKEN"] = profile.api_key
