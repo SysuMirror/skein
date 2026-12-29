@@ -22,21 +22,30 @@ _WAITING = {"preview": "preparing", "integrate": "integrating", "release": "rele
 
 
 def serialized(method):
-    """Exclude concurrent cancellation, recheck and verdicts on one work item."""
+    """Exclude concurrent cancellation, recheck, follow-ups and verdicts on one work item."""
     @wraps(method)
     async def run(core, work_ref, *args, **kwargs):
-        delivery = core.delivery
-        work = delivery and core.store.get_work(work_ref)
+        work = core.store.get_work(work_ref)
         if not work:
             return await method(core, work_ref, *args, **kwargs)
         key = work["id"]
-        if key in delivery.busy:
+        delivery = core.delivery_for_work(work)
+        busy = getattr(core, "_busy_works", None)
+        if busy is not None and key in busy:
             raise ConflictError("delivery_busy")
-        delivery.busy.add(key)
+        if delivery is not None and key in delivery.busy:
+            raise ConflictError("delivery_busy")
+        if busy is not None:
+            busy.add(key)
+        if delivery is not None:
+            delivery.busy.add(key)
         try:
             return await method(core, work_ref, *args, **kwargs)
         finally:
-            delivery.busy.remove(key)
+            if busy is not None:
+                busy.discard(key)
+            if delivery is not None:
+                delivery.busy.discard(key)
     return run
 
 
@@ -54,9 +63,10 @@ def _link(value: str) -> str:
 
 
 class Delivery:
-    def __init__(self, store: AgentStore, command: list[str]):
+    def __init__(self, store: AgentStore, command: list[str], project: str = ""):
         self.store = store
         self.command = command
+        self.project = str(project or "")
         self.busy: set[str] = set()
         self.queue = asyncio.Lock()
         # Set only by a trusted host embedding the control plane. No arbitrary upstream URLs.
@@ -90,7 +100,7 @@ class Delivery:
             raise ConflictError("no_pending_submission")
         self.check(sub, head, sid)
         current = self.current(sub)
-        if current["state"] != "ready" or not self.eligible(sub):
+        if current["state"] != "ready" or not self.preview_eligible(sub):
             raise ConflictError("delivery_gate_blocked")
         if audit:
             self.store.record_decision(
@@ -104,6 +114,9 @@ class Delivery:
             sub = self.store.get_submission(sid)
             if not sub or sub["work_id"] in self.busy:
                 continue
+            work = self.store.get_work(str(sub["work_id"]))
+            if work is None or str(work.get("project") or "") != self.project:
+                continue
             if self.current(sub)["state"] not in ("expired", "expiring", "expire_failed"):
                 continue
             self.busy.add(sub["work_id"])
@@ -112,7 +125,7 @@ class Delivery:
             except ConflictError:
                 logging.getLogger(__name__).warning("Preview cleanup failed for %s", sid)
             finally:
-                self.busy.remove(sub["work_id"])
+                self.busy.discard(sub["work_id"])
 
     async def run_reaper(self) -> None:
         while True:
@@ -126,15 +139,25 @@ class Delivery:
         if not sid or sid != sub["id"] or not head or head != sub["head_sha"]:
             raise ConflictError("delivery_stale")
 
-    def eligible(self, sub: dict) -> bool:
+    def preview_eligible(self, sub: dict) -> bool:
+        """Code, scope and test checks passed; acceptance review may still be pending."""
         result = models.effective_verification(sub)
+        acceptance = result.get("acceptance") if isinstance(result.get("acceptance"), dict) else {}
+        tests_state = str(acceptance.get("tests_state") or result.get("state") or "skipped")
         return (
             all(_SHA.fullmatch(sub[k]) for k in ("base_sha", "head_sha"))
             and sub["base_sha"] != sub["head_sha"]
-            and result.get("state") == "passed"
-            and (result.get("acceptance") or {}).get("state") == "passed"
+            and tests_state == "passed"
             and models.effective_scope(sub).get("state") != "violated"
             and not self.store.pending_inbox(sub["session_id"])
+        )
+
+    def eligible(self, sub: dict) -> bool:
+        result = models.effective_verification(sub)
+        return (
+            self.preview_eligible(sub)
+            and result.get("state") == "passed"
+            and (result.get("acceptance") or {}).get("state") == "passed"
         )
 
     async def _call(self, action: str, sub: dict) -> dict:
@@ -207,7 +230,7 @@ class Delivery:
         return {**data, **result}
 
     async def preview(self, sub: dict, actor: str) -> dict:
-        if not self.eligible(sub):
+        if not self.preview_eligible(sub):
             raise ConflictError("delivery_gate_blocked")
         if self.current(sub)["state"] not in (
             "waiting", "preparing", "preview_failed", "ready", "expired", "expiring", "expire_failed",

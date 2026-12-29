@@ -63,6 +63,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 export interface SessionUser {
+  sub?: string;
   name: string;
   email: string;
   role?: string | null;

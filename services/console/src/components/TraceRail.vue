@@ -96,8 +96,8 @@ watch(() => props.thread, () => {
     </div>
     <div v-else-if="inbox" key="inbox" class="content">
       <router-link v-for="item in todos?.todos" :key="item.kind+item.id" class="todo"
-        :to="item.work_code ? '/works/'+encodeURIComponent(item.work_code) : '/activity'">
-        <small>{{ item.kind === 'submission' ? '待验收' : item.kind === 'report' ? '待确认' : '异常' }}{{ item.pending_followups ? ' · 有补充待处理' : item.blocked ? ' · 检查未通过' : '' }}</small>
+        :to="item.kind === 'question' ? '/chat/'+encodeURIComponent(item.thread_id || '') : item.work_code ? '/works/'+encodeURIComponent(item.work_code) : '/activity'">
+        <small>{{ item.kind === 'question' ? '待回答' : item.kind === 'submission' ? '待验收' : item.kind === 'report' ? '待确认' : '异常' }}{{ item.pending_followups ? ' · 有补充待处理' : item.blocked ? ' · 检查未通过' : '' }}</small>
         {{ item.title }}
       </router-link>
       <p v-if="!todos?.todos.length" class="empty">{{ todos ? "暂无待办" : "待办暂不可用" }}</p>
@@ -115,7 +115,8 @@ watch(() => props.thread, () => {
         <p v-if="!project.tasks.length">当前对话还没有相关任务</p>
         <div v-for="task in project.tasks" :key="task.id" class="branch">
           <button class="task" @click="show(task.code)">
-            <span>{{ task.title }}</span><small :class="workTone(task.status)">{{ workStatusLabel(task.status) }}</small>
+            <span>{{ task.title }}<em class="task-meta">{{ task.code }}<template v-if="task.repository"> · {{ task.repository }}</template></em></span>
+            <small :class="workTone(task.status)">{{ workStatusLabel(task.status) }}</small>
           </button>
           <button v-for="(run,index) in task.runs" :key="run.id" class="run" @click="show(task.code,run.id)">
             <Icon :name="runIcon(run.status)" :class="run.status" weight="duotone" :size="17" />执行 {{ index+1 }}
@@ -137,6 +138,7 @@ button.tab { color: var(--muted); height: 100%; font-weight: 550; }
 button.tab[aria-pressed=true] { color: var(--text); box-shadow: inset 0 -2px var(--accent); }
 b { padding: 0 6px; font-size: 12px; background: var(--warn-soft); color: var(--warn); border-radius: 5px; }
 .back svg { transform: rotate(180deg); }
+.task-meta { display: block; font-style: normal; font-size: 11.5px; color: var(--muted); font-weight: 400; margin-top: 2px; }
 .content { overflow: auto; padding: 20px; overflow-wrap: anywhere; }
 h3 { margin: 3px 0 6px; font-size: 16px; }
 .open { color: var(--accent); font-size: 13px; margin-bottom: 20px; }

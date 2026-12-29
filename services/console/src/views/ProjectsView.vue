@@ -517,7 +517,7 @@ function formatTime(ts: number) {
               @click="enableExecution">
               {{ current.execution?.status === 'failed' ? "重试启用" : (current.execution?.ready ? "重新启用" : "启用执行") }}
             </button>
-            <button v-if="current.execution?.ready" class="btn" @click="jump('/chat')">与调度助手对话 →</button>
+            <button v-if="current.execution?.ready" class="btn" @click="jump('/chat?target=' + encodeURIComponent(current.id))">与调度助手对话 →</button>
           </span>
         </div>
 

@@ -57,11 +57,13 @@ class ThreadPatchIn(StrictModel):
 class MessageIn(StrictModel):
     text: str = Field(min_length=1, max_length=16_000)
     to_router: bool = False
+    target_project: str = Field(default="", max_length=64)
 
 
 class QuestionAnswerIn(StrictModel):
     answers: list[str] = Field(default_factory=list, max_length=8)
     text: str = Field(default="", max_length=1000)
+    thread_id: str = Field(default="", max_length=64)
 
 
 class SessionIn(StrictModel):
@@ -101,6 +103,16 @@ class WorkIn(StrictModel):
     thread_key: str = Field(default="work", min_length=1, max_length=200)
     session: str = Field(default="", max_length=64)
     project: str = Field(default="", max_length=64)
+    plan_approval: Literal["human", "router"] = "router"
+
+
+class WorkCorrectIn(StrictModel):
+    title: str | None = Field(default=None, max_length=200)
+    summary: str | None = Field(default=None, max_length=models.MAX_SUMMARY_CHARS)
+    acceptance: list[str] | None = Field(default=None, max_length=models.MAX_ACCEPTANCE_ITEMS)
+    scope: dict | None = None
+    plan_first: bool | None = None
+    plan_approval: Literal["human", "router"] | None = None
 
 
 class SteerIn(StrictModel):
@@ -294,7 +306,8 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     @guarded
     async def post_message(thread_id: str, body: MessageIn, principal: Any = talk) -> dict:
         event, message = core.post_message(
-            thread_id, body.text, actor=principal.label, to_router=body.to_router
+            thread_id, body.text, actor=principal.label, to_router=body.to_router,
+            target_project=body.target_project,
         )
         return {"event_id": event["id"], "message_id": message["id"], "event": event}
 
@@ -310,7 +323,8 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
     ) -> dict:
         try:
             return core.answer_question(
-                question_id, body.answers, body.text, actor=principal.label
+                question_id, body.answers, body.text, actor=principal.label,
+                thread_id=body.thread_id.strip(),
             )
         except ValueError as exc:
             detail = str(exc)
@@ -435,6 +449,7 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
             thread_key=body.thread_key,
             session_ref=body.session.strip(),
             project=body.project.strip(),
+            plan_approval=body.plan_approval,
         )
 
     @router.get("/works/{ref}")
@@ -447,7 +462,11 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
         session = core.store.get_project_session(str(work["session_id"]))
         thread = core.store.get_thread(str(work["thread_id"])) if work.get("thread_id") else None
         latest = core.store.latest_submission_for_work(work_id)
-        delivery = core.delivery_for_work(work)
+        delivery, delivery_error = (
+            core._submission_delivery_problem(work, latest) if latest else (None, "")
+        )
+        if delivery is None and latest is not None:
+            delivery = core.delivery_for_work(work)
         return {
             "work": core.work_view(work),
             "project_session": session,
@@ -456,6 +475,8 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
             "reports": core.store.list_reports_for_work(work_id, limit=50),
             "submissions": core.store.list_submissions_for_work(work_id, limit=50),
             "latest_submission": latest,
+            "submission_target": core.store.submission_target(str(latest["id"])) if latest else None,
+            "delivery_error": delivery_error,
             "delivery": delivery.public(latest) if delivery and latest else None,
             "events": core.store.events_for_work(work_id, limit=200),
             "decisions": core.store.list_decisions(work_id=work_id, limit=100),
@@ -498,6 +519,20 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
         return {
             "submission": await core.verify_submission(ref, actor=principal.label),
         }
+
+    @router.post("/works/{ref}/correct", status_code=201)
+    @guarded
+    async def correct_work(ref: str, body: WorkCorrectIn, principal: Any = operate) -> dict:
+        return await core.correct_work(
+            ref,
+            actor=principal.label,
+            title=body.title,
+            summary=body.summary,
+            acceptance=body.acceptance,
+            scope=body.scope,
+            plan_first=body.plan_first,
+            plan_approval=body.plan_approval,
+        )
 
     @router.post("/works/{ref}/review")
     @guarded

@@ -19,11 +19,13 @@ while a model call or a worker runs.
 | `events` | The single idempotent event stream (`UNIQUE (source, external_id)`): `message`, `trigger`, `report`, `submission`, `worker_failed`, `work_filed`, `notice`, `tick`; status `pending` / `processing` / `done` / `ignored` / `failed`; attempts and `available_at` backoff |
 | `works` | Work items: code `W-XXXXXX`, `session_id` (required project session), `thread_id` (origin conversation), title, summary, status, acceptance, scope, `plan_first`, origin event |
 | `work_projects` | Target repository project and repository slug for each work (`work_id`, `project`, `repository`); one conversation and project session can hold works for several projects |
+| `work_plan_approval` | Plan approver per work (`approver`: `human` or `router`); human-gated plans cannot be decided by the Router |
 | `worker_sessions` | One live worker session per work (status, branch, head, summary) |
 | `subscriptions` | Active/released direct-through subscriptions (`thread_id`, `session_id`) |
 | `session_inbox` | Queued `steer`/`direct` input per worker session with `delivered_at` |
 | `reports` | Upward worker reports: `plan`, `progress`, `concern`, `proposal`, `blocker`; status `open` / `approved` / `rejected` / `revising` |
 | `submissions` | Reviewable submissions: branch, head, `base_sha`, changed files, verification, `scope_check`, architecture evidence, summary, review note and `review_override`; status `pending` / `revising` / `approved` / `rejected` |
+| `submission_targets` | Delivery obligation frozen at submission time: target project/repository, whether delivery was required and the delivery command fingerprint; approval fails closed when the runtime is missing or changed |
 | `decisions` | Append-only ledger of everything the Router and people did |
 | `turns` | One row per Router model turn: batch, model, token counts, status, error |
 | `memories` | Durable scoped notes (`global` / `session` / `work`) with tags, source, creator and `pinned` |

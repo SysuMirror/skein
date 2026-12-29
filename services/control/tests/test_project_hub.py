@@ -207,3 +207,46 @@ def test_read_only_ui_bridge(hub, tmp_path, monkeypatch):
         out.write_text("changed")
         assert c.get(url).status_code == 409
         assert c.post(path + "/apply", json=ver).status_code == 409
+
+
+def test_enable_execution_preserves_concurrent_modeling_result(hub, tmp_path, monkeypatch):
+    state, config = hub
+    repo = tmp_path / "origin"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "init", "--allow-empty"], cwd=repo, check=True)
+    state["sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    cfg = config(modes=["stack"], profile={"agent": AGENT}, checkout_root=str(tmp_path))
+    h = mod.Hub(cfg)
+    project = {
+        "id": "p-race", "repository": "team/app", "title": "Demo", "branch": "develop",
+        "sha": state["sha"], "owner": "alice", "execution": {}, "history": [],
+        "architecture": h._empty_architecture(), "links": [],
+    }
+    h.save(project, "alice", "import")
+    original_invoke = mod.invoke
+
+    async def slow_invoke(resource, data, credential=""):
+        result = await original_invoke(resource, data, credential)
+        if data.get("operation") == "provision":
+            fresh = h.project_by_id("p-race")
+            arch = dict(fresh["architecture"])
+            arch.update({
+                "status": "ready", "source": "modeling", "revision": "rev1",
+                "sha": fresh["sha"], "summary": {"total": 7},
+            })
+            fresh["architecture"] = arch
+            h.save(fresh, "system", "modeling_ready")
+        return result
+
+    monkeypatch.setattr(mod, "invoke", slow_invoke)
+    seen = []
+
+    async def activate(key, profile, owner):
+        seen.append((key, profile.title, owner))
+
+    result = asyncio.run(h.enable_execution("p-race", "test", "alice", activate))
+    assert seen == [("p-race", "Demo", "alice")]
+    assert result["execution"]["status"] == "ready"
+    assert result["architecture"]["status"] == "ready"
+    assert result["architecture"]["revision"] == "rev1"

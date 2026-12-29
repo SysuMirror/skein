@@ -122,6 +122,11 @@ CREATE TABLE IF NOT EXISTS work_projects (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_work_projects_project ON work_projects (project);
+CREATE TABLE IF NOT EXISTS work_plan_approval (
+    work_id    TEXT PRIMARY KEY,
+    approver   TEXT NOT NULL DEFAULT 'router',
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS worker_sessions (
     id         TEXT PRIMARY KEY,
     work_id    TEXT NOT NULL REFERENCES works(id),
@@ -197,6 +202,14 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_pending
     ON submissions (work_id) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS submission_targets (
+    submission_id     TEXT PRIMARY KEY,
+    project           TEXT NOT NULL DEFAULT '',
+    repository        TEXT NOT NULL DEFAULT '',
+    delivery_required INTEGER NOT NULL DEFAULT 0,
+    delivery_command  TEXT NOT NULL DEFAULT '[]',
+    created_at        REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS memories (
     id         TEXT PRIMARY KEY,
     scope      TEXT NOT NULL CHECK (scope IN ('global', 'session', 'work')),
@@ -440,8 +453,20 @@ class AgentStore:
             "processed_at": row["processed_at"],
         }
 
+    def _plan_approver(self, work_id: str) -> str:
+        try:
+            row = self._conn.execute(
+                "SELECT approver FROM work_plan_approval WHERE work_id = ?", (work_id,)
+            ).fetchone()
+        except sqlite3.Error:
+            row = None
+        return str(row["approver"] or "router") if row is not None else "router"
+
     def _work(
-        self, row: sqlite3.Row, targets: dict[str, tuple[str, str]] | None = None
+        self,
+        row: sqlite3.Row,
+        targets: dict[str, tuple[str, str]] | None = None,
+        approvers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         work_id = str(row["id"])
         if targets is not None:
@@ -456,6 +481,10 @@ class AgentStore:
                 target = None
             project = str(target["project"] or "") if target is not None else ""
             repository = str(target["repository"] or "") if target is not None else ""
+        if approvers is not None:
+            plan_approval = approvers.get(work_id, "router")
+        else:
+            plan_approval = self._plan_approver(work_id)
         return {
             "id": work_id,
             "code": str(row["code"]),
@@ -470,6 +499,7 @@ class AgentStore:
             "origin_event_id": str(row["origin_event_id"]),
             "project": project,
             "repository": repository,
+            "plan_approval": plan_approval,
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
@@ -477,6 +507,7 @@ class AgentStore:
     def _work_list(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
         ids = [str(row["id"]) for row in rows]
         targets: dict[str, tuple[str, str]] = {}
+        approvers: dict[str, str] = {}
         if ids:
             marks = ",".join("?" for _ in ids)
             for item in self._conn.execute(
@@ -487,7 +518,13 @@ class AgentStore:
                 targets[str(item["work_id"])] = (
                     str(item["project"] or ""), str(item["repository"] or "")
                 )
-        return [self._work(row, targets) for row in rows]
+            for item in self._conn.execute(
+                f"SELECT work_id, approver FROM work_plan_approval"
+                f" WHERE work_id IN ({marks})",
+                ids,
+            ).fetchall():
+                approvers[str(item["work_id"])] = str(item["approver"] or "router")
+        return [self._work(row, targets, approvers) for row in rows]
 
     @staticmethod
     def _session(row: sqlite3.Row) -> dict[str, Any]:
@@ -1250,23 +1287,35 @@ class AgentStore:
         return self._event(row), None, True
 
     def enqueue_action_failure_notice(
-        self, *, turn_id: str, thread_id: str, failures: list[dict[str, Any]]
+        self,
+        *,
+        turn_id: str,
+        thread_id: str,
+        failures: list[dict[str, Any]],
+        successes: list[dict[str, Any]] | None = None,
     ) -> str | None:
         """Queue one system notice when Router actions failed, so the client is never misled."""
         if not failures or not thread_id:
             return None
         now = time.time()
         external = f"action-failed:{turn_id}"
+        applied = [
+            f"{item.get('action') or 'action'} {item.get('work_code') or ''}"
+            f"{(' (' + str(item.get('project'))) + ')' if item.get('project') else ''}".strip()
+            for item in (successes or [])[:5]
+        ]
         summary = "; ".join(
             f"{item.get('action') or 'action'}: {str(item.get('error') or 'failed')[:200]}"
             for item in failures[:5]
         )[:600]
+        applied_text = (" Already applied: " + "; ".join(applied)[:400] + ".") if applied else ""
         text = (
-            f"One or more manager actions failed and were not applied ({summary}). Tell the"
-            " client plainly that they did not succeed, correct them if safe, and never claim"
-            " they succeeded."
+            f"One or more manager actions failed and were not applied ({summary})."
+            f"{applied_text} Your previous reply was withheld. Tell the client plainly and "
+            "separately what succeeded and what did not; correct failed items if safe, and "
+            "never claim a failed action succeeded."
         )
-        payload = {"turn_id": turn_id, "failures": failures[:5]}
+        payload = {"turn_id": turn_id, "failures": failures[:5], "successes": (successes or [])[:5]}
         with self.tx() as tx:
             existing = tx.execute(
                 "SELECT id FROM events WHERE source = 'system' AND external_id = ?",
@@ -1624,10 +1673,14 @@ class AgentStore:
         origin_event_id: str = "",
         project: str = "",
         repository: str = "",
+        plan_approval: str = "router",
     ) -> dict[str, Any]:
         clean_title = " ".join(str(title or "").split())[:200]
         clean_project = str(project or "").strip()[:64]
         clean_repository = str(repository or "").strip()[:200]
+        approver = str(plan_approval or "router").strip().lower()
+        if approver not in ("human", "router"):
+            raise ValueError("invalid plan approval")
         if not clean_title:
             raise ValueError("work title is required")
         now = time.time()
@@ -1672,8 +1725,13 @@ class AgentStore:
                 " VALUES (?, ?, ?, ?)",
                 (work_id, clean_project, clean_repository, now),
             )
+            tx.execute(
+                "INSERT INTO work_plan_approval (work_id, approver, created_at)"
+                " VALUES (?, ?, ?)",
+                (work_id, approver, now),
+            )
             row = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
-        return self._work(row)
+        return self._work(row, {work_id: (clean_project, clean_repository)}, {work_id: approver})
 
     def get_work(self, ref: str) -> dict[str, Any] | None:
         value = str(ref or "").strip().lstrip("#")
@@ -2351,6 +2409,10 @@ class AgentStore:
         scope_check: dict[str, Any] | None = None,
         architecture: dict[str, Any] | None = None,
         summary: str = "",
+        project: str = "",
+        repository: str = "",
+        delivery_required: bool = False,
+        delivery_command: list[str] | None = None,
     ) -> dict[str, Any]:
         now = time.time()
         with self.tx() as tx:
@@ -2395,6 +2457,19 @@ class AgentStore:
                 ),
             )
             tx.execute(
+                "INSERT INTO submission_targets"
+                " (submission_id, project, repository, delivery_required, delivery_command, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    submission_id,
+                    str(project or "").strip()[:64],
+                    str(repository or "").strip()[:200],
+                    1 if delivery_required else 0,
+                    json.dumps([str(x) for x in (delivery_command or [])], ensure_ascii=False),
+                    now,
+                ),
+            )
+            tx.execute(
                 "UPDATE worker_sessions SET status = 'submitted', branch = ?, head_sha = ?,"
                 " summary = ?, updated_at = ? WHERE id = ?",
                 (branch[:240], head_sha[:128], str(summary or "")[:4000], now, session_id),
@@ -2424,6 +2499,24 @@ class AgentStore:
             "SELECT * FROM submissions WHERE id = ?", (submission_id,)
         ).fetchone()
         return self._submission(row) if row is not None else None
+
+    def submission_target(self, submission_id: str) -> dict[str, Any] | None:
+        try:
+            row = self._conn.execute(
+                "SELECT * FROM submission_targets WHERE submission_id = ?", (submission_id,)
+            ).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row is None:
+            return None
+        raw_command = _json_list(row["delivery_command"])
+        return {
+            "submission_id": str(row["submission_id"]),
+            "project": str(row["project"] or ""),
+            "repository": str(row["repository"] or ""),
+            "delivery_required": bool(row["delivery_required"]),
+            "delivery_command": [str(item) for item in raw_command],
+        }
 
     def latest_submission_for_work(self, work_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
@@ -2682,6 +2775,7 @@ class AgentStore:
         row = self._conn.execute(
             "SELECT id, created_at FROM events WHERE thread_id = ?"
             " AND type IN ('message', 'work_filed', 'trigger')"
+            " AND status != 'ignored' AND trim(text) != ''"
             " ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (thread_id,),
         ).fetchone()

@@ -8,6 +8,7 @@ import { useDialog, useMessage } from "naive-ui";
 import { controlPath, errorText, isNotFound } from "../api";
 import {
   cancelAgentWork,
+  correctAgentWork,
   decideAgentReport,
   dispatchAgentWork,
   deliverAgentWork,
@@ -127,6 +128,7 @@ const createAcceptance = ref("");
 const createAllow = ref("");
 const createDeny = ref("");
 const createPlanFirst = ref(true);
+const createPlanApproval = ref<"human" | "router">("human");
 const createSession = ref("");
 const createProject = ref("");
 const creating = ref(false);
@@ -352,6 +354,66 @@ watch(selectedRef, () => {
   void loadDetail();
 });
 
+const correctOpen = ref(false);
+const correctTitle = ref("");
+const correctSummary = ref("");
+const correctAcceptance = ref("");
+const correctAllow = ref("");
+const correctDeny = ref("");
+const correctPlanFirst = ref(true);
+const correctPlanApproval = ref<"human" | "router">("human");
+const correcting = ref(false);
+
+function openCorrect() {
+  const work = detail.value?.work;
+  if (!work) return;
+  correctTitle.value = work.title;
+  correctSummary.value = work.summary;
+  correctAcceptance.value = (work.acceptance ?? []).join("\n");
+  correctAllow.value = (work.scope?.allow ?? []).join(", ");
+  correctDeny.value = (work.scope?.deny ?? []).join(", ");
+  correctPlanFirst.value = work.plan_first;
+  correctPlanApproval.value = work.plan_approval === "router" ? "router" : "human";
+  correctOpen.value = true;
+}
+
+const correctAcceptanceList = computed(() =>
+  correctAcceptance.value.split("\n").map(line => line.trim()).filter(Boolean),
+);
+const correctScope = computed(() => ({
+  allow: splitList(correctAllow.value),
+  deny: splitList(correctDeny.value),
+}));
+
+async function submitCorrect() {
+  const work = detail.value?.work;
+  if (!work || correcting.value) return;
+  if (!correctTitle.value.trim()) {
+    message.warning("请填写标题");
+    return;
+  }
+  correcting.value = true;
+  try {
+    const result = await correctAgentWork(work.code, {
+      title: correctTitle.value.trim(),
+      summary: correctSummary.value.trim(),
+      acceptance: correctAcceptanceList.value,
+      scope: correctScope.value,
+      plan_first: correctPlanFirst.value,
+      plan_approval: correctPlanApproval.value,
+    });
+    correctOpen.value = false;
+    message.success(`已基于确认后的规则新建 ${result.code}${result.superseded ? `，原任务 ${result.superseded} 已保留并取消` : ""}`);
+    await Promise.all([loadWorks("refresh"), loadSessions()]);
+    void loadReports();
+    await router.push({ path: `/works/${encodeURIComponent(result.code)}`, query: route.query });
+  } catch (err) {
+    message.error(errorText(err));
+  } finally {
+    correcting.value = false;
+  }
+}
+
 function scopeText(work: AgentWork): string {
   const parts: string[] = [];
   if (work.scope?.allow?.length) parts.push(`允许 ${work.scope.allow.join("、")}`);
@@ -443,6 +505,7 @@ function resetCreate() {
   createAllow.value = "";
   createDeny.value = "";
   createPlanFirst.value = true;
+  createPlanApproval.value = "human";
   createSession.value = "";
   createProject.value = availableProjects.value.length === 1 ? availableProjects.value[0].id : "";
 }
@@ -466,6 +529,7 @@ async function submitCreate() {
         .filter(Boolean),
       scope: { allow: splitList(createAllow.value), deny: splitList(createDeny.value) },
       plan_first: createPlanFirst.value,
+      plan_approval: createPlanApproval.value,
       session: createSession.value,
       project: createProject.value || (availableProjects.value.length === 1 ? availableProjects.value[0].id : ""),
     });
@@ -576,15 +640,22 @@ async function rerunVerify(work: AgentWork) {
 }
 
 const delivery = computed(() => detail.value?.delivery);
+const deliveryError = computed(() => {
+  const code = detail.value?.delivery_error || "";
+  if (code === "delivery_target_unavailable") return "目标项目的执行环境未就绪；请到项目页重新启用后再验收。";
+  if (code === "delivery_config_changed") return "交付配置与提交时不一致，已暂停验收；请恢复原配置后重试。";
+  return code;
+});
 const previewLink = computed(() => {
   const d = delivery.value;
-  if (!canReview.value || gateBlocked.value || d?.state !== "ready") return "";
+  if (!canReview.value || deliveryError.value || d?.state !== "ready") return "";
   const parts = [workCode.value, "preview", d.submission_id, d.head_sha].map(encodeURIComponent);
   return controlPath("/internal/agent/works/" + parts.join("/"));
 });
 const opened = ref("");
 const canIntegrate = computed(() => {
   const d = delivery.value;
+  if (deliveryError.value) return false;
   if (!d) return true;
   if (gateBlocked.value) return false;
   if (d.state === "ready") return opened.value === d.submission_id;
@@ -655,10 +726,11 @@ async function reviewWork(decision: "approve" | "reject" | "request_changes") {
     reviewOverride.value = false;
     await refreshAll();
   } catch (err) {
-    if (delivery.value) {
-      message.error("验收未完成，请核对最新版本和交付状态");
+    const detailText = errorText(err);
+    if (delivery.value || /delivery_target_unavailable|delivery_config_changed|delivery_stale/.test(detailText)) {
+      message.error(detailText || "验收未完成，请核对最新版本和交付状态");
       await refreshAll();
-    } else message.error(errorText(err));
+    } else message.error(detailText);
   } finally {
     busy.value = "";
   }
@@ -788,7 +860,14 @@ onBeforeUnmount(() => {
           <label class="toggle">
             <input v-model="createPlanFirst" type="checkbox" />
             <span class="toggle__track" aria-hidden="true"><span class="toggle__thumb"></span></span>
-            <span>先出方案，经你批准后再实施（推荐）</span>
+            <span>先出方案，再决定是否实施（推荐）</span>
+          </label>
+          <label v-if="createPlanFirst" class="field plan-approval">
+            方案批准人
+            <select v-model="createPlanApproval" class="select">
+              <option value="human">必须由我批准（任务停在待确认）</option>
+              <option value="router">由调度助手审核后实施</option>
+            </select>
           </label>
           <div class="create__actions">
             <button type="button" class="btn" @click="createOpen = false">取消</button>
@@ -850,7 +929,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div class="toolbar__right">
-          <select class="select session-select" aria-label="项目筛选" :value="sessionFilter" @change="onSessionFilterChange">
+          <select class="select session-select" aria-label="任务组筛选" :value="sessionFilter" @change="onSessionFilterChange">
             <option value="">全部项目</option>
             <option v-for="session in sessions" :key="session.code" :value="session.code">
               {{ session.code }} · {{ session.title }}{{ session.status === "archived" ? "（已归档）" : "" }}
@@ -939,7 +1018,9 @@ onBeforeUnmount(() => {
                   :label="workStatusLabel(detail.work.status)"
                   :tone="workTone(detail.work.status)"
                 />
-                <span v-if="detail.work.plan_first" class="chip">先出方案</span>
+                <span v-if="detail.work.plan_first" class="chip">
+                  先出方案 · {{ detail.work.plan_approval === "router" ? "调度助手审核" : "需本人批准" }}
+                </span>
                 <button type="button" v-if="!phone" class="btn--link detail__close" @click="closeDetail">返回列表</button>
               </div>
               <h2>{{ detail.work.title }}</h2>
@@ -968,6 +1049,10 @@ onBeforeUnmount(() => {
             <span>下方「验收评审」列出具体问题；可退回修改让原执行者继续，或驳回结束这次提交。</span>
             <button v-if="canReview" type="button" class="btn btn--sm" @click="scrollToDecision">查看处理</button>
           </p>
+          <p v-if="deliveryError" class="gate-banner" role="alert">
+            <strong>交付环境不可用</strong>
+            <span>{{ deliveryError }}</span>
+          </p>
           <div v-if="delivery && submission && ['pending', 'approved'].includes(submission.status)" class="delivery">
             <strong>{{ deliveryHeading }} · {{ delivery.head_sha.slice(0, 8) }}</strong>
             <span v-if="delivery.state === 'ready' && delivery.expires_at" class="muted">
@@ -977,7 +1062,7 @@ onBeforeUnmount(() => {
                target="_blank" rel="noopener noreferrer" @click="opened = delivery.submission_id">进入验收 ↗</a>
             <a v-if="delivery.pr_url" class="btn" :href="delivery.pr_url"
                target="_blank" rel="noopener noreferrer">查看改动 ↗</a>
-            <button v-if="canReview && !gateBlocked && ['waiting', 'preparing', 'preview_failed', 'expired', 'expire_failed'].includes(delivery.state)"
+            <button v-if="canReview && !deliveryError && ['waiting', 'preparing', 'preview_failed', 'expired', 'expire_failed'].includes(delivery.state)"
                     class="btn" :disabled="!!busy" @click="deliver('preview')">
               {{ busy === "preview" ? "启动中…" : "启动验收环境" }}
             </button>
@@ -1065,7 +1150,53 @@ onBeforeUnmount(() => {
                 <span v-for="pattern in detail.work.scope.deny ?? []" :key="`deny-${pattern}`" class="chip chip--bad mono">禁止 {{ pattern }}</span>
               </div>
             </div>
+            <div v-if="canOperate" class="block">
+              <button type="button" class="btn btn--sm correct-trigger" @click="openCorrect">修正规则并新建</button>
+            </div>
           </div>
+
+          <section v-if="correctOpen" class="correct-panel" aria-label="修正规则并新建">
+            <header>
+              <h4>修正规则并新建</h4>
+              <small class="muted">原任务记录保留；确认后原任务若未结束会被取消，新任务使用下方确认后的规则。</small>
+            </header>
+            <div class="correct-compare">
+              <div>
+                <h5>原规则</h5>
+                <p class="muted">允许范围：{{ (detail.work.scope.allow ?? []).join("、") || "未设置" }}</p>
+                <p class="muted">禁止范围：{{ (detail.work.scope.deny ?? []).join("、") || "未设置" }}</p>
+                <ul class="acceptance">
+                  <li v-for="(item, index) in detail.work.acceptance" :key="index">{{ item }}</li>
+                </ul>
+              </div>
+              <div>
+                <h5>拟用规则</h5>
+                <label class="field">标题<input v-model="correctTitle" class="input" maxlength="200" /></label>
+                <label class="field">说明<textarea v-model="correctSummary" class="textarea" rows="2"></textarea></label>
+                <label class="field">验收标准（每行一条）<textarea v-model="correctAcceptance" class="textarea" rows="3"></textarea></label>
+                <label class="field">允许范围（逗号或换行分隔）<input v-model="correctAllow" class="input" /></label>
+                <label class="field">禁止范围<input v-model="correctDeny" class="input" /></label>
+                <label class="toggle">
+                  <input v-model="correctPlanFirst" type="checkbox" />
+                  <span class="toggle__track" aria-hidden="true"><span class="toggle__thumb"></span></span>
+                  <span>先出方案</span>
+                </label>
+                <label v-if="correctPlanFirst" class="field">方案批准人
+                  <select v-model="correctPlanApproval" class="select">
+                    <option value="human">必须由我批准</option>
+                    <option value="router">调度助手审核</option>
+                  </select>
+                </label>
+                <p class="muted">将带入：原需求文本、目标仓库「{{ detail.work.project_title || detail.work.repository }}」，以及下方拟用规则。</p>
+              </div>
+            </div>
+            <div class="correct-actions">
+              <button type="button" class="btn" @click="correctOpen = false">取消</button>
+              <button type="button" class="btn btn--primary" :disabled="correcting || !correctTitle.trim()" @click="submitCorrect">
+                {{ correcting ? "创建中…" : "确认修正并新建" }}
+              </button>
+            </div>
+          </section>
 
           <div v-if="detail.followups?.total" class="block followups" role="status">
             <h4>
@@ -1263,9 +1394,16 @@ onBeforeUnmount(() => {
                 <p v-if="scopeViolations.length" class="check-card__violations">
                   <span v-for="file in scopeViolations" :key="file" class="chip chip--bad mono">{{ file }}</span>
                 </p>
-                <p v-else class="muted check-card__meta">
-                  {{ scopeState === "skipped" ? "未设置范围限制" : "改动文件均在允许范围内" }}
+                <p class="muted check-card__meta">
+                  允许：{{ (detail.work.scope.allow ?? []).join("、") || "未设置" }}
+                  <template v-if="detail.work.scope.deny?.length"> · 禁止：{{ detail.work.scope.deny.join("、") }}</template>
                 </p>
+                <p v-if="scopeViolations.length" class="muted check-card__meta">
+                  改动文件不在允许范围内。可以退回修改，或确认新规则后新建任务。
+                </p>
+                <button v-if="scopeViolations.length && canOperate" type="button" class="btn btn--sm" @click="openCorrect">
+                  修正范围并新建
+                </button>
               </div>
             </div>
             <p v-if="gateBlocked && submission.status === 'pending'" class="gate-warning" role="status">
@@ -1324,7 +1462,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="btn btn--primary"
                   :disabled="!!busy || !canIntegrate"
-                  :title="!canIntegrate ? gateReason : ''"
+                  :title="deliveryError || (!canIntegrate ? gateReason : '')"
                   @click="reviewWork('approve')"
                 >
                   {{ delivery && !delivery.preview_only ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}
@@ -1453,6 +1591,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.correct-panel{margin:14px 0 18px;padding:14px;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg-sunken);display:grid;gap:12px}
+.correct-panel h4,.correct-panel h5{margin:0}
+.correct-compare{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:16px}
+.correct-compare .field{display:grid;gap:5px;margin-bottom:8px;font-size:12.5px;color:var(--muted)}
+.correct-actions{display:flex;justify-content:flex-end;gap:8px}
+.correct-trigger{margin-top:8px}
+.plan-approval{max-width:320px}
+@media (max-width:720px){.correct-compare{grid-template-columns:1fr}}
 .gate-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:12px 0 0;padding:10px 12px;border:1px solid rgba(240,138,155,.55);border-radius:10px;background:rgba(240,138,155,.08);font-size:13px;line-height:1.55}
 .gate-banner strong{color:var(--bad)}
 .gate-banner span{color:var(--text-soft);flex:1 1 260px}

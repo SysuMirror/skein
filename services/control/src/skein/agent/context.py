@@ -171,6 +171,65 @@ def _visible_memory_scopes(
     return visible
 
 
+def _scoped_decisions(
+    store: AgentStore,
+    thread_ids: list[str],
+    focus_ids: list[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Recent ledger rows related to the current conversation/focus sessions only."""
+    focus_works = {
+        str(work["id"])
+        for session_id in focus_ids
+        for work in store.works_in_session(session_id, limit=200)
+    }
+    focus_codes = {
+        str(session["code"])
+        for session_id in focus_ids
+        if (session := store.get_project_session(session_id)) is not None
+    }
+    out: list[dict[str, Any]] = []
+    for decision in reversed(store.list_decisions(limit=200)):
+        work_id = str(decision.get("work_id") or "")
+        if work_id and work_id not in focus_works:
+            continue
+        args = decision.get("args") or {}
+        if not isinstance(args, dict):
+            args = {}
+        event_id = str(decision.get("event_id") or "")
+        if event_id:
+            event = store.get_event(event_id)
+            if event is not None and event.get("thread_id") and event["thread_id"] not in thread_ids:
+                continue
+        arg_thread = str(args.get("thread_id") or "")
+        if arg_thread and arg_thread not in thread_ids:
+            continue
+        arg_session = str(args.get("session") or "")
+        if arg_session and arg_session not in focus_codes:
+            continue
+        memory_scope = str(args.get("scope") or "")
+        if memory_scope == "session":
+            ref = str(args.get("scope_id") or args.get("session") or "")
+            if ref and ref not in focus_ids and ref not in focus_codes:
+                continue
+        if memory_scope == "work":
+            ref = str(args.get("scope_id") or args.get("work") or "")
+            if ref and ref not in focus_works:
+                work = store.get_work(ref) if ref else None
+                if work is None or str(work["id"]) not in focus_works:
+                    continue
+        out.append({
+            "actor": decision["actor"],
+            "action": decision["action"],
+            "work_id": decision["work_id"],
+            "summary": _clip(json.dumps(decision["result"], ensure_ascii=False), 240),
+        })
+        if len(out) >= limit:
+            break
+    out.reverse()
+    return out
+
+
 def build_router_context(
     store: AgentStore,
     events: list[dict[str, Any]],
@@ -276,6 +335,18 @@ def build_router_context(
             }
         )
 
+    focus_work_ids = {
+        str(work["id"])
+        for session_id in focus_ids
+        for work in store.works_in_session(session_id, limit=200)
+    }
+    visible_work_rows = [
+        work for work in store.list_works(limit=max(50, max_works * 4))
+        if str(work["session_id"]) in focus_ids
+        or (work.get("thread_id") and str(work["thread_id"]) in thread_ids)
+        or str(work["id"]) in focus_work_ids
+    ][:max_works]
+    focus_work_ids.update(str(work["id"]) for work in visible_work_rows)
     works = [
         {
             "id": work["id"],
@@ -285,6 +356,7 @@ def build_router_context(
             "title": _clip(work["title"], 160),
             "status": work["status"],
             "plan_first": work["plan_first"],
+            "plan_approval": str(work.get("plan_approval") or "router"),
             "summary": _clip(work["summary"], MAX_WORK_SUMMARY),
             "acceptance": work["acceptance"][:6],
             "scope": work["scope"],
@@ -292,21 +364,26 @@ def build_router_context(
             "repository": work.get("repository", ""),
             **({"followups": receipt} if (receipt := store.followups_for_work(work["id"])) else {}),
         }
-        for work in store.list_works(limit=max_works)
+        for work in visible_work_rows
     ]
-    reports = [
-        {
+    reports = []
+    for report in store.list_open_reports(limit=200):
+        if str(report["work_id"]) not in focus_work_ids:
+            continue
+        if len(reports) >= max_reports:
+            break
+        report_work = store.get_work(str(report["work_id"]))
+        reports.append({
             "id": report["id"],
             "work_id": report["work_id"],
             "work_code": report.get("work_code", ""),
             "session_id": report["session_id"],
             "kind": report["kind"],
+            "plan_approval": str((report_work or {}).get("plan_approval") or "router"),
             "summary": _clip(report["summary"], MAX_REPORT_SUMMARY),
             "proposal": _clip_proposal(report["proposal"], MAX_REPORT_PROPOSAL),
             "created_at": report["created_at"],
-        }
-        for report in store.list_open_reports(limit=max_reports)
-    ]
+        })
     visible = _visible_memory_scopes(store, events, focus_ids)
     memories = [
         {
@@ -319,15 +396,7 @@ def build_router_context(
         }
         for memory in store.recall_memories("", visible=visible, limit=memory_inline)
     ]
-    decisions = [
-        {
-            "actor": decision["actor"],
-            "action": decision["action"],
-            "work_id": decision["work_id"],
-            "summary": _clip(json.dumps(decision["result"], ensure_ascii=False), 240),
-        }
-        for decision in store.recent_decisions(limit=max_decisions)
-    ]
+    decisions = _scoped_decisions(store, thread_ids, focus_ids, max_decisions)
 
     bundle: dict[str, Any] = {
         **({"workspace": workspace} if workspace else {}),
@@ -376,12 +445,28 @@ def build_router_context(
             changed = True
             break
         if not changed:
-            for item in bundle["open_reports"]:
-                if isinstance(item.get("proposal"), dict) and item["proposal"]:
-                    item["proposal"] = {}
-                    bundle["truncated"] = True
-                    changed = True
-                    break
+            for item in bundle.get("projects", []):
+                arch = item.get("architecture")
+                if isinstance(arch, dict):
+                    diagrams = arch.get("diagrams")
+                    if isinstance(diagrams, list) and len(diagrams) > 3:
+                        arch["diagrams"] = diagrams[:3]
+                        arch["diagrams_truncated"] = len(diagrams)
+                        bundle["truncated"] = True
+                        changed = True
+                        break
+                    if arch.get("summary") or arch.get("source"):
+                        item["architecture"] = {"status": arch.get("status", "ready")}
+                        bundle["truncated"] = True
+                        changed = True
+                        break
+            if not changed:
+                for item in bundle["open_reports"]:
+                    if isinstance(item.get("proposal"), dict) and item["proposal"]:
+                        item["proposal"] = {}
+                        bundle["truncated"] = True
+                        changed = True
+                        break
             if not changed:
                 for item in bundle["works"]:
                     if item["summary"]:

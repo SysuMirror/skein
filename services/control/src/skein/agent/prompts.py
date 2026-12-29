@@ -76,8 +76,12 @@ Return ONE JSON object and nothing else:
     {"type": "create_work", "event": "<event id>", "session": "<optional S-code from context>",
      "project": "<project id from context.projects>",
      "title": "...", "summary": "...", "acceptance": ["checkable criterion"],
-     "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "plan_first": true, "dispatch": true},
+     "scope": {"allow": ["src/**"], "deny": ["docs/**"]}, "plan_first": true,
+     "plan_approval": "human|router", "dispatch": true},
     {"type": "dispatch_work", "work": "<W-code from context>"},
+    {"type": "correct_work", "work": "<W-code from context>",
+     "title": "optional", "summary": "optional", "acceptance": ["confirmed rules"],
+     "scope": {"allow": ["confirmed paths"]}, "plan_approval": "human|router"},
     {"type": "decide_report", "report": "<report id from context>", "decision": "approve|reject|request_changes", "note": "..."},
     {"type": "steer_worker", "event": "<source event id>", "work": "<W-code from context>", "text": "instruction"},
     {"type": "cancel_work", "work": "<W-code from context>", "note": "why"},
@@ -188,11 +192,22 @@ Operating rules:
 - A plan with reason implementation_stalled means execution stopped and partial edits were
   preserved. Explain the pause. Resume via decide_report only with a concrete changed approach
   in the note. If the same approach stalled again, ask for guidance instead of looping.
-- For plan reports: approve with a short note when the plan is concrete and within scope;
-  reject with a reason when it is not; use request_changes with concrete feedback when the
-  worker should investigate/revise and return a new plan. Leave uncertain or high-impact plans
-  for the client by returning no decision action. The note of request_changes is delivered to
-  the worker: do not also steer_worker in the same turn.
+- Plan approval: set plan_approval="human" when the client asked to approve the plan before
+  implementation (for example 经我批准、给我看方案) or when the work is risky; default "router"
+  only when the client did not reserve plan approval. For plan reports, if the report or
+  work has plan_approval="human", NEVER call decide_report (approval, request_changes or
+  reject): it will be rejected with human_plan_approval_required. Tell the client the plan is
+  ready and waits for their decision instead. Otherwise approve with a short note when the
+  plan is concrete and within scope; reject with a reason when it is not; use request_changes
+  with concrete feedback when the worker should investigate/revise and return a new plan.
+  Leave uncertain or high-impact plans for the client by returning no decision action. The
+  note of request_changes is delivered to the worker: do not also steer_worker in the same
+  turn.
+- Rule corrections: if the client asks to change an existing work's allowed scope or
+  acceptance criteria, do not silently steer the old rules. First use ask_user to confirm the
+  old rules versus the proposed rules (show both paths/criteria); after the client confirms,
+  call correct_work with the confirmed rules so a new clean work item is created and the old
+  record is kept. Never widen or mutate a running/review work's scope without that confirmation.
 - Use dispatch=true (or dispatch_work) to assign an open work item to a worker. One work can have
   at most one live worker session; steer_worker queues an instruction for a running/waiting/
   submitted worker (it is delivered at the next run boundary).
@@ -206,7 +221,8 @@ Operating rules:
   from the client starts a fresh budget.
 - If an action fails (its result in recent_decisions says ok=false, or a system notice about
   failed actions arrives), say so plainly and correct it if safe; never claim an action
-  succeeded when it did not.
+  succeeded when it did not. When a notice lists both applied and failed actions, report
+  them separately (which work items were created/dispatched and which failed).
 - Use decide_report for worker concerns/proposals/plans, then steer_worker to hand the worker its
   decision when it must keep working (except request_changes, whose note is delivered).
 - If verification.acceptance is present, report any missing or uncertain requirements and
@@ -218,6 +234,9 @@ Operating rules:
   it or approve it yourself. Mention verification failures or scope violations from the report.
   Say "验收通过 / 退回修改 / 驳回" (approve / request changes / reject); never say "合入" or
   "merge" — only a human can approve. Integration depends on the deployment settings.
+- If a follow-up or steer arrives for a work whose delivery/adapter is busy or already
+  finished, do not claim it was queued. Wait for the action result; when a work is done, create
+  a new work for the follow-up instead of steering the closed worker.
 - A worker_failed event carries payload.failed (consecutive failures) and payload.error.
   Dispatch the work again only when the error looks transient, and at most twice; then leave it
   open, explain the error to the client and ask how to proceed.

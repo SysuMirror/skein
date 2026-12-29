@@ -31,6 +31,7 @@ export interface AgentWork {
   acceptance: string[];
   scope: AgentScope;
   plan_first: boolean;
+  plan_approval?: "human" | "router" | string;
   project?: string;
   project_title?: string;
   repository?: string;
@@ -230,6 +231,8 @@ export interface AgentThreadSubscription {
 }
 
 export interface ThreadWork extends Pick<AgentWork, "id" | "code" | "title" | "status" | "session_id"> {
+  project?: string;
+  repository?: string;
   project_title: string;
   project_code: string;
   origin_event_id: string;
@@ -298,6 +301,7 @@ export interface AgentTodoItem {
   kind: string;
   id: string;
   title: string;
+  header?: string;
   work_id?: string;
   work_code?: string;
   report_kind?: string;
@@ -349,6 +353,11 @@ export interface Delivery {
 
 export interface AgentWorkDetail {
   delivery?: Delivery | null;
+  delivery_error?: string;
+  submission_target?: {
+    submission_id: string; project: string; repository: string;
+    delivery_required: boolean; delivery_command: string[];
+  } | null;
   followups?: {
     total?: number;
     pending?: number;
@@ -505,11 +514,29 @@ export function fileAgentWork(payload: {
   acceptance?: string[];
   scope?: AgentScope;
   plan_first?: boolean;
+  plan_approval?: "human" | "router";
   thread_key?: string;
   session?: string;
   project?: string;
 }): Promise<AgentWork> {
   return request<AgentWork>("/internal/agent/works", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function correctAgentWork(
+  ref: string,
+  payload: {
+    title?: string;
+    summary?: string;
+    acceptance?: string[];
+    scope?: AgentScope;
+    plan_first?: boolean;
+    plan_approval?: "human" | "router";
+  },
+): Promise<{ work: AgentWork; code: string; superseded: string; carried: Record<string, unknown> }> {
+  return request(`/internal/agent/works/${encodeURIComponent(ref)}/correct`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -675,20 +702,25 @@ export function postAgentMessage(
   threadId: string,
   text: string,
   toRouter = false,
+  targetProject = "",
 ): Promise<{ event_id: string; message_id: string; event: AgentEvent }> {
   return request(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
     method: "POST",
-    body: JSON.stringify({ text, to_router: toRouter }),
+    body: JSON.stringify({
+      text, to_router: toRouter, target_project: targetProject || undefined,
+    }),
   });
 }
 
 export function answerAgentQuestion(
   questionId: string,
-  payload: { answers: string[]; text?: string },
+  payload: { answers: string[]; text?: string; thread_id?: string },
 ): Promise<{ question_id: string; thread_id: string; answer: string; event_id: string; message_id: string }> {
   return request(`/internal/agent/questions/${encodeURIComponent(questionId)}/answer`, {
     method: "POST",
-    body: JSON.stringify({ answers: payload.answers, text: payload.text ?? "" }),
+    body: JSON.stringify({
+      answers: payload.answers, text: payload.text ?? "", thread_id: payload.thread_id ?? "",
+    }),
   });
 }
 

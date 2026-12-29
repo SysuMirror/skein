@@ -524,21 +524,24 @@ class Hub:
             error = str(exc) or "执行配置无效"
         except Exception:  # noqa: BLE001 - adapter/activation details stay private
             error = "执行环境启动失败"
+        # Re-read after provisioning/activation: background modeling may have updated the
+        # project while this external call was in flight. Only execution fields are ours.
+        latest = self.project_by_id(key)
         if error:
             if not quiet:
                 raise HTTPException(502, error)
-            p["execution"] = {
+            latest["execution"] = {
                 "connection": connection_id, "status": "failed", "sha": sha,
                 "enabled_at": now, "error": error,
             }
-            self.save(p, actor, "execution_failed")
-            return p
-        p["execution"] = {
+            self.save(latest, actor, "execution_failed")
+            return latest
+        latest["execution"] = {
             "connection": connection_id, "status": "ready", "sha": sha,
             "enabled_at": now, "error": "",
         }
-        self.save(p, actor, "execution_enabled")
-        return p
+        self.save(latest, actor, "execution_enabled")
+        return latest
 
     def start_modeling(
         self, key: str, trigger: str, actor: str, role: Role = "main",

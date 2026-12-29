@@ -85,6 +85,9 @@ const questionAnswers = ref<string[]>([]);
 const questionText = ref("");
 const questionBusy = ref(false);
 const questionHidden = ref("");
+const questionsThreadId = ref("");
+const questionDrafts = new Map<string, { answers: string[]; text: string }>();
+const targetProjectId = ref("");
 
 const drawerOpen = ref(false);
 const drawerLoading = ref(false);
@@ -100,14 +103,31 @@ const drafts = new Map<string, string>();
 
 const routeThreadId = computed(() => (typeof route.params.threadId === "string" ? route.params.threadId : ""));
 const projects = computed(() => store.projects);
-const activeQuestion = computed(() =>
-  questions.value.find(item => item.id !== questionHidden.value) ?? null,
-);
+const activeQuestion = computed(() => {
+  if (questionsThreadId.value !== routeThreadId.value) return null;
+  return questions.value.find(item => item.id !== questionHidden.value) ?? null;
+});
+const targetProject = computed(() => projects.value.find(p => p.id === targetProjectId.value) ?? null);
 const creating = ref(false);
 let historySequence = 0;
 const visibleThreads = computed(() => filterHistory(threads.value, search.value, showArchived.value));
 const activeSessions = computed(() => availableSessions.value.filter((item) => item.status === "active"));
 const todoCount = computed(() => todos.value?.counts?.total ?? 0);
+function isMine(item: AgentMessage) {
+  if (item.role !== "user") return false;
+  const me = store.user;
+  const author = (item.author || "").trim();
+  if (!me || !author) return false;
+  return [me.name, me.email, me.sub].filter(Boolean).includes(author);
+}
+function messageAuthor(item: AgentMessage) {
+  if (item.role === "system") return "系统通知";
+  if (item.role === "assistant") return "调度助手";
+  if (isMine(item)) return "你";
+  const author = (item.author || "").trim();
+  if (author) return author;
+  return item.channel ? `外部消息 · ${item.channel}` : "其他用户";
+}
 const attachableSessions = computed(() => {
   const attached = new Set((activeThread.value?.sessions ?? []).map((item) => item.code));
   return activeSessions.value.filter((item) => !attached.has(item.code));
@@ -179,6 +199,7 @@ async function loadThreadMessages(threadId: string, forceScroll = false) {
   activeThread.value = detail;
   messages.value = detail.messages;
   questions.value = detail.questions ?? [];
+  questionsThreadId.value = threadId;
   loading.value = false;
   if (pending.value && (Date.now() >= pendingUntil || latest?.role === "assistant")) pending.value = false;
   if (forceScroll || (changed && follow)) await scrollBottom();
@@ -346,6 +367,23 @@ function openThread(threadId: string) {
   void selectThread(threadId);
 }
 
+function saveQuestionDraft(questionId: string) {
+  if (!questionId) return;
+  questionDrafts.set(questionId, {
+    answers: [...questionAnswers.value],
+    text: questionText.value,
+  });
+}
+
+function clearTarget() {
+  targetProjectId.value = "";
+  if (route.query.target) {
+    const query = { ...route.query };
+    delete query.target;
+    void router.replace({ path: route.path, query });
+  }
+}
+
 function pickQuestionOption(label: string) {
   const question = activeQuestion.value;
   if (!question) return;
@@ -359,23 +397,32 @@ function pickQuestionOption(label: string) {
 }
 
 function dismissQuestion() {
-  if (activeQuestion.value) questionHidden.value = activeQuestion.value.id;
+  const question = activeQuestion.value;
+  if (question) {
+    saveQuestionDraft(question.id);
+    questionHidden.value = question.id;
+  }
 }
 
 async function submitQuestion() {
   const question = activeQuestion.value;
   if (!question || questionBusy.value) return;
+  if (routeThreadId.value !== question.thread_id) return;
   const text = questionText.value.trim();
-  if (!questionAnswers.value.length && !text) return;
+  const answers = [...questionAnswers.value];
+  if (!answers.length && !text) return;
   questionBusy.value = true;
+  const threadId = question.thread_id;
   try {
-    await answerAgentQuestion(question.id, { answers: [...questionAnswers.value], text });
+    await answerAgentQuestion(question.id, { answers, text, thread_id: threadId });
+    questionDrafts.delete(question.id);
+    if (routeThreadId.value !== threadId) return;
     questionAnswers.value = [];
     questionText.value = "";
     questionHidden.value = "";
     pending.value = true;
     pendingUntil = Date.now() + 30000;
-    if (routeThreadId.value) await loadThreadMessages(routeThreadId.value, true);
+    await loadThreadMessages(threadId, true);
     void refreshThreads();
     if (alive) {
       window.clearTimeout(timer);
@@ -395,6 +442,7 @@ async function send() {
   sending.value = true;
   let id = routeThreadId.value;
   const viaRouter = toRouter.value || !hasActiveSubscription.value;
+  const target = targetProjectId.value;
   try {
     if (!id) {
       const created = await createAgentThread("");
@@ -404,8 +452,9 @@ async function send() {
       draft.value = "";
       await selectThread(id);
     }
-    const result = await postAgentMessage(id, body, viaRouter);
+    const result = await postAgentMessage(id, body, viaRouter, target);
     drafts.delete(id);
+    if (target) clearTarget();
     if (!alive || routeThreadId.value !== id) {
       if (alive) void refreshThreads();
       return;
@@ -451,9 +500,13 @@ function onKeydown(event: KeyboardEvent) {
 watch(routeThreadId, (value, old) => {
   if (draft.value) drafts.set(old, draft.value);
   else drafts.delete(old);
+  if (activeQuestion.value) saveQuestionDraft(activeQuestion.value.id);
   draft.value = drafts.get(value) ?? "";
   activeThread.value = null;
   messages.value = [];
+  questions.value = [];
+  questionsThreadId.value = "";
+  questionHidden.value = "";
   pending.value = false;
   toRouter.value = true;
   error.value = notice.value = null;
@@ -464,17 +517,32 @@ watch(routeThreadId, (value, old) => {
   else loading.value = false;
 });
 
-watch(() => activeQuestion.value?.id, (id) => {
-  questionAnswers.value = [];
-  questionText.value = "";
-  const question = activeQuestion.value;
-  const recommended = question?.options.find(option => option.recommended);
-  if (recommended) questionAnswers.value = [recommended.label];
+watch(() => activeQuestion.value?.id, (id, oldId) => {
+  if (oldId) saveQuestionDraft(oldId);
+  const draft = id ? questionDrafts.get(id) : undefined;
+  if (draft) {
+    questionAnswers.value = [...draft.answers];
+    questionText.value = draft.text;
+  } else {
+    questionAnswers.value = [];
+    questionText.value = "";
+    const question = activeQuestion.value;
+    const recommended = question?.options.find(option => option.recommended);
+    if (recommended) questionAnswers.value = [recommended.label];
+  }
   if (!id && !questions.value.length) questionHidden.value = "";
 });
 watch(() => activeThread.value?.id, () => {
   questionHidden.value = "";
 });
+watch([() => route.query.target, () => projects.value.map(p => p.id).join(",")], ([value]) => {
+  const wanted = typeof value === "string" ? value : "";
+  if (wanted && projects.value.some(p => p.id === wanted)) {
+    targetProjectId.value = wanted;
+  } else if (!wanted) {
+    targetProjectId.value = "";
+  }
+}, { immediate: true });
 watch(showArchived, () => void refreshThreads());
 watch(hasActiveSubscription, (active) => { if (!active) toRouter.value = true; });
 
@@ -596,10 +664,10 @@ onBeforeUnmount(() => {
             <details v-if="activeThread?.summary" class="summary">
               <summary>对话摘要</summary>{{ activeThread.summary }}
             </details>
-            <article v-for="item in messages" :key="item.id" :class="{ mine: item.role === 'user', system: item.role === 'system' }">
+            <article v-for="item in messages" :key="item.id" :class="{ mine: isMine(item), system: item.role === 'system' }">
               <div class="byline">
-                <Icon v-if="item.role !== 'user'" :name="item.role === 'system' ? 'info' : 'flock'" :size="23" />
-                <strong>{{ item.role === "user" ? "你" : item.role === "system" ? "系统通知" : "调度助手" }}</strong>
+                <Icon v-if="!isMine(item)" :name="item.role === 'system' ? 'info' : item.role === 'assistant' ? 'flock' : 'chat'" :size="23" />
+                <strong>{{ messageAuthor(item) }}</strong>
                 <time>{{ formatShort(item.created_at) }}</time>
               </div>
               <div class="body">{{ item.content }}</div>
@@ -638,6 +706,13 @@ onBeforeUnmount(() => {
             </div>
           </MobileSheet>
           <form @submit.prevent="send">
+            <div v-if="targetProject" class="target-chip">
+              <Icon name="folder" :size="15" />
+              <span>目标仓库 · {{ targetProject.title }}</span>
+              <button type="button" aria-label="移除目标仓库" title="不带目标仓库" @click="clearTarget">
+                <Icon name="close" :size="13" />
+              </button>
+            </div>
             <button v-if="phone && (hasActiveSubscription || (canOperate && attachableSessions.length))"
               type="button" class="icon-btn recipient" title="发送设置" @click="recipientOpen = true">
               <Icon :name="toRouter ? 'add' : 'trace'" :size="20" />
@@ -815,6 +890,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .target-hint{margin-top:6px;font-size:12px;color:var(--muted)}
+.target-chip{display:flex;align-items:center;gap:6px;margin-bottom:8px;padding:5px 9px;border:1px solid var(--line);border-radius:9px;background:var(--bg-sunken);color:var(--text-soft);font-size:12.5px;width:fit-content;max-width:100%}
+.target-chip button{display:inline-flex;align-items:center;justify-content:center;border:0;background:none;color:var(--muted);cursor:pointer;padding:2px}
+.target-chip button:hover{color:var(--text)}
 .question-pending{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;border:1px solid var(--line-strong);border-radius:999px;background:var(--bg-elevated);color:var(--text);font:inherit;font-size:12.5px;padding:6px 12px;cursor:pointer;margin-bottom:6px}
 .question-overlay{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.38);display:flex;align-items:center;justify-content:center;padding:18px}
 .question-dialog{width:min(520px,100%);max-height:min(82vh,640px);overflow:auto;background:var(--bg-elevated);border:1px solid var(--line-strong);border-radius:16px;padding:20px;display:grid;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.28)}

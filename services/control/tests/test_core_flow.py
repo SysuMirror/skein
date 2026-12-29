@@ -232,7 +232,7 @@ def test_router_repairs_prose_and_retries_empty_reply(tmp_path):
         thread = core.create_thread(actor="u1")
         core.post_message(thread["id"], "hi", actor="u1")
         turn = asyncio.run(core.run_once())
-        assert turn["ok"] is True
+        assert turn["ok"] is False and "unanswered_client_message" in turn["error"]
 
 
 def test_router_failure_backoff_fails_permanently_then_retry(tmp_path):
@@ -862,7 +862,7 @@ def test_autonomy_budget_stops_router_launches_and_posts_notice(tmp_path):
 def test_thread_summary_is_generated_after_threshold(tmp_path):
     model = ScriptedModel(
         [
-            {"replies": [], "actions": []},  # router turn
+            {"reply": "ok", "actions": []},  # router turn
             "Summary: discussed bugs and agreed on a plan",  # summary maintenance call
         ]
     )

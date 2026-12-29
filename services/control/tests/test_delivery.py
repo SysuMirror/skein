@@ -69,7 +69,7 @@ def test_first_successful_rerun_starts_waiting_preview_once(delivery, monkeypatc
 
     async def scenario():
         with monkeypatch.context() as patch:
-            patch.setattr(core.delivery, "eligible", lambda _: False)
+            patch.setattr(core.delivery, "preview_eligible", lambda _: False)
             await core.dispatch_work(wid)
             await core.wait_workers()
         sub = core.store.latest_submission_for_work(wid)

@@ -194,6 +194,17 @@ permissions are shared. Use separate instances for different trust or access bou
 Restrict access to the policy as tightly as to executable code. Keep delivery credentials
 out of workers, tests and preview guests.
 
+Submissions record their target project and delivery obligation (`delivery_required` and
+the delivery command) in `submission_targets`. Approval requires the matching
+`submission_id` + `head_sha`, fails closed with `delivery_target_unavailable` or
+`delivery_config_changed` when that runtime is missing or reconfigured, and integrates the
+original submission once. Preview creation uses `preview_eligible` (valid revisions, tests
+and scope checks passed), while integration still requires full acceptance; this lets a
+human inspect the isolated preview before acceptance evidence is complete. Each runtime's
+delivery adapter reaps only previews belonging to its own project, and work-level
+serialization locks the runtime's adapter so follow-ups during integration are rejected or
+left for the Router rather than dropped.
+
 All projects share one conversation list, Router, store and `/internal/agent` API; each work
 item records its target project (`work_projects`) and uses that project's driver, worktrees
 under `projects/<project id>/workers/` beside `SKEIN_DB`, verification, acceptance and

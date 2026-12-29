@@ -127,6 +127,35 @@ All notable changes to this project are documented here. The format follows
   conversation search and drawer, redesigned works, memory, activity, about and report cards,
   light/dark themes and mobile layout.
 
+### Added
+
+- **Review-driven safety and workflow iteration.** The Router now blocks every write action
+  in a clarification turn whenever any `ask_user` action is present, and work creation
+  requires an explicit target project when several repositories exist (no inheritance from
+  an earlier work in the same session). Plan reports support a persisted `plan_approval`
+  (`human` or `router`): a human-gated plan cannot be approved, rejected or revised by the
+  assistant and stays waiting for the client; the work form defaults to human approval and
+  shows it on the work. Submissions store their target project and delivery obligation
+  (`submission_targets`); approval fails closed with `delivery_target_unavailable` or
+  `delivery_config_changed` after a restart or configuration change, requires the matching
+  submission version, and integrates the original submission once. Work-level serialization
+  now resolves the target runtime's delivery lock (not the host default), so follow-ups
+  during integration are rejected or left for the Router instead of being dropped.
+  Delivery preview eligibility is separate from full acceptance (`preview_eligible`), so a
+  ready preview can be inspected while acceptance review is still pending; process/delivery
+  asks such as preview links are filtered out of functional acceptance criteria. Preview
+  reaping is scoped per project runtime so another repository's adapter cannot clean it.
+  Project execution enabling re-reads the project record after external provisioning so
+  concurrent background modeling results survive. `POST /internal/agent/works/{ref}/correct`
+  creates a clean follow-up work from confirmed old/new rules, cancels the old record with a
+  ledger entry and keeps it; the Router can call the same via `correct_work` after
+  confirmation. Context decisions/works/reports are scoped to the focus session/thread,
+  project directory entries are compact with architecture summaries loaded only for focused
+  projects, and ignored events no longer reset the autonomy budget. Open questions appear in
+  global todos, answers are thread-bound, question drafts survive dismissal and switching,
+  chat messages show the real author, and project-to-chat jumps prefill a removable target
+  repository chip.
+
 ### Changed
 
 - **Unified project model with one cross-project Super Agent.** Project Hub repository

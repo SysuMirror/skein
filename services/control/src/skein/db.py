@@ -27,11 +27,13 @@ AGENT_TABLES = (
     "events",
     "works",
     "work_projects",
+    "work_plan_approval",
     "worker_sessions",
     "subscriptions",
     "session_inbox",
     "reports",
     "submissions",
+    "submission_targets",
     "memories",
     "decisions",
     "turns",
@@ -268,6 +270,16 @@ def agent_mysql_schema(prefix: str) -> str:
         ),
         _mysql_table(
             prefix,
+            "work_plan_approval",
+            [
+                MySQLColumn("work_id", _ID),
+                MySQLColumn("approver", "VARCHAR(16) NOT NULL DEFAULT 'router'"),
+                MySQLColumn("created_at", _TIME),
+            ],
+            ["UNIQUE KEY `uk_work_plan_approval_work` (`work_id`)"],
+        ),
+        _mysql_table(
+            prefix,
             "worker_sessions",
             [
                 MySQLColumn("id", _ID),
@@ -388,6 +400,19 @@ def agent_mysql_schema(prefix: str) -> str:
                 "UNIQUE KEY `uk_submissions_id` (`id`)",
                 "UNIQUE KEY `idx_submissions_pending` (`pending_work`)",
             ],
+        ),
+        _mysql_table(
+            prefix,
+            "submission_targets",
+            [
+                MySQLColumn("submission_id", _ID),
+                MySQLColumn("project", "VARCHAR(64) NOT NULL DEFAULT ''"),
+                MySQLColumn("repository", _VARCHAR),
+                MySQLColumn("delivery_required", "TINYINT NOT NULL DEFAULT 0"),
+                MySQLColumn("delivery_command", _TEXT),
+                MySQLColumn("created_at", _TIME),
+            ],
+            ["UNIQUE KEY `uk_submission_targets_sub` (`submission_id`)"],
         ),
         _mysql_table(
             prefix,

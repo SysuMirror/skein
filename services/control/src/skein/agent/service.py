@@ -12,6 +12,7 @@ follow-up instructions in a per-session inbox, and limits concurrency with a FIF
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -96,7 +97,9 @@ class ProjectRuntime:
         else:
             self.workspace = {}
         self.driver = driver
-        self.delivery = Delivery(agent.store, delivery_command) if delivery_command else None
+        self.delivery = (
+            Delivery(agent.store, delivery_command, self.key) if delivery_command else None
+        )
         if self.delivery is not None and preview_handler is not None:
             self.delivery.preview_handler = preview_handler
         self.acceptance_mode = str(acceptance_mode or "off")
@@ -127,19 +130,20 @@ class ProjectRuntime:
             if ctx.get(key) is not None
         }
 
-    def describe(self) -> dict[str, Any]:
+    def describe(self, *, include_architecture: bool = False) -> dict[str, Any]:
         data: dict[str, Any] = {
             "id": self.key,
             "title": self.title or self.key or "默认项目",
             "repository": self.repository or str(self.workspace.get("repository") or ""),
             "workers": self.driver is not None,
         }
-        arch = self.architecture_summary()
-        if arch:
-            diagrams = arch.get("diagrams")
-            if isinstance(diagrams, list) and len(diagrams) > 12:
-                arch = {**arch, "diagrams": diagrams[:12], "diagrams_truncated": len(diagrams)}
-            data["architecture"] = arch
+        if include_architecture:
+            arch = self.architecture_summary()
+            if arch:
+                diagrams = arch.get("diagrams")
+                if isinstance(diagrams, list) and len(diagrams) > 12:
+                    arch = {**arch, "diagrams": diagrams[:12], "diagrams_truncated": len(diagrams)}
+                data["architecture"] = arch
         return data
 
 
@@ -203,6 +207,7 @@ class SuperAgent:
         self.watchdog_model = str(watchdog_model or "").strip()
         self._runtimes: dict[str, ProjectRuntime] = {}
         self._worker_runtime: dict[str, str] = {}
+        self._busy_works: set[str] = set()
         self.default_runtime = ProjectRuntime(
             self, "", "",
             driver=driver,
@@ -346,10 +351,40 @@ class SuperAgent:
     def deliveries(self) -> list[Delivery]:
         return [rt.delivery for rt in self._runtimes.values() if rt.delivery is not None]
 
-    def project_summaries(self) -> list[dict[str, Any]]:
-        """Catalog shown to the Router; one shared conversation can target any of these."""
+    def project_summaries(self, events: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Compact project directory; only repositories relevant to this batch carry architecture."""
+        runtimes = [
+            (key, rt) for key, rt in self._runtimes.items() if key and rt.driver is not None
+        ]
+        focus: set[str] = set()
+        if events:
+            blob = json.dumps(events, ensure_ascii=False).lower()
+            for key, rt in runtimes:
+                names = [
+                    key.lower(), rt.title.lower(),
+                    (rt.repository or "").lower(), rt.repository.split("/")[-1].lower(),
+                ]
+                if any(
+                    name and re.search(
+                        r"(?<![a-z0-9_-])" + re.escape(name) + r"(?![a-z0-9_-])", blob
+                    )
+                    for name in names
+                ):
+                    focus.add(key)
+            for event in events:
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                work_id = str(payload.get("work_id") or "")
+                if work_id:
+                    work = self.store.get_work(work_id)
+                    if work is not None and work.get("project") in {key for key, _ in runtimes}:
+                        focus.add(str(work["project"]))
+            for session_id in context.focus_session_ids(self.store, events):
+                for work in self.store.works_in_session(session_id, limit=50):
+                    project = str(work.get("project") or "")
+                    if project in {key for key, _ in runtimes}:
+                        focus.add(project)
         return [
-            rt.describe() for key, rt in self._runtimes.items() if key and rt.driver is not None
+            rt.describe(include_architecture=key in focus) for key, rt in runtimes
         ]
 
     def list_projects(self) -> list[dict[str, Any]]:
@@ -378,6 +413,7 @@ class SuperAgent:
         }
 
     def _select_runtime(self, raw: str = "", session: dict[str, Any] | None = None) -> ProjectRuntime:
+        del session
         named = [rt for key, rt in self._runtimes.items() if key]
         text = str(raw or "").strip()
         if text:
@@ -390,21 +426,41 @@ class SuperAgent:
                 ):
                     return runtime
             raise ValueError("project_not_found")
-        if session and session.get("id"):
-            works = self.store.works_in_session(str(session["id"]), limit=50)
-            keys = {str(work.get("project") or "") for work in works}
-            if len(keys) == 1:
-                runtime = self._runtimes.get(next(iter(keys)))
-                if runtime is not None:
-                    return runtime
         if not named:
             return self.default_runtime
-        runnable = [rt for rt in named if rt.driver is not None]
         if len(named) == 1:
             return named[0]
-        if len(runnable) == 1:
-            return runnable[0]
         raise ValueError("project_required")
+
+    def work_busy(self, work_id: str) -> bool:
+        return str(work_id or "") in self._busy_works
+
+    def _submission_delivery_problem(
+        self, work: dict[str, Any], submission: dict[str, Any]
+    ) -> tuple[Any, str]:
+        """Return (delivery, error) for a submission's stored delivery obligation."""
+        target = self.store.submission_target(str(submission["id"]))
+        runtime = self.runtime_for_work(work)
+        delivery = runtime.delivery if runtime is not None else None
+        current_command = (
+            json.dumps(list(delivery.command), ensure_ascii=False) if delivery is not None else "[]"
+        )
+        if target is not None:
+            stored_command = json.dumps(
+                [str(item) for item in (target.get("delivery_command") or [])], ensure_ascii=False
+            )
+            required = bool(target.get("delivery_required"))
+            if not required:
+                if current_command != stored_command:
+                    return None, "delivery_config_changed"
+                return None, ""
+            if delivery is None:
+                return None, "delivery_target_unavailable"
+            if current_command != stored_command:
+                return None, "delivery_config_changed"
+            return delivery, ""
+        # Legacy submissions without a stored target: keep the previous runtime check.
+        return delivery, ""
 
     def _any_driver(self) -> bool:
         return any(rt.driver is not None for rt in self._runtimes.values())
@@ -546,8 +602,11 @@ class SuperAgent:
         for sub in subs:
             session_id = str(sub["session_id"])
             sub_work = self.store.get_work(str(sub["work_id"]))
-            sub_delivery = self.delivery_for_work(sub_work) if sub_work else None
-            if sub_delivery and sub["work_id"] in sub_delivery.busy:
+            if sub_work is None or sub_work["status"] in (
+                models.WORK_DONE, models.WORK_CANCELLED,
+            ):
+                continue
+            if self.work_busy(str(sub["work_id"])):
                 continue
             try:
                 self.store.enqueue_inbox(
@@ -576,7 +635,13 @@ class SuperAgent:
         return True
 
     def post_message(
-        self, thread_id: str, text: str, *, actor: str = "user", to_router: bool = False
+        self,
+        thread_id: str,
+        text: str,
+        *,
+        actor: str = "user",
+        to_router: bool = False,
+        target_project: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Append a user message to a conversation and enqueue it for its Router/worker."""
         thread = self.store.get_thread(thread_id)
@@ -597,6 +662,9 @@ class SuperAgent:
         payload = {"thread_id": thread_id}
         if to_router:
             payload["to_router"] = True
+        target = str(target_project or "").strip()[:64]
+        if target:
+            payload["target_project"] = target
         event, message, created = self.store.ingest_event(
             source=channel,
             external_id=external_id,
@@ -808,6 +876,7 @@ class SuperAgent:
         thread_key: str = "work",
         session_ref: str = "",
         project: str = "",
+        plan_approval: str = "router",
     ) -> dict[str, Any]:
         """A person files work directly, without the Router: the model-free fallback."""
         clean_actor = str(actor or "").strip()
@@ -844,6 +913,7 @@ class SuperAgent:
             plan_first=plan_first,
             project=runtime.key,
             repository=runtime.repository,
+            plan_approval=plan_approval,
         )
         event, _ = self.store.enqueue_event(
             source="console",
@@ -867,7 +937,7 @@ class SuperAgent:
             actor=clean_actor,
             action="file_work",
             args={"title": title, "plan_first": plan_first, "session": session["code"],
-                  "project": runtime.key},
+                  "project": runtime.key, "plan_approval": work.get("plan_approval", "router")},
             result={
                 "ok": True,
                 "work_id": str(work["id"]),
@@ -1336,6 +1406,8 @@ class SuperAgent:
                 result, ids = self._action_ignore(action, events, by_id)
             elif kind == "ask_user":
                 result, ids = self._action_ask_user(action, events, by_id)
+            elif kind == "correct_work":
+                result, ids = await self._action_correct_work(action)
             else:
                 raise ValueError(f"unknown action type: {kind or '(empty)'}")
             ok = not result.get("error")
@@ -1486,8 +1558,12 @@ class SuperAgent:
             attached = self.store.list_project_sessions_for_thread(thread_id)
             if attached:
                 session = attached[0]
-        # Exact file sets can identify an accidental second assignment. Broad globs
-        # and intentionally parallel experiments still use the normal overlap advisory.
+        raw_project = str(
+            action.get("project") or action.get("project_id") or action.get("repository") or ""
+        ).strip()
+        runtime = self._select_runtime(raw_project, session)
+        # Exact file sets within the same repository can identify an accidental second
+        # assignment; different repositories legitimately share relative paths.
         files = set(models.clean_scope(action.get("scope")).get("allow", []))
         if (
             session and action.get("parallel") is not True and files
@@ -1499,13 +1575,10 @@ class SuperAgent:
                 other = self.store.get_work(sub["work_id"])
                 if (
                     other and other["session_id"] == session["id"]
+                    and str(other.get("project") or "") == runtime.key
                     and set(other["scope"].get("allow", [])) == files
                 ):
                     raise ConflictError(f"same_files_in_progress: {other['code']}")
-        raw_project = str(
-            action.get("project") or action.get("project_id") or action.get("repository") or ""
-        ).strip()
-        runtime = self._select_runtime(raw_project, session)
         if session is None:
             title = str(action.get("title") or "").strip() or "未命名项目"
             session = self.create_project_session(
@@ -1526,6 +1599,7 @@ class SuperAgent:
             origin_event_id=event_id,
             project=runtime.key,
             repository=runtime.repository,
+            plan_approval=str(action.get("plan_approval") or "router"),
         )
         self.store.touch_project_session(str(session["id"]))
         result: dict[str, Any] = {
@@ -1537,6 +1611,7 @@ class SuperAgent:
             "project": runtime.key,
             "project_title": runtime.title,
             "repository": runtime.repository,
+            "plan_approval": work.get("plan_approval", "router"),
         }
         ids = {"event_id": event_id, "work_id": work["id"], "session_id": "", "report_id": ""}
         if action.get("dispatch") is True:
@@ -1771,12 +1846,20 @@ class SuperAgent:
         )
 
     def answer_question(
-        self, question_id: str, answers: list[str] | None, text: str = "", *, actor: str = "user"
+        self,
+        question_id: str,
+        answers: list[str] | None,
+        text: str = "",
+        *,
+        actor: str = "user",
+        thread_id: str = "",
     ) -> dict[str, Any]:
         questions = self.store.list_questions()
         question = next((item for item in questions if item["id"] == question_id), None)
         if question is None:
             raise ValueError("question_not_found")
+        if thread_id and str(question["thread_id"]) != str(thread_id):
+            raise ValueError("question_thread_mismatch")
         labels = {option["label"] for option in question["options"]}
         chosen = [str(item).strip() for item in (answers or []) if str(item).strip()]
         chosen = [item for item in chosen if item in labels]
@@ -1813,6 +1896,36 @@ class SuperAgent:
             "message_id": str(message["id"]) if message else "",
         }
 
+    async def _action_correct_work(
+        self, action: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        work_ref = str(action.get("work") or "").strip()
+        if not work_ref:
+            raise ValueError("work is required")
+        old = self.store.get_work(work_ref)
+        if old is None:
+            raise ValueError("work_not_found")
+        result = await self.correct_work(
+            work_ref,
+            actor="router",
+            title=action.get("title") if isinstance(action.get("title"), str) else None,
+            summary=action.get("summary") if isinstance(action.get("summary"), str) else None,
+            acceptance=action.get("acceptance") if isinstance(action.get("acceptance"), list) else None,
+            scope=action.get("scope") if isinstance(action.get("scope"), dict) else None,
+            plan_first=action.get("plan_first") if isinstance(action.get("plan_first"), bool) else None,
+            plan_approval=(
+                str(action.get("plan_approval"))
+                if action.get("plan_approval") in ("human", "router") else None
+            ),
+        )
+        work = result["work"]
+        return result, {
+            "event_id": "",
+            "work_id": str(work["id"]),
+            "session_id": str(result["session"]["id"]),
+            "report_id": "",
+        }
+
     def _action_ignore(
         self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
     ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -1837,6 +1950,9 @@ class SuperAgent:
             "title": str(work["title"]),
             "status": str(work["status"]),
             "plan_first": bool(work["plan_first"]),
+            "plan_approval": str(work.get("plan_approval") or "router"),
+            "project": str(work.get("project") or ""),
+            "repository": str(work.get("repository") or ""),
             "summary": str(work.get("summary") or "")[: (1000 if full else 300)],
         }
         if full:
@@ -1858,14 +1974,28 @@ class SuperAgent:
                 status = str(action.get("status") or "").strip()
                 session_ref = str(action.get("session") or action.get("session_id") or "").strip()
                 session_id = ""
+                batch = events or []
+                focus = set(context.focus_session_ids(self.store, batch)) if events is not None else set()
+                thread_ids = {
+                    str(item.get("thread_id") or "") for item in batch if item.get("thread_id")
+                }
                 if session_ref:
                     session = self.store.get_project_session(session_ref)
                     if session is None:
                         return {"ok": False, "tool": "search", "error": "session_not_found"}
                     session_id = str(session["id"])
+                    if events is not None and session_id not in focus:
+                        return {"ok": False, "tool": "search", "error": "session_not_in_scope"}
                 limit = models.bounded_limit(action.get("limit"), 5, 10)
-                works = self.store.search_works(query, status=status, session_id=session_id, limit=limit)
+                fetch_limit = limit if events is None else 50
+                works = self.store.search_works(
+                    query, status=status, session_id=session_id, limit=fetch_limit
+                )
+                if events is not None:
+                    works = [work for work in works if str(work["session_id"]) in focus][:limit]
                 threads = self.store.search_threads(query, limit=min(limit, 5)) if query else []
+                if events is not None:
+                    threads = [thread for thread in threads if str(thread["id"]) in thread_ids]
                 return {
                     "ok": True,
                     "tool": "search",
@@ -1897,6 +2027,8 @@ class SuperAgent:
                 result = self._inspect_object(ref)
                 if result is None:
                     return {"ok": False, "tool": "inspect", "error": "not_found", "id": ref}
+                if events is not None and not self._inspect_visible(result, events):
+                    return {"ok": False, "tool": "inspect", "error": "not_in_scope", "id": ref}
                 return {"ok": True, "tool": "inspect", **result}
             if kind == "recall":
                 query = str(action.get("query") or "")
@@ -1949,6 +2081,27 @@ class SuperAgent:
             return {"ok": False, "tool": kind or "unknown", "error": "unknown_read_tool"}
         except (TypeError, ValueError) as exc:
             return {"ok": False, "tool": kind, "error": str(exc)}
+
+    def _inspect_visible(self, result: dict[str, Any], events: list[dict[str, Any]]) -> bool:
+        focus = set(context.focus_session_ids(self.store, events))
+        thread_ids = {str(item.get("thread_id") or "") for item in events if item.get("thread_id")}
+        kind = str(result.get("kind") or "")
+        work = result.get("work") if isinstance(result.get("work"), dict) else None
+        if work:
+            return (
+                str(work.get("session_id") or "") in focus
+                or (str(work.get("thread_id") or "") and str(work.get("thread_id")) in thread_ids)
+            )
+        if kind == "project_session":
+            session = result.get("session") or {}
+            return str(session.get("id") or "") in focus
+        if kind == "thread":
+            thread = result.get("thread") or {}
+            return str(thread.get("id") or "") in thread_ids
+        if kind == "event":
+            event = result.get("event") or {}
+            return str(event.get("thread_id") or "") in thread_ids
+        return False
 
     def _inspect_object(self, ref: str) -> dict[str, Any] | None:
         if ref.startswith("rp_"):
@@ -2675,6 +2828,8 @@ class SuperAgent:
                 )
                 return result
         scope_check = models.check_scope(changed_files or [], work.get("scope") or {})
+        submit_runtime = self.runtime_for_work(work) or self.default_runtime
+        submit_delivery = submit_runtime.delivery
         submission = self.store.create_submission(
             work_id=str(session["work_id"]),
             session_id=str(session_id),
@@ -2686,6 +2841,10 @@ class SuperAgent:
             scope_check=scope_check,
             architecture=architecture,
             summary=summary,
+            project=str(work.get("project") or submit_runtime.key),
+            repository=str(work.get("repository") or submit_runtime.repository),
+            delivery_required=submit_delivery is not None,
+            delivery_command=list(submit_delivery.command) if submit_delivery is not None else [],
         )
         state = (
             str((verification or {}).get("state"))
@@ -2752,7 +2911,7 @@ class SuperAgent:
         )
         self.store.touch_project_session(str(work["session_id"]))
         self.wake()
-        if runtime.delivery and runtime.delivery.eligible(submission):
+        if runtime.delivery and runtime.delivery.preview_eligible(submission):
             try:
                 await self.deliver(work["code"], "preview", actor="system",
                                    head_sha=head_sha, submission_id=submission["id"])
@@ -2818,6 +2977,8 @@ class SuperAgent:
             }
         if work["status"] != models.WORK_WAITING or session["status"] != models.SESSION_WAITING:
             raise ConflictError("plan_subject_not_waiting")
+        if autonomous and str(work.get("plan_approval") or "router") != "router":
+            raise ConflictError("human_plan_approval_required")
         runtime = self.runtime_for_work(work)
         driver = runtime.driver if runtime is not None else None
         if value != "reject" and driver is None:
@@ -2967,13 +3128,14 @@ class SuperAgent:
         work = self.store.get_work(work_ref)
         if not work:
             raise ValueError("work_not_found")
-        runtime = self.runtime_for_work(work)
-        delivery = runtime.delivery if runtime is not None else None
-        if not delivery:
-            raise ConflictError("delivery_disabled")
         sub = self.store.latest_submission_for_work(work["id"])
         if not sub:
             raise ConflictError("no_pending_submission")
+        delivery, problem = self._submission_delivery_problem(work, sub)
+        if problem:
+            raise ConflictError(problem)
+        if not delivery:
+            raise ConflictError("delivery_disabled")
         delivery.check(sub, head_sha, submission_id)
         if action == "preview" and work["status"] == models.WORK_REVIEW:
             return await delivery.preview(sub, actor)
@@ -3013,10 +3175,16 @@ class SuperAgent:
             raise ConflictError("no_pending_submission")
         runtime = self.runtime_for_work(work)
         driver = runtime.driver if runtime is not None else None
-        delivery = runtime.delivery if runtime is not None else None
+        delivery, delivery_problem = self._submission_delivery_problem(work, submission)
+        if delivery_problem:
+            raise ConflictError(delivery_problem)
         if value == "request_changes" and driver is None:
             raise WorkerUnavailable("worker_driver_not_configured")
-        if delivery:
+        target = self.store.submission_target(str(submission["id"]))
+        delivery_required = bool(target and target.get("delivery_required"))
+        if delivery_required or delivery is not None:
+            if delivery is None:
+                raise ConflictError("delivery_target_unavailable")
             delivery.check(submission, head_sha, submission_id)
             if override:
                 raise ConflictError("gate_blocked")
@@ -3037,7 +3205,7 @@ class SuperAgent:
             if blocked_reasons and override and not clean_note:
                 raise ValueError("note is required for override")
         session = self.store.get_session(str(submission["session_id"]))
-        if delivery:
+        if delivery is not None:
             if value == "approve":
                 result = await delivery.integrate(submission, clean_actor)
                 if result["state"] in ("conflict", "stale"):
@@ -3232,7 +3400,7 @@ class SuperAgent:
         delivery = runtime.delivery if runtime is not None else None
         if (
             delivery and delivery.current(updated)["state"] == "waiting"
-            and delivery.eligible(updated)
+            and delivery.preview_eligible(updated)
         ):
             # verify_submission already owns the work lock.
             try:
@@ -3317,6 +3485,126 @@ class SuperAgent:
             session_id=result["session_id"],
         )
         return result
+
+    async def correct_work(
+        self,
+        work_ref: str,
+        *,
+        actor: str,
+        title: str | None = None,
+        summary: str | None = None,
+        acceptance: list[str] | None = None,
+        scope: dict[str, Any] | None = None,
+        plan_first: bool | None = None,
+        plan_approval: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a clean follow-up work with confirmed rules and keep the old record."""
+        clean_actor = str(actor or "").strip()
+        if not clean_actor:
+            raise ValueError("actor is required")
+        old = self.store.get_work(str(work_ref or "").strip())
+        if old is None:
+            raise ValueError("work_not_found")
+        old_session = self.store.get_project_session(str(old["session_id"]))
+        thread_id = str(old.get("thread_id") or "")
+        clean_title = " ".join(str(title if title is not None else old["title"]).split())[:200]
+        if not clean_title:
+            raise ValueError("work title is required")
+        clean_summary = str(summary if summary is not None else old.get("summary") or "")
+        clean_acceptance = list(acceptance if acceptance is not None else old.get("acceptance") or [])
+        clean_scope = dict(scope if scope is not None else old.get("scope") or {})
+        clean_plan_first = bool(old.get("plan_first")) if plan_first is None else bool(plan_first)
+        clean_approval = str(
+            plan_approval if plan_approval is not None else old.get("plan_approval") or "router"
+        ).strip().lower()
+        if clean_approval not in ("human", "router"):
+            raise ValueError("invalid plan approval")
+        session = self.store.create_project_session(
+            title=f"{(old_session or {}).get('title') or clean_title}（修正）"[:200],
+            goal=clean_summary,
+        )
+        if thread_id:
+            self.store.attach_thread(str(session["id"]), thread_id)
+        new = self.store.create_work(
+            session_id=str(session["id"]),
+            thread_id=thread_id,
+            title=clean_title,
+            summary=clean_summary,
+            acceptance=clean_acceptance,
+            scope=clean_scope,
+            plan_first=clean_plan_first,
+            origin_event_id=str(old.get("origin_event_id") or ""),
+            project=str(old.get("project") or ""),
+            repository=str(old.get("repository") or ""),
+            plan_approval=clean_approval,
+        )
+        event, _ = self.store.enqueue_event(
+            source="console",
+            external_id=f"work-filed:{new['id']}",
+            event_type=models.EVENT_WORK_FILED,
+            thread_id=thread_id,
+            actor=clean_actor,
+            text=f"{clean_actor} filed corrected work {new['code']} (supersedes {old['code']})",
+            payload={
+                "work_id": str(new["id"]),
+                "work_code": str(new["code"]),
+                "session_id": str(session["id"]),
+                "session_code": str(session["code"]),
+                "project": str(old.get("project") or ""),
+                "project_title": self.project_info(str(old.get("project") or ""))["project_title"],
+                "repository": str(old.get("repository") or ""),
+                "supersedes": str(old["code"]),
+            },
+        )
+        superseded = False
+        if old["status"] not in (models.WORK_DONE, models.WORK_CANCELLED):
+            try:
+                await self.cancel_work(
+                    str(old["code"]), actor=clean_actor, note=f"修正后新建 {new['code']}",
+                )
+                superseded = True
+            except ConflictError:
+                superseded = False
+        original_event = (
+            self.store.get_event(str(old.get("origin_event_id") or ""))
+            if old.get("origin_event_id") else None
+        )
+        self.store.record_decision(
+            actor=clean_actor,
+            action="correct_work",
+            args={
+                "work": str(old["code"]),
+                "new_work": str(new["code"]),
+                "old_rules": {
+                    "acceptance": old.get("acceptance") or [],
+                    "scope": old.get("scope") or {},
+                },
+                "new_rules": {"acceptance": clean_acceptance, "scope": clean_scope},
+            },
+            result={"ok": True, "work_code": str(new["code"]), "superseded": superseded},
+            work_id=str(old["id"]),
+        )
+        self.wake()
+        return {
+            "ok": True,
+            "work": self.work_view(new),
+            "code": str(new["code"]),
+            "session": session,
+            "event_id": str(event["id"]),
+            "superseded": str(old["code"]) if superseded else "",
+            "old_status": str(old["status"]),
+            "carried": {
+                "request": str((original_event or {}).get("text") or "")[:2000],
+                "title": clean_title,
+                "summary": clean_summary,
+                "acceptance": clean_acceptance,
+                "scope": clean_scope,
+                "project": str(old.get("project") or ""),
+                "repository": str(old.get("repository") or ""),
+                "plan_first": clean_plan_first,
+                "plan_approval": clean_approval,
+            },
+        }
 
     # ---------------- memory and todos ----------------
 
@@ -3491,10 +3779,25 @@ class SuperAgent:
                     "age_seconds": max(0.0, time.time() - float(finding["created_at"])),
                 }
             )
+        for question in self.store.list_questions():
+            items.append(
+                {
+                    "kind": "question",
+                    "id": str(question["id"]),
+                    "title": str(question["question"])[:160],
+                    "header": str(question.get("header") or ""),
+                    "thread_id": str(question.get("thread_id") or ""),
+                    "created_at": float(question.get("created_at") or 0),
+                    "age_seconds": max(
+                        0.0, time.time() - float(question.get("created_at") or time.time())
+                    ),
+                }
+            )
         items.sort(key=lambda item: float(item.get("created_at") or 0.0))
         counts = {
             "reports": sum(1 for i in items if i["kind"] == "report"),
             "submissions": sum(1 for i in items if i["kind"] == "submission"),
+            "questions": sum(1 for i in items if i["kind"] == "question"),
             "failed_events": sum(1 for i in items if i["kind"] == "failed_event"),
             "findings": sum(1 for i in items if i["kind"] == "finding"),
             "total": len(items),

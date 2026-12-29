@@ -50,7 +50,7 @@ class RouterLoop:
             summary = getattr(self._core, "architecture_summary", None)
             architecture = summary() if callable(summary) else None
             directory = getattr(self._core, "project_summaries", None)
-            projects = directory() if callable(directory) else None
+            projects = directory(events) if callable(directory) else None
             bundle = context.build_router_context(
                 self._store,
                 events,
@@ -68,14 +68,13 @@ class RouterLoop:
             # side effects, then let the ordinary event retry/failed queue handle it.
             if (
                 len(events) == 1 and events[0]["type"] == models.EVENT_MESSAGE
-                and getattr(self._core, "acceptance_mode", "off") != "off"
                 and not any(parsed.get(k) for k in ("reply", "replies", "actions"))
             ):
                 parsed, content, used_prompt, used_completion = await self._complete_json([
                     *messages,
                     {"role": "user", "content": (
-                        "A client message needs a response. For a correction to an assigned "
-                        "task, include steer_worker for the original worker and a short reply."
+                        "A client message needs a response. Include a short reply; for a "
+                        "correction to an assigned task use steer_worker on the original work."
                     )},
                 ])
                 prompt_tokens += used_prompt
@@ -119,14 +118,37 @@ class RouterLoop:
             return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids, **outcome}
 
         by_id = {str(event["id"]): event for event in events}
-        reply_results = self._record_replies(parsed, by_id, events, turn_id=turn_id)
         action_results: list[dict[str, Any]] = []
         action_failures: list[dict[str, Any]] = []
+        action_successes: list[dict[str, Any]] = []
+        side_effect_failed = False
         raw_actions = parsed.get("actions")
         if isinstance(raw_actions, list):
-            for action in raw_actions[:20]:
-                if not isinstance(action, dict):
-                    continue
+            prepared = [action for action in raw_actions[:20] if isinstance(action, dict)]
+            if any(models.action_kind(action) == "ask_user" for action in prepared):
+                # A clarification turn must not also perform side effects: block every
+                # write regardless of whether it was ordered before or after the question.
+                kept: list[dict[str, Any]] = []
+                for action in prepared:
+                    action_type = models.action_kind(action)
+                    if action_type == "ask_user":
+                        kept.append(action)
+                        continue
+                    if action_type in READ_TOOLS:
+                        continue
+                    self._store.record_decision(
+                        actor="router",
+                        action=action_type or "unknown",
+                        args=action,
+                        result={"ok": False, "error": "clarification_required"},
+                        turn_id=turn_id,
+                    )
+                    action_results.append(
+                        {"ok": False, "error": "clarification_required",
+                         "action": action_type or "unknown"}
+                    )
+                prepared = kept
+            for action in prepared:
                 action_type = models.action_kind(action)
                 if action_type in READ_TOOLS:
                     self._store.record_decision(
@@ -143,6 +165,7 @@ class RouterLoop:
                 result = await self._core.apply_router_action(action, events, turn_id=turn_id)
                 action_results.append(result)
                 if result.get("ok") is False:
+                    side_effect_failed = True
                     error = str(result.get("error") or "")
                     if "autonomy_budget_exhausted" not in error:
                         action_failures.append(
@@ -156,13 +179,31 @@ class RouterLoop:
                                 },
                             }
                         )
+                elif action_type not in ("ask_user", "ignore", "remember"):
+                    action_successes.append(
+                        {
+                            "action": action_type or "unknown",
+                            "work_code": str(result.get("work_code") or ""),
+                            "project": str(result.get("project") or ""),
+                            "work_status": str(result.get("work_status") or ""),
+                            "resumed": bool(result.get("resumed")),
+                        }
+                    )
+        # Record the reply only after real action results exist. When any side effect
+        # failed, defer the reply to the corrective notice turn so the client never sees
+        # a claim of success that conflicted with the actual result.
+        if side_effect_failed:
+            reply_results: list[dict[str, Any]] = []
+        else:
+            reply_results = self._record_replies(parsed, by_id, events, turn_id=turn_id)
         if action_failures:
             thread_id = next(
                 (str(event.get("thread_id") or "") for event in events if event.get("thread_id")),
                 "",
             )
             self._store.enqueue_action_failure_notice(
-                turn_id=turn_id, thread_id=thread_id, failures=action_failures
+                turn_id=turn_id, thread_id=thread_id, failures=action_failures,
+                successes=action_successes,
             )
         self._store.finish_turn(
             turn_id,
