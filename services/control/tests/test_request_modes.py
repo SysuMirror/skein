@@ -1,6 +1,7 @@
 """One-turn execution limits must survive queueing and unreliable model output."""
 
 import pytest
+from agent_helpers import FunctionModel
 from test_core_flow import make_core, make_thread_session, make_work, run
 
 from skein.agent import feedback, models
@@ -84,6 +85,56 @@ def test_plan_request_forces_human_choice_and_cannot_be_retargeted(tmp_path):
         assert "Implemented" not in store.reply_for_event(event["id"])
         assert len(store.list_questions(thread["id"])) == 1
         assert not store.pending_submission_for_work(work["id"]) and not driver.resumed
+
+
+def test_planning_only_needs_a_goal_and_scope_on_a_new_thread(tmp_path):
+    def plan(messages):
+        system = messages[0]["content"]
+        assert "create_work" in system and "create_session" not in system
+        assert "decide_report" not in system
+        return {"actions": [{
+            "type": "create_work", "title": "Compare defaults", "scope": {"allow": ["src/offline.html"]},
+            "dispatch": False, "session": "S-INVALID", "plan_approval": "router",
+        }]}
+
+    with make_core(tmp_path, model=FunctionModel(plan)) as (core, store, driver):
+        core.register_project("web", "Web", repository="team/web", driver=driver)
+        thread = core.create_thread()
+        event, _ = core.post_message(thread["id"], "Plan a comparison", target_project="web", mode="plan")
+        turn = run(core, core.run_once())
+        assert turn["ok"]
+        work, = store.list_works()
+        assert work["project"] == "web" and work["scope"]["allow"] == ["src/offline.html"]
+        assert work["plan_first"] and work["plan_approval"] == "human"
+        assert len(store.list_questions(thread["id"])) == 1 and not driver.resumed
+        assert work["code"] in store.reply_for_event(event["id"])
+
+
+def test_invalid_mixed_plan_gets_one_restricted_retry_before_any_writes(tmp_path):
+    with make_core(tmp_path) as (core, store, driver):
+        core.register_project("web", "Web", repository="team/web", driver=driver)
+        thread = core.create_thread()
+        event, _ = core.post_message(thread["id"], "Compare defaults", mode="plan", target_project="web")
+        plan = {"type": "create_work", "title": "Compare"}
+        core.model_client.outputs.extend([
+            {"actions": [{"type": "create_session", "title": "Extra"}, plan]},
+            {"actions": [plan, {"type": "remember", "content": "invalid"}]},
+        ])
+        turn = run(core, core.run_once())
+        assert turn["ok"] and core.model_client.calls == 2
+        assert not store.list_works() and not store.list_project_sessions_for_thread(thread["id"])
+        assert not driver.started and not store.pending_event_count()
+        assert "格式" in store.reply_for_event(event["id"])
+
+
+def test_planning_clarification_does_not_open_an_unrestricted_approval(tmp_path):
+    with make_core(tmp_path) as (core, store, driver):
+        thread = core.create_thread()
+        event, _ = core.post_message(thread["id"], "Plan the fix", mode="plan")
+        core.model_client.outputs.append({"actions": [{"type": "ask_user", "question": "Which screen?"}]})
+        run(core, core.run_once())
+        assert "Which screen?" in store.reply_for_event(event["id"])
+        assert not store.list_questions(thread["id"]) and not store.list_works() and not driver.started
 
 
 def test_mode_cannot_be_smuggled_by_trigger_or_used_with_foreign_feedback(tmp_path):

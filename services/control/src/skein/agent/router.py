@@ -82,12 +82,16 @@ class RouterLoop:
                         "question": events[0]["text"], "untrusted_feedback": evidence,
                     }, ensure_ascii=False)},
                 ]
+            elif mode == "plan":
+                # Do not advertise the general Router's incompatible action menu.
+                messages = [
+                    {"role": "system", "content": prompts.PLAN_REQUEST},
+                    {"role": "user", "content": "Workspace context:\n" + context.render_for_prompt(bundle)},
+                ]
             else:
                 messages = prompts.router_messages(context.render_for_prompt(bundle))
                 if mode == "investigate":
                     messages[0]["content"] += "\n" + prompts.INVESTIGATION
-                elif mode == "plan":
-                    messages[0]["content"] += "\n" + prompts.PLAN_REQUEST
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(
                 messages
             )
@@ -108,8 +112,20 @@ class RouterLoop:
                 completion_tokens += used_completion
                 if not any(parsed.get(k) for k in ("reply", "replies", "actions")):
                     raise ValueError("unanswered_client_message")
+            if mode == "plan" and not self._valid_plan_response(parsed):
+                # Retry only the format, once, without applying any part of a mixed batch.
+                log.warning("router turn %s rejected invalid planning actions", turn_id)
+                parsed, content, used_prompt, used_completion = await self._complete_json([
+                    *messages,
+                    {"role": "user", "content": (
+                        "Invalid format. Return only create_work entries in actions, or a "
+                        "single clarification in reply without actions."
+                    )},
+                ])
+                prompt_tokens += used_prompt
+                completion_tokens += used_completion
             read_rounds = 0
-            while read_rounds < 2 and not evidence_id:
+            while read_rounds < 2 and not evidence_id and mode != "plan":
                 read_actions = self._read_actions(parsed)
                 if not read_actions:
                     break
@@ -150,6 +166,18 @@ class RouterLoop:
         )
 
     @staticmethod
+    def _valid_plan_response(parsed: dict[str, Any]) -> bool:
+        actions = parsed.get("actions")
+        if not actions:
+            return bool(parsed.get("reply") or parsed.get("replies"))
+        if not isinstance(actions, list) or not all(isinstance(a, dict) for a in actions):
+            return False
+        if len(actions) == 1 and models.action_kind(actions[0]) == "ask_user":
+            return bool(str(actions[0].get("question") or "").strip())
+        return all(models.action_kind(a) == "create_work" and str(a.get("title") or "").strip()
+                   for a in actions)
+
+    @staticmethod
     def _restrict_request(event: dict[str, Any], parsed: dict[str, Any]) -> dict[str, Any]:
         """Limit the model's output before applying any actions or recording a reply."""
         mode = models.request_mode(event)
@@ -169,19 +197,22 @@ class RouterLoop:
             if actions or not text:
                 text = "未获得有效的只读结论。请补充复现步骤或相关任务号，再次排查。"
             return {"reply": "只读排查 · 未派工\n" + text}
+        if not RouterLoop._valid_plan_response(parsed):
+            return {"reply": "方案请求格式异常，尚未派工。请重试本次请求。"}
         if not actions:
-            return {"reply": "尚未派工 · " + (text or "请补充目标项目和预期效果。")}
+            return {"reply": "尚未派工 · " + text}
+        if models.action_kind(actions[0]) == "ask_user":
+            return {"reply": "尚未派工 · " + redact.redact_text(str(actions[0]["question"]))}
         target = event["payload"].get("target_project")
         plans = []
-        for action in actions if isinstance(actions, list) else [None]:
-            if not isinstance(action, dict) or models.action_kind(action) != "create_work":
-                return {"reply": "尚未派工。请明确需要出方案的项目与范围。"}
+        for action in actions:
             project = action.get("project") or action.get("project_id") or action.get("repository")
             if target and project and project != target:
                 return {"reply": "方案目标与所选项目不一致，尚未派工。请核对项目。"}
             plans.append({
-                **action, "event": event["id"], "project": target or project,
-                "plan_first": True, "plan_approval": "human",
+                **{k: action[k] for k in ("title", "summary", "scope", "acceptance") if k in action},
+                "type": "create_work", "event": event["id"], "project": target or project,
+                "dispatch": True, "plan_first": True, "plan_approval": "human",
             })
         return {"actions": plans}
 
