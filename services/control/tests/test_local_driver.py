@@ -6,10 +6,12 @@ import asyncio
 import subprocess
 import sys
 
+import pytest
 from agent_helpers import FunctionModel, ScriptedModel, context_of, run, settle
 
-from skein.agent import AgentStore, SuperAgent
+from skein.agent import AgentStore, SuperAgent, acceptance
 from skein.agent.local_driver import LocalWorktreeWorkerDriver
+from skein.agent.store import ConflictError
 
 
 def _fake_agent_repo(tmp_path):
@@ -328,3 +330,53 @@ def test_router_context_includes_workspace(tmp_path):
         assert "workspace" not in context.build_router_context(store, [])
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_reviewer_corrections_survive_planning_and_implementation(tmp_path, fixed):
+    repo, command, verify, _ = _fake_agent_repo(tmp_path)
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo, worktree_root=tmp_path / "workers", agent_command=command, verify_command=verify,
+    )
+    store = AgentStore.open(tmp_path / "revision.db")
+    model = ScriptedModel([
+        {"addressed": False, "gap": "Old prefix is still present"},
+        {"addressed": fixed, "gap": "" if fixed else "Still present"},
+    ])
+    core = SuperAgent(store, driver=driver, model_client=model, pulse_interval_s=0)
+    try:
+        work = core.file_work(title="Greeting", actor="client", plan_first=True, plan_approval="human")
+        run(core, core.dispatch_work(work["code"], actor="client"))
+        original, = store.list_open_reports()
+        (tmp_path / "fake_agent.py").write_text(
+            '''import sys
+from pathlib import Path
+prompt = sys.argv[1]
+assert "No prefix in the new greeting" in prompt
+if prompt.startswith("PLAN_ONLY"):
+    if "Old prefix is still present" in prompt:
+        print('SKEIN_PLAN: {"summary":"Use just a greeting"}')
+    else:
+        print('SKEIN_PLAN: {"summary":"Keep old prefix"}')
+else:
+    assert "Use just a greeting" in prompt
+    Path("src/app.txt").write_text("hello from agent")
+''', encoding="utf-8",
+        )
+        correction = "No prefix in the new greeting"
+        run(core, core.decide_report(original["id"], "request_changes", actor="client", note=correction))
+        revised, = store.list_open_reports()
+        assert model.calls == 2 and len(store.list_reports_for_work(work["id"])) == 2
+        assert revised["session_id"] == original["session_id"]
+        assert correction in acceptance.requirements_for(store, core._brief(work), original["session_id"])
+        if fixed:
+            run(core, core.decide_report(revised["id"], "approve", actor="client"))
+            assert store.pending_submission_for_work(work["id"])["verification"]["state"] == "passed"
+        else:
+            card, = store.list_questions(work["thread_id"])
+            assert {o["decision"] for o in card["options"]} == {"request_changes", "reject"}
+            with pytest.raises(ConflictError, match="plan_revision_unresolved"):
+                run(core, core.decide_report(revised["id"], "approve", actor="client"))
+            assert not store.pending_submission_for_work(work["id"])
+    finally:
+        core.close()

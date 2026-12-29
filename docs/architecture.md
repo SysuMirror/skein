@@ -245,7 +245,14 @@ when a slot opens. Dispatch returns scope `overlap_with` hints and submissions c
 **Plan-first and review gates.** Complex work sets `plan_first=True`: the worker submits a
 `kind='plan'` report; the work and session wait; only after Router or human approval does the
 worker implement and submit. A rejected plan cancels the work; `request_changes` (note
-required) asks the same worker for a new plan. Submitted changes go to a person: `approve`
+required) asks the same worker for a new plan. The session's delivered updates, plan
+revision notes and submission returns form one chronological history. Implementation
+and acceptance use it after a restart as well. Later corrections take precedence over
+the initial brief within the original scope. The local driver checks the revision
+against feedback, retries a gap once and withholds approval for unresolved revisions.
+A configured model checks meaning. Without one, unchanged proposals are still detected.
+
+Submitted changes go to a person. `approve`
 marks the work `done` and releases the session, `reject` cancels, `request_changes` (note
 required) steers the same worker on the same branch. By default approval records a verdict
 only. Effective verification (latest `verification.rerun` wins) and

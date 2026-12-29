@@ -2310,7 +2310,7 @@ class SuperAgent:
             used += len(text)
         return out
 
-    def _brief(self, work: dict[str, Any]) -> WorkSnapshot:
+    def _brief(self, work: dict[str, Any], session_id: str = "") -> WorkSnapshot:
         runtime = self.runtime_for_work(work) or self.default_runtime
         context_data: dict[str, Any] = {}
         provider = runtime.architecture_provider
@@ -2337,6 +2337,7 @@ class SuperAgent:
             session_memory=self._session_memory(str(work.get("session_id") or "")),
             architecture=context_data,
             runtime_note=runtime_note[:1200],
+            corrections=tuple(self.store.acceptance_updates(session_id)) if session_id else (),
         )
 
     def _require_autonomy(self, thread_id: str, work_code: str, kind: str) -> None:
@@ -2411,7 +2412,7 @@ class SuperAgent:
         text = self._consume_inbox_text(session_id)
         if not text:
             return False
-        snap, brief = session_snapshot(session), self._brief(work)
+        snap, brief = session_snapshot(session), self._brief(work, session_id)
         self._spawn_worker(session_id, brief, lambda: runtime.driver.steer(snap, brief, text))
         return True
 
@@ -2430,7 +2431,7 @@ class SuperAgent:
             log.warning("could not resume queued work %s", work["code"], exc_info=True)
             return False
         snap = session_snapshot(current)
-        brief = self._brief({**work, "status": models.WORK_ACTIVE})
+        brief = self._brief({**work, "status": models.WORK_ACTIVE}, session["id"])
         extra = self._merge_inbox(inbox)
         note = verdict.get("decision_note", verdict.get("review_note", ""))
         note = f"{note}\n\n{extra}".strip() if extra else note
@@ -2462,7 +2463,7 @@ class SuperAgent:
                 runtime = self.runtime_for_work(work_row) if work_row is not None else None
                 if work_row is None or runtime is None or runtime.driver is None:
                     break
-                work = self._brief(work_row)
+                work = self._brief(work_row, session_id)
                 self.store.record_decision(
                     actor="system",
                     action="followups_dispatched",
@@ -3066,6 +3067,8 @@ class SuperAgent:
         if autonomous and str(work.get("plan_approval") or "router") != "router":
             raise ConflictError("human_plan_approval_required")
         if value == "approve" and models.plan_scope_warning(report["proposal"], work["scope"]):
+            if report["proposal"].get("revision_unresolved"):
+                raise ConflictError("plan_revision_unresolved")
             raise ConflictError("plan_out_of_scope")
         runtime = self.runtime_for_work(work)
         driver = runtime.driver if runtime is not None else None

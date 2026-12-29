@@ -290,6 +290,8 @@ def check_scope(changed_files: object, scope: object) -> dict[str, Any]:
 
 def plan_scope_warning(proposal: dict[str, Any], scope: object) -> str:
     """Validate declared edits before approval. Older narrative plans omit files."""
+    if proposal.get("revision_unresolved"):
+        return "修订方案仍未满足退回意见。请核对最新要求并退回修改，或驳回任务。"
     files = proposal.get("files")
     if files is None or not clean_scope(scope if isinstance(scope, dict) else {}):
         return ""
@@ -388,6 +390,7 @@ class WorkSnapshot:
     session_memory: tuple[str, ...] = ()
     architecture: dict[str, Any] = field(default_factory=dict)
     runtime_note: str = ""
+    corrections: tuple[str, ...] = ()
     project: str = ""
     repository: str = ""
 
@@ -420,6 +423,7 @@ def work_snapshot(
     session_memory: list[str] | tuple[str, ...] = (),
     architecture: dict[str, Any] | None = None,
     runtime_note: str = "",
+    corrections: tuple[str, ...] = (),
 ) -> WorkSnapshot:
     return WorkSnapshot(
         id=str(work["id"]),
@@ -436,6 +440,7 @@ def work_snapshot(
         session_memory=tuple(session_memory),
         architecture=dict(architecture or {}),
         runtime_note=str(runtime_note or ""),
+        corrections=corrections,
         project=str(work.get("project") or ""),
         repository=str(work.get("repository") or ""),
     )

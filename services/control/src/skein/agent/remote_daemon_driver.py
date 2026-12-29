@@ -25,6 +25,7 @@ def snapshot_to_dict(snapshot: Snapshot) -> dict[str, Any]:
     data = asdict(snapshot)
     if isinstance(snapshot, WorkSnapshot):
         data["session_memory"] = list(snapshot.session_memory)
+        data["corrections"] = list(snapshot.corrections)
     return data
 
 
@@ -48,6 +49,7 @@ def snapshot_from_dict(kind: str, data: dict[str, Any]) -> Snapshot:
             plan_first=bool(payload.get("plan_first")),
             origin_event_id=str(payload.get("origin_event_id") or ""),
             session_memory=payload["session_memory"],
+            corrections=tuple(str(v) for v in payload.get("corrections") or []),
             architecture=dict(payload.get("architecture") or {}),
             runtime_note=str(payload.get("runtime_note") or ""),
             project=str(payload.get("project") or ""),

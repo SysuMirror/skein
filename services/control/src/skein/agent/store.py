@@ -2498,11 +2498,15 @@ class AgentStore:
             "SELECT coalesce(nullif(e.text, ''), i.text) AS text, i.created_at AS at FROM session_inbox i"
             " LEFT JOIN events e ON e.id = i.source_event_id AND e.type = 'message'"
             " WHERE i.session_id = ? AND i.delivered_at IS NOT NULL"
+            " UNION ALL SELECT decision_note, decided_at AS at FROM reports"
+            " WHERE session_id = ? AND kind = 'plan' AND decision = 'request_changes'"
+            " AND decision_note <> ''"
             " UNION ALL SELECT review_note, reviewed_at AS at FROM submissions"
-            " WHERE session_id = ? AND status = 'revising' ORDER BY at LIMIT 33",
-            (session_id, session_id),
+            " WHERE session_id = ? AND status = 'revising' ORDER BY at DESC LIMIT 33",
+            (session_id, session_id, session_id),
         )
-        return [row["text"] for row in rows]
+        # Keep the newest corrections if the acceptance budget is exhausted.
+        return [row["text"] for row in reversed(list(rows))]
 
     def repair_suites(self, session_id: str, *, pending_only: bool = False) -> list[dict]:
         """A repair that removes a changed path must still face its original tests."""
