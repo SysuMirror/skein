@@ -34,6 +34,8 @@ jobs:
           cache-dependency-path: services/control/pyproject.toml
       - run: pip install -e ".[dev]"
       - run: ruff check src tests
+      - name: Verify traffic gating and release rollback
+        run: python ../../deploy/scripts/test_live_release.py
       - run: python -m pytest -q
 
   console:
@@ -49,9 +51,16 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: services/console/package-lock.json
-      - run: npm ci
+      - name: Exercise deployment failures offline
+        run: bash ../../deploy/scripts/test-build-console.sh
+      - name: Build through the deployment entrypoint
+        # Use the runner's npm registry even if the lock was generated on a mirror.
+        env:
+          npm_config_replace_registry_host: always
+        run: bash ../../deploy/scripts/build-console.sh .
       - run: npm test
-      - run: npm run build
+      - name: Verify a backend-only deploy reuses the complete bundle
+        run: bash ../../deploy/scripts/build-console.sh . | grep -Fx "Console bundle unchanged"
 
   docs:
     name: docs links

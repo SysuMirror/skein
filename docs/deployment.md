@@ -19,6 +19,47 @@ kept outside a refreshed checkout; with that state file it reuses `node_modules`
 the Vue toolchain and `package-lock.json` hash still match, otherwise it runs `npm ci`
 before `npm run build`. See [configuration.md](configuration.md#core).
 
+The build script fingerprints the console sources, build configuration, Node version,
+Vite environment and installed bundle. On a cache hit it skips compilation. Otherwise
+it builds in a temporary directory, verifies the entry assets, installs the assets and
+replaces the index last. The previous generation of hashed chunks stays available to
+open tabs. Keep the checkout stable for the entire build.
+
+## Keeping one control process available through a rebuild
+
+If the platform stops its deploy command **before** updating the checkout, a fast build
+alone still leaves a gap. On a single Linux host, supervise the gateway and the control
+process independently of the deploy command. Keep their launchers, the release directory
+and the [release helper](../deploy/scripts/live_release.py) outside the checkout. Update
+this copy separately when changing the helper. The default foreground script does not
+install or restart a supervisor.
+
+```text
+HTTP → persistent gateway → shared request lock → one control process
+                                                      ↑
+hook → build → snapshot → preflight → exclusive lock → switch → readiness
+                                                      ↓ failure
+                                                restore previous
+```
+
+1. Provision a private release directory on a filesystem with working `flock` and
+   atomic renames. Call `stage(checkout, root, revision)` on a known good build.
+   Initially point `root/current` at that directory. Resolve the link **once** per
+   process start for both the Python import path and the console directory. Keep
+   credentials, storage, project worktrees and dependencies outside snapshots.
+2. Wrap the complete upstream exchange in `request_gate(root)` at the gateway.
+   Wait before forwarding any request. Never replay a partially submitted operation.
+3. Set the private entrypoint to serialize publishers, run the build, stage a new
+   revision and verify the imports and checkout revision. Wait for idle workers and
+   an empty event queue. Call `activate` with a synchronous singleton restart, an
+   idle check and a readiness probe that goes directly to the backend. Probe both
+   `/health/ready` and `/console/`. Probing through the gateway would deadlock.
+4. The exclusive lock drains in-flight requests and rechecks for newly started work.
+   On startup failure the helper switches back before releasing waiting requests.
+   Set proxy timeouts above the cutover and rollback budgets. Retain the last good
+   release for rollback and prune older inactive copies. Database and dependency
+   changes need a separate backward-compatible migration plan.
+
 ## Docker compose
 
 `docker-compose.yml` in the repository root is a working demo of that shape: `control` (the
