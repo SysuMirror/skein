@@ -18,7 +18,6 @@ import {
   postAgentMessage,
   updateAgentThread,
   type AgentMessage,
-  type AgentQuestion,
   type AgentProjectSession,
   type AgentProjectSessionDetail,
   type AgentThreadDetail,
@@ -33,7 +32,7 @@ import TraceRail from "../components/TraceRail.vue";
 import StatusTag from "../components/StatusTag.vue";
 import { deliveryLabels, workStatusLabel, workTone } from "../labels";
 import { useConsoleStore } from "../store";
-import { filterHistory, linkedWorks, questionState, type HistoryThread } from "../chatHistory";
+import { filterHistory, linkedWorks, questionLabel, useQuestionQueue, type HistoryThread } from "../chatHistory";
 import { formatShort } from "../time";
 
 const phone = usePhone();
@@ -77,22 +76,16 @@ const availableSessions = ref<AgentProjectSession[]>([]);
 const showArchived = ref(false);
 const search = ref("");
 
-const draft = ref("");
 const toRouter = ref(true);
 const pending = ref(false);
 const loading = ref(true);
-const sending = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
-const questions = ref<AgentQuestion[]>([]);
-const questionAnswers = ref<string[]>([]);
-const questionText = ref("");
-const questionBusy = ref(false);
-const questionHidden = ref("");
-const questionsThreadId = ref("");
-const questionDrafts = new Map<string, { answers: string[]; text: string }>();
-const targetProjectId = ref("");
+const queue = useQuestionQueue();
+const { active: activeCard, cards, state: answerState } = queue;
+const activeQuestion = computed(() => activeCard.value?.question);
+const questionDialog = ref<HTMLElement | null>(null);
 
 const drawerOpen = ref(false);
 const drawerLoading = ref(false);
@@ -104,15 +97,24 @@ let alive = true;
 let timer: number | undefined;
 let pendingUntil = 0;
 let sequence = 0;
-const drafts = new Map<string, string>();
 
 const routeThreadId = computed(() => (typeof route.params.threadId === "string" ? route.params.threadId : ""));
+const targetProjectId = computed(() => typeof route.query.target === "string" ? route.query.target.trim() : "");
 const projects = computed(() => store.projects);
-const activeQuestion = computed(() => {
-  if (questionsThreadId.value !== routeThreadId.value) return null;
-  return questions.value.find(item => item.id !== questionHidden.value) ?? null;
+const targetTitle = computed(() => projects.value.find(p => p.id === targetProjectId.value)?.title || targetProjectId.value);
+// A message belongs to the selected conversation and target, including an explicit broadcast.
+const drafts = ref(new Map<string, string>());
+const inFlight = ref(new Set<string>());
+const messageKey = (thread: string, target: string) => JSON.stringify([thread, target]);
+const composer = computed(() => messageKey(routeThreadId.value, targetProjectId.value));
+const sending = computed(() => inFlight.value.has(composer.value));
+const draft = computed({
+  get: () => drafts.value.get(composer.value) ?? "",
+  set: (value: string) => {
+    if (value) drafts.value.set(composer.value, value);
+    else drafts.value.delete(composer.value);
+  },
 });
-const targetProject = computed(() => projects.value.find(p => p.id === targetProjectId.value) ?? null);
 const creating = ref(false);
 let historySequence = 0;
 const visibleThreads = computed(() => filterHistory(threads.value, search.value, showArchived.value));
@@ -137,10 +139,16 @@ const attachableSessions = computed(() => {
   const attached = new Set((activeThread.value?.sessions ?? []).map((item) => item.code));
   return activeSessions.value.filter((item) => !attached.has(item.code));
 });
-const activeSubscriptions = computed(() => activeThread.value?.subscriptions ?? []);
-const hasActiveSubscription = computed(() => activeSubscriptions.value.length > 0);
+const recipient = computed(() => {
+  const thread = activeThread.value;
+  if (!thread?.subscriptions?.length || thread.id !== routeThreadId.value) return "";
+  const target = targetProjectId.value;
+  if (!target) return `全部执行会话（${thread.subscriptions.length}）`;
+  const works = new Set(thread.works?.filter(work => work.project === target).map(work => work.id));
+  const count = thread.subscriptions.filter(sub => works.has(sub.work_id)).length;
+  return count ? `${targetTitle.value} 的执行会话（${count}）` : "";
+});
 const byMessage = computed(() => linkedWorks(activeThread.value));
-const answerState = computed(() => questionState(activeQuestion.value, questionAnswers.value, questionText.value));
 const previews = computed(() => (activeThread.value?.works ?? []).flatMap(work =>
   work.preview ? [{ work, version: work.preview }] : [],
 ));
@@ -152,7 +160,7 @@ async function retryPreview(work: ThreadWork) {
   try {
     await deliverAgentWork(work.code, "preview", version);
   } catch (err) {
-    if (thread === routeThreadId.value) message.error(errorText(err));
+    if (alive && thread === routeThreadId.value) message.error(work.code + " · " + errorText(err));
   } finally {
     retrying.value.delete(work.id);
     if (alive && thread === routeThreadId.value) {
@@ -190,7 +198,7 @@ async function refreshThreads() {
     threads.value = history.threads;
     const first = history.threads[0];
     if (!phone.value && !routeThreadId.value && first && !activeThread.value && !draft.value && !creating.value) {
-      await router.replace("/chat/" + encodeURIComponent(first.id));
+      await router.replace(threadPath(first.id));
     } else if (!routeThreadId.value && !activeThread.value) {
       loading.value = false;
     }
@@ -216,17 +224,29 @@ async function loadThreadMessages(threadId: string, forceScroll = false) {
       p.version.submission_id === w.preview?.submission_id && p.version.state === w.preview.state));
   activeThread.value = detail;
   messages.value = detail.messages;
-  questions.value = detail.questions ?? [];
-  questionsThreadId.value = threadId;
+  queue.sync(threadId, detail.questions);
+  const requested = route.query.question;
+  if (typeof requested === "string" && requested) {
+    if (!queue.open(requested)) {
+      queue.defer(true);
+      message.info("这条问题已不在待办中，请查看最新记录。");
+    }
+    // Consume the inbox link once. Polling must not reopen a deferred card.
+    void router.replace({ path: route.path, query: { ...route.query, question: undefined } });
+  }
   loading.value = false;
   if (pending.value && (Date.now() >= pendingUntil || latest?.role === "assistant")) pending.value = false;
   if (forceScroll || (changed && follow)) await scrollBottom();
 }
 
+function threadPath(id: string) {
+  return { path: "/chat/" + encodeURIComponent(id), query: { target: targetProjectId.value || undefined } };
+}
+
 async function selectThread(threadId: string, push = true) {
   closePanels();
   if (push) {
-    if (routeThreadId.value !== threadId) await router.push("/chat/" + encodeURIComponent(threadId));
+    if (routeThreadId.value !== threadId) await router.push(threadPath(threadId));
     return;
   }
   loading.value = true;
@@ -250,12 +270,13 @@ function beginThread() {
 
 async function newThread() {
   if (!canChat.value || creating.value) return;
+  const source = composer.value;
   creating.value = true;
   try {
     const { thread } = await createAgentThread("");
-    if (!alive) return;
+    if (!alive || composer.value !== source) return;
     search.value = "";
-    if (routeThreadId.value !== thread.id) await router.push("/chat/" + encodeURIComponent(thread.id));
+    if (routeThreadId.value !== thread.id) await router.push(threadPath(thread.id));
     await refreshThreads();
     notice.value = null;
   } catch (err) {
@@ -385,71 +406,43 @@ function openThread(threadId: string) {
   void selectThread(threadId);
 }
 
-function saveQuestionDraft(questionId: string) {
-  if (!questionId) return;
-  questionDrafts.set(questionId, {
-    answers: [...questionAnswers.value],
-    text: questionText.value,
-  });
-}
-
 function clearTarget() {
-  targetProjectId.value = "";
-  if (route.query.target) {
-    const query = { ...route.query };
-    delete query.target;
-    void router.replace({ path: route.path, query });
+  const general = messageKey(routeThreadId.value, "");
+  if (draft.value && !sending.value && !drafts.value.has(general)) {
+    drafts.value.set(general, draft.value);
+    drafts.value.delete(composer.value);
   }
+  return router.replace({ path: route.path, query: { ...route.query, target: undefined } });
 }
 
-function pickQuestionOption(label: string) {
-  const question = activeQuestion.value;
-  if (!question) return;
-  if (question.multi_select) {
-    questionAnswers.value = questionAnswers.value.includes(label)
-      ? questionAnswers.value.filter(item => item !== label)
-      : [...questionAnswers.value, label];
-  } else {
-    questionAnswers.value = [label];
-  }
-}
-
-function dismissQuestion() {
-  const question = activeQuestion.value;
-  if (question) {
-    saveQuestionDraft(question.id);
-    questionHidden.value = question.id;
-  }
+function switchQuestion(event: Event) {
+  queue.open((event.target as HTMLSelectElement).value);
 }
 
 async function submitQuestion() {
   const question = activeQuestion.value;
-  if (!question || questionBusy.value) return;
-  if (routeThreadId.value !== question.thread_id) return;
-  const text = questionText.value.trim();
-  const answers = [...questionAnswers.value];
-  if (!answerState.value.complete) return;
-  questionBusy.value = true;
+  if (!question || routeThreadId.value !== question.thread_id) return;
   const threadId = question.thread_id;
   try {
-    await answerAgentQuestion(question.id, { answers, text, thread_id: threadId });
-    questionDrafts.delete(question.id);
-    if (routeThreadId.value !== threadId) return;
-    questionAnswers.value = [];
-    questionText.value = "";
-    questionHidden.value = "";
-    pending.value = true;
-    pendingUntil = Date.now() + 30000;
-    await loadThreadMessages(threadId, true);
-    void refreshThreads();
-    if (alive) {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(poll, 1500);
-    }
+    if (!await queue.submit(answerAgentQuestion)) return;
   } catch (err) {
-    message.error(err instanceof Error ? err.message : "提交回答失败");
-  } finally {
-    questionBusy.value = false;
+    if (alive && routeThreadId.value === threadId) {
+      message.error([question.work_code, errorText(err)].filter(Boolean).join(" · "));
+    }
+    return;
+  }
+  if (!alive || routeThreadId.value !== threadId) return;
+  pending.value = true;
+  pendingUntil = Date.now() + 30000;
+  void refreshThreads();
+  try {
+    await loadThreadMessages(threadId, !activeCard.value);
+  } catch (err) {
+    if (alive && routeThreadId.value === threadId) error.value = errorText(err);
+  }
+  if (alive && routeThreadId.value === threadId) {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(poll, 1500);
   }
 }
 
@@ -457,41 +450,45 @@ async function send() {
   const body = draft.value.trim();
   if (!body || sending.value || !canChat.value || loading.value) return;
   error.value = notice.value = null;
-  sending.value = true;
+  let key = composer.value;
+  inFlight.value.add(key);
   let id = routeThreadId.value;
-  const viaRouter = toRouter.value || !hasActiveSubscription.value;
+  const viaRouter = toRouter.value || !recipient.value;
   const target = targetProjectId.value;
+  const destination = targetTitle.value;
   try {
     if (!id) {
       const created = await createAgentThread("");
-      if (routeThreadId.value || !alive) return;
+      if (!alive || composer.value !== key) return;
       id = created.thread.id;
-      drafts.set(id, draft.value);
+      inFlight.value.delete(key);
+      key = messageKey(id, target);
+      inFlight.value.add(key);
+      drafts.value.set(key, draft.value);
       draft.value = "";
       await selectThread(id);
+      if (!alive || composer.value !== key) return;
     }
     const result = await postAgentMessage(id, body, viaRouter, target);
-    drafts.delete(id);
-    if (target) clearTarget();
-    if (!alive || routeThreadId.value !== id) {
-      if (alive) void refreshThreads();
-      return;
-    }
-    draft.value = "";
-    const direct = !viaRouter && !result.event.payload?.to_router;
+    drafts.value.delete(key);
+    if (!alive || composer.value !== key) return;
+    if (target) await clearTarget();
+    if (!alive || routeThreadId.value !== id || targetProjectId.value) return;
+    const direct = !viaRouter && result.event.status === "done" && !result.event.payload?.to_router;
     toRouter.value = true;
-    if (direct) notice.value = "已发送补充说明。下一条消息将交给调度助手。";
+    if (direct) notice.value = `补充说明已发送给${destination ? destination + " 的" : ""}执行会话。下一条消息将交给调度助手。`;
+    else if (!viaRouter && result.event.status === "pending") notice.value = "补充说明已交给调度助手处理。";
     pending.value = !direct;
     pendingUntil = Date.now() + 30000;
     await Promise.all([loadThreadMessages(id, true), refreshThreads(), loadRail()]);
-    if (pending.value && alive) {
+    if (pending.value && alive && id === routeThreadId.value && !targetProjectId.value) {
       window.clearTimeout(timer);
       timer = window.setTimeout(poll, 1500);
     }
   } catch (err) {
-    if (alive && id === routeThreadId.value) error.value = errorText(err);
+    if (alive && composer.value === key) error.value = errorText(err);
   } finally {
-    sending.value = false;
+    inFlight.value.delete(key);
   }
 }
 
@@ -510,21 +507,19 @@ function refresh() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
+  if (activeCard.value && canChat.value) {
+    queue.defer(true);
+    return;
+  }
   if (more.value || recipientOpen.value) return;
   if (drawerOpen.value) closeSessionDrawer();
   else closePanels();
 }
 
-watch(routeThreadId, (value, old) => {
-  if (draft.value) drafts.set(old, draft.value);
-  else drafts.delete(old);
-  if (activeQuestion.value) saveQuestionDraft(activeQuestion.value.id);
-  draft.value = drafts.get(value) ?? "";
+watch(routeThreadId, value => {
   activeThread.value = null;
   messages.value = [];
-  questions.value = [];
-  questionsThreadId.value = "";
-  questionHidden.value = "";
+  queue.sync("");
   pending.value = false;
   toRouter.value = true;
   error.value = notice.value = null;
@@ -535,35 +530,24 @@ watch(routeThreadId, (value, old) => {
   else loading.value = false;
 });
 
-watch(() => activeQuestion.value?.id, (id, oldId) => {
-  if (id && isNarrow.value) traceOpen.value = false;
-  if (oldId) saveQuestionDraft(oldId);
-  const draft = id ? questionDrafts.get(id) : undefined;
-  if (draft) {
-    questionAnswers.value = [...draft.answers];
-    questionText.value = draft.text;
-  } else {
-    questionAnswers.value = [];
-    questionText.value = "";
-    const question = activeQuestion.value;
-    const recommended = question?.options.find(option => option.recommended);
-    if (recommended) questionAnswers.value = [recommended.label];
-  }
-  if (!id && !questions.value.length) questionHidden.value = "";
+watch(() => activeQuestion.value?.id, async id => {
+  if (!id || !canChat.value) return;
+  if (isNarrow.value) traceOpen.value = false;
+  await nextTick();
+  questionDialog.value?.focus();
 });
-watch(() => activeThread.value?.id, () => {
-  questionHidden.value = "";
-});
-watch([() => route.query.target, () => projects.value.map(p => p.id).join(",")], ([value]) => {
-  const wanted = typeof value === "string" ? value : "";
-  if (wanted && projects.value.some(p => p.id === wanted)) {
-    targetProjectId.value = wanted;
-  } else if (!wanted) {
-    targetProjectId.value = "";
+watch(() => route.query.question, id => {
+  if (id && activeThread.value?.id === routeThreadId.value) {
+    void selectThread(routeThreadId.value, false);
   }
-}, { immediate: true });
+});
+watch(targetProjectId, () => {
+  toRouter.value = true;
+  recipientOpen.value = false;
+  error.value = notice.value = null;
+});
 watch(showArchived, () => void refreshThreads());
-watch(hasActiveSubscription, (active) => { if (!active) toRouter.value = true; });
+watch(recipient, value => { if (!value) toRouter.value = true; });
 
 async function poll() {
   if (!document.hidden && !sending.value && !loading.value) {
@@ -692,11 +676,13 @@ onBeforeUnmount(() => {
               <div class="body">{{ item.content }}</div>
               <button v-for="work in byMessage.get(item.id)" :key="work.id" class="linked"
                       @click="work.status === 'review' ? router.push('/works/' + encodeURIComponent(work.code)) : traceTask(work.code)">
-                <Icon name="trace" :size="15" />{{ work.code }}<span>{{ work.title }}</span>{{ workStatusLabel(work.status) }}<Icon name="right" :size="13" />
+                <Icon name="trace" :size="15" />{{ work.code }}<span>{{ [work.project_title || work.repository || work.project, work.title].filter(Boolean).join(" · ") }}</span>{{ workStatusLabel(work.status) }}<Icon name="right" :size="13" />
               </button>
             </article>
             <section v-for="{ work, version } in previews" :key="version.submission_id" class="chat-preview" aria-live="polite">
-              <router-link :to="'/works/' + encodeURIComponent(work.code)">{{ work.code }}　{{ work.title }}</router-link>
+              <router-link :to="'/works/' + encodeURIComponent(work.code)">
+                {{ [work.code, work.project_title || work.repository || work.project, work.title].filter(Boolean).join(" · ") }}
+              </router-link>
               <div>
                 <strong>{{ deliveryLabels[version.state] }}</strong>
                 <code>{{ version.head_sha.slice(0, 8) }}</code>
@@ -717,11 +703,15 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="footer">
-          <button v-if="questions.length && !activeQuestion && canChat" type="button" class="question-pending"
-            @click="questionHidden = ''">
-            <Icon name="info" :size="16" />有待确认的问题 · 打开确认
-          </button>
-          <p v-if="phone && !toRouter" class="direct">本条消息发给全部订阅的执行会话（{{ activeSubscriptions.length }}）</p>
+          <div v-if="cards.length && !activeCard && canChat" class="question-list" aria-label="待确认">
+            <button v-for="card in cards" :key="card.question.id" type="button" class="question-pending"
+              @click="queue.open(card.question.id)">
+              <Icon name="info" :size="16" />
+              <span>{{ questionLabel(card.question, activeThread?.works) }}</span>
+              {{ card.busy ? "提交中…" : "打开确认" }}
+            </button>
+          </div>
+          <p v-if="phone && !toRouter && recipient" class="direct">本条消息发给{{ recipient }}</p>
           <p v-if="notice" class="muted" role="status">{{ notice }}</p>
           <ErrorBar v-if="error" :message="error" @retry="refresh" />
           <MobileSheet v-if="phone && recipientOpen" title="发送设置" @close="recipientOpen = false">
@@ -729,8 +719,8 @@ onBeforeUnmount(() => {
               <button @click="toRouter = true; recipientOpen = false">
                 <Icon name="flock" />调度助手 <Icon v-if="toRouter" name="check" />
               </button>
-              <button v-if="hasActiveSubscription" @click="toRouter = false; recipientOpen = false">
-                <Icon name="trace" />全部订阅的执行会话（{{ activeSubscriptions.length }}）
+              <button v-if="recipient" @click="toRouter = false; recipientOpen = false">
+                <Icon name="trace" />{{ recipient }}
                 <Icon v-if="!toRouter" name="check" />
               </button>
               <label v-if="canOperate && attachableSessions.length">
@@ -743,26 +733,26 @@ onBeforeUnmount(() => {
             </div>
           </MobileSheet>
           <form @submit.prevent="send">
-            <div v-if="targetProject" class="target-chip">
+            <div v-if="targetProjectId" class="target-chip">
               <Icon name="folder" :size="15" />
-              <span>目标仓库 · {{ targetProject.title }}</span>
-              <button type="button" aria-label="移除目标仓库" title="不带目标仓库" @click="clearTarget">
+              <span>目标仓库 · {{ targetTitle }}</span>
+              <button type="button" aria-label="移除目标仓库" title="不带目标仓库" :disabled="sending" @click="clearTarget">
                 <Icon name="close" :size="13" />
               </button>
             </div>
-            <button v-if="phone && (hasActiveSubscription || (canOperate && attachableSessions.length))"
+            <button v-if="phone && (recipient || (canOperate && attachableSessions.length))"
               type="button" class="icon-btn recipient" title="发送设置" @click="recipientOpen = true">
               <Icon :name="toRouter ? 'add' : 'trace'" :size="20" />
             </button>
             <textarea v-model="draft" :rows="phone ? 1 : 2" aria-label="消息" :disabled="sending"
-              :placeholder="toRouter ? '给调度助手发消息…' : '给订阅的所有执行会话补充说明…'"
+              :placeholder="toRouter || !recipient ? '给调度助手发消息…' : '给' + recipient + '补充说明…'"
               @keydown.enter.exact="enter"></textarea>
             <div class="bar">
               <template v-if="!phone">
                 <Icon name="flock" :size="18" />
-                <select v-if="hasActiveSubscription" v-model="toRouter" aria-label="消息发送给">
+                <select v-if="recipient" v-model="toRouter" aria-label="消息发送给">
                   <option :value="true">调度助手</option>
-                  <option :value="false">全部执行会话（{{ activeSubscriptions.length }}）</option>
+                  <option :value="false">{{ recipient }}</option>
                 </select>
                 <span v-else>调度助手</span>
                 <label v-if="canOperate && activeThread && attachableSessions.length" class="attach">
@@ -781,18 +771,29 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </div>
-    <div v-if="activeQuestion && canChat" class="question-overlay" @click.self="dismissQuestion">
-      <section class="question-dialog" role="dialog" aria-modal="true" aria-labelledby="question-title">
-        <p class="question-eyebrow">{{ activeQuestion.header || "需要确认" }}</p>
+    <div v-if="activeCard && activeQuestion && canChat" :key="activeQuestion.id" class="question-overlay"
+         @click.self="queue.defer(true)">
+      <section ref="questionDialog" tabindex="-1" class="question-dialog" role="dialog" aria-modal="true" aria-labelledby="question-title">
+        <p class="question-eyebrow">{{ activeQuestion.header || "需要确认" }}
+          <span v-if="cards.length > 1"> · 共 {{ cards.length }} 条待确认</span>
+        </p>
+        <select v-if="cards.length > 1" class="select question-picker" aria-label="切换待确认问题"
+                :value="activeQuestion.id" @change="switchQuestion">
+          <option v-for="card in cards" :key="card.question.id" :value="card.question.id">
+            {{ questionLabel(card.question, activeThread?.works) }}
+          </option>
+        </select>
+        <p v-else-if="activeQuestion.work_code" class="question-target">{{ questionLabel(activeQuestion, activeThread?.works) }}</p>
         <h2 id="question-title">{{ activeQuestion.question }}</h2>
         <div v-if="activeQuestion.options.length" class="question-options">
           <label v-for="option in activeQuestion.options" :key="option.label"
-            class="question-option" :class="{ on: questionAnswers.includes(option.label) }">
+            class="question-option" :class="{ on: activeCard.answers.includes(option.label) }">
             <input
               :type="activeQuestion.multi_select ? 'checkbox' : 'radio'"
               :name="'question-' + activeQuestion.id"
-              :checked="questionAnswers.includes(option.label)"
-              @change="pickQuestionOption(option.label)"
+              :checked="activeCard.answers.includes(option.label)"
+              :disabled="activeCard.busy"
+              @change="queue.pick(option.label)"
             />
             <span>
               <b>{{ option.label }} <em v-if="option.recommended" class="question-rec">推荐</em></b>
@@ -802,13 +803,14 @@ onBeforeUnmount(() => {
         </div>
         <label v-if="activeQuestion.allow_text" class="question-text">
           {{ answerState.needsNote ? '修改意见（必填）' : '补充说明' }}
-          <textarea v-model="questionText" rows="2" maxlength="1000" :required="answerState.needsNote"
+          <textarea v-model="activeCard.text" rows="2" maxlength="1000" :required="answerState.needsNote" :disabled="activeCard.busy"
             :placeholder="answerState.needsNote ? '请说明方案需要如何调整' : '可选：补充回答或说明'"></textarea>
         </label>
         <footer class="question-actions">
-          <button type="button" class="btn" :disabled="questionBusy" @click="dismissQuestion">稍后回答</button>
-          <button type="button" class="btn btn--primary" :disabled="questionBusy || !answerState.complete"
-            @click="submitQuestion">{{ questionBusy ? "提交中…" : "确认并继续" }}</button>
+          <button v-if="cards.length > 1" type="button" class="btn" @click="queue.defer(true)">全部暂缓</button>
+          <button type="button" class="btn" @click="queue.defer()">稍后回答</button>
+          <button type="button" class="btn btn--primary" :disabled="activeCard.busy || !answerState.complete"
+            @click="submitQuestion">{{ activeCard.busy ? "提交中…" : "确认并继续" }}</button>
         </footer>
       </section>
     </div>
@@ -931,9 +933,13 @@ onBeforeUnmount(() => {
 .target-chip{display:flex;align-items:center;gap:6px;margin-bottom:8px;padding:5px 9px;border:1px solid var(--line);border-radius:9px;background:var(--bg-sunken);color:var(--text-soft);font-size:12.5px;width:fit-content;max-width:100%}
 .target-chip button{display:inline-flex;align-items:center;justify-content:center;border:0;background:none;color:var(--muted);cursor:pointer;padding:2px}
 .target-chip button:hover{color:var(--text)}
-.question-pending{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;border:1px solid var(--line-strong);border-radius:999px;background:var(--bg-elevated);color:var(--text);font:inherit;font-size:12.5px;padding:6px 12px;cursor:pointer;margin-bottom:6px}
+.question-list{display:grid;gap:6px;max-height:20dvh;overflow:auto;margin-bottom:6px}
+.question-pending{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px;border:1px solid var(--line-strong);border-radius:10px;background:var(--bg-elevated);color:var(--text);font:inherit;font-size:12.5px;padding:8px 12px;cursor:pointer;text-align:left}
+.question-pending span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .question-overlay{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.38);display:flex;align-items:center;justify-content:center;padding:18px}
-.question-dialog{width:min(520px,100%);max-height:min(82vh,640px);overflow:auto;background:var(--bg-elevated);border:1px solid var(--line-strong);border-radius:16px;padding:20px;display:grid;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.question-dialog{width:min(520px,100%);max-height:min(82dvh,640px);overflow:auto;background:var(--bg-elevated);border:1px solid var(--line-strong);border-radius:16px;padding:20px;display:grid;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.question-picker{width:100%;min-width:0;text-overflow:ellipsis}
+.question-target{margin:0;font-size:13px;color:var(--text-soft)}
 .question-eyebrow{margin:0;font-size:12px;letter-spacing:.04em;color:var(--muted)}
 .question-dialog h2{margin:0;font-size:16px;line-height:1.55}
 .question-options{display:grid;gap:8px}
@@ -942,11 +948,11 @@ onBeforeUnmount(() => {
 .question-option input{margin-top:3px}
 .question-option span{display:grid;gap:3px}
 .question-option b{font-size:13.5px;font-weight:600}
-.question-option small{font-size:12px;color:var(--muted);line-height:1.5}
+.question-option small{font-size:12px;color:var(--muted);line-height:1.5;white-space:normal}
 .question-rec{font-style:normal;font-size:11px;font-weight:600;color:var(--brand);margin-left:4px}
 .question-text{display:grid;gap:6px;font-size:12.5px;color:var(--muted)}
 .question-text textarea{width:100%;box-sizing:border-box;font:inherit;font-size:13px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-sunken);color:var(--text);resize:vertical}
-.question-actions{display:flex;justify-content:flex-end;gap:8px}
+.question-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 
 .history-filter { position: relative; display: grid; place-items: center; flex: none; width: 34px; height: 34px; margin: -8px -8px -8px 0; border-radius: 6px; }
 .history-filter select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }

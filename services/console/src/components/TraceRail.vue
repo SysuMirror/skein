@@ -96,7 +96,7 @@ watch(() => props.thread, () => {
     </div>
     <div v-else-if="inbox" key="inbox" class="content">
       <router-link v-for="item in todos?.todos" :key="item.kind+item.id" class="todo"
-        :to="item.kind === 'question' ? '/chat/'+encodeURIComponent(item.thread_id || '') : item.work_code ? '/works/'+encodeURIComponent(item.work_code) : '/activity'">
+        :to="item.kind === 'question' ? { path: '/chat/'+encodeURIComponent(item.thread_id || ''), query: { question: item.id } } : item.work_code ? '/works/'+encodeURIComponent(item.work_code) : '/activity'">
         <small>{{ item.kind === 'question' ? '待回答' : item.kind === 'submission' ? '待验收' : item.kind === 'report' ? '待确认' : '异常' }}{{ item.pending_followups ? ' · 有补充待处理' : item.blocked ? ' · 检查未通过' : '' }}</small>
         {{ item.title }}
       </router-link>

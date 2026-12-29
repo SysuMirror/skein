@@ -341,6 +341,35 @@ def test_submission_request_changes_steers_same_worker_then_approve(tmp_path):
         assert latest["session_id"] == first["session_id"]
 
 
+@pytest.mark.parametrize("decision", ["approve", "reject", "request_changes"])
+def test_review_without_delivery_respects_the_selected_submission(tmp_path, decision):
+    with make_core(tmp_path, driver=SteeringWorker()) as (core, store, driver):
+        thread, session = make_thread_session(core)
+        left = make_work(core, session, thread, title="First")
+        right = make_work(core, session, thread, title="Second")
+        for work in (left, right):
+            run(core, core.dispatch_work(work["code"], actor="u1"))
+        first, second = (store.pending_submission_for_work(w["id"]) for w in (left, right))
+        # Different work items can share a commit. A stale browser draft must
+        # never become a verdict on the newly selected item, even without a sandbox.
+        assert first["head_sha"] == second["head_sha"]
+        for version in (
+            {"submission_id": first["id"], "head_sha": first["head_sha"]},
+            {"submission_id": second["id"], "head_sha": "previous"},
+        ):
+            with pytest.raises(ConflictError, match="delivery_stale"):
+                run(core, core.review(right["code"], decision, actor="u1", note="old draft", **version))
+        assert not driver.steered
+        assert store.pending_submission_for_work(left["id"])["id"] == first["id"]
+        assert store.pending_submission_for_work(right["id"])["id"] == second["id"]
+        run(core, core.review(
+            right["code"], decision, actor="u1", note="current draft",
+            submission_id=second["id"], head_sha=second["head_sha"],
+        ))
+        assert store.get_submission(second["id"])["status"] != "pending"
+        assert store.pending_submission_for_work(left["id"])["id"] == first["id"]
+
+
 def test_review_gate_blocks_failed_verification_and_scope_violation_unless_overridden(tmp_path):
     driver = PlanFirstWorker()
     with make_core(tmp_path, driver=driver) as (core, store, _driver):

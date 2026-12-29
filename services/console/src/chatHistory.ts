@@ -1,3 +1,4 @@
+import { computed, reactive, ref } from "vue";
 import type { AgentQuestion, AgentThread, AgentThreadDetail, ThreadWork } from "./coreApi";
 
 export type HistoryThread = AgentThread;
@@ -26,6 +27,100 @@ export function questionState(question: AgentQuestion | null, answers: string[],
     ? answers.length === 1 && !!selection?.decision && (!needsNote || !!text.trim())
     : !!question && (answers.length > 0 || !!text.trim());
   return { complete, needsNote };
+}
+
+export function questionLabel(question: AgentQuestion, works: ThreadWork[] = []) {
+  if (!question.work_code) return question.question;
+  const work = works.find(item => item.code === question.work_code);
+  const project = work?.project_title || question.repository || question.project;
+  return [question.work_code, project, question.work_title || work?.title].filter(Boolean).join(" · ");
+}
+
+interface QuestionCard {
+  question: AgentQuestion;
+  answers: string[];
+  text: string;
+  deferred: boolean;
+  busy: boolean;
+}
+
+/** Keep answers and requests on the original question across polling and conversation switches. */
+export function useQuestionQueue() {
+  const drafts = new Map<string, QuestionCard>();
+  const cards = ref<QuestionCard[]>([]);
+  const active = ref<QuestionCard | null>(null);
+  const state = computed(() => {
+    const card = active.value;
+    return questionState(card?.question ?? null, card?.answers ?? [], card?.text ?? "");
+  });
+
+  function next() {
+    active.value = cards.value.find(card => !card.deferred) ?? null;
+  }
+
+  function sync(thread: string, questions: AgentQuestion[] = []) {
+    const pending = questions.filter(question => question.thread_id === thread);
+    const ids = new Set(pending.map(question => question.id));
+    for (const [id, card] of drafts) {
+      if (card.question.thread_id === thread && !ids.has(id)) drafts.delete(id);
+    }
+    cards.value = pending.map(question => {
+      const saved = drafts.get(question.id);
+      if (saved && saved.question.thread_id === thread) {
+        saved.question = question;
+        return saved;
+      }
+      // A plan decision always requires an explicit click, even if an option is recommended.
+      const preferred = !question.report_id && question.options.find(item => item.recommended);
+      const card = reactive({
+        question, answers: preferred ? [preferred.label] : [], text: "", deferred: false, busy: false,
+      });
+      drafts.set(question.id, card);
+      return card;
+    });
+    if (!active.value || !cards.value.includes(active.value)) next();
+  }
+
+  function open(id: string) {
+    const card = cards.value.find(item => item.question.id === id);
+    if (!card) return false;
+    active.value = card;
+    card.deferred = false;
+    return true;
+  }
+
+  function defer(all = false) {
+    for (const card of cards.value) {
+      if (all || card === active.value) card.deferred = true;
+    }
+    next();
+  }
+
+  function pick(label: string) {
+    const card = active.value;
+    if (!card || card.busy) return;
+    if (!card.question.multi_select) card.answers = [label];
+    else if (card.answers.includes(label)) card.answers = card.answers.filter(item => item !== label);
+    else card.answers.push(label);
+  }
+
+  async function submit(send: typeof import("./coreApi").answerAgentQuestion) {
+    const card = active.value;
+    if (!card || card.busy || !state.value.complete) return false;
+    const { id, thread_id } = card.question;
+    card.busy = true;
+    try {
+      await send(id, { answers: [...card.answers], text: card.text.trim(), thread_id });
+      if (drafts.get(id) === card) drafts.delete(id);
+      cards.value = cards.value.filter(item => item !== card);
+      if (active.value === card) next();
+      return true;
+    } finally {
+      card.busy = false;
+    }
+  }
+
+  return { cards, active, state, sync, open, defer, pick, submit };
 }
 
 export function filterHistory(threads: HistoryThread[], search: string, archived: boolean) {

@@ -54,6 +54,13 @@ REPORT_APPROVED = "approved"
 REPORT_REJECTED = "rejected"
 REPORT_REVISING = "revising"
 
+# Labels are presentation only. The server binds each option to its decision.
+PLAN_CHOICES = {
+    "批准": ("approve", "按此方案开始实施"),
+    "退回修改": ("request_changes", "填写修改意见，原执行者重新提交方案，仍需你批准"),
+    "驳回": ("reject", "取消这条任务"),
+}
+
 SUBMISSION_REVISING = "revising"
 SUBMISSION_APPROVED = "approved"
 SUBMISSION_REJECTED = "rejected"
@@ -95,6 +102,24 @@ MAX_DECISION_ROWS = 500
 
 def preview_expired(data: dict[str, Any]) -> bool:
     return "expires_at" in data and data["expires_at"] <= time.time()
+
+
+def plan_question_id(report_id: str) -> str:
+    """Stable across polls and Router turns, distinct for every revised plan."""
+    return f"q_plan_{report_id}"
+
+
+def plan_question(work_code: str, summary: str) -> dict[str, Any]:
+    return {
+        "header": "方案审批",
+        "question": f"{work_code} · {summary}"[:500],
+        "options": [
+            {"label": label, "description": description, "decision": decision, "recommended": False}
+            for label, (decision, description) in PLAN_CHOICES.items()
+        ],
+        "multi_select": False,
+        "allow_text": True,
+    }
 
 
 def plan_answer(event: dict[str, Any]) -> dict[str, str] | None:

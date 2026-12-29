@@ -249,6 +249,11 @@ export interface AgentQuestionOption {
 
 export interface AgentQuestion {
   report_id?: string;
+  work_id?: string;
+  work_code?: string;
+  work_title?: string;
+  project?: string;
+  repository?: string;
   id: string;
   thread_id: string;
   event_id: string;
@@ -599,7 +604,7 @@ export function reviewAgentWork(
   decision: "approve" | "reject" | "request_changes",
   note = "",
   override = false,
-  version?: Delivery | null,
+  version?: Pick<Delivery, "submission_id" | "head_sha"> | null,
 ): Promise<{
   ok: boolean;
   work_id: string;

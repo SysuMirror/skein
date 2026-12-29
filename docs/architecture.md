@@ -90,10 +90,10 @@ and `notice` project into `messages` in the same transaction) and `tick` (Pulse'
 deterministic overdue reminder, at most one pending per thread).
 
 **Routing precedence.** Explicit `to_router` (console default or `/router` prefix) always goes
-to the Router. Otherwise, if the thread has active subscriptions to live workers, the
-follow-up is delivered straight into each worker's `session_inbox` (running, waiting or
-submitted) and the event is marked `done` with a `direct_through` decision. Everything
-else waits for the Router. The Router then decides project-session ownership: explicit
+to the Router. Direct follow-ups go to the live subscribed workers in the specified
+`target_project`. With no target, direct delivery covers all active subscriptions.
+The event becomes `done` with a `direct_through` decision listing the actual recipients.
+If no worker receives the message, it stays pending for the Router. The Router then decides project-session ownership: explicit
 `S-XXXXXX` code, attached session, `search`/`inspect`, or a new `create_session`; ambiguous
 messages call for clarification.
 
@@ -109,8 +109,12 @@ When the repository or intent is unclear, the Router can use `ask_user`. Answeri
 `POST /internal/agent/questions/{question_id}/answer` posts a new message to the
 conversation. Submission review still requires a separate human decision.
 
-A plan card binds the report event to its open plan in the same thread. The server
-supplies the choices. The Router claims a signed-in card answer individually and applies
+Each open human-gated plan has one card derived from its worker event and report.
+The report determines the card identity, so a revision starts with a fresh choice and draft.
+A free-form message can authorize a human plan decision only when one plan was waiting
+in that thread at intake and the target and any explicit work codes match it.
+Multiple pending plans require individual card or work-detail decisions.
+The Router claims a signed-in card answer individually and applies
 one `decide_report` through the usual permission checks and decision ledger. Other
 events remain queued. Returning a plan preserves the work, its rules and its worker.
 Changing those rules requires a separate confirmation.
@@ -186,8 +190,9 @@ session with queued instructions. The Watchdog retains its read-only role.
   Chat and Router context share a preview summary for the current pending revision.
   Opening an old link explains how to return to the work without marking a newer
   preview as visited. Approval requires opening that exact `submission_id` + `head_sha`.
-  Integration is serialized and
-  a changed integration tip sends the work back to the same worker for re-verification.
+  Review-only workflows also validate any version identifiers a client supplies.
+  Integration is serialized. A changed integration tip sends the work back to the same
+  worker for re-verification.
   Release is a separate signed-in decision covering the whole current integration tip.
   Previews expire and are reaped in the background; `preview_only` records a human verdict
   without integrating. See [delivery.md](delivery.md).

@@ -40,12 +40,6 @@ log = logging.getLogger("skein.agent.service")
 
 WorkerRun = Callable[[], Coroutine[Any, Any, None]]
 
-_PLAN_CHOICES = {
-    "批准": ("approve", "按此方案开始实施"),
-    "退回修改": ("request_changes", "填写修改意见，原执行者重新提交方案，仍需你批准"),
-    "驳回": ("reject", "取消这条任务"),
-}
-
 _ROUTER_PREFIX = re.compile(r"^\s*/router(?:\s+|[:：]\s*)(.+)$", re.DOTALL)
 
 
@@ -551,7 +545,7 @@ class SuperAgent:
             clean_payload = {}
         # Intake callers can supply their own channel name, including "console".
         # Only the chat path below can vouch for a signed-in message or card answer.
-        for key in ("chat_origin", "plan_answer"):
+        for key in ("chat_origin", "plan_answer", "sole_plan_id"):
             clean_payload.pop(key, None)
         stripped, prefixed = split_router_prefix(clean_text)
         if prefixed and stripped:
@@ -608,13 +602,16 @@ class SuperAgent:
         subs = self.store.active_subscriptions_for_thread(thread_id)
         if not subs:
             return False
-        delivered: list[str] = []
+        target = str((event.get("payload") or {}).get("target_project") or "").strip()
+        delivered: list[dict[str, Any]] = []
         for sub in subs:
             session_id = str(sub["session_id"])
             sub_work = self.store.get_work(str(sub["work_id"]))
             if sub_work is None or sub_work["status"] in (
                 models.WORK_DONE, models.WORK_CANCELLED,
             ):
+                continue
+            if target and sub_work.get("project") != target:
                 continue
             if self.work_busy(str(sub["work_id"])):
                 continue
@@ -627,20 +624,23 @@ class SuperAgent:
                 )
             except ValueError:
                 continue
-            delivered.append(session_id)
+            delivered.append(sub)
             if sub["session_status"] == models.SESSION_ACTIVE and not self._running_for(session_id):
                 self._drain_inbox_and_run(session_id)
         if not delivered:
             return False
         self.store.mark_event_status(str(event["id"]), models.EVENT_DONE)
+        event["status"] = models.EVENT_DONE
+        first = delivered[0]
         self.store.record_decision(
             actor="system",
             action="direct_through",
             args={"event_id": str(event["id"]), "thread_id": thread_id},
-            result={"ok": True, "sessions": delivered, "work_code": subs[0].get("work_code", "")},
+            result={"ok": True, "sessions": [item["session_id"] for item in delivered],
+                    "work_code": first["work_code"]},
             event_id=str(event["id"]),
-            work_id=str(subs[0].get("work_id") or ""),
-            session_id=delivered[0],
+            work_id=str(first["work_id"]),
+            session_id=str(first["session_id"]),
         )
         return True
 
@@ -686,6 +686,15 @@ class SuperAgent:
         target = str(target_project or "").strip()[:64]
         if target:
             payload["target_project"] = target
+        if channel == "console" and not question_id:
+            # Snapshot the sole candidate before other approvals or revisions can
+            # change what a free-form message might refer to while it is queued.
+            plans = self.store.open_plans(thread_id)
+            if len(plans) == 1:
+                only = plans[0]
+                refs = set(re.findall(r"W-[A-F0-9]{6}", clean_text.upper()))
+                if (not target or target == only["project"]) and refs <= {only["work_code"]}:
+                    payload["sole_plan_id"] = only["report_id"]
         event, message, created = self.store.ingest_event(
             source=channel,
             external_id=external_id,
@@ -1438,6 +1447,8 @@ class SuperAgent:
                 result = {"ok": True, **result}
         except Exception as exc:  # noqa: BLE001 - action failures are recorded in the ledger
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            if isinstance(exc, ConflictError) and str(exc) == "plan_choice_required":
+                result["needs_plan_choice"] = True
             ids = self._action_ids(action, by_id, {})
         decision = self.store.record_decision(
             actor="router",
@@ -1686,6 +1697,12 @@ class SuperAgent:
         work = self.store.get_work(report["work_id"]) if report else None
         if work and work["thread_id"] != source.get("thread_id"):
             raise ConflictError("report_thread_mismatch")
+        if (
+            report and report["kind"] == models.REPORT_PLAN and work
+            and work.get("plan_approval") == "human" and payload["chat_origin"] == "message"
+            and payload.get("sole_plan_id") != report["id"]
+        ):
+            raise ConflictError("plan_choice_required")
         actor = str(source.get("actor") or "").strip()
         if actor and actor not in ("system", "router", "reviewer", "machine"):
             return actor, str(source["id"])
@@ -1856,10 +1873,17 @@ class SuperAgent:
     def _action_ask_user(
         self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        event = self._event_for_action(action, events, by_id)
+        report_id = str(action.get("report") or "").strip()
+        if report_id and not action.get("event"):
+            # Match by report within this batch, never by position or title.
+            event = next((
+                item for item in events if item["source"] == "worker" and item["type"] == "report"
+                and isinstance(item.get("payload"), dict) and item["payload"].get("report_id") == report_id
+            ), None)
+        else:
+            event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
-        report_id = str(action.get("report") or "").strip()
         if report_id:
             # A decision card has server-owned choices. Other questions, including
             # clarifications about rules, keep the Router's own options.
@@ -1869,20 +1893,12 @@ class SuperAgent:
                 report and report["kind"] == models.REPORT_PLAN
                 and report["status"] == models.REPORT_OPEN
                 and work and work["thread_id"] == event["thread_id"]
-                and event["type"] == "report" and isinstance(event.get("payload"), dict)
+                and event["source"] == "worker" and event["type"] == "report"
+                and isinstance(event.get("payload"), dict)
                 and event["payload"].get("report_id") == report_id
             ):
                 raise ConflictError("plan_question_mismatch")
-            action.update(
-                header="方案审批",
-                question=f"{work['code']} · {report['summary']}"[:500],
-                options=[
-                    {"label": label, "description": description, "decision": decision}
-                    for label, (decision, description) in _PLAN_CHOICES.items()
-                ],
-                multi_select=False,
-                allow_text=True,
-            )
+            action.update(models.plan_question(work["code"], report["summary"]))
         question = " ".join(str(action.get("question") or "").split())[:500]
         if not question:
             raise ValueError("question is required")
@@ -1907,7 +1923,7 @@ class SuperAgent:
                     })
         if len(options) == 1:
             options.append({"label": "其他（请说明）", "description": "", "recommended": False})
-        question_id = "q_" + uuid.uuid4().hex[:12]
+        question_id = models.plan_question_id(report_id) if report_id else "q_" + uuid.uuid4().hex[:12]
         event_id = str(event["id"])
         return (
             {
@@ -1929,7 +1945,7 @@ class SuperAgent:
         actor: str = "user",
         thread_id: str = "",
     ) -> dict[str, Any]:
-        questions = self.store.list_questions()
+        questions = self.store.list_questions(for_answer=question_id)
         question = next((item for item in questions if item["id"] == question_id), None)
         if question is None:
             raise ValueError("question_not_found")
@@ -1957,10 +1973,12 @@ class SuperAgent:
             decision = next(
                 opt.get("decision") for opt in question["options"] if opt["label"] == chosen[0]
             )
-            if chosen[0] not in _PLAN_CHOICES or decision != _PLAN_CHOICES[chosen[0]][0]:
+            if chosen[0] not in models.PLAN_CHOICES or decision != models.PLAN_CHOICES[chosen[0]][0]:
                 raise ValueError("invalid_plan_answer")
             if decision == "request_changes" and not extra:
                 raise ValueError("note is required for request_changes")
+            target = question["project"] or question["repository"]
+            content = f"{question['work_code']} {target} · {content}"
             plan_answer = {
                 "report": question["report_id"], "decision": decision,
                 "note": redact.redact_text(extra),
@@ -3288,6 +3306,12 @@ class SuperAgent:
                 state = delivery.current(submission)
                 if state.get("state") == "ready" and not delivery.preview_verified(submission, state):
                     raise ConflictError("preview_not_verified")
+        elif (submission_id and submission_id != submission["id"]) or (
+            head_sha and head_sha != submission["head_sha"]
+        ):
+            # Older review-only clients omit version fields. If a client supplies
+            # one, a tab switch or resubmission must never retarget its verdict.
+            raise ConflictError("delivery_stale")
         blocked_reasons: list[str] = []
         if value == "approve":
             verification = models.effective_verification(submission)
@@ -3877,7 +3901,10 @@ class SuperAgent:
                     "age_seconds": max(0.0, time.time() - float(finding["created_at"])),
                 }
             )
+        listed_reports = {item["id"] for item in items if item["kind"] == "report"}
         for question in self.store.list_questions():
+            if question.get("report_id") in listed_reports:
+                continue  # One plan has two entry points but only one pending decision.
             items.append(
                 {
                     "kind": "question",

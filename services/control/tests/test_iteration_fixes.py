@@ -660,7 +660,9 @@ def test_bound_question_expires_when_its_plan_is_decided_elsewhere(tmp_path):
         with pytest.raises(ValueError, match="answer_required"):
             core.answer_question(question["id"], ["批准", "驳回"], actor="alice")
         run(core, core.decide_report(report["id"], "request_changes", actor="alice", note="retry"))
-        assert not store.list_questions()
+        fresh, = store.list_questions()
+        assert fresh["id"] != question["id"] and fresh["report_id"] != report["id"]
+        assert fresh["work_id"] == work["id"]
         with pytest.raises(ValueError, match="question_not_found"):
             core.answer_question(question["id"], ["批准"], actor="alice")
         assert len(driver.resumed) == 1
@@ -833,7 +835,9 @@ def test_generic_question_cannot_be_reinterpreted_as_a_human_plan_vote(tmp_path)
             "options": [{"label": "批准", "decision": "approve"}, {"label": "Cancel"}],
         }]})
         run(core, core.run_once())
-        question, = store.list_questions()
+        question, = [q for q in store.list_questions() if not q["report_id"]]
+        bound, = [q for q in store.list_questions() if q["report_id"]]
+        assert bound["report_id"] == report["id"]
         answer = core.answer_question(question["id"], ["批准"], actor="alice")
         assert "plan_answer" not in store.get_event(answer["event_id"])["payload"]
         model.outputs.append({"actions": [{

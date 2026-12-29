@@ -139,6 +139,7 @@ class RouterLoop:
         action_results: list[dict[str, Any]] = []
         action_failures: list[dict[str, Any]] = []
         action_successes: list[dict[str, Any]] = []
+        needs_plan_choice: set[str] = set()
         side_effect_failed = False
         raw_actions = parsed.get("actions")
         if isinstance(raw_actions, list):
@@ -154,6 +155,11 @@ class RouterLoop:
                         continue
                     if action_type in READ_TOOLS:
                         continue
+                    if action_type == "decide_report":
+                        report = self._store.get_report(str(action.get("report") or "").strip())
+                        event_id = str(action.get("event") or event_ids[0]).strip()
+                        if report and report["kind"] == models.REPORT_PLAN and event_id in by_id:
+                            needs_plan_choice.add(event_id)
                     self._store.record_decision(
                         actor="router",
                         action=action_type or "unknown",
@@ -187,6 +193,9 @@ class RouterLoop:
                 if result.get("ok") is False:
                     side_effect_failed = True
                     error = str(result.get("error") or "")
+                    if result.get("needs_plan_choice"):
+                        needs_plan_choice.add(str(action.get("event") or event_ids[0]).strip())
+                        continue
                     if "autonomy_budget_exhausted" not in error:
                         action_failures.append(
                             {
@@ -221,6 +230,16 @@ class RouterLoop:
                 }[plan["decision"]]
                 reply = f"{action_results[0]['work_code']} · {reply}"
             reply_results = self._record_replies({"reply": reply}, by_id, events, turn_id=turn_id)
+        elif needs_plan_choice:
+            # A corrective model turn cannot supply missing human intent. Link
+            # the response to each affected message without retrying its vote.
+            choices = {
+                event_id: "本轮未执行方案决定。请核对项目和任务号，在对应的方案卡或任务详情中逐一确认。"
+                for event_id in needs_plan_choice
+            }
+            reply_results = self._record_replies(
+                {} if action_failures else parsed, by_id, events, turn_id=turn_id, overrides=choices,
+            )
         elif side_effect_failed:
             # Defer the model reply to a corrective notice on an action failure.
             reply_results: list[dict[str, Any]] = []
@@ -330,6 +349,7 @@ class RouterLoop:
         events: list[dict[str, Any]],
         *,
         turn_id: str,
+        overrides: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         raw = parsed.get("replies")
         items: list[dict[str, Any]] = []
@@ -337,13 +357,17 @@ class RouterLoop:
             items = [{"event": str(key), "text": value} for key, value in raw.items()]
         elif isinstance(raw, list):
             items = [item for item in raw if isinstance(item, dict)]
-        elif isinstance(parsed.get("reply"), str) and parsed["reply"].strip():
+        elif not overrides and isinstance(parsed.get("reply"), str) and parsed["reply"].strip():
             message_event = next(
                 (event for event in events if event.get("type") in (models.EVENT_MESSAGE, models.EVENT_TICK)),
                 None,
             )
             if message_event is not None:
                 items = [{"event": message_event["id"], "text": parsed["reply"]}]
+        if overrides:
+            # Preserve explicitly addressed replies to other messages in this turn.
+            items = [item for item in items if str(item.get("event") or "").strip() not in overrides]
+            items.extend({"event": key, "text": value} for key, value in overrides.items())
         results: list[dict[str, Any]] = []
         for item in items:
             event_id = str(item.get("event") or "").strip()

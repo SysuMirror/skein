@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterHistory, linkedWorks, questionState } from "../src/chatHistory.ts";
+import { filterHistory, linkedWorks, questionState, useQuestionQueue, questionLabel } from "../src/chatHistory.ts";
 
 test("one conversation is searchable by title, summary and any linked project session", () => {
   const thread = {
@@ -36,4 +36,83 @@ test("a plan requires an explicit choice, and returning it requires a nonblank n
   assert.equal(questionState(plan, ["B"], "change").complete, true);
   assert.equal(questionState(plan, ["old"], "text").complete, false);
   assert.equal(questionState({ options: [] }, [], "free text").complete, true);
+});
+
+const plan = (id, thread = "conversation") => ({
+  id, thread_id: thread, report_id: "report-" + id, work_code: "W-" + id,
+  work_title: "同名改动", repository: "org/" + id, question: "W-" + id + " · 方案",
+  options: [{ label: "批准", decision: "approve" }, { label: "退回", decision: "request_changes" }],
+});
+
+for (const ids of [["A", "B"], ["A", "B", "C"]]) {
+  test("deferring each question leaves chat available with " + ids.length + " pending approvals", () => {
+    const queue = useQuestionQueue();
+    const refresh = () => queue.sync("conversation", ids.map(id => plan(id)));
+    refresh();
+    for (const id of ids) {
+      assert.equal(queue.active.value.question.id, id);
+      queue.defer();
+      refresh();
+    }
+    assert.equal(queue.active.value, null);
+    assert.equal(queue.cards.value.length, ids.length);
+    assert.equal(queue.open("B"), true);
+    assert.equal(queue.active.value.question.id, "B");
+    queue.defer();
+    assert.equal(queue.active.value, null);
+  });
+}
+
+test("a delayed answer only clears its own card, even while editing another project", async () => {
+  const queue = useQuestionQueue();
+  queue.sync("conversation", [plan("A"), plan("B")]);
+  queue.pick("批准");
+  const calls = [];
+  let resolve;
+  const send = (...args) => new Promise(done => { calls.push(args); resolve = done; });
+  const first = queue.submit(send);
+  assert.equal(await queue.submit(send), false);
+  queue.open("B");
+  queue.pick("退回");
+  queue.active.value.text = "仅改 B";
+  queue.sync("conversation", [plan("C"), plan("B"), plan("A")]);
+  resolve();
+  assert.equal(await first, true);
+  assert.deepEqual(calls, [["A", { answers: ["批准"], text: "", thread_id: "conversation" }]]);
+  assert.equal(queue.active.value.question.id, "B");
+  assert.deepEqual(queue.active.value.answers, ["退回"]);
+  assert.equal(queue.active.value.text, "仅改 B");
+  assert.equal(queue.cards.value.length, 2);
+  await assert.rejects(queue.submit(async () => { throw new Error("offline"); }), /offline/);
+  assert.equal(queue.active.value.text, "仅改 B");
+  assert.equal(queue.active.value.busy, false);
+});
+
+test("jumping to a question respects the thread, draft and resolved state", () => {
+  const queue = useQuestionQueue();
+  queue.sync("conversation", [plan("A"), plan("B")]);
+  queue.open("B");
+  queue.pick("退回");
+  queue.active.value.text = "B only";
+  queue.defer(true);
+  assert.equal(queue.active.value, null);
+  queue.sync("other", [plan("C", "other"), plan("B")]);
+  assert.equal(queue.open("B"), false);
+  assert.equal(queue.active.value.question.id, "C");
+  assert.equal(queue.active.value.text, "");
+  queue.sync("conversation", [plan("B")]);
+  assert.equal(queue.active.value, null);
+  queue.open("B");
+  assert.equal(queue.active.value.text, "B only");
+  queue.sync("conversation", [plan("D")]);
+  assert.equal(queue.open("B"), false);
+  assert.equal(queue.active.value.question.id, "D");
+  assert.deepEqual(queue.active.value.answers, []);
+});
+
+test("the selector labels same-title plans by exact target and work", () => {
+  const works = [{ code: "W-A", project_title: "Client" }, { code: "W-B", project_title: "Server" }];
+  assert.equal(questionLabel(plan("B"), works), "W-B · Server · 同名改动");
+  assert.equal(questionLabel(plan("A"), []), "W-A · org/A · 同名改动");
+  assert.equal(questionLabel({ question: "选择目标" }, works), "选择目标");
 });

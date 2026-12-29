@@ -2740,37 +2740,62 @@ class AgentStore:
     def recent_decisions(self, *, limit: int = 6) -> list[dict[str, Any]]:
         return self.list_decisions(limit=models.bounded_limit(limit, 6, 50))
 
-    def list_questions(self, thread_id: str = "") -> list[dict[str, Any]]:
-        """Open structured questions asked by the Router (ask_user decisions)."""
+    def open_plans(self, thread_id: str = "") -> list[dict[str, Any]]:
+        """Use the original worker event and current waiting subjects as the authority."""
+        rows = self._conn.execute(
+            "SELECT r.id AS report_id, r.summary, r.created_at, e.id AS event_id, w.thread_id,"
+            " w.id AS work_id, w.code AS work_code, w.title AS work_title,"
+            " p.project, p.repository, a.approver"
+            " FROM reports r JOIN works w ON w.id = r.work_id"
+            " JOIN worker_sessions s ON s.id = r.session_id AND s.work_id = w.id"
+            " JOIN events e ON e.source = 'worker' AND e.external_id = CONCAT('report:', r.id)"
+            " AND e.thread_id = w.thread_id AND e.type = 'report'"
+            " JOIN work_projects p ON p.work_id = w.id"
+            " JOIN work_plan_approval a ON a.work_id = w.id"
+            " WHERE r.kind = 'plan' AND r.status = 'open' AND w.status = 'waiting' AND s.status = 'waiting'"
+            + (" AND w.thread_id = ?" if thread_id else "")
+            + " ORDER BY r.created_at, r.rowid",
+            (thread_id,) if thread_id else (),
+        )
+        return [dict(row) for row in rows]
+
+    def list_questions(self, thread_id: str = "", *, for_answer: str = "") -> list[dict[str, Any]]:
+        """Ordinary clarifications come from the ledger, human approvals from live plans.
+
+        A plan can arrive without a model reply, with duplicate questions or in a
+        batch with other plans. Its identity and choices always come from the report.
+        """
         rows = self._conn.execute(
             "SELECT d.id AS decision_id, d.action AS action, d.args AS args,"
             " d.result AS result, d.event_id AS event_id, d.created_at AS created_at,"
-            " e.thread_id AS thread_id, d.report_id AS report_id, r.status AS report_status"
+            " e.thread_id AS thread_id, d.report_id AS report_id"
             " FROM decisions d JOIN events e ON e.id = d.event_id"
-            " LEFT JOIN reports r ON r.id = d.report_id"
             " WHERE d.action IN ('ask_user', 'answer_question')"
-            " ORDER BY d.created_at ASC, d.rowid ASC"
+            + (" AND e.thread_id = ?" if thread_id else "")
+            + " ORDER BY d.created_at ASC, d.rowid ASC",
+            (thread_id,) if thread_id else (),
         ).fetchall()
-        answered: set[str] = set()
-        asked: list[Any] = []
+        answered: dict[str, str] = {}
+        aliases: dict[str, dict[str, dict]] = {}
         for row in rows:
-            args = _json_object(row["args"])
-            if str(row["action"]) == "answer_question":
-                answered.add(str(args.get("question_id") or ""))
-            else:
-                asked.append(row)
+            if row["action"] == "answer_question":
+                args = _json_object(row["args"])
+                answered[str(args.get("question_id") or "")] = _json_object(row["result"]).get("event_id", "")
         items: list[dict[str, Any]] = []
-        for row in asked:
+        for row in rows:
+            if row["action"] != "ask_user":
+                continue
             args = _json_object(row["args"])
             result = _json_object(row["result"])
             question_id = str(result.get("question_id") or row["decision_id"])
-            if not result.get("ok", True) or question_id in answered:
+            if not result.get("ok", True):
                 continue
-            # A plan may already have been decided from its work detail.
-            if row["report_id"] and row["report_status"] != models.REPORT_OPEN:
+            if row["report_id"]:
+                aliases.setdefault(row["event_id"], {})[question_id] = {
+                    "report_id": row["report_id"], "options": args.get("options") or [],
+                }
                 continue
-            item_thread = str(row["thread_id"] or "")
-            if thread_id and item_thread != thread_id:
+            if question_id in answered:
                 continue
             options = []
             for option in args.get("options") or []:
@@ -2779,12 +2804,11 @@ class AgentStore:
                         "label": str(option["label"]).strip()[:80],
                         "description": str(option.get("description") or "").strip()[:200],
                         "recommended": bool(option.get("recommended")),
-                        **({"decision": option.get("decision")} if row["report_id"] else {}),
                     })
             items.append({
                 "id": question_id,
-                "report_id": str(row["report_id"] or ""),
-                "thread_id": item_thread,
+                "report_id": "",
+                "thread_id": str(row["thread_id"] or ""),
                 "event_id": str(row["event_id"] or ""),
                 "header": str(args.get("header") or "").strip()[:24],
                 "question": str(args.get("question") or "").strip()[:500],
@@ -2793,7 +2817,36 @@ class AgentStore:
                 "allow_text": bool(args.get("allow_text", True)) or not options,
                 "created_at": float(row["created_at"] or 0),
             })
-        return items
+        for plan in self.open_plans(thread_id):
+            report_id = plan["report_id"]
+            legacy = {
+                qid: ref for qid, ref in aliases.get(plan["event_id"], {}).items()
+                if ref["report_id"] == report_id
+            }
+            if plan.pop("approver") != "human" and not legacy:
+                continue
+            question_id = models.plan_question_id(report_id)
+            # Hide an in-flight answer. If it failed and the plan is still open,
+            # keep a usable decision card instead of losing the approval entry.
+            if any(
+                qid in answered and (self.get_event(answered[qid]) or {}).get("status")
+                in (models.EVENT_PENDING, models.EVENT_PROCESSING)
+                for qid in (question_id, *legacy)
+            ):
+                continue
+            form = models.plan_question(plan["work_code"], plan.pop("summary"))
+            if for_answer in legacy and for_answer != question_id:
+                # A browser may still be showing an older, randomly named card.
+                # Its original choices must pass the same validation on answer.
+                question_id = for_answer
+                options = legacy[for_answer]["options"]
+                if not isinstance(options, list) or not all(
+                    isinstance(opt, dict) and isinstance(opt.get("label"), str) for opt in options
+                ):
+                    raise ValueError("invalid_plan_answer")
+                form["options"] = options
+            items.append({**plan, **form, "id": question_id})
+        return sorted(items, key=lambda item: item["created_at"])
 
     def recent_decisions_since(self, since: float, *, action: str = "", limit: int = 200) -> list[dict[str, Any]]:
         clauses = ["created_at >= ?"]

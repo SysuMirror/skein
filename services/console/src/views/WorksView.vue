@@ -118,11 +118,12 @@ const detail = ref<AgentWorkDetail | null>(null);
 const detailError = ref<string | null>(null);
 const detailLoading = ref(false);
 
-const busy = ref("");
+// Lock only the work being mutated. Navigating changes the visible lock, never
+// the owner of an outstanding request.
+const workBusy = ref(new Map<string, string>());
+const busy = computed(() => workBusy.value.get(detail.value?.work.id ?? "") ?? "");
+const reportBusy = ref(new Set<string>());
 const steerText = ref("");
-const reviewNote = ref("");
-const reviewOverride = ref(false);
-const reportBusy = ref("");
 
 const filtersOpen = ref(false);
 const reportsOpen = ref(false);
@@ -139,6 +140,15 @@ const createPlanApproval = ref<"human" | "router">("human");
 const createSession = ref("");
 const createProject = ref("");
 const creating = ref(false);
+let createForm = 0;
+watch(createOpen, () => {
+  createForm++;
+  // A submitted form can finish in the background while another form opens.
+  if (!createOpen.value && creating.value) {
+    creating.value = false;
+    resetCreate();
+  }
+}, { flush: "sync" });
 const availableProjects = computed(() => store.projects);
 const projectRequired = computed(() => availableProjects.value.length > 1 && !createProject.value);
 
@@ -212,6 +222,7 @@ async function loadWorkArchitecture() {
 
 let alive = true;
 let worksSeq = 0;
+let reportsSeq = 0;
 let detailSeq = 0;
 let pollTimer: number | undefined;
 
@@ -241,9 +252,10 @@ async function loadWorks(kind: "load" | "refresh") {
 }
 
 async function loadReports() {
+  const seq = ++reportsSeq;
   try {
     const result = await fetchAgentReports();
-    if (!alive) return;
+    if (!alive || seq !== reportsSeq) return;
     openReports.value = result.reports;
   } catch {
     // the pending-report strip is auxiliary; list and detail carry their own errors
@@ -291,8 +303,14 @@ async function loadDetail() {
   }
 }
 
-async function refreshAll() {
-  await Promise.all([loadWorks("refresh"), loadReports(), loadDetail()]);
+async function refreshWork(workId?: string) {
+  if (!alive) return;
+  const active = !workId || detail.value?.work.id === workId;
+  await Promise.all([loadWorks("refresh"), loadReports(), active && loadDetail()]);
+}
+
+function refreshAll() {
+  return refreshWork();
 }
 
 function applyFilter(value: string) {
@@ -356,12 +374,12 @@ watch(
 watch(selectedRef, () => {
   filtersOpen.value = reportsOpen.value = createOpen.value = false;
   steerText.value = "";
-  reviewNote.value = "";
-  reviewOverride.value = false;
+  correctFor.value = "";
   void loadDetail();
 });
 
-const correctOpen = ref(false);
+const correctFor = ref("");
+const correctOpen = computed(() => !!correctFor.value && correctFor.value === detail.value?.work.id);
 const correctTitle = ref("");
 const correctSummary = ref("");
 const correctAcceptance = ref("");
@@ -369,11 +387,11 @@ const correctAllow = ref("");
 const correctDeny = ref("");
 const correctPlanFirst = ref(true);
 const correctPlanApproval = ref<"human" | "router">("human");
-const correcting = ref(false);
+const correcting = computed(() => busy.value === "correct");
 
 function openCorrect() {
   const work = detail.value?.work;
-  if (!work) return;
+  if (!work || busy.value) return;
   correctTitle.value = work.title;
   correctSummary.value = work.summary;
   correctAcceptance.value = (work.acceptance ?? []).join("\n");
@@ -381,7 +399,7 @@ function openCorrect() {
   correctDeny.value = (work.scope?.deny ?? []).join(", ");
   correctPlanFirst.value = work.plan_first;
   correctPlanApproval.value = work.plan_approval === "router" ? "router" : "human";
-  correctOpen.value = true;
+  correctFor.value = work.id;
 }
 
 const correctAcceptanceList = computed(() =>
@@ -394,12 +412,12 @@ const correctScope = computed(() => ({
 
 async function submitCorrect() {
   const work = detail.value?.work;
-  if (!work || correcting.value) return;
+  if (!work || !correctOpen.value || busy.value) return;
   if (!correctTitle.value.trim()) {
     message.warning("请填写标题");
     return;
   }
-  correcting.value = true;
+  workBusy.value.set(work.id, "correct");
   try {
     const result = await correctAgentWork(work.code, {
       title: correctTitle.value.trim(),
@@ -409,15 +427,15 @@ async function submitCorrect() {
       plan_first: correctPlanFirst.value,
       plan_approval: correctPlanApproval.value,
     });
-    correctOpen.value = false;
     message.success(`已基于确认后的规则新建 ${result.code}${result.superseded ? `，原任务 ${result.superseded} 已保留并取消` : ""}`);
-    await Promise.all([loadWorks("refresh"), loadSessions()]);
-    void loadReports();
+    await Promise.all([loadWorks("refresh"), loadSessions(), loadReports()]);
+    if (!alive || correctFor.value !== work.id || !correctOpen.value) return;
+    correctFor.value = "";
     await router.push({ path: `/works/${encodeURIComponent(result.code)}`, query: route.query });
   } catch (err) {
-    message.error(errorText(err));
+    message.error(`${work.code} · ${errorText(err)}`);
   } finally {
-    correcting.value = false;
+    workBusy.value.delete(work.id);
   }
 }
 
@@ -430,6 +448,21 @@ function scopeText(work: AgentWork): string {
 
 const workCode = computed(() => detail.value?.work.code ?? "");
 const submission = computed<AgentSubmission | null>(() => detail.value?.latest_submission ?? null);
+const reviewKey = computed(() => {
+  const current = submission.value;
+  return current?.status === "pending" ? `${detail.value?.work.id}:${current.id}:${current.head_sha}` : "";
+});
+const reviewDrafts = ref(new Map<string, string>());
+const reviewNote = computed({
+  get: () => reviewDrafts.value.get(reviewKey.value) ?? "",
+  set: (note: string) => {
+    if (reviewKey.value && note) reviewDrafts.value.set(reviewKey.value, note);
+    else reviewDrafts.value.delete(reviewKey.value);
+  },
+});
+// An override requires a fresh choice even when returning to a saved draft.
+const reviewOverride = ref(false);
+watch(reviewKey, () => { reviewOverride.value = false; }, { flush: "sync" });
 const scopeState = computed(() => submission.value?.scope_check?.state ?? "skipped");
 const scopeViolations = computed(() => submission.value?.scope_check?.violations ?? []);
 const pendingFollowups = computed(() => detail.value?.followups?.pending ?? 0);
@@ -500,7 +533,8 @@ function resetCreate() {
 async function submitCreate() {
   sheetError.value = "";
   const title = createTitle.value.trim();
-  if (!title || creating.value) return;
+  if (!title || creating.value || !createOpen.value) return;
+  const form = createForm;
   if (projectRequired.value) {
     sheetError.value = "请选择目标项目";
     return;
@@ -521,108 +555,97 @@ async function submitCreate() {
       project: createProject.value || (availableProjects.value.length === 1 ? availableProjects.value[0].id : ""),
     });
     message.success(`已建 ${created.code}，交给调度助手安排`);
+    await Promise.all([loadWorks("refresh"), loadSessions(), loadReports()]);
+    if (!alive || form !== createForm) return;
     createOpen.value = false;
-    resetCreate();
-    await Promise.all([loadWorks("refresh"), loadSessions()]);
-    void loadReports();
     void router.push({
       path: `/works/${encodeURIComponent(created.code)}`,
       query: route.query,
     });
   } catch (err) {
-    if (phone.value && (createOpen.value || reportsOpen.value)) sheetError.value = errorText(err);
-    else message.error(errorText(err));
+    if (phone.value && form === createForm) sheetError.value = errorText(err);
+    else message.error(`${title} · ${errorText(err)}`);
   } finally {
-    creating.value = false;
+    if (form === createForm) creating.value = false;
   }
 }
 
-async function dispatchWork(work: AgentWork) {
-  if (busy.value) return;
-  busy.value = `dispatch:${work.code}`;
+async function runWorkAction(work: AgentWork, action: string, run: () => Promise<void>) {
+  if (!alive || detail.value?.work.id !== work.id || workBusy.value.has(work.id)) return;
+  workBusy.value.set(work.id, action);
   try {
+    await run();
+  } catch (err) {
+    const reason = errorText(err);
+    message.error(`${work.code} · ${reason === "delivery_stale" ? "提交已更新，请核对最新版本后再操作" : reason}`);
+  } finally {
+    await refreshWork(work.id);
+    workBusy.value.delete(work.id);
+  }
+}
+
+function dispatchWork(work: AgentWork) {
+  return runWorkAction(work, "dispatch", async () => {
     const result = await dispatchAgentWork(work.code);
     const overlap = result.overlap_with?.length
-      ? `；范围与 ${result.overlap_with.join("、")} 重叠`
+      ? `，范围与 ${result.overlap_with.join("、")} 重叠`
       : "";
     message.success(
       result.work_status === "queued"
         ? `${work.code} 已排队，等空槽后自动开工${overlap}`
         : `${work.code} 已分配执行${overlap}`,
     );
-    await refreshAll();
-  } catch (err) {
-    message.error(errorText(err));
-  } finally {
-    busy.value = "";
-  }
+  });
 }
 
-async function steerWork(work: AgentWork) {
+function steerWork(work: AgentWork) {
   const text = steerText.value.trim();
-  if (!text || busy.value) return;
-  busy.value = `steer:${work.code}`;
-  try {
+  if (!text) return;
+  return runWorkAction(work, "steer", async () => {
     const result = await steerAgentWork(work.code, text);
-    steerText.value = "";
-    message.success(
-      result.session_status === "submitted"
-        ? "补充要求已排队，请退回修改以继续处理"
-        : result.queued ? "已排队，等待执行者接收" : "已发送补充说明",
-    );
-    await refreshAll();
-  } catch (err) {
-    message.error(errorText(err));
-  } finally {
-    busy.value = "";
-  }
+    if (detail.value?.work.id === work.id && steerText.value.trim() === text) steerText.value = "";
+    const status = result.session_status === "submitted"
+      ? "补充要求已排队，请退回修改以继续处理"
+      : result.queued ? "已排队，等待执行者接收" : "已发送补充说明";
+    message.success(`${work.code} · ${status}`);
+  });
 }
 
 function cancelWork(work: AgentWork) {
   if (busy.value) return;
   dialog.warning({
     title: `取消 ${work.code}？`,
-    content: "会停止正在运行的执行会话并关闭方案与提交；已保留的分支不会被删除。",
+    content: "会停止正在运行的执行会话并关闭方案与提交，已保留的分支不会被删除。",
     positiveText: "取消任务",
     negativeText: "返回",
     showIcon: false,
     positiveButtonProps: { type: "error" },
-    onPositiveClick: async () => {
-      busy.value = `cancel:${work.code}`;
-      try {
-        await cancelAgentWork(work.code, "");
-        message.success(`${work.code} 已取消`);
-        await refreshAll();
-      } catch (err) {
-        message.error(errorText(err));
-      } finally {
-        busy.value = "";
-      }
-    },
+    onPositiveClick: () => runWorkAction(work, "cancel", async () => {
+      await cancelAgentWork(work.code, "");
+      message.success(`${work.code} 已取消`);
+    }),
   });
 }
 
-async function rerunVerify(work: AgentWork) {
-  if (busy.value) return;
-  busy.value = `verify:${work.code}`;
-  try {
+function rerunVerify(work: AgentWork) {
+  const pending = pendingFollowups.value;
+  return runWorkAction(work, "verify", async () => {
     const result = await rerunAgentVerification(work.code);
     const { latest, blocker } = reviewStatus(
-      result.submission.verification, result.submission.scope_check?.state, pendingFollowups.value,
+      result.submission.verification, result.submission.scope_check?.state, pending,
     );
-    if (blocker) message.warning(blocker.title);
-    else if (latest?.state === "passed") message.success("重新验证通过");
-    else message.info("重新验证未执行检查");
-    await refreshAll();
-  } catch (err) {
-    message.error(errorText(err));
-  } finally {
-    busy.value = "";
-  }
+    if (blocker) message.warning(`${work.code} · ${blocker.title}`);
+    else if (latest?.state === "passed") message.success(`${work.code} · 重新验证通过`);
+    else message.info(`${work.code} · 重新验证未执行检查`);
+  });
 }
 
 const delivery = computed(() => detail.value?.delivery);
 const deliveryError = computed(() => {
+  const version = delivery.value;
+  if (version && (version.submission_id !== submission.value?.id || version.head_sha !== submission.value.head_sha)) {
+    return "沙箱与当前提交不匹配，请刷新任务后重试。";
+  }
   const code = detail.value?.delivery_error || "";
   if (code === "delivery_target_unavailable") return "目标项目的执行环境未就绪；请到项目页重新启用后再验收。";
   if (code === "delivery_config_changed") return "交付配置与提交时不一致，已暂停验收；请恢复原配置后重试。";
@@ -650,38 +673,46 @@ const approveTitle = computed(() => {
   return "";
 });
 function schedulePreviewRefresh() {
-  window.setTimeout(() => { void loadDetail(); }, 800);
-  window.setTimeout(() => { void loadDetail(); }, 2200);
+  const key = reviewKey.value;
+  const refresh = () => { if (alive && reviewKey.value === key) void loadDetail(); };
+  window.setTimeout(refresh, 800);
+  window.setTimeout(refresh, 2200);
 }
 
 function deliver(action: "preview" | "release") {
   const d = delivery.value;
-  const code = workCode.value;
-  if (!d || busy.value) return;
-  async function submit() {
-    if (!d || busy.value) return;
-    busy.value = action;
-    try {
-      await deliverAgentWork(code, action, d);
-      message.success(action === "preview" ? "预览已就绪" : "已发布");
-    } catch (err) {
-      message.error(action === "preview" ? `预览未就绪：${errorText(err)}` : `请核对集成分支最新版本和发布状态：${errorText(err)}`);
-    } finally {
-      busy.value = "";
-      await refreshAll();
+  const work = detail.value?.work;
+  if (!work || !d || busy.value || deliveryError.value) return;
+  const submit = () => runWorkAction(work, action, async () => {
+    if (d.submission_id !== submission.value?.id || d.head_sha !== submission.value.head_sha) {
+      message.warning(`${work.code} · 提交已更新，请重新核对`);
+      return;
     }
-  }
+    try {
+      await deliverAgentWork(work.code, action, d);
+      message.success(`${work.code} · ${action === "preview" ? "预览已就绪" : "已发布"}`);
+    } catch (err) {
+      const reason = action === "preview" ? "预览未就绪" : "请核对集成分支最新版本和发布状态";
+      message.error(`${work.code} · ${reason} · ${errorText(err)}`);
+    }
+  });
   if (action === "preview") return submit();
   dialog.warning({
     title: "确认发布到生产环境？",
-    content: `将发布集成分支截至 ${d.head_sha.slice(0, 10)} 的全部改动。请确认本次发布范围。`,
+    content: `${work.project_title || work.repository || work.code} 将发布集成分支截至 ${d.head_sha.slice(0, 10)} 的全部改动。请确认本次发布范围。`,
     positiveText: "确认发布", negativeText: "取消", onPositiveClick: submit,
   });
 }
 
 async function reviewWork(decision: "approve" | "reject" | "request_changes") {
   const work = detail.value?.work;
-  if (!work || busy.value) return;
+  const candidate = submission.value;
+  const key = reviewKey.value;
+  if (!work || !candidate || !key || busy.value) return;
+  if (deliveryError.value) {
+    message.warning(deliveryError.value);
+    return;
+  }
   const note = reviewNote.value.trim();
   if (decision === "request_changes" && !note) {
     message.warning("退回修改需要写清楚要改什么");
@@ -696,35 +727,24 @@ async function reviewWork(decision: "approve" | "reject" | "request_changes") {
     message.warning("越过门禁必须填写说明");
     return;
   }
-  busy.value = `review:${work.code}`;
-  try {
-    const version = delivery.value;
-    const result = await reviewAgentWork(work.code, decision, note, override, version);
+  const version = delivery.value;
+  return runWorkAction(work, "review", async () => {
+    const result = await reviewAgentWork(work.code, decision, note, override, {
+      submission_id: candidate.id, head_sha: candidate.head_sha,
+    });
+    let status: string;
     if (version && decision === "approve") {
-      message.success(result.resumed ? "基线已变化，原执行者将合并修改并重新提交验收" : version.preview_only ? "已记录验收并回收环境" : "已合入集成分支");
+      status = result.resumed ? "基线已变化，原执行者将合并修改并重新提交验收"
+        : version.preview_only ? "已记录验收并回收环境" : "已合入集成分支";
     } else {
-      message.success(
-        decision === "approve"
-          ? override
-            ? "已记录例外验收，分支仍需手动合并"
-            : "已通过验收（分支仍由你合并）"
-          : decision === "request_changes"
-            ? "已退回修改，将按意见重新提交"
-            : "已驳回提交",
-      );
+      status = decision === "approve"
+        ? override ? "已记录例外验收，分支仍需手动合并" : "已通过验收（分支仍由你合并）"
+        : decision === "request_changes" ? "已退回修改，将按意见重新提交" : "已驳回提交";
     }
-    reviewNote.value = "";
-    reviewOverride.value = false;
-    await refreshAll();
-  } catch (err) {
-    const detailText = errorText(err);
-    if (delivery.value || /delivery_target_unavailable|delivery_config_changed|delivery_stale/.test(detailText)) {
-      message.error(detailText || "验收未完成，请核对最新版本和交付状态");
-      await refreshAll();
-    } else message.error(detailText);
-  } finally {
-    busy.value = "";
-  }
+    message.success(`${work.code} · ${status}`);
+    reviewDrafts.value.delete(key);
+    if (reviewKey.value === key) reviewOverride.value = false;
+  });
 }
 
 async function decideReport(
@@ -732,23 +752,21 @@ async function decideReport(
   decision: "approve" | "reject" | "request_changes",
   note: string,
 ) {
-  if (reportBusy.value) return;
-  reportBusy.value = report.id;
+  if (reportBusy.value.has(report.id)) return;
+  reportBusy.value.add(report.id);
+  const label = report.work_code || report.id;
   try {
     await decideAgentReport(report.id, decision, note);
-    message.success(
-      decision === "approve"
-        ? "已批准"
-        : decision === "request_changes"
-          ? "已退回修改，将重新出方案"
-          : "已拒绝",
-    );
-    await refreshAll();
+    const status = decision === "approve" ? "已批准"
+      : decision === "request_changes" ? "已退回修改，将重新出方案" : "已拒绝";
+    message.success(`${label} · ${status}`);
+    await refreshWork(report.work_id);
   } catch (err) {
-    if (phone.value && (createOpen.value || reportsOpen.value)) sheetError.value = errorText(err);
-    else message.error(errorText(err));
+    const notice = `${label} · ${errorText(err)}`;
+    if (phone.value && reportsOpen.value) sheetError.value = notice;
+    else message.error(notice);
   } finally {
-    reportBusy.value = "";
+    reportBusy.value.delete(report.id);
   }
 }
 
@@ -770,7 +788,7 @@ onMounted(() => {
   void loadReports();
   void loadDetail();
   pollTimer = window.setInterval(() => {
-    if (busy.value || reportBusy.value || creating.value || document.hidden) return;
+    if (busy.value || creating.value || document.hidden) return;
     void loadSessions();
     void loadWorks("refresh");
     void loadReports();
@@ -902,7 +920,7 @@ onBeforeUnmount(() => {
             :key="report.id"
             :report="report"
             :can-review="canReview"
-            :busy="reportBusy === report.id"
+            :busy="reportBusy.has(report.id)"
             @decide="decideReport"
           />
         </div>
@@ -1066,7 +1084,7 @@ onBeforeUnmount(() => {
                     class="btn" :disabled="!!busy" @click="deliver('preview')">
               {{ busy === "preview" ? "启动中…" : "启动验收环境" }}
             </button>
-            <button v-if="canReview && submission.status === 'approved' &&
+            <button v-if="canReview && !deliveryError && submission.status === 'approved' &&
                       ['integrated', 'release_failed', 'releasing'].includes(delivery.state)"
                     class="btn" :disabled="!!busy" @click="deliver('release')">发布到生产环境</button>
           </div>
@@ -1151,7 +1169,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div v-if="canOperate" class="block">
-              <button type="button" class="btn btn--sm correct-trigger" @click="openCorrect">修正规则并新建</button>
+              <button type="button" class="btn btn--sm correct-trigger" :disabled="!!busy" @click="openCorrect">修正规则并新建</button>
             </div>
           </div>
 
@@ -1191,8 +1209,8 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="correct-actions">
-              <button type="button" class="btn" @click="correctOpen = false">取消</button>
-              <button type="button" class="btn btn--primary" :disabled="correcting || !correctTitle.trim()" @click="submitCorrect">
+              <button type="button" class="btn" :disabled="correcting" @click="correctFor = ''">取消</button>
+              <button type="button" class="btn btn--primary" :disabled="!!busy || !correctTitle.trim()" @click="submitCorrect">
                 {{ correcting ? "创建中…" : "确认修正并新建" }}
               </button>
             </div>
@@ -1212,11 +1230,11 @@ onBeforeUnmount(() => {
               v-if="detail.work.status === 'open'"
               type="button"
               class="btn btn--primary"
-              :disabled="busy === `dispatch:${workCode}`"
+              :disabled="!!busy"
               @click="dispatchWork(detail.work)"
             >
               <Icon name="play" :size="17" />
-              {{ busy === `dispatch:${workCode}` ? "分配中" : "分配执行" }}
+              {{ busy === "dispatch" ? "分配中" : "分配执行" }}
             </button>
             <template v-if="canSteer">
               <input
@@ -1233,7 +1251,7 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="btn"
-                :disabled="busy === `steer:${workCode}` || !steerText.trim()"
+                :disabled="!!busy || !steerText.trim()"
                 @click="steerWork(detail.work)"
               >
                 发送
@@ -1243,7 +1261,7 @@ onBeforeUnmount(() => {
               v-if="detail.work.status !== 'done' && detail.work.status !== 'cancelled'"
               type="button"
               class="btn btn--danger detail__cancel"
-              :disabled="busy === `cancel:${workCode}`"
+              :disabled="!!busy"
               @click="cancelWork(detail.work)"
             >
               取消任务
@@ -1359,10 +1377,10 @@ onBeforeUnmount(() => {
                     v-if="canRerunVerification"
                     type="button"
                     class="btn btn--sm"
-                    :disabled="busy === `verify:${workCode}`"
+                    :disabled="!!busy"
                     @click="rerunVerify(detail.work)"
                   >
-                    {{ busy === `verify:${workCode}` ? "验证中" : "重新验证" }}
+                    {{ busy === "verify" ? "验证中" : "重新验证" }}
                   </button>
                 </div>
                 <template v-if="latestCheck?.checks">
@@ -1436,7 +1454,7 @@ onBeforeUnmount(() => {
               <pre class="pre--text">{{ submission.summary }}</pre>
             </details>
 
-            <div v-if="submission.status === 'pending' && canReview" class="decide">
+            <div v-if="submission.status === 'pending' && canReview" :key="reviewKey" class="decide">
               <textarea
                 v-model="reviewNote"
                 class="textarea"
@@ -1446,10 +1464,10 @@ onBeforeUnmount(() => {
                     ? '退回修改或越过门禁时请说明原因'
                     : '退回修改时请写清楚要改什么'
                 "
-                :disabled="busy === `review:${workCode}`"
+                :disabled="!!busy"
               ></textarea>
               <label v-if="gateBlocked && !delivery" class="decide__override">
-                <input v-model="reviewOverride" type="checkbox" :disabled="busy === `review:${workCode}`" />
+                <input v-model="reviewOverride" type="checkbox" :disabled="!!busy" />
                 <span>仍然通过验收（需说明理由，将记入调度记录）</span>
               </label>
               <p v-if="deliveryError" class="muted hint-inline">{{ deliveryError }}</p>
@@ -1474,7 +1492,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="btn"
-                  :disabled="busy === `review:${workCode}`"
+                  :disabled="!!busy || !!deliveryError"
                   @click="reviewWork('request_changes')"
                 >
                   退回修改
@@ -1482,7 +1500,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="btn btn--danger"
-                  :disabled="busy === `review:${workCode}`"
+                  :disabled="!!busy || !!deliveryError"
                   @click="reviewWork('reject')"
                 >
                   驳回
@@ -1513,7 +1531,7 @@ onBeforeUnmount(() => {
                 :key="report.id"
                 :report="report"
                 :can-review="canReview"
-                :busy="reportBusy === report.id"
+                :busy="reportBusy.has(report.id)"
                 @decide="decideReport"
               />
             </div>
