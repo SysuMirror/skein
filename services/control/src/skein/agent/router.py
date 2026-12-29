@@ -272,8 +272,9 @@ class RouterLoop:
         if any(str(action[key]).strip() != thread for key in ("thread", "thread_id") if action.get(key)):
             raise ConflictError("work_thread_mismatch")
         targets = {str((e.get("payload") or {}).get("target_project") or "").strip() for e in sources}
-        requests = (models.EVENT_MESSAGE, models.EVENT_TRIGGER, models.EVENT_WORK_FILED)
-        if len(targets) > 1 or sum(e["type"] in requests for e in sources) > 1:
+        # Filing notices describe existing work. Only new inputs compete for ownership.
+        requests = (models.EVENT_MESSAGE, models.EVENT_TRIGGER)
+        if len(targets) > 1 or sum(e.get("type") in requests for e in sources) > 1:
             # Equal targets do not make two client requests interchangeable.
             # Recovery must know which request owns each committed action.
             raise ConflictError("event_required")
