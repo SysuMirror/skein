@@ -163,5 +163,14 @@ def test_validate_diagram_rejects_composite_state_blocks():
     source = "stateDiagram-v2\n  [*] --> 待扫码\n  state 待扫码 {\n    note right : TTL\n  }\n"
     with pytest.raises(ValueError, match="state 子块"):
         modeling._validate_diagram("impl/state-qr-login.mmd", {"source": source})
-    flat = "stateDiagram-v2\n  [*] --> 待扫码\n  note right of 待扫码 : TTL\n  待扫码 --> [*]\n"
-    assert modeling._validate_diagram("impl/state-qr-login.mmd", {"source": flat}) == flat.strip()
+    inline = "stateDiagram-v2\n  [*] --> 待扫码\n  note right of 待扫码 : TTL\n  待扫码 --> [*]\n"
+    with pytest.raises(ValueError, match="块形式"):
+        modeling._validate_diagram("impl/state-qr-login.mmd", {"source": inline})
+    block = "stateDiagram-v2\n  [*] --> 待扫码\n  note right of 待扫码\n    TTL\n  end note\n  待扫码 --> [*]\n"
+    assert modeling._validate_diagram("impl/state-qr-login.mmd", {"source": block}) == block.strip()
+
+
+def test_validate_diagram_rejects_unbalanced_class_braces():
+    source = 'classDiagram\n  class A {\n    +x\n  }\n  click A href "./flow-login.mmd" "说明"}\n'
+    with pytest.raises(ValueError, match="右花括号"):
+        modeling._validate_diagram("domain.mmd", {"source": source})

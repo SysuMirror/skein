@@ -118,8 +118,12 @@ DIAGRAM_SYSTEM = """\
 - 第一行必须是合法的图声明，并与文件名匹配：context-/flow- 用 flowchart LR 或 flowchart TD；
   domain-/class-/dto- 用 classDiagram；impl/state- 用 stateDiagram-v2；impl/seq- 用 sequenceDiagram；
   impl/schema- 用 erDiagram 或 classDiagram。
-- stateDiagram-v2 只使用顶层状态转移和顶层 `note right of 状态名`；禁止 `state X { ... }` 子块与 `note right : ...`；
-  状态名用不含空格和标点的短语。
+- stateDiagram-v2 只使用顶层状态转移和顶层注解；注解必须写成块形式：
+  note right of 状态名
+    第一行
+    第二行
+  end note
+  禁止 `state X { ... }` 子块、`note right of X : 行内文字` 以及字面量 \\n；状态名用不含空格和标点的短语。
 - 节点/类/状态/参与者只表达单一业务概念、状态或原子动作，标签用中文短名词或动宾短语；
   不写完整主谓句、分号拼接条款，也不写函数名、类名、字段名、表名、HTTP 接口路径、Redis 键名或 if 表达式。
 - 用图的结构（subgraph、箭头、状态迁移、参与者生命线、类关系、实体基数）承载约束，
@@ -436,12 +440,27 @@ def _validate_diagram(path: str, parsed: dict) -> str:
     if kind == "STATE":
         if re.search(r"^\s*state\s+.+\{\s*$", text, re.MULTILINE):
             raise ValueError(
-                f"{path}: 状态图不要使用 state 子块，改用顶层状态转移与 note right of 状态名"
+                f"{path}: 状态图不要使用 state 子块，改用顶层状态转移与块状 note"
             )
-        if re.search(r"^\s*note\s+(right|left)\s*:", text, re.MULTILINE):
+        if re.search(r"^\s*note\s+(right|left)(\s+of\s+[^:\n]+)?\s*:", text, re.MULTILINE):
             raise ValueError(
-                f"{path}: 状态图注解只能使用 note right of 状态名 或 note left of 状态名"
+                f"{path}: 状态图注解要写成 note right of 状态名 / 正文 / end note 的块形式"
             )
+    if kind in ("CLASS", "DATA", "DOMAIN"):
+        depth = 0
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("%%"):
+                continue
+            for char in re.sub(r'"[^"]*"', "", line):
+                if char == "{":
+                    depth += 1
+                elif char == "}":
+                    depth -= 1
+                    if depth < 0:
+                        raise ValueError(f"{path}: 出现多余的右花括号")
+        if depth != 0:
+            raise ValueError(f"{path}: 花括号没有成对闭合")
     for line in text.splitlines():
         stripped = line.strip()
         if architecture.REVIEW_LINE.match(stripped) and "kind=" in stripped:
