@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import tarfile
 
 import pytest
 
@@ -174,3 +176,21 @@ def test_validate_diagram_rejects_unbalanced_class_braces():
     source = 'classDiagram\n  class A {\n    +x\n  }\n  click A href "./flow-login.mmd" "说明"}\n'
     with pytest.raises(ValueError, match="右花括号"):
         modeling._validate_diagram("domain.mmd", {"source": source})
+
+
+def test_archive_entries_reads_manifest_and_skips_binary_and_vendor():
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, data in [
+            ("repo-sha/README.md", b"# Demo\n"),
+            ("repo-sha/src/app.py", b"print(1)\n"),
+            ("repo-sha/node_modules/pkg/index.js", b"x\n"),
+            ("repo-sha/src/blob.py", b"\x00\x01"),
+        ]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    buffer.seek(0)
+    manifest, texts = modeling._archive_entries(buffer)
+    assert manifest == ["README.md", "node_modules/pkg/index.js", "src/app.py", "src/blob.py"]
+    assert set(texts) == {"README.md", "src/app.py"}

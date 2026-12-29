@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+import tarfile
+import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -298,10 +300,10 @@ def _raw_url(raw_base: str, repository: str, sha: str, path: str) -> str:
     return f"{raw_base}/{repository}/{sha}/{quote(path, safe='/')}"
 
 
-async def repository_context(
+async def _api_context(
     repository: str, sha: str, *, api_base: str, token: str = "", proxy: str = "",
 ) -> dict[str, Any]:
-    """Read-only repository snapshot: full manifest plus bounded interesting file text."""
+    """Tree + raw/blob API snapshot used for non-GitHub-hosted installations."""
     base = api_base.rstrip("/")
     raw_base = _raw_base(api_base)
     headers = _api_token_headers(token)
@@ -377,6 +379,75 @@ async def repository_context(
         files[path] = clipped
         used += len(clipped)
     return {"manifest": manifest[:MAX_MANIFEST + 50], "files": files}
+
+
+ARCHIVE_CONCURRENCY = 1
+
+
+def _archive_entries(fileobj) -> tuple[list[str], dict[str, str]]:
+    """Read every path plus interesting text files from a GitHub source archive."""
+    manifest: list[str] = []
+    texts: dict[str, str] = {}
+    with tarfile.open(fileobj=fileobj, mode="r:gz") as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            rel = member.name.split("/", 1)[1] if "/" in member.name else member.name
+            if not rel:
+                continue
+            manifest.append(rel)
+            if member.size > 2_000_000 or not _interesting(rel):
+                continue
+            handle = archive.extractfile(member)
+            if handle is None:
+                continue
+            raw = handle.read()
+            if b"\x00" in raw[:1024]:
+                continue
+            texts[rel] = raw.decode("utf-8", "ignore")
+    manifest.sort()
+    return manifest, texts
+
+
+async def _archive_context(repository: str, sha: str) -> dict[str, Any]:
+    """Stream the repository source archive (codeload) with zero GitHub API calls."""
+    url = f"https://codeload.github.com/{repository}/tar.gz/{sha}"
+    timeout = httpx.Timeout(connect=10.0, read=240.0, write=10.0, pool=10.0)
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=True) as client:
+        with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as tmp:
+            async with client.stream("GET", url) as response:
+                if response.status_code != 200:
+                    raise ValueError("repository archive unavailable")
+                async for chunk in response.aiter_bytes(65536):
+                    tmp.write(chunk)
+            tmp.seek(0)
+            manifest, texts = await asyncio.to_thread(_archive_entries, tmp)
+    if not manifest:
+        raise ValueError("repository archive is empty")
+    files: dict[str, str] = {}
+    used = 0
+    for rel in _select_paths(manifest):
+        text = texts.get(rel)
+        if not text or not text.strip():
+            continue
+        clipped = _clip_for(rel, text)
+        if used + len(clipped) > MAX_CONTEXT_CHARS:
+            break
+        files[rel] = clipped
+        used += len(clipped)
+    return {"manifest": manifest[:MAX_MANIFEST + 50], "files": files}
+
+
+async def repository_context(
+    repository: str, sha: str, *, api_base: str, token: str = "", proxy: str = "",
+) -> dict[str, Any]:
+    """Read-only repository snapshot: full manifest plus bounded interesting file text."""
+    if _raw_base(api_base):
+        try:
+            return await _archive_context(repository, sha)
+        except (httpx.HTTPError, tarfile.TarError, OSError, EOFError, ValueError):
+            pass
+    return await _api_context(repository, sha, api_base=api_base, token=token, proxy=proxy)
 
 
 def _validate_plan(parsed: dict) -> list[dict[str, str]]:
