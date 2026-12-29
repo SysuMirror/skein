@@ -36,6 +36,8 @@ jobs:
       - run: ruff check src tests
       - name: Verify traffic gating and release rollback
         run: python ../../deploy/scripts/test_live_release.py
+      - name: Check installer backup scheduling with a simulated crontab
+        run: bash ../../deploy/scripts/test-install-control.sh
       - run: python -m pytest -q
 
   console:
