@@ -36,6 +36,13 @@ def _cards(core, thread):
     return core.get_thread_detail(thread)["questions"]
 
 
+def _restore_legacy_batch(core, cards):
+    """Before direct delivery a restart could find these reports still queued."""
+    with core.store.tx() as tx:
+        for card in cards:
+            tx.execute("UPDATE events SET status = 'pending' WHERE id = ?", (card["event_id"],))
+
+
 @pytest.mark.parametrize("target", ["api", "web", "missing", ""])
 def test_direct_feedback_respects_selected_project_and_records_actual_recipient(pair, target):
     core, thread, _, works, plans = pair
@@ -69,10 +76,14 @@ def test_pending_plan_is_its_own_card_without_model_output(pair):
         assert card["repository"] == f"team/{key}"
         assert card["report_id"] == plans[key]["id"]
         assert [o["decision"] for o in card["options"]] == ["approve", "request_changes", "reject"]
-    # One card omitted, the other duplicated, even across a model turn.
+    assert not core.store.pending_event_count()
+    assert run(core, core.run_once()) is None and core.model_client.calls == 1
+    # A recovered legacy turn may omit one card and duplicate the other.
+    _restore_legacy_batch(core, original)
     duplicate = {"type": "ask_user", "report": original[0]["report_id"], "event": original[0]["event_id"]}
     core.model_client.outputs.append({"actions": [duplicate, duplicate]})
-    run(core, core.run_once())
+    turn = run(core, core.run_once())
+    assert len(turn["actions"]) == 2 and all(a["ok"] for a in turn["actions"])
     assert _cards(core, thread) == original
     assert all(not driver.resumed for driver in drivers.values())
     assert core.todos()["counts"]["total"] == 2
@@ -81,6 +92,7 @@ def test_pending_plan_is_its_own_card_without_model_output(pair):
 def test_model_omitting_event_can_only_use_corresponding_worker_report(pair):
     core, thread, _, _, plans = pair
     cards = _cards(core, thread)
+    _restore_legacy_batch(core, cards)
     core.model_client.outputs.append({"actions": [
         {"type": "ask_user", "report": plans[project]["id"]} for project in ("api", "web")
     ]})
