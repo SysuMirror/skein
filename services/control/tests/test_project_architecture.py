@@ -34,7 +34,7 @@ def hub(tmp_path, monkeypatch):
     }
     path = tmp_path / "policy.json"
 
-    def config(extra=None, **changes):
+    def config(extra=None, env=None, **changes):
         data = {
             "api_base": "https://example.com",
             "connections": {"test": {**resource, **changes}},
@@ -44,7 +44,8 @@ def hub(tmp_path, monkeypatch):
             data.update(extra)
         path.write_text(json.dumps(data))
         return header_config(
-            SKEIN_PROJECT_HUB=str(path), SKEIN_DB=str(tmp_path / "app.db"), SKEIN_TOKEN=TOKEN
+            SKEIN_PROJECT_HUB=str(path), SKEIN_DB=str(tmp_path / "app.db"), SKEIN_TOKEN=TOKEN,
+            **(env or {}),
         )
 
     async def discover(repo, branch, policy):
@@ -255,3 +256,64 @@ def test_architecture_context_only_ready_models_are_injected(hub):
         await hub_obj.aclose()
 
     asyncio.run(scenario())
+
+
+def test_native_modeling_runs_platform_modeler(hub, monkeypatch):
+    state, config = hub
+    seen: dict = {}
+
+    async def native(client, model, **kwargs):
+        seen.update(kwargs)
+        seen["model"] = model
+        return {"sha": kwargs["sha"], "files": dict(DIAGRAMS)}
+
+    monkeypatch.setattr(mod.modeling, "model_repository", native)
+    cfg = config(
+        extra={"modeling": {"repositories": ["team/*"]}},
+        env={
+            "SKEIN_LLM_BASE": "https://model.example/v1",
+            "SKEIN_LLM_KEY": "test-key",
+            "SKEIN_AGENT_MODEL": "arch-model",
+        },
+    )
+    with TestClient(build(cfg)[0]) as client:
+        client.headers.update(ADMIN)
+        created = client.post(BASE + "/import", json=IMPORT)
+        assert created.status_code == 201, created.text
+        path = BASE + "/" + created.json()["id"]
+        detail = wait_architecture(client, path)
+        architecture = detail["architecture"]
+        assert architecture["status"] == "ready", architecture
+        assert architecture["source"] == "modeling"
+        assert architecture["summary"]["total"] == 2
+    assert state["model_calls"] == []
+    assert seen["repository"] == "team/app"
+    assert seen["branch"] == "develop"
+    assert seen["sha"] == state["sha"]
+    assert seen["model"] == "arch-model"
+    assert seen["checkout"] == ""
+
+
+def test_native_modeling_reports_unconfigured_model(hub):
+    _, config = hub
+    cfg = config(extra={"modeling": {"repositories": ["team/*"]}})
+    with TestClient(build(cfg)[0]) as client:
+        client.headers.update(ADMIN)
+        created = client.post(BASE + "/import", json=IMPORT)
+        assert created.status_code == 201, created.text
+        path = BASE + "/" + created.json()["id"]
+        detail = wait_architecture(client, path)
+        architecture = detail["architecture"]
+        assert architecture["status"] == "failed"
+        assert "模型网关未配置" in architecture["error"]
+        assert "模型网关未配置" in client.get(path + "/architecture").text
+
+
+def test_modeling_policy_accepts_omitted_command_but_rejects_empty(hub):
+    _, config = hub
+    bad = config(extra={"modeling": {"repositories": ["team/*"], "command": []}})
+    with pytest.raises(SystemExit):
+        build(bad)
+    bad_native = config(extra={"modeling": {"repositories": [], "command": None}})
+    with pytest.raises(SystemExit):
+        build(bad_native)

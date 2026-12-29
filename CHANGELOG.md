@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Built-in architecture modeling.** A Project Hub `modeling` policy block without a
+  `command` now uses the control plane's own modeler (`skein/modeling.py`) instead of an
+  external adapter: it reads the repository at the imported commit (manifest plus bounded
+  source/document text through the configured GitHub-compatible API, or an applied checkout)
+  and asks the configured model (`SKEIN_LLM_*`, `SKEIN_AGENT_MODEL`) for an ADD /
+  arch-modeling diagram plan and each `.arch/*.mmd` Mermaid source. Replies are validated
+  against path, size, diagram-family and `%% @review` annotation rules and repaired once;
+  failures land as a visible `failed` run (including an unconfigured model gateway) and the
+  existing snapshot, run history, worker-brief architecture context and manual refresh
+  paths are unchanged. Operator policies that keep `command` still use their trusted
+  external adapter.
 - **MySQL persistence backend.** Setting `SKEIN_MYSQL_HOST` (plus `SKEIN_MYSQL_PORT`,
   `SKEIN_MYSQL_DATABASE`, `SKEIN_MYSQL_USER`, `SKEIN_MYSQL_PASSWORD`) moves AgentStore and
   Project Hub onto one MySQL database through PyMySQL, with TLS, SQLite-compatible SQL

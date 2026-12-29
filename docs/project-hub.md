@@ -137,6 +137,28 @@ architecture model (`.arch/*.mmd`) in the background when a repository is import
 ```json
 {
   "modeling": {
+    "repositories": ["team/*"]
+  }
+}
+```
+
+When `command` is omitted the control plane runs its built-in modeler (`skein.modeling`).
+It reads the repository at the imported commit — file manifest plus bounded source and
+document text through the configured GitHub-compatible API, or from an applied checkout —
+and asks the configured model (`SKEIN_LLM_*`, `SKEIN_AGENT_MODEL`) for a diagram plan and
+then each diagram's Mermaid source following ADD / arch-modeling conventions: two layers
+(`context` / `domain` / `flow` above, `impl/` below), language-agnostic low-entropy content
+and `%% @review` annotation threads. Replies are validated (`.mmd` paths and size limits,
+diagram family per file name, annotation kinds) and repaired once before the run is marked
+`failed` with a visible message. No model gateway configured means a failed run with a
+clear error, never guessed diagrams. Repository access is read-only and repository code is
+never executed.
+
+For a trusted external adapter, keep the `command` form instead of the built-in modeler:
+
+```json
+{
+  "modeling": {
     "command": ["/opt/private/arch-modeler"],
     "repositories": ["team/*"]
   }

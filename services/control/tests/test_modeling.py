@@ -1,0 +1,159 @@
+"""Built-in architecture modeling: prompt rounds, validation, repair and repo reading."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from skein import architecture, modeling
+from skein.llm import ChatResult
+
+PLAN = {
+    "diagrams": [
+        {"path": "context.mmd", "purpose": "系统边界与依赖方向"},
+        {"path": "domain.mmd", "purpose": "核心领域概念"},
+        {"path": "impl/seq-login.mmd", "purpose": "登录协议顺序"},
+    ]
+}
+
+SOURCES = {
+    "context.mmd": (
+        "flowchart LR\n  Web[前端] --> Api[接口]\n"
+        "%% @review id=r1 author=ai:architect kind=proposal status=open targets=Api | 拆分接口\n"
+    ),
+    "domain.mmd": "classDiagram\n  class Account {\n    +账号标识\n  }\n",
+    "impl/seq-login.mmd": (
+        "sequenceDiagram\n  participant U as 用户\n  participant A as 接口\n"
+        "  U->>A: 提交登录\n  A-->>U: 返回会话\n"
+    ),
+}
+
+
+class Scripted:
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls: list[list[dict]] = []
+
+    async def complete(self, model, messages):
+        self.calls.append(messages)
+        return ChatResult(content=self.handler(messages))
+
+
+def _target(messages: list[dict]) -> str:
+    for message in messages:
+        content = message.get("content") or ""
+        for path in SOURCES:
+            if f"现在只编写：{path}" in content:
+                return path
+    return ""
+
+
+async def _fake_fetch(repository, sha):
+    return {
+        "manifest": ["README.md", "src/app.py", "src/other.py"],
+        "files": {"README.md": "# Demo\n一个小服务", "src/app.py": "serve()"},
+    }
+
+
+def test_model_repository_plans_and_generates_valid_snapshot():
+    def handler(messages):
+        system = messages[0]["content"]
+        if system == modeling.PLAN_SYSTEM:
+            return json.dumps(PLAN, ensure_ascii=False)
+        return json.dumps({"source": SOURCES[_target(messages)]}, ensure_ascii=False)
+
+    client = Scripted(handler)
+    result = asyncio.run(
+        modeling.model_repository(
+            client, "arch-model", repository="team/app", branch="main",
+            sha="a" * 40, fetch=_fake_fetch,
+        )
+    )
+    assert result["sha"] == "a" * 40
+    assert set(result["files"]) == set(SOURCES)
+    snapshot = architecture.build_snapshot(result["files"])
+    assert snapshot["summary"]["total"] == 3
+    assert snapshot["summary"]["architecture"] == 2
+    assert snapshot["summary"]["impl"] == 1
+    assert snapshot["summary"]["open_annotations"] == 1
+    assert len(client.calls) == 1 + len(SOURCES)
+    # The repository digest reaches both planning and per-diagram prompts.
+    assert "src/app.py" in client.calls[0][-1]["content"]
+    assert "src/app.py" in client.calls[1][-1]["content"]
+
+
+def test_model_repository_repairs_invalid_diagram_once():
+    attempts = {"context.mmd": 0}
+
+    def handler(messages):
+        system = messages[0]["content"]
+        if system == modeling.PLAN_SYSTEM:
+            return json.dumps(PLAN, ensure_ascii=False)
+        path = _target(messages)
+        if path == "context.mmd":
+            attempts["context.mmd"] += 1
+            if attempts["context.mmd"] == 1:
+                # Wrong diagram family for a flow-based file.
+                return json.dumps({"source": "sequenceDiagram\n  A->>B: 错图种\n"})
+        return json.dumps({"source": SOURCES[path]}, ensure_ascii=False)
+
+    client = Scripted(handler)
+    result = asyncio.run(
+        modeling.model_repository(
+            client, "arch-model", repository="team/app", branch="main",
+            sha="b" * 40, fetch=_fake_fetch,
+        )
+    )
+    assert set(result["files"]) == set(SOURCES)
+    assert attempts["context.mmd"] == 2
+    repair_turns = [
+        call for call in client.calls
+        if call[-1]["content"].startswith("上次输出无效：")
+    ]
+    assert len(repair_turns) == 1
+    assert "context.mmd" in repair_turns[0][-1]["content"]
+
+
+def test_model_repository_rejects_plan_without_context():
+    def handler(messages):
+        if messages[0]["content"] == modeling.PLAN_SYSTEM:
+            return json.dumps({"diagrams": [{"path": "domain.mmd", "purpose": "概念"}]})
+        return "{}"
+
+    client = Scripted(handler)
+    with pytest.raises(ValueError, match="架构建模计划失败"):
+        asyncio.run(
+            modeling.model_repository(
+                client, "arch-model", repository="team/app", branch="main",
+                sha="c" * 40, fetch=_fake_fetch,
+            )
+        )
+
+
+def test_validate_plan_normalizes_arch_prefix_and_rejects_escape():
+    plan = modeling._validate_plan({"diagrams": [
+        {"path": ".arch/context.mmd", "purpose": "边界"},
+        {"path": "impl/state-x.mmd"},
+    ]})
+    assert [item["path"] for item in plan] == ["context.mmd", "impl/state-x.mmd"]
+    with pytest.raises(ValueError):
+        modeling._validate_plan({"diagrams": [{"path": "../context.mmd"}]})
+
+
+def test_read_checkout_context_skips_vendored_and_binary(tmp_path):
+    (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('hi')\n", encoding="utf-8")
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "node_modules" / "pkg" / "index.js").write_text("module.exports=1\n")
+    (tmp_path / "devdebs").mkdir()
+    (tmp_path / "devdebs" / "lib.deb").write_bytes(b"binary")
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+    (tmp_path / "src" / "blob.py").write_bytes(b"\x00\x01\x02")
+    context = modeling._read_checkout_context(str(tmp_path))
+    assert set(context["files"]) == {"README.md", "src/main.py"}
+    assert "node_modules/pkg/index.js" in context["manifest"]
+    assert "src/main.py" in modeling._select_paths(context["manifest"])

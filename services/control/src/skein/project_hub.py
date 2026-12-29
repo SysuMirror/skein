@@ -19,7 +19,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field, SecretStr
 
-from skein import access, architecture, frontend_trial
+from skein import access, architecture, frontend_trial, modeling
 from skein.agent.delivery import _link
 from skein.config import Config
 from skein.db import (
@@ -29,7 +29,12 @@ from skein.db import (
     open_mysql,
     register_sqlite_functions,
 )
-from skein.llm import ModelError, complete_json
+from skein.llm import (
+    ModelError,
+    build_model_client,
+    complete_json,
+    profile_from_config,
+)
 from skein.projects import _unique, parse_profiles
 from skein.schemas import StrictModel
 
@@ -221,14 +226,25 @@ class Hub:
             if "read_api" in res:
                 frontend_trial.validate(res)
         self.modeling = self.policy.get("modeling")
-        if self.modeling is not None and not (
-            isinstance(self.modeling, dict)
-            and isinstance(self.modeling.get("command"), list) and self.modeling["command"]
-            and all(isinstance(arg, str) and arg for arg in self.modeling["command"])
-            and isinstance(self.modeling.get("repositories"), list) and self.modeling["repositories"]
-            and all(isinstance(pat, str) and pat for pat in self.modeling["repositories"])
-        ):
-            raise ValueError("invalid modeling resource")
+        if self.modeling is not None:
+            # ``command`` selects a trusted external modeling adapter; omitting it
+            # uses the built-in modeler (skein.modeling) with the configured model.
+            command = self.modeling.get("command") if isinstance(self.modeling, dict) else None
+            if not (
+                isinstance(self.modeling, dict)
+                and isinstance(self.modeling.get("repositories"), list)
+                and self.modeling["repositories"]
+                and all(isinstance(pat, str) and pat for pat in self.modeling["repositories"])
+                and (
+                    command is None
+                    or (
+                        isinstance(command, list)
+                        and bool(command)
+                        and all(isinstance(arg, str) and arg for arg in command)
+                    )
+                )
+            ):
+                raise ValueError("invalid modeling resource")
         if cfg.mysql_host:
             self.db = open_mysql(
                 host=cfg.mysql_host,
@@ -249,6 +265,7 @@ class Hub:
             self.db.execute("CREATE TABLE IF NOT EXISTS audit (at INTEGER, actor TEXT, project TEXT, action TEXT)")
         self.locks: dict[str, asyncio.Lock] = {}
         self.tasks: dict[str, asyncio.Task] = {}
+        self._model = None
 
     def all(self) -> list[dict]:
         return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM registry ORDER BY rowid")]
@@ -372,6 +389,27 @@ class Hub:
         self.tasks[key] = asyncio.create_task(self._run_modeling(key, trigger, str(p["sha"])))
         return p
 
+    async def _native_modeling(self, data: dict) -> dict:
+        profile = profile_from_config(self.cfg)
+        if not profile.configured or not profile.model:
+            raise ValueError("模型网关未配置，无法使用内置架构建模")
+        if self._model is None:
+            self._model = build_model_client(profile)
+        token = ""
+        token_file = self.policy.get("token_file")
+        if token_file:
+            token = Path(token_file).read_text(encoding="utf-8").strip()
+        return await modeling.model_repository(
+            self._model,
+            profile.model,
+            repository=data["repository"],
+            branch=data["branch"],
+            sha=data["sha"],
+            api_base=str(self.policy.get("api_base") or "https://api.github.com"),
+            token=token,
+            checkout=str(data.get("checkout") or ""),
+        )
+
     async def _run_modeling(self, key: str, trigger: str, sha: str) -> None:
         error = ""
         snapshot: dict = {}
@@ -384,7 +422,11 @@ class Hub:
             checkout = self.checkout_for(p)
             if checkout:
                 data["checkout"] = checkout
-            raw = await invoke({"command": self.modeling["command"]}, data)
+            command = (self.modeling or {}).get("command")
+            if command:
+                raw = await invoke({"command": command}, data)
+            else:
+                raw = await self._native_modeling(data)
             if isinstance(raw.get("sha"), str) and raw["sha"] != sha:
                 raise ValueError("分支已更新，请重新建模")
             files = raw.get("files")
