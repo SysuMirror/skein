@@ -208,3 +208,12 @@ def test_validate_diagram_accepts_er_relationship_cardinality_braces():
     broken = source.replace("    TEXT id PK\n  }\n", "    TEXT id PK\n", 1)
     with pytest.raises(ValueError, match="花括号没有成对闭合"):
         modeling._validate_diagram(path, {"source": broken})
+
+
+def test_validate_diagram_rejects_click_in_state_and_sequence():
+    state = "stateDiagram-v2\n  [*] --> A\n  click A href \"./flow-x.mmd\" \"说明\"\n  A --> [*]\n"
+    with pytest.raises(ValueError, match="不支持 click"):
+        modeling._validate_diagram("impl/state-x.mmd", {"source": state})
+    sequence = "sequenceDiagram\n  A->>B: 调用\n  click A href \"./flow-x.mmd\" \"说明\"\n"
+    with pytest.raises(ValueError, match="不支持 click"):
+        modeling._validate_diagram("impl/seq-x.mmd", {"source": sequence})

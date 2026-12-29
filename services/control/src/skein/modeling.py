@@ -134,9 +134,10 @@ DIAGRAM_SYSTEM = """\
   不要把说明文字塞进方框。
 - 源码是唯一事实来源：文档区可能落后于实现并描述已删除的功能。先核对源码区的路由、处理器与表结构，
   只写当前源码可验证的结构、状态与流程；文档提到的功能若源码中不存在，不要绘制，也不要在批注里提及。
-- 只可为真实节点添加下钻跳转，且目标必须在本次图谱清单内：
+- 只可为真实节点添加下钻跳转，且目标必须在本次图谱清单内（仅 flowchart 与 classDiagram 支持 click）：
   flowchart：click NodeId href "./flow-login.mmd" "下钻说明"
   classDiagram：click ClassId href "./impl/schema-x.mmd" "说明"
+  stateDiagram-v2 与 sequenceDiagram 不支持 click，禁止写 click 行；关联其他图请写在批注正文中。
 - 可在文件末尾写 1–3 条批注，严格按此格式：
   %% @review id=r1 author=ai:architect kind=proposal status=open targets=<节点ID或diagram> | <一句话设计取舍或风险>
   kind 只能用 proposal、question、design、impl、drift、commonality、accidental；只写源码可验证的事实。
@@ -521,6 +522,10 @@ def _validate_diagram(path: str, parsed: dict) -> str:
             raise ValueError(
                 f"{path}: 状态图注解要写成 note right of 状态名 / 正文 / end note 的块形式"
             )
+        if re.search(r"^\s*click\s+", text, re.MULTILINE):
+            raise ValueError(f"{path}: 状态图不支持 click 语法，请改用批注说明关联关系")
+    if kind == "SEQUENCE" and re.search(r"^\s*click\s+", text, re.MULTILINE):
+        raise ValueError(f"{path}: 时序图不支持 click 语法，请改用批注说明关联关系")
     if kind in ("CLASS", "DATA", "DOMAIN"):
         depth = 0
         er = first.startswith("erdiagram")
