@@ -525,6 +525,8 @@ def _normalize_source(raw: str) -> str:
     text = text.strip()
     if "\n" not in text and "\\n" in text:
         text = text.replace("\\n", "\n")
+    if '\\"' in text:
+        text = text.replace('\\"', '"')
     return text.strip()
 
 

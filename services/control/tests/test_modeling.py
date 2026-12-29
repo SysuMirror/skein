@@ -288,3 +288,9 @@ def test_validate_diagram_rejects_unbalanced_flowchart_node_shape():
         '  Check -->|"是"| Done(["已加入部门"])\n'
     )
     assert modeling._validate_diagram("impl/flow-决策.mmd", {"source": good}) == good.strip()
+
+
+def test_validate_diagram_unescapes_double_escaped_quotes():
+    raw = 'classDiagram\n  class A {\n    +x\n  }\n  A \\"1\\" --> \\"*\\" B : 关联\n'
+    cleaned = modeling._validate_diagram("领域概念.mmd", {"source": raw})
+    assert 'A "1" --> "*" B : 关联' in cleaned
