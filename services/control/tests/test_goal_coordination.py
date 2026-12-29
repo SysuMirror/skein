@@ -371,10 +371,30 @@ def test_queue_reuses_the_same_check_and_requires_human_before_implementation(co
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("malformed", ["invalid JSON", {"relation": "conflict"}])
+def test_comparison_repairs_a_broken_envelope_once_before_dispatch(core, malformed):
+    first, second = pair(core)
+    core.model_client.outputs.extend([malformed, {"checks": [conflict(first)]}])
+    result = dispatch(core, second)
+    assert core.model_client.calls == 2 and result["plan_approval"] == "human"
+    overlap, = core.work_overlaps(second["id"])
+    assert overlap["kind"] == "intent" and overlap["code"] == first["code"]
+
+
+def test_failed_comparison_format_repair_stays_at_human_review(core):
+    _, second = pair(core)
+    core.model_client.outputs.extend(["broken", "still broken"])
+    assert dispatch(core, second)["plan_approval"] == "human"
+    overlap, = core.work_overlaps(second["id"])
+    assert overlap["kind"] == "unverified" and "格式" in overlap["reason"]
+    assert core.model_client.calls == 2
+
+
 def test_missing_timeout_result_never_falls_through(core, monkeypatch):
     first, second = pair(core)
     monkeypatch.setattr(coordination, "TIMEOUT", 0)
     assert dispatch(core, second)["plan_approval"] == "human"
+    assert "超时" in core.work_overlaps(second["id"])[0]["reason"]
     assert core.store.get_work(first["id"])["status"] == "review"
 
 

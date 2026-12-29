@@ -8,7 +8,7 @@ from typing import Any
 
 from skein.agent.models import goal_fields
 from skein.agent.store import AgentStore, ConflictError
-from skein.llm import ChatModel, parse_json_object
+from skein.llm import ChatModel, complete_json
 
 MAX_PEERS = 8
 MAX_GOAL_CHARS = 16_000
@@ -25,10 +25,14 @@ Different controls, user groups or modes can have different defaults. Use uncert
 a plausible contradiction cannot be resolved from the evidence.
 g0 is the title, g1 is the summary, g2 onward are acceptance criteria. Prefer the
 most specific observable requirements. Cite their exact keys in current and peer.
-Return only JSON {"checks":[...]} with one row per peer. Allowed examples:
-{"code":"W-...","relation":"conflict","current":"g2","peer":"g3"}
-{"code":"W-...","relation":"compatible","current":"g2","peer":"g2","basis":"disjoint_conditions"}
-{"code":"W-...","relation":"uncertain"}
+Return a single JSON object with one checks array. Include exactly one row per peer.
+For example, the response to three different peers could be:
+{"checks":[
+ {"code":"W-111111","relation":"conflict","current":"g2","peer":"g3"},
+ {"code":"W-222222","relation":"compatible","current":"g2","peer":"g2","basis":"disjoint_conditions"},
+ {"code":"W-333333","relation":"uncertain"}
+]}
+Use the actual peer codes from the input.
 Compatibility requires one basis: same_outcome, independent_effects or disjoint_conditions.
 Different delivery stages are never a basis. Do not add explanations or invent evidence keys."""
 
@@ -100,21 +104,31 @@ async def _compare(
             {"current": current, "peers": pending}, ensure_ascii=False,
         )},
     ]
-    try:
-        response = await asyncio.wait_for(client.complete(model, messages), timeout=TIMEOUT)
-        data = parse_json_object(response.content) or {}
+    def validate(data: dict) -> list:
         rows = data.get("checks")
-        if not isinstance(rows, list) or set(data) != {"checks"}:
-            rows = []
-    except Exception:  # noqa: BLE001 - model failures must not open the gate or leak response data
-        rows = []
+        if set(data) != {"checks"} or not isinstance(rows, list):
+            raise ValueError("expected a single checks array")
+        return rows
+
+    failure = "需求比对未返回该任务的唯一结论，请人工核对。"
+    try:
+        # Initial comparison and any format repair share one deadline. Never
+        # retry a well-formed verdict just because its evidence was insufficient.
+        result = await asyncio.wait_for(complete_json(client, model, messages, validate=validate), TIMEOUT)
+        rows = result.value
+    except asyncio.TimeoutError:
+        failure, rows = "需求比对超时，请人工核对。", []
+    except ValueError:
+        failure, rows = "需求比对结果格式无效，请人工核对。", []
+    except Exception:  # noqa: BLE001 - never leak gateway responses or open the gate
+        failure, rows = "需求比对服务暂不可用，请人工核对。", []
     for peer in peers:
         code = peer["code"]
         if code in pending:
             matches = [r for r in rows if isinstance(r, dict) and r.get("code") == code]
             checks[peer["id"]] = (
                 _verdict(matches[0], current, pending[code]) if len(matches) == 1
-                else _unknown("未取得有效的需求比对结果。")
+                else _unknown(failure)
             )
     return checks
 
