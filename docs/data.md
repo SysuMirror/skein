@@ -106,6 +106,10 @@ discard the old schema (or restore a backup into a fresh one) and start fresh.
   to a gzip JSON snapshot (`mysql-<stamp>.json.gz` + `.sha256`) using the documented
   `SKEIN_MYSQL_*` settings; `restore-mysql.py` verifies the manifest and recreates the DDL
   and rows (`--confirm` required). Both scripts support `--prefix` for a partial drill.
+  `--include-dir` (or `SKEIN_BACKUP_INCLUDE_DIRS`) additionally archives persistent
+  directories such as the deployment checkpoint directory (`CKPT_DIR`) in a companion
+  `.files.tar.gz`; its sha256 is in the same manifest and restore validates every path stays
+  inside the recorded include directories before extracting.
 - Back up before schema-changing deploys. A backup belongs on a separate persistent path;
   do not copy a live SQLite WAL file directly. In container/pod deployments schedule the
   backup with a persistent supervisor program, not an ephemeral container crontab.

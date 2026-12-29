@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import sys
+import tarfile
 import time
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,7 @@ def _like_prefix(prefix: str) -> str:
     return escaped + "%"
 
 
-def backup(prefix: str = "") -> Path:
+def backup(prefix: str = "", include_dirs: list[str] | None = None) -> Path:
     conn = _connect()
     try:
         cur = conn.cursor()
@@ -75,10 +76,16 @@ def backup(prefix: str = "") -> Path:
         if not tables:
             print("skip backup: no tables to snapshot", file=sys.stderr)
             return Path()
+        dirs = [
+            str(Path(directory).resolve())
+            for directory in (include_dirs or [])
+            if directory and Path(directory).is_dir()
+        ]
         dump: dict[str, Any] = {
             "format": 1,
             "database": os.environ.get("SKEIN_MYSQL_DATABASE", ""),
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "include_dirs": dirs,
             "tables": {},
         }
         for table in tables:
@@ -111,9 +118,18 @@ def backup(prefix: str = "") -> Path:
         json.dump(dump, handle, ensure_ascii=False, separators=(",", ":"))
     os.chmod(tmp, 0o600)
     tmp.replace(out)
-    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    manifest_lines = [f"{hashlib.sha256(out.read_bytes()).hexdigest()}  {out.name}"]
+    if dump["include_dirs"]:
+        files_out = dest / f"mysql-{stamp}.files.tar.gz"
+        files_tmp = files_out.with_suffix(files_out.suffix + ".tmp")
+        with tarfile.open(files_tmp, "w:gz") as archive:
+            for directory in dump["include_dirs"]:
+                archive.add(directory, arcname=directory.lstrip("/") or ".")
+        os.chmod(files_tmp, 0o600)
+        files_tmp.replace(files_out)
+        manifest_lines.append(f"{hashlib.sha256(files_out.read_bytes()).hexdigest()}  {files_out.name}")
     manifest = dest / f"mysql-{stamp}.sha256"
-    manifest.write_text(f"{digest}  {out.name}\n", encoding="utf-8")
+    manifest.write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
     os.chmod(manifest, 0o600)
     keep_days = int(os.environ.get("SKEIN_BACKUP_DAYS", "7") or "7")
     cutoff = time.time() - keep_days * 86400
@@ -127,8 +143,15 @@ def backup(prefix: str = "") -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default=os.environ.get("SKEIN_BACKUP_TABLE_PREFIX", ""))
+    parser.add_argument("--include-dir", action="append", default=[])
     args = parser.parse_args()
-    backup(prefix=args.prefix.strip())
+    dirs = list(args.include_dir)
+    dirs.extend(
+        part.strip()
+        for part in os.environ.get("SKEIN_BACKUP_INCLUDE_DIRS", "").split(",")
+        if part.strip()
+    )
+    backup(prefix=args.prefix.strip(), include_dirs=dirs)
     return 0
 
 

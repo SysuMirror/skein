@@ -161,8 +161,11 @@ python -I deploy/scripts/restore-mysql.py --backup-dir /var/lib/skein/backups --
 
 `backup-mysql.py` stores each table's `SHOW CREATE TABLE` DDL and non-generated rows;
 `restore-mysql.py` verifies the manifest, recreates tables, and reinserts rows. Both accept
-`--prefix` for a partial drill. In a container/pod, schedule them with a persistent
-supervisor program rather than an ephemeral container crontab.
+`--prefix` for a partial drill. `backup-mysql.py --include-dir DIR` (repeatable, or comma
+separated in `SKEIN_BACKUP_INCLUDE_DIRS`) also archives application state directories such
+as the deployment's `CKPT_DIR` in a companion `.files.tar.gz`, verified by the same sha256
+manifest and restored by `restore-mysql.py`. In a container/pod, schedule them with a
+persistent supervisor program rather than an ephemeral container crontab.
 
 ## Self-checks
 

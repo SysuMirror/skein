@@ -14,8 +14,9 @@ All notable changes to this project are documented here. The format follows
   translation, per-project table prefixes (`p_<hash>_`), generated columns for partial
   unique constraints, and fresh schema v2 DDL. SQLite stays the default for local and
   offline use. `deploy/scripts/backup-mysql.py` / `restore-mysql.py` provide logical snapshots
-  with sha256 manifests and restore verification; docs/data.md documents the storage layers,
-  memory scopes and backup boundaries.
+  with sha256 manifests and restore verification, including optional `--include-dir`
+  archives for persistent deployment state such as `CKPT_DIR`; docs/data.md documents the
+  storage layers, memory scopes and backup boundaries.
 - **Unified model access layer.** `skein/llm/` is now a layered package: `profile.py`
   (one `ModelProfile` from `SKEIN_MODEL_PROTOCOL`, `SKEIN_LLM_BASE`, `SKEIN_LLM_KEY`,
   `SKEIN_AGENT_MODEL`, role overrides), `clients.py` (`OpenAICompatModel` default and

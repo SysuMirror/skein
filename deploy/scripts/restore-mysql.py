@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -58,14 +59,24 @@ def _latest(directory: Path) -> Path:
 
 def _verify(snapshot: Path) -> None:
     manifest = snapshot.with_name(snapshot.name.replace(".json.gz", ".sha256"))
-    if manifest.is_file():
-        parts = manifest.read_text(encoding="utf-8").split()
-        expected = parts[0] if parts else ""
-        actual = hashlib.sha256(snapshot.read_bytes()).hexdigest()
-        if expected != actual:
-            raise SystemExit("backup checksum mismatch")
-    else:
+    if not manifest.is_file():
         print(f"warning: no manifest for {snapshot.name}", file=sys.stderr)
+        return
+    lines = [line.strip() for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
+    checked = 0
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        expected, name = parts[0], " ".join(parts[1:])
+        target = manifest.parent / name
+        if not target.is_file():
+            raise SystemExit(f"backup file missing: {name}")
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"backup checksum mismatch: {name}")
+        checked += 1
+    if not checked:
+        raise SystemExit("empty backup manifest")
 
 
 def restore(snapshot: Path, prefix: str, confirm: bool) -> None:
@@ -79,10 +90,15 @@ def restore(snapshot: Path, prefix: str, confirm: bool) -> None:
         for name, data in dump["tables"].items()
         if not prefix or str(name).startswith(prefix)
     }
-    if not tables:
+    include_dirs = [str(Path(item).resolve()) for item in (dump.get("include_dirs") or [])]
+    files_archive = snapshot.with_name(snapshot.name.replace(".json.gz", ".files.tar.gz"))
+    if not tables and not include_dirs:
         raise SystemExit("backup does not contain the requested tables")
     if not confirm:
-        print(f"would restore {len(tables)} tables from {snapshot}; pass --confirm to execute")
+        print(
+            f"would restore {len(tables)} tables and {len(include_dirs)} dirs from {snapshot};"
+            " pass --confirm to execute"
+        )
         return
     conn = _connect()
     try:
@@ -108,6 +124,19 @@ def restore(snapshot: Path, prefix: str, confirm: bool) -> None:
             print(f"restored {table} ({len(rows)} rows)")
     finally:
         conn.close()
+    if include_dirs and files_archive.is_file():
+        allowed = [Path(directory) for directory in include_dirs]
+        with tarfile.open(files_archive, "r:gz") as archive:
+            members = archive.getmembers()
+            for member in members:
+                name = member.name.lstrip("./")
+                if not name or name.startswith("/") or ".." in Path(name).parts:
+                    raise SystemExit(f"unsafe path in backup archive: {member.name}")
+                target = Path("/") / name
+                if not any(target == root or root in target.parents for root in allowed):
+                    raise SystemExit(f"archive path outside included dirs: {member.name}")
+            archive.extractall(path="/", members=members)
+        print(f"restored {len(include_dirs)} dirs from {files_archive.name}")
 
 
 def main() -> int:
