@@ -113,13 +113,13 @@ same decision ledger.
 | `middlewares.py` | Pure ASGI middleware: request-body limit (413) and same-site cookie guard |
 | `background.py` | `TaskSupervisor`: background loops are cancelled and awaited at shutdown |
 | `logbuf.py` | In-process log ring (`GET /internal/logs`) and optional JSON line format |
-| `metrics.py` | Prometheus text counts rendered from the store snapshot |
+| `metrics.py` | Prometheus counts from the store and in-process activity gauges used during [deployment](deployment.md) |
 | `agent/models.py` | Minimal vocabulary: work/session/report/submission/event statuses, snapshots, acceptance/scope cleaners, `check_scope`, `effective_verification`, `MAX_AUTONOMOUS_LAUNCHES` |
 | `agent/coordination.py` | Cross-file goal comparison, bounded inputs, evidence references and a final check after model calls |
 | `agent/store.py` | Shared store (`SCHEMA_VERSION = 2`, fresh-only) for `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`, `work_projects` (work target project/repository), `work_plan_approval` (human or router plan approval), `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `submission_targets` (frozen delivery obligation), `memories`, `decisions`, `turns`, `watchdog_findings`, `agent_meta`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; session merge/split moves works, thread links and memories |
 | `agent/context.py` | Bounded Router context bundle (`events`, `threads`, `messages`, executable `projects`, focus `sessions`, `works`, `open_reports`, visible-scope `memories`, `recent_decisions`, `refs`, `budget`, `truncated`) with deterministic clipping; focus sessions (≤3) expand goal/summary/works/memory, payloads clip to 600 chars keeping small keys |
 | `agent/prompts.py` | The Router prompt covers session layers, routing precedence, the JSON envelope (`replies` + `actions`), target selection from `context.projects`, clarification via `ask_user`, subscriptions, read-only tools, proactive feedback and memory rules |
-| `agent/router.py` | Claims a batch (≤8) or an individual plan choice, executes actions and records replies and results. Model turns can repair empty/prose replies once and use `search` / `inspect` / `recall` (≤2 rounds, ≤4 each). Failed turns requeue with backoff and escalate after five attempts. |
+| `agent/router.py` | Claims a batch (≤8) or an individual plan choice, binds writes to their source and target, resumes interrupted work creation and records results. Model turns can repair empty/prose replies once and use `search` / `inspect` / `recall` (≤2 rounds, ≤4 each). Failed turns requeue with backoff and escalate after five attempts. |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
 | `agent/reviewer.py` | Dedicated read-only acceptance agent, changed-line citations and policy checks |
 | `agent/cases.py` | Designs, cross-checks and freezes independent examples. Repeats observed failures before repair. |
@@ -142,39 +142,44 @@ Event types: `message` (a person's chat message), `trigger` (an external channel
 and `notice` project into `messages` in the same transaction) and `tick` (Pulse's
 deterministic overdue reminder, at most one pending per thread).
 
-**Routing precedence.** Explicit `to_router` (console default or `/router` prefix) always goes
-to the Router. Direct follow-ups go to the live subscribed workers in the specified
-`target_project`. With no target, direct delivery covers all active subscriptions.
+**Routing precedence.** Explicit `to_router` (console default or `/router` prefix), investigations
+and plan requests go to the Router. Direct follow-ups reach only live subscribed workers
+whose work originated in this conversation. A selected `target_project` narrows that set.
+Sharing a goal or seeing another conversation's work in history grants no direct delivery.
 The event becomes `done` with a `direct_through` decision listing the actual recipients.
 If no worker receives the message, it stays pending for the Router. The Router then decides project-session ownership: explicit
 `S-XXXXXX` code, attached session, `search`/`inspect`, or a new `create_session`; ambiguous
 messages call for clarification.
 
-**Choosing a repository.** The Router creates separate work items for distinct targets
-using `create_work.project` from `context.projects`. The console's direct work form uses
-`/api/session` and requires a selection when multiple targets exist. Both paths use
-`SuperAgent._select_runtime`. An explicit unknown target fails with `project_not_found`.
-With no explicit target, the core can reuse a single target from the session's recent
-work or select the only named or runnable target. Ambiguity raises `project_required`.
-With no named targets the environment supplies the default runtime.
+**Choosing a repository.** A message can span repositories when no target is selected.
+The Router creates one work item per target from `context.projects`. With a selection,
+`create_work` inherits any omitted target and a conflicting target is refused. Actions
+on existing work, including subscription changes, must match the source conversation
+and any selected target. A batch with multiple requests requires the source event ID
+on each work action, even when the targets coincide.
+
+The direct work form and the Router use `SuperAgent._select_runtime`. An unknown
+project fails with `project_not_found`. Omitting the project selects the only named
+runtime, uses the environment default when none is named, or raises `project_required`
+when several are available.
 
 When the repository or intent is unclear, the Router can use `ask_user`. Answering
 `POST /internal/agent/questions/{question_id}/answer` posts a new message to the
-conversation. Submission review still requires a separate human decision.
+conversation with the original target. Submission review requires a separate human decision.
 
 Each open human-gated plan has one card derived from its worker event and report.
 The report determines the card identity, so a revision starts with a fresh choice and draft.
-A free-form message can authorize a human plan decision only when one plan was waiting
-in that thread at intake and the target and any explicit work codes match it.
-Multiple pending plans require individual card or work-detail decisions.
+Only an explicit choice on that card or a signed-in report decision in work detail can
+approve, return or reject a human-gated plan. Free text has no approval authority, even
+when only one plan is waiting. A plan outside the allowed scope cannot be approved.
 The Router claims a signed-in card answer individually and applies
 one `decide_report` through the usual permission checks and decision ledger. Other
 events remain queued. Returning a plan preserves the work, its rules and its worker.
 Changing those rules requires a separate confirmation.
 
 ```text
-Conversation → shared queue → Router ┬─ free text → model actions ───────┐
-                                    └─ plan card → bound decision ────┴→ shared ledger
+Conversation → shared queue → Router ┬─ free text → scoped actions ──────┐
+                                    └─ plan card → report decision ────┴→ shared ledger
 Work → pending submission + revision → sandbox → human review → optional integration
 ```
 
@@ -190,9 +195,9 @@ an event becomes `failed` (system `notice` events keep retrying), one `notice` t
 Router to explain the failure to the client, and `event_failed` lands in the ledger.
 `POST /internal/agent/events/{id}/retry` returns a failed event to the queue with a fresh
 attempt budget and supersedes its still-pending failure notice. Turns are serialized by one
-lock. When a side-effect action fails (outside the budget refusal, which already emits its
-own notice), the core queues one system notice and conversation message so the next turn can
-correct or explain the failure instead of leaving a false success reply.
+lock. Missing or conflicting source, target or human choice calls for clarification
+without an automatic retry notice. Other failed side effects queue a notice and a
+conversation message so the next turn can correct or explain the failure.
 
 **Proactive feedback.** Workers can report `plan`, `progress`, `concern`, `proposal` or
 `blocker` while running. The Router scans open reports, pending submissions, failures and
@@ -220,8 +225,11 @@ serializing unrelated work. A path match alone cannot prove a conflict in intent
 Integration and release share one lock per repository within the control process.
 Each runtime limits its own live runs (default 2). The default runtime reads
 `SKEIN_AGENT_MAX_CONCURRENT`, and Hub runtimes use their profile's `agent.max_concurrent`.
-When a target is full its work waits in `queued`. Queue promotion skips targets without
-capacity. Dispatch returns scope `overlap_with` hints and submissions carry `base_sha`.
+The same cap covers dispatch, plan approvals and revisions, returned submissions and
+follow-ups. At capacity, a decision is recorded and the work waits in `queued`. The
+original session stays `waiting` for a plan or `submitted` for a returned submission.
+Promotion skips full targets and resumes that session with its pending instructions
+when a slot opens. Dispatch returns scope `overlap_with` hints and submissions carry `base_sha`.
 
 **Plan-first and review gates.** Complex work sets `plan_first=True`: the worker submits a
 `kind='plan'` report; the work and session wait; only after Router or human approval does the
@@ -362,14 +370,19 @@ This heuristic never determines the verdict. Approval remains human.
 
 ### Worker runs are background tasks
 
-Dispatch, an approved or revised plan, a returned submission and a steer only start a
-tracked asyncio task, so one Router turn keeps answering events while employees work. The
+Worker runs are tracked asyncio tasks, so the Router can answer events while workers run. The
 outcome returns through the same event stream. A failed run closes open reports, marks the
 session `failed`, returns the work to `open` and tells the Router with the consecutive
 failure count. `cancel_work` stops a run without counting a failure and works for `queued`
-items too. At startup `recover()` requeues interrupted turns, fails lost active sessions,
-keeps `queued` works and queued inbox rows, and `run_forever` drains the queue continuously,
-sleeping on an async wake event.
+items too. Shutdown gives the current Router turn a short window to finish. At startup
+`recover()` requeues interrupted events, fails lost active sessions and keeps queued
+work and inbox rows. The background loop promotes work as capacity becomes available.
+
+Each Router-created work item and its dispatch intent are saved together with the
+remaining creation requests for that event. On retry after a committed creation, the
+Router reuses the saved work, checks whether its initial dispatch is still due and
+revalidates only the remaining `create_work` actions. This recovery path never replays
+approval, cancellation, steering or delivery actions.
 
 ### Autonomy is bounded
 
@@ -412,7 +425,7 @@ different version. Startup does not merge historical per-project databases.
 
 | Object | States |
 | --- | --- |
-| Work | `open` → `queued` (capacity full) → `active` → `waiting` (plan) → `review` (submitted) → `done` / `cancelled`; a failed worker returns it to `open`; a rejected plan or submission cancels it |
+| Work | `open` → `active` → `waiting` (plan) or `review` (submitted) → `done` / `cancelled`. New and resumed runs may wait in `queued`. A failed worker returns the work to `open`. |
 | Worker session | `active`, `waiting`, `submitted`, `released`, `failed` |
 | Worker inbox | queued `steer`/`direct` rows, delivered, dropped on cancel |
 | Report | `open`, `approved`, `rejected`, `revising` |
@@ -423,9 +436,9 @@ different version. Startup does not merge historical per-project databases.
 
 ## Roles and gates
 
-The person is the client and the only final gate. The Router may approve or return plans
-within its budget, assign work, answer, remember and escalate; it never approves a
-submission, cancels only when asked or clearly obsolete, and never merges.
+Only a person can accept a submission. The Router may decide plans assigned to it
+within its budget, assign work, answer, remember and escalate. It cannot decide a
+human-gated plan on its own, approve a submission or merge a branch.
 
 | Permission | Member | Admin / Owner | Machine token |
 | --- | --- | --- | --- |

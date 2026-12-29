@@ -26,15 +26,24 @@
   `access.py`: `read`, `work.file`, `work.operate`, `work.review`, `agent.chat`,
   `memory.manage`, `project.manage`, `project.logs`.
 - **Routing.** The console sends to 调度助手 (Router) by default, setting `to_router: true`. When
-  there are live subscriptions, the composer can send one follow-up to all subscribed
-  workers. The API default for other clients is unchanged.
+  there are live subscriptions, the composer can send a follow-up to workers from this
+  conversation. Selecting a project narrows delivery and Router actions to that target.
+  Investigation and plan requests always go to the Router.
+- **Drafts.** Text and mode belong to a conversation and target. Clearing a target
+  can carry the current draft into the unselected view if that draft slot is empty.
+  Existing drafts are preserved.
 - **Trace.** The thread response includes tasks originating in this conversation or linked
   through live subscriptions. Sharing a project alone does not add another conversation's
   tasks. Execution numbers follow worker session creation order within each task. The
   timeline is newest first. Records without a matching worker session stay in 全部记录.
+- **Decisions.** To decide a human-gated plan, choose an action on its card or in work
+  detail. Free text cannot approve it. A queued approval or return has been recorded
+  and is waiting for worker capacity. Check the resulting status if the base changed.
 - **Gates are visible.** Approving a submission whose effective verification failed or whose
   changed files violate scope requires checking 「越过门禁通过」 and writing a note; the
   ledger records `gate_overrides`. By default approval records the verdict only.
+  Projects with [integration enabled](delivery.md) merge the tested revision on
+  approval. Release requires separate confirmation.
 - **Async replies.** The console reloads the conversation after a send, polls more
   frequently for up to 30 seconds while waiting for the Router, and pauses background
   polling in hidden tabs. Reading older messages keeps the current scroll position.
@@ -45,7 +54,9 @@
 - **Architecture.** The 项目 page polls `/architecture` only while modeling is running
   (1.5 s) and stops on tab hide or unmount. A work that changed architecture is listed in
   the project's 工单架构改动 and links to its work detail; the work detail shows its target
-  project. The 项目 page shows each project's execution state and lets an administrator
+  project. Work detail reuses diagrams only for the same work, submission and revision.
+  It discards stale responses. Use 刷新任务 to retry after an error.
+  The 项目 page shows each project's execution state and lets an administrator
   enable or retry an authorized execution connection; its 与调度助手对话 button opens the
   same global conversation list (no project is bound to a conversation).
 

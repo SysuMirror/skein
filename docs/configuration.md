@@ -87,7 +87,7 @@ agents. Only the base URL, key, model and (optionally) the protocol are needed.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `SKEIN_MODEL_PROTOCOL` | `openai` | Wire protocol of the unified model layer: `openai` (Chat Completions, the default) or `anthropic` (Messages). The same choice selects the worker environment names (`OPENAI_*` or `ANTHROPIC_*`) |
-| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key. For `openai`, any `/chat/completions` endpoint (a trailing slash or full `/chat/completions` suffix is accepted); for `anthropic`, any `/v1/messages` endpoint (a full `/v1/messages` suffix is accepted). Without them (or without `SKEIN_AGENT_MODEL`) every Router turn reports an error and events wait for a retry. Reasoning models that stop at the token limit with no visible content are retried once with a larger budget |
+| `SKEIN_LLM_BASE` / `SKEIN_LLM_KEY` | empty | Gateway address and key. For `openai`, any `/chat/completions` endpoint (a trailing slash or full `/chat/completions` suffix is accepted); for `anthropic`, any `/v1/messages` endpoint (a full `/v1/messages` suffix is accepted). Without them (or without `SKEIN_AGENT_MODEL`) model-driven turns fail and wait for a retry. Structured plan choices do not require a model turn. Reasoning models that stop at the token limit with no visible content are retried once with a larger budget |
 | `SKEIN_AGENT_MODEL` | empty | Model name used for Router turns and, unless overridden, reviews, summaries and workers |
 | `SKEIN_LLM_MAX_TOKENS` | `1200` | Output budget of one control-plane model call. A reasoning model spends it on thinking before the answer, so a budget that is too small returns an empty reply |
 | `SKEIN_LLM_EXTRA_BODY` | `{}` | JSON object merged into every control-plane model request, for example `{"thinking":{"type":"disabled"}}` when a gateway supports turning thinking off for short structured calls |
@@ -165,7 +165,7 @@ ships `local` (hygiene worktree), `container` (bind-mounted ephemeral container)
 | `SKEIN_AGENT_CASE_RUNNERS` | `{}` | Trusted JSON adapters for reviewer-designed checks, selected by changed paths. Requires review or repair mode. |
 | `SKEIN_AGENT_VERIFY_RULES` | `{}` | JSON object of named required checks selected by changed paths. Empty keeps the baseline-only policy |
 | `SKEIN_AGENT_VERIFY_TIMEOUT` | `300` | Seconds before the verification command is killed and recorded as failed |
-| `SKEIN_AGENT_MAX_CONCURRENT` | `2` | Maximum concurrent live worker runs; extra dispatched works wait as `queued` and are promoted FIFO as slots free. `1` is serial execution |
+| `SKEIN_AGENT_MAX_CONCURRENT` | `2` | Maximum live runs in the default runtime, including resumed plans, returned submissions and follow-ups. Excess work waits for capacity. `1` runs one worker at a time. Each Hub runtime uses its own `agent.max_concurrent`. |
 | `SKEIN_AGENT_CONTAINER_IMAGE` | empty | OCI image with the agent and verification tools; required for `container` |
 | `SKEIN_AGENT_CONTAINER_RUNTIME` | `docker` | Container CLI executable (`docker`, `podman`, ...) |
 | `SKEIN_AGENT_CONTAINER_NETWORK` | `none` | Container network mode; `none` keeps it offline unless you opt in |

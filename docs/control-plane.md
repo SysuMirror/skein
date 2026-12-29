@@ -18,7 +18,7 @@ in through providers and configuration.
 | `middlewares.py` | Pure ASGI middleware: request body limit (413) and same-site cookie guard |
 | `background.py` | `TaskSupervisor`: background loops cancelled and awaited at shutdown |
 | `logbuf.py` | In-process log ring and optional JSON line format |
-| `metrics.py` | Prometheus text counts rendered from the store snapshot |
+| `metrics.py` | Prometheus counts from the store and in-process activity gauges |
 | `llm/profile.py`, `llm/clients.py`, `llm/json_reply.py`, `llm/worker_env.py` | Unified model access layer: profile/config, OpenAI and Anthropic protocol adapters, shared JSON-reply retry/repair, and worker model environment derivation |
 | `agent/` | The Super Agent core (see [architecture.md](architecture.md)): `models.py`, `store.py`, `context.py`, `prompts.py`, `router.py`, `worker.py`, `local_driver.py`, `container_driver.py`, `remote_daemon_driver.py`, `daemon.py`, `service.py`, `api.py` |
 
@@ -31,7 +31,7 @@ token.
 | Method | Path | Requires | Purpose |
 | --- | --- | --- | --- |
 | GET | `/health/live`, `/health/ready` | — | Liveness; readiness probes the store |
-| GET | `/metrics` | — | Prometheus counts (works, sessions, reports, submissions, events, failed events, queued works, turns, uptime) |
+| GET | `/metrics` | — | Prometheus counts, including claimed events (`skein_events_processing`) and in-process activity (`skein_operations_active`). See [deployment checks](deployment.md). |
 | GET | `/api/session` | — | Configured provider and login/logout URLs; with a session, the user and permissions |
 | POST | `/api/session/logout` | — | Revoke the upstream session and return the logout URL |
 | GET | `/internal/logs` | `read` | Recent log records (`limit`, `level`, `component`) |
@@ -47,7 +47,8 @@ token.
 | GET | `/internal/agent/threads/{id}` | `read` | Conversation detail including messages, pending event count, projects, active subscriptions and a compact `works` index with worker sessions (`runs`) |
 | PATCH | `/internal/agent/threads/{id}` | `agent.chat` (signed-in) | Rename (`title`), archive or restore (`archived`) |
 | GET | `/internal/agent/threads/{id}/messages` | `read` | Message pagination (`limit`, `after`, `before`) |
-| POST | `/internal/agent/threads/{id}/messages` | `agent.chat` (signed-in) | Append a user message and enqueue its event; `202 {event_id, message_id, event}`; `to_router` bypasses subscriptions |
+| POST | `/internal/agent/threads/{id}/messages` | `agent.chat` (signed-in) | Append a message and return `202 {event_id, message_id, event}`. Optional `target_project` limits actions and direct delivery to that project in this conversation. `to_router`, `investigate` and `plan` bypass subscriptions. |
+| POST | `/internal/agent/questions/{question_id}/answer` | `agent.chat` (signed-in) | Answer a clarification or submit a structured choice for one open plan. The Router processes a plan choice separately from model turns. |
 | GET | `/internal/agent/sessions` | `read` | Project sessions (`?status=`, `?thread=`) with work/thread counts |
 | POST | `/internal/agent/sessions` | `work.operate` | Create a project session `S-XXXXXX` (`{title, goal?, thread_id?}`) |
 | GET | `/internal/agent/sessions/{ref}` | `read` | Project session detail: works, attached conversations, session memories |
@@ -80,21 +81,23 @@ Every JSON request body rejects unknown fields with 422. Domain errors map to 40
 `no_active_worker`), 422 (validation), 429 (`intake_rate_limited`) and 503 (worker driver
 unavailable, verification unsupported or chat whose event failed).
 
+Human-gated plans require a structured card choice or the report decision endpoint.
+Chat text cannot decide them. A successful plan decision or request for changes may
+return `work_status: "queued"` with `resumed: false`. The decision is saved and the
+original worker session will resume when capacity permits.
+
 ## Data
 
-One SQLite database (`SKEIN_DB`), WAL mode, written only by this process: `project_sessions`,
-`threads`, `thread_sessions`, `messages`, `events`, `works`, `worker_sessions`,
-`subscriptions`, `session_inbox`, `reports`, `submissions`, `memories`, `decisions`,
-`turns`, `watchdog_findings` and `agent_meta`. See [data.md](data.md): the schema is one
-fresh baseline (`SCHEMA_VERSION = 1`), and a database file written by another release is
-refused; there are no in-place upgrades — discard the old data directory.
+The control process is the sole writer to one SQLite database (`SKEIN_DB`) in WAL
+mode. See [storage boundaries and schema compatibility](data.md).
 
 ## Known limitations
 
 - **One worker session per work item, one live session at a time**; a submitted revision
   continues in the same session and worktree.
-- **No automatic merge**: approval records the verdict and releases the worktree; the
-  branch stays for a person to merge.
+- **Delivery depends on project configuration.** Approval records a verdict by default.
+  With [integration enabled](delivery.md), approval can merge the tested revision.
+  Releasing the integration tip requires separate confirmation.
 - **One replica.** SQLite with WAL is the single write point by design.
 - **No old-key compatibility**: a key that is not in `.env.example` is ignored.
 - **Local workers are hygiene, not a sandbox.** Use `container` (or more) when isolation is

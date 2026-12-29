@@ -37,7 +37,7 @@ install or restart a supervisor.
 ```text
 HTTP → persistent gateway → shared request lock → one control process
                                                       ↑
-hook → build → snapshot → preflight → exclusive lock → switch → readiness
+hook → build → snapshot → preflight → exclusive lock → switch → readiness + version
                                                       ↓ failure
                                                 restore previous
 ```
@@ -49,16 +49,31 @@ hook → build → snapshot → preflight → exclusive lock → switch → read
    credentials, storage, project worktrees and dependencies outside snapshots.
 2. Wrap the complete upstream exchange in `request_gate(root)` at the gateway.
    Wait before forwarding any request. Never replay a partially submitted operation.
-3. Set the private entrypoint to serialize publishers, run the build, stage a new
-   revision and verify the imports and checkout revision. Wait for idle workers and
-   an empty event queue. Call `activate` with a synchronous singleton restart, an
-   idle check and a readiness probe that goes directly to the backend. Probe both
-   `/health/ready` and `/console/`. Probing through the gateway would deadlock.
-4. The exclusive lock drains in-flight requests and rechecks for newly started work.
-   On startup failure the helper switches back before releasing waiting requests.
-   Set proxy timeouts above the cutover and rollback budgets. Retain the last good
-   release for rollback and prune older inactive copies. Database and dependency
-   changes need a separate backward-compatible migration plan.
+3. Serialize publishers, build and stage the revision, then verify imports and the
+   checkout revision. Call `activate` with a synchronous singleton `restart` and three
+   probes. `running()` identifies the actual process's resolved snapshot independently
+   of `current`. Return `None` only for a confirmed stop and raise on probe failure.
+   `ready()` checks both `/health/ready` and `/console/`. `metrics()` reads the raw
+   `/metrics` response. Probe the backend directly to avoid waiting on the gateway lock.
+4. The helper checks for activity before and after taking the exclusive request lock.
+   Retry a busy result (`BlockingIOError`). Investigate unreadable, duplicate, malformed
+   or missing required gauges before retrying. Each required gauge must be zero.
+
+   | Gauge | Activity |
+   | --- | --- |
+   | `skein_events_pending` | Events awaiting a turn |
+   | `skein_events_processing` | Events claimed by a turn |
+   | `skein_works_queued` | Work awaiting capacity |
+   | `skein_operations_active` | Occupied Router and work locks plus tracked worker runs |
+
+   Active work and session counts must also be zero when present. These signals
+   overlap. For the first upgrade only, `legacy` may name the exact running snapshot
+   missing both new gauges (`skein_events_processing` and `skein_operations_active`).
+5. After restart the helper checks both readiness and the serving snapshot before
+   updating `last-good`. On failure it attempts to restore the previous release under
+   the lock. If a publisher was interrupted with the server stopped, recovery requires
+   `last-good`. Retain that snapshot and set proxy timeouts above the cutover and
+   rollback budgets. Plan database and dependency migrations separately.
 
 ## Docker compose
 
@@ -84,7 +99,8 @@ sudo bash /opt/skein/deploy/scripts/install-control.sh
 2. writes the environment file (`/etc/skein/env`, mode 600, previous copy kept as
    `.bak-<ts>`), generating `SKEIN_TOKEN` if you did not supply one;
 3. installs `skein-control.service` from `deploy/systemd/` and starts it;
-4. adds the daily backup cron (03:17, 7 days kept);
+4. creates or updates the daily backup cron (03:17, 7 days kept), preserving other
+   entries and stopping on a crontab read error;
 5. checks `/health/live` and prints the configured authentication provider.
 
 **A normal deployment sets `SKEIN_REQUIRE_AUTH=1`** (the installer's default) and must
