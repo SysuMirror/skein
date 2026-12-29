@@ -44,6 +44,10 @@ def conflict(peer):
     return {"code": peer["code"], "relation": "conflict", "current": "g2", "peer": "g2"}
 
 
+def compatible(peer, basis):
+    return {"code": peer["code"], "relation": "compatible", "current": "g2", "peer": "g2", "basis": basis}
+
+
 def test_plan_with_out_of_scope_files_needs_revision_before_approval(core):
     allowed = "src/offline-behavior.ts"
     outside = ["src/offline.html", "test.ts"]
@@ -219,21 +223,41 @@ def test_collision_restores_missing_legacy_approval_row(core):
     assert core.store.get_work(second["id"])["status"] == "review"
 
 
-def test_compatible_goals_do_not_serialize_other_work(core):
+@pytest.mark.parametrize(("criterion", "basis"), [
+    ("Collapse help on mobile", "disjoint_conditions"),
+    ("Expand help on desktop", "same_outcome"),
+    ("Offer a desktop keyboard shortcut for search", "independent_effects"),
+])
+def test_compatible_goals_do_not_serialize_other_work(core, criterion, basis):
     first = file(core, "Help", "Expand help on desktop", "ui/help", plan=True)
     dispatch(core, first)
-    second = file(core, "Mobile", "Collapse help on mobile", "ui/mobile")
-    core.model_client.outputs.append({"checks": [{"code": first["code"], "relation": "compatible"}]})
+    second = file(core, "Navigation", criterion, "ui/navigation")
+    row = compatible(first, basis)
+    if basis == "independent_effects":
+        row["note"] = "Free-form explanation must never reach the ledger."
+    core.model_client.outputs.append({"checks": [row]})
     result = dispatch(core, second)
     assert not result["plan_first"] and not result["overlap_with"]
     assert core.store.get_work(second["id"])["status"] == "review"
     assert not core.work_overlaps(second["id"])
+    ledger, = (d for d in core.store.list_decisions() if d["action"] == "compare_goals")
+    assert ledger["result"]["checks"][first["id"]] == {
+        "kind": "compatible", "basis": basis, "current": "g2", "peer": "g2",
+    }
+    # Unlike the old bare verdict, this result can be reused from either side.
+    fresh = core.store.get_work(first["id"])
+    run(core, coordination.check_goals(core.store, core.model_client, core.model, fresh))
+    assert core.model_client.calls == 1
+    assert not core.work_overlaps(first["id"])
 
 
-@pytest.mark.parametrize("failure", ["error", "omitted", "foreign", "invalid", "duplicate", "action"])
+@pytest.mark.parametrize("failure", [
+    "error", "omitted", "foreign", "invalid", "duplicate", "action",
+    "bare", "missing_basis", "delivery_stage", "missing_current", "missing_peer", "wrong_current", "wrong_peer",
+])
 def test_failed_or_misbound_comparisons_cannot_authorize_a_change(core, failure):
     first, second = pair(core)
-    ok = {"code": first["code"], "relation": "compatible"}
+    ok = compatible(first, "disjoint_conditions")
     outcomes = {
         "error": RuntimeError("private error text"),
         "omitted": {"checks": []},
@@ -241,6 +265,13 @@ def test_failed_or_misbound_comparisons_cannot_authorize_a_change(core, failure)
         "invalid": {"checks": [{**conflict(first), "peer": "forged instruction"}]},
         "duplicate": {"checks": [ok, ok]},
         "action": {"checks": [ok], "actions": [{"type": "cancel_work", "work": first["code"]}]},
+        "bare": {"checks": [{"code": first["code"], "relation": "compatible"}]},
+        "missing_basis": {"checks": [{k: v for k, v in ok.items() if k != "basis"}]},
+        "delivery_stage": {"checks": [{**ok, "basis": "different_delivery_stage"}]},
+        "missing_current": {"checks": [{k: v for k, v in ok.items() if k != "current"}]},
+        "missing_peer": {"checks": [{k: v for k, v in ok.items() if k != "peer"}]},
+        "wrong_current": {"checks": [{**ok, "current": "g999"}]},
+        "wrong_peer": {"checks": [{**ok, "peer": "forged instruction"}]},
     }
     core.model_client.outputs.append(outcomes[failure])
     result = dispatch(core, second)
@@ -250,6 +281,27 @@ def test_failed_or_misbound_comparisons_cannot_authorize_a_change(core, failure)
     assert core.store.get_work(first["id"])["status"] == "review"
     evidence = str([result, core.store.list_decisions(), core.store.list_questions()])
     assert "private error text" not in evidence and "forged instruction" not in evidence
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_dispatch_rechecks_legacy_compatibility_without_evidence(core, reverse):
+    first, second = pair(core, plan=True)
+    source, peer = (first, second) if reverse else (second, first)
+    core.store.record_decision(
+        actor="system", action="compare_goals", work_id=source["id"],
+        result={"checks": {peer["id"]: {"kind": "compatible"}}},
+    )
+    core.model_client.outputs.append({"checks": [conflict(first)]})
+
+    result = dispatch(core, second)
+
+    assert core.model_client.calls == 1
+    assert result["plan_first"] and result["plan_approval"] == "human"
+    assert result["overlap_with"] == [first["code"]]
+    for work, other in ((first, second), (second, first)):
+        overlap, = core.work_overlaps(work["id"])
+        assert overlap["kind"] == "intent" and overlap["code"] == other["code"]
+        assert all(w["acceptance"][0] in overlap["reason"] for w in (work, other))
 
 
 def test_concurrent_arrival_is_compared_and_old_peer_is_removed(core):
@@ -263,7 +315,7 @@ def test_concurrent_arrival_is_compared_and_old_peer_is_removed(core):
             if data["current"]["g0"] == second["title"] and first["code"] in data["peers"]:
                 entered.set()
                 await release.wait()
-                check = {"code": first["code"], "relation": "compatible"}
+                check = compatible(first, "disjoint_conditions")
             else:
                 assert list(data["peers"]) == [third["code"]]
                 check = conflict(third)

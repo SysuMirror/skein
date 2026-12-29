@@ -227,6 +227,12 @@ subscription in this project and conversation is blocked unless explicitly reque
 queue promotion and plan review, matching concrete files require a human decision.
 Pending submissions supply their changed files. Broad or unknown scopes warn without
 serializing unrelated work. A path match alone cannot prove a conflict in intent.
+
+For different paths, compare the product outcomes as if both proposals were implemented.
+Planning and approval instructions belong in the summary, separate from functional
+acceptance criteria. A compatible verdict must cite a requirement from each work and
+identify matching outcomes, independent effects or disjoint conditions. Missing evidence
+requires human review. A new dispatch rechecks older compatibility claims without evidence.
 Integration and release share one lock per repository within the control process.
 Each runtime limits its own live runs (default 2). The default runtime reads
 `SKEIN_AGENT_MAX_CONCURRENT`, and Hub runtimes use their profile's `agent.max_concurrent`.

@@ -1995,7 +1995,7 @@ class AgentStore:
                 if source in subjects and other in ids:
                     checks[source, other] = check
                 if other in subjects:
-                    if check["kind"] == "intent":
+                    if "current" in check and "peer" in check:
                         check = {**check, "current": check["peer"], "peer": check["current"]}
                     checks[other, source] = check
         return rows, checks

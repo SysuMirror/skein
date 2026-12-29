@@ -301,6 +301,9 @@ For a clear goal, return one JSON object with just one create_work per requested
 "summary":"requirements and constraints","scope":{"allow":["path"],"deny":[]},
 "acceptance":["checkable outcome"]}]}
 Use valid JSON strings. Use Chinese corner quotes 「」 for quoted UI labels in Chinese.
+Acceptance describes the requested observable product behaviour IF approved and implemented.
+Keep planning, approval and delivery restrictions in summary. Do not invent requirements
+such as persistence, extra deliverables or additional alternatives.
 Keep explicitly named file paths exact. Never broaden a stated scope. Preserve constraints
 and alternatives to compare. Omit project only in a single workspace without projects.
 The server handles grouping, assignment and mandatory human approval. No other actions,
