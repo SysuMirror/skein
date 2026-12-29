@@ -346,17 +346,6 @@ export interface AgentWorkDetail {
   overlaps?: AgentWorkOverlap[];
 }
 
-export interface ArchitectureAnnotation {
-  id: string;
-  author: string;
-  kind: string;
-  status: string;
-  targets: string[];
-  message: string;
-  replies: { author: string; message: string; line?: number }[];
-  line?: number;
-}
-
 export interface ArchitectureNodeDiff {
   id: string;
   status: "added" | "modified";
@@ -440,12 +429,6 @@ export interface ArchitectureWorkItem {
   paths?: { path: string; kind: string; layer: string; file_status: string }[];
   submissions: number;
   updated_at: number;
-}
-
-export interface AgentChatResult {
-  reply: string;
-  thread_id: string;
-  event?: AgentEvent;
 }
 
 export interface AgentActionAck {
@@ -669,19 +652,6 @@ export function updateAgentThread(
   });
 }
 
-export function fetchAgentThreadMessages(
-  threadId: string,
-  params?: { limit?: number; after?: string; before?: string },
-): Promise<{ messages: AgentMessage[] }> {
-  return request<{ messages: AgentMessage[] }>(
-    withQuery(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
-      limit: params?.limit ?? 200,
-      after: params?.after,
-      before: params?.before,
-    }),
-  );
-}
-
 export function postAgentMessage(
   threadId: string,
   text: string,
@@ -690,13 +660,6 @@ export function postAgentMessage(
   return request(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
     method: "POST",
     body: JSON.stringify({ text, to_router: toRouter }),
-  });
-}
-
-export function sendAgentChat(message: string, threadKey = "primary"): Promise<AgentChatResult> {
-  return request<AgentChatResult>("/internal/agent/chat", {
-    method: "POST",
-    body: JSON.stringify({ message, thread_key: threadKey }),
   });
 }
 
@@ -716,29 +679,8 @@ export function fetchAgentSessions(params?: {
   );
 }
 
-export function createAgentSession(payload: {
-  title: string;
-  goal?: string;
-  thread_id?: string;
-}): Promise<{ session: AgentProjectSession }> {
-  return request<{ session: AgentProjectSession }>("/internal/agent/sessions", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
 export function fetchAgentSession(ref: string): Promise<AgentProjectSessionDetail> {
   return request<AgentProjectSessionDetail>(`/internal/agent/sessions/${encodeURIComponent(ref)}`);
-}
-
-export function updateAgentSession(
-  ref: string,
-  payload: { title?: string; goal?: string; status?: "active" | "archived" },
-): Promise<{ session: AgentProjectSession }> {
-  return request<{ session: AgentProjectSession }>(
-    `/internal/agent/sessions/${encodeURIComponent(ref)}`,
-    { method: "PATCH", body: JSON.stringify(payload) },
-  );
 }
 
 export function attachSessionThread(

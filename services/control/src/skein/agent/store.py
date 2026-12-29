@@ -928,13 +928,6 @@ class AgentStore:
         ).fetchone()
         return self._thread(row) if row is not None else None
 
-    def get_thread_by(self, channel: str, external_key: str) -> dict[str, Any] | None:
-        row = self._conn.execute(
-            "SELECT * FROM threads WHERE channel = ? AND external_key = ?",
-            (channel, external_key),
-        ).fetchone()
-        return self._thread(row) if row is not None else None
-
     def list_threads(self, *, limit: int = 50, include_archived: bool = False) -> list[dict[str, Any]]:
         where = "" if include_archived else " WHERE t.archived_at IS NULL"
         rows = self._conn.execute(
@@ -1349,14 +1342,6 @@ class AgentStore:
             "SELECT COUNT(*) AS total FROM events WHERE status = 'failed'"
         ).fetchone()
         return int(row["total"])
-
-    def pending_tick_event(self, thread_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute(
-            "SELECT * FROM events WHERE thread_id = ? AND type = ? AND status = 'pending'"
-            " ORDER BY created_at ASC LIMIT 1",
-            (thread_id, models.EVENT_TICK),
-        ).fetchone()
-        return self._event(row) if row is not None else None
 
     def claim_events(
         self, *, limit: int = 8, model: str = ""
@@ -2644,14 +2629,6 @@ class AgentStore:
             (work_id, session_id),
         ).fetchone()
         return float(row["latest"]) if row and row["latest"] is not None else 0.0
-
-    def get_turn(self, turn_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
-        if row is None:
-            return None
-        data = dict(row)
-        data["event_ids"] = _json_list(row["event_ids"])
-        return data
 
     def _resolve_memory_scope(self, conn: sqlite3.Connection, scope: str, scope_id: str) -> str:
         target = str(scope_id or "").strip()

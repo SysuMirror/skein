@@ -594,19 +594,10 @@ class MySQLCursor:
     def __init__(self, cursor: Any) -> None:
         self._cursor = cursor
         self._keys = [str(desc[0]) for desc in (cursor.description or [])]
-        self._rows: list[Row] | None = None
-
-    @property
-    def description(self) -> Any:
-        return self._cursor.description
 
     @property
     def rowcount(self) -> int:
         return int(self._cursor.rowcount)
-
-    @property
-    def lastrowid(self) -> int | None:
-        return self._cursor.lastrowid
 
     def _wrap(self, values: Sequence[Any]) -> Row:
         return Row(self._keys, values)
@@ -730,16 +721,6 @@ class MySQLConnection:
                 self._in_transaction = True
             elif start.startswith(("COMMIT", "ROLLBACK")):
                 self._in_transaction = False
-            return MySQLCursor(cursor)
-
-    def executemany(self, sql: str, seq: Sequence[Sequence[Any]]) -> MySQLCursor:
-        with self._lock:
-            query, _ = _translate_sql(sql, seq[0] if seq else None, self._tables)
-            cursor = self._conn.cursor()
-            try:
-                cursor.executemany(query, [tuple(row) for row in seq])
-            except self._pymysql.err.IntegrityError as exc:
-                raise IntegrityError(redact_text(str(exc))) from exc
             return MySQLCursor(cursor)
 
     def executescript(self, script: str) -> None:

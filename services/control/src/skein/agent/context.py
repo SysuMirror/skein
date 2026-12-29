@@ -78,21 +78,6 @@ def _clip_payload(payload: object, limit: int = MAX_EVENT_PAYLOAD) -> dict[str, 
     return out
 
 
-def _event_refs(payload: dict[str, Any]) -> dict[str, str]:
-    refs: dict[str, str] = {}
-    for key, name in (
-        ("work_id", "work_id"),
-        ("session_id", "worker_session_id"),
-        ("report_id", "report_id"),
-        ("submission_id", "submission_id"),
-        ("failed_event_id", "failed_event_id"),
-    ):
-        value = payload.get(key)
-        if isinstance(value, str) and value:
-            refs[name] = value
-    return refs
-
-
 def focus_session_ids(
     store: AgentStore,
     events: list[dict[str, Any]],
