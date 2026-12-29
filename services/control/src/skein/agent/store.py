@@ -558,6 +558,10 @@ class AgentStore:
         }
         try:
             data["work_code"] = str(row["work_code"] or "")
+            if data["kind"] == models.REPORT_PLAN and data["status"] == models.REPORT_OPEN:
+                warning = models.plan_scope_warning(data["proposal"], _json_object(row["work_scope"]))
+                if warning:
+                    data["scope_warning"] = warning
         except (IndexError, KeyError):
             pass
         return data
@@ -2565,7 +2569,7 @@ class AgentStore:
 
     def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
-            "SELECT r.*, w.code AS work_code FROM reports AS r"
+            "SELECT r.*, w.code AS work_code, w.scope AS work_scope FROM reports AS r"
             " JOIN works AS w ON w.id = r.work_id WHERE r.id = ?",
             (report_id,),
         ).fetchone()
@@ -2573,7 +2577,7 @@ class AgentStore:
 
     def list_open_reports(self, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT r.*, w.code AS work_code FROM reports AS r"
+            "SELECT r.*, w.code AS work_code, w.scope AS work_scope FROM reports AS r"
             " JOIN works AS w ON w.id = r.work_id"
             " WHERE r.status = 'open' ORDER BY r.created_at ASC, r.rowid ASC LIMIT ?",
             (models.bounded_limit(limit, 50, 200),),
@@ -2582,7 +2586,7 @@ class AgentStore:
 
     def list_reports_for_work(self, work_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT r.*, w.code AS work_code FROM reports AS r"
+            "SELECT r.*, w.code AS work_code, w.scope AS work_scope FROM reports AS r"
             " JOIN works AS w ON w.id = r.work_id"
             " WHERE r.work_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?",
             (work_id, models.bounded_limit(limit, 10, 50)),
@@ -2927,7 +2931,7 @@ class AgentStore:
     def open_plans(self, thread_id: str = "") -> list[dict[str, Any]]:
         """Use the original worker event and current waiting subjects as the authority."""
         rows = self._conn.execute(
-            "SELECT r.id AS report_id, r.summary, r.created_at, e.id AS event_id, w.thread_id,"
+            "SELECT r.id AS report_id, r.summary, r.proposal, r.created_at, e.id AS event_id, w.thread_id,"
             " w.id AS work_id, w.code AS work_code, w.title AS work_title,"
             " p.project, p.repository, a.approver"
             " FROM reports r JOIN works w ON w.id = r.work_id"
@@ -3025,7 +3029,9 @@ class AgentStore:
             work = self.get_work(plan["work_id"])
             overlaps = self.overlapping_works(work) if work else []
             prefix = models.coordination_note(overlaps, evidence=True)
-            form = models.plan_question(plan["work_code"], f"{prefix} {plan.pop('summary')}".strip())
+            warning = models.plan_scope_warning(_json_object(plan.pop("proposal")), work["scope"] if work else {})
+            prompt = " ".join(filter(None, [warning, prefix, plan.pop("summary")]))
+            form = models.plan_question(plan["work_code"], prompt)
             if for_answer in legacy and for_answer != question_id:
                 # A browser may still be showing an older, randomly named card.
                 # Its original choices must pass the same validation on answer.
@@ -3036,6 +3042,8 @@ class AgentStore:
                 ):
                     raise ValueError("invalid_plan_answer")
                 form["options"] = options
+            if warning:
+                form["options"] = [opt for opt in form["options"] if opt.get("decision") != "approve"]
             items.append({**plan, **form, "id": question_id})
         return sorted(items, key=lambda item: item["created_at"])
 

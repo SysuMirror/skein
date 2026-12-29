@@ -2936,6 +2936,11 @@ class SuperAgent:
             and kind == models.REPORT_PLAN and str(summary or "").strip()
         ):
             self._coordinate_work(work)
+            if (
+                models.plan_scope_warning(proposal or {}, work["scope"])
+                and not self.store.requires_plan_choice(work["id"])
+            ):
+                self.store.require_human_plan(work["id"])
         report, event = self.store.create_report(
             work_id=str(session["work_id"]),
             session_id=str(session_id),
@@ -3159,6 +3164,8 @@ class SuperAgent:
             self._coordinate_work(work)
         if autonomous and str(work.get("plan_approval") or "router") != "router":
             raise ConflictError("human_plan_approval_required")
+        if value == "approve" and models.plan_scope_warning(report["proposal"], work["scope"]):
+            raise ConflictError("plan_out_of_scope")
         runtime = self.runtime_for_work(work)
         driver = runtime.driver if runtime is not None else None
         if value != "reject" and driver is None:

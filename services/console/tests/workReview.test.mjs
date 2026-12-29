@@ -5,6 +5,8 @@ import { compileFunction } from "node:vm";
 import ts from "typescript";
 import * as vue from "vue";
 import { compileScript, parse } from "vue/compiler-sfc";
+import { renderToString } from "vue/server-renderer";
+import * as labels from "../src/labels.ts";
 import * as review from "../src/review.ts";
 
 // Exercise the real setup, including Vue's route watchers. Leave API responses
@@ -15,6 +17,32 @@ const { outputText } = ts.transpileModule(compileScript(descriptor, { id: "works
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 });
 const load = compileFunction(outputText, ["require", "exports"]);
+
+test("an open plan lists out-of-scope files and only disables approval", async () => {
+  const file = readFileSync(new URL("../src/components/ReportCard.vue", import.meta.url), "utf8");
+  const { descriptor } = parse(file, { filename: "ReportCard.vue" });
+  const script = compileScript(descriptor, { id: "report", inlineTemplate: true });
+  const { outputText } = ts.transpileModule(script.content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const imports = { vue, "../labels": labels, "../time": { formatShort: () => "" }, "./StatusTag.vue": { default: () => null } };
+  const exports = {};
+  compileFunction(outputText, ["require", "exports"])(name => imports[name], exports);
+  async function render(scope_warning) {
+    const report = { kind: "plan", status: "open", scope_warning };
+    const app = vue.createSSRApp(exports.default, { report, canReview: true });
+    app.component("router-link", () => null);
+    return renderToString(app);
+  }
+  const warning = "方案涉及范围外文件 src/outside.ts，请退回修改。";
+  const blocked = await render(warning);
+  assert.ok(blocked.includes(warning));
+  assert.match(blocked, /<button[^>]* disabled[^>]*>\s*批准方案/);
+  assert.match(blocked, /<button[^>]*>\s*退回修改/);
+  assert.match(blocked, /<button[^>]*>\s*驳回/);
+  assert.equal(blocked.match(/ disabled/g)?.length, 1);
+  assert.doesNotMatch(await render(), / disabled|role="alert"/);
+});
 
 function work(code, version = "1") {
   return {

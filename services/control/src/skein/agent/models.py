@@ -148,7 +148,12 @@ def coordination_note(overlaps: list[dict[str, Any]], *, evidence: bool = False)
     if not notes:
         return ""
     more = f"另有 {len(notes) - 2} 项待核对。" if len(notes) > 2 else ""
-    return "".join(notes[:2]) + more + "请先核对要求和实施顺序。"
+    advice = (
+        "请先决定保留哪项要求，调整顺序无法解决行为矛盾。"
+        if any(peer.get("kind") == "intent" for peer in overlaps)
+        else "请先核对要求和实施顺序。"
+    )
+    return "".join(notes[:2]) + more + advice
 
 
 def plan_question(work_code: str, summary: str) -> dict[str, Any]:
@@ -281,6 +286,21 @@ def check_scope(changed_files: object, scope: object) -> dict[str, Any]:
         if allow and not any(_path_matches(path, pattern) for pattern in allow):
             violations.append(path)
     return {"state": "violated" if violations else "passed", "violations": violations[:100]}
+
+
+def plan_scope_warning(proposal: dict[str, Any], scope: object) -> str:
+    """Validate declared edits before approval. Older narrative plans omit files."""
+    files = proposal.get("files")
+    if files is None or not clean_scope(scope if isinstance(scope, dict) else {}):
+        return ""
+    if not isinstance(files, list) or any(not isinstance(p, str) or not p.strip() for p in files):
+        return "方案中的修改文件列表无效。请退回修改，要求列明文件路径。"
+    outside = check_scope(files, scope)["violations"]
+    if not outside:
+        return ""
+    paths = "、".join(redact.redact_text(" ".join(p.split()))[:65] for p in outside[:2])
+    more = f" 等 {len(outside)} 个文件" if len(outside) > 2 else ""
+    return f"方案超出修改范围，涉及 {paths}{more}。请退回修改，或修正规则后新建任务。"
 
 
 def _scope_parts(scope: object, changed: list[str] | None) -> tuple[set[str], list[str], list[str]]:

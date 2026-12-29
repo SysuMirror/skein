@@ -373,8 +373,13 @@ class LocalWorktreeWorkerDriver:
         prompt = f"""PLAN_ONLY
 {self._work_brief(work)}
 {self._arch_note(work, "plan")}{feedback}
-Investigate the repository with read-only tools. Do not edit files, commit or push.
-Avoid repeated searches. If evidence is unavailable, document the uncertainty and stop.
+Investigate only the current checkout with read-only tools. Do not edit files, commit or push.
+Use a few targeted reads. Do not search other worktrees or branches for a peer task.
+If evidence is unavailable, document the uncertainty and stop. For incompatible outcomes,
+state the decision needed from the client. Scheduling one after another cannot satisfy both.
+List every required edit in files, including tests. Do not list read-only references.
+If the scope makes implementation impossible, explain the blocker and required scope change
+first in the summary. Do not silently assume permission to change other files.
 Produce a concrete implementation plan (analysis, steps, files, risks, verification).
 End your final message with exactly one line:
 SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"files":["..."],"risks":["..."],"verification":"..."}}

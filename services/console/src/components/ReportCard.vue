@@ -21,6 +21,9 @@ const emit = defineEmits<{
 
 const note = ref("");
 const open = computed(() => props.report.status === "open");
+const scopeWarning = computed(() =>
+  open.value && props.report.kind === "plan" ? props.report.scope_warning?.trim() : "",
+);
 const informational = computed(() => props.report.kind === "progress");
 const needsDecision = computed(() => open.value && !informational.value);
 const kindTone = computed<StatusTone>(() => {
@@ -67,7 +70,7 @@ const proposalSections = computed(() => {
 const listLabels = new Set(["步骤", "涉及文件", "风险"]);
 
 function decide(decision: "approve" | "reject" | "request_changes") {
-  if (props.busy) return;
+  if (props.busy || (decision === "approve" && scopeWarning.value)) return;
   // The note stays until the report resolves, so a failed decision does not lose it.
   emit("decide", props.report, decision, note.value.trim());
 }
@@ -90,6 +93,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
     </header>
 
     <p class="report__summary">{{ report.summary }}</p>
+    <div v-if="scopeWarning" class="callout callout--warn" role="alert">{{ scopeWarning }}</div>
 
     <details v-if="proposalSections.length" class="report__proposal">
       <summary>查看{{ report.kind === "plan" ? "方案" : "详情" }}</summary>
@@ -113,7 +117,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
         rows="2"
         :placeholder="
           report.kind === 'plan'
-            ? '决定说明（退回修改时写清楚要改什么；批准时可留空）'
+            ? '退回修改时请写清楚要改什么'
             : report.kind === 'blocker'
               ? '决定说明（如何解决阻塞）'
               : '决定说明（将用于后续执行，可留空）'
@@ -121,7 +125,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
         :disabled="busy"
       ></textarea>
       <div class="report__actions">
-        <button type="button" class="btn btn--primary btn--sm" :disabled="busy" @click="decide('approve')">
+        <button type="button" class="btn btn--primary btn--sm" :disabled="busy || !!scopeWarning" @click="decide('approve')">
           {{ report.kind === "plan" ? "批准方案" : report.kind === "blocker" ? "解除阻塞" : "批准" }}
         </button>
         <button
@@ -134,7 +138,7 @@ function decide(decision: "approve" | "reject" | "request_changes") {
           退回修改
         </button>
         <button type="button" class="btn btn--sm btn--danger" :disabled="busy" @click="decide('reject')">
-          拒绝
+          {{ report.kind === "plan" ? "驳回" : "拒绝" }}
         </button>
       </div>
     </div>
@@ -166,6 +170,10 @@ function decide(decision: "approve" | "reject" | "request_changes") {
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
   background: var(--bg-elevated);
   box-shadow: var(--shadow-1);
+}
+
+.callout {
+  overflow-wrap: anywhere;
 }
 
 .report__head {

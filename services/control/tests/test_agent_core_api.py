@@ -277,6 +277,24 @@ def test_plan_report_decision_over_http(rigs, agent):
     assert len(client.get(f"{BASE}/reports", headers=MEMBER).json()["reports"]) == 1  # revised plan
 
 
+def test_scope_warning_matches_both_approval_views_and_rejects_stale_approval(rigs, agent):
+    work = agent.file_work(title="Update one file", actor="client", scope={"allow": ["src/item"]})
+    session = agent.store.start_session(work["id"])
+    report = asyncio.run(agent.worker_report(
+        session["id"], kind="plan", summary="Two edits", proposal={"files": ["src/item", "src/extra"]},
+    ))
+    client = rigs(agent=agent).client
+    listed, = client.get(f"{BASE}/reports", headers=MEMBER).json()["reports"]
+    detail = client.get(f"{BASE}/works/{work['code']}", headers=MEMBER).json()
+    assert detail["work"]["plan_approval"] == "human"
+    assert "src/extra" in listed["scope_warning"] == detail["reports"][0]["scope_warning"]
+    response = client.post(
+        f"{BASE}/reports/{report['id']}/decision", json={"decision": "approve"}, headers=ADMIN,
+    )
+    assert response.status_code == 409 and response.json()["detail"] == "plan_out_of_scope"
+    assert agent.store.get_report(report["id"])["status"] == "open"
+
+
 def test_events_api_idempotency_reserved_retry_and_todos(rigs, agent):
     client = rigs(agent=agent).client
     event = {"text": "build failed", "source": "ci", "external_id": "run:42", "kind": "trigger", "thread_key": "ci"}

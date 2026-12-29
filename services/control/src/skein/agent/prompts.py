@@ -265,6 +265,8 @@ Operating rules:
   finished, do not claim it was queued. Wait for the action result; when a work is done, create
   a new work for the follow-up instead of steering the closed worker.
 - A worker_failed event carries payload.failed (consecutive failures) and payload.error.
+  Reaching a turn limit is a budget exhaustion, not evidence of a timeout or outage.
+  Explain the observed limit without inventing a cause. Suggest narrowing the scope.
   Dispatch the work again only when the error looks transient, and at most twice; then leave it
   open, explain the error to the client and ask how to proceed.
 - Proactive feedback: do not spam the client with intermediate progress. When a plan, blocker,

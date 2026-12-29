@@ -65,6 +65,12 @@ when a comparison was requested. Unconfigured models and unnamed legacy workspac
 only detect a short list of exact opposite defaults. Semantic judgments can be wrong.
 The person chooses which behavior to keep, how to revise it, or when to proceed.
 
+The plan's declared edits (`proposal.files`) use the same allow/deny rules as
+verification. A plan that exceeds scope requires a revision or rejection. Both
+the approval card and the decision endpoint enforce this, including for older
+open reports. Legacy narrative plans may omit files. The actual diff still
+goes through scope verification after implementation.
+
 Three kinds of sessions connect a request to its execution.
 
 - **Conversation / Thread** — the person ↔ Router chat (`threads`). A conversation can be

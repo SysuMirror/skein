@@ -95,5 +95,8 @@ export function isNotFound(err: unknown): boolean {
 }
 
 export function errorText(err: unknown, fallback = "请求失败"): string {
+  if (err instanceof Error && err.message === "plan_out_of_scope") {
+    return "方案包含任务范围外的文件，无法批准。请退回修改或驳回方案。";
+  }
   return err instanceof Error && err.message ? err.message : fallback;
 }

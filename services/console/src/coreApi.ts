@@ -57,6 +57,7 @@ export interface AgentReport {
   kind: string;
   summary: string;
   proposal: Record<string, unknown>;
+  scope_warning?: string;
   status: string;
   decision?: string;
   decision_note: string;

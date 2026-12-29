@@ -44,6 +44,65 @@ def conflict(peer):
     return {"code": peer["code"], "relation": "conflict", "current": "g2", "peer": "g2"}
 
 
+def test_plan_with_out_of_scope_files_needs_revision_before_approval(core):
+    allowed = "src/offline-behavior.ts"
+    outside = ["src/offline.html", "test.ts"]
+
+    class OfflineWorker(PlanFirstWorker):
+        async def start(self, session, work):
+            await core.worker_report(
+                session.id, kind="plan", summary="Adjust offline behaviour",
+                proposal={"files": [allowed, *outside]},
+            )
+
+        async def resume(self, session, work, report, decision, note):
+            self.resumed.append((session.id, report.id, decision))
+            if decision == "request_changes":
+                await core.worker_report(
+                    session.id, kind="plan", summary="Change only the offline behaviour module",
+                    proposal={"files": [allowed]},
+                )
+            else:
+                await core.worker_submit(session.id, head_sha="approved", changed_files=[allowed])
+
+    driver = OfflineWorker()
+    core.register_project("site", "Site", repository="team/site", driver=driver)
+    thread = core.create_thread(actor="client")["id"]
+    goal = core.create_project_session(title="Offline access", thread_id=thread)
+    work = core.store.create_work(
+        session_id=goal["id"], thread_id=thread, project="site", repository="team/site",
+        title="Offline fallback", scope={"allow": [allowed]}, plan_first=True, plan_approval="human",
+    )
+    session_id = dispatch(core, work)["session_id"]
+    card, = core.store.list_questions(thread)
+    choices = {opt["decision"] for opt in card["options"]}
+    assert "approve" not in choices and "request_changes" in choices
+    assert all(path in card["question"] for path in outside)
+    before = core.store.recent_events()
+    with pytest.raises(ValueError):
+        core.answer_question(card["id"], ["批准"], actor="client")
+    with pytest.raises(ConflictError, match="^plan_out_of_scope$"):
+        run(core, core.decide_report(card["report_id"], "approve", actor="client"))
+    assert core.store.recent_events() == before
+    assert core.store.get_report(card["report_id"])["status"] == "open"
+    assert core.store.get_work(work["id"])["status"] == "waiting"
+    assert not driver.resumed and not core.store.pending_submission_for_work(work["id"])
+
+    core.answer_question(card["id"], ["退回修改"], "Only edit the allowed module", actor="client")
+    run(core, core.run_once())
+    revised, = core.store.list_questions(thread)
+    assert revised["report_id"] != card["report_id"]
+    assert "approve" in {opt["decision"] for opt in revised["options"]}
+    assert all(path not in revised["question"] for path in outside)
+    core.answer_question(revised["id"], ["批准"], actor="client")
+    run(core, core.run_once())
+    assert driver.resumed == [
+        (session_id, card["report_id"], "request_changes"), (session_id, revised["report_id"], "approve"),
+    ]
+    assert core.store.get_report(revised["report_id"])["status"] == "approved"
+    assert core.store.pending_submission_for_work(work["id"])["changed_files"] == [allowed]
+
+
 def test_cross_thread_contradiction_gates_both_directions_and_survives_revision(core):
     first, second = pair(core, plan=True)
     core.model_client.outputs.append({"checks": [conflict(first)]})

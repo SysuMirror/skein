@@ -9,6 +9,7 @@ import asyncio
 import json
 
 from skein.agent import SuperAgent
+from skein.agent.models import check_scope
 from skein.agent.worker import WorkerDriver
 from skein.llm import ChatResult
 
@@ -88,7 +89,10 @@ class PlanFirstWorker(WorkerDriver):
                 proposal={
                     "analysis": "The feature spans two modules.",
                     "steps": ["Add API", "Add UI"],
-                    "files": ["src/api.py", "src/ui.py"],
+                    "files": [
+                        path for path in ("src/api.py", "src/ui.py")
+                        if not check_scope([path], work.scope)["violations"]
+                    ],
                     "verification": "pytest -q",
                 },
             )

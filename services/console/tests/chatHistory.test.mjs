@@ -44,6 +44,27 @@ const plan = (id, thread = "conversation") => ({
   options: [{ label: "批准", decision: "approve" }, { label: "退回", decision: "request_changes" }],
 });
 
+test("a restricted plan can only be returned with a note or rejected, even after polling", async () => {
+  const queue = useQuestionQueue();
+  const options = [{ label: "退回修改", decision: "request_changes" }, { label: "驳回", decision: "reject" }];
+  const calls = [];
+  const send = async (...args) => calls.push(args);
+  queue.sync("conversation", [plan("A")]);
+  queue.pick("批准");
+  queue.sync("conversation", [{ ...plan("A"), options }, { ...plan("B"), options }]);
+  assert.equal(await queue.submit(send), false);
+  queue.pick("退回修改");
+  assert.equal(await queue.submit(send), false);
+  queue.active.value.text = "移除范围外的文件";
+  assert.equal(await queue.submit(send), true);
+  queue.pick("驳回");
+  assert.equal(await queue.submit(send), true);
+  assert.deepEqual(calls, [
+    ["A", { answers: ["退回修改"], text: "移除范围外的文件", thread_id: "conversation" }],
+    ["B", { answers: ["驳回"], text: "", thread_id: "conversation" }],
+  ]);
+});
+
 for (const ids of [["A", "B"], ["A", "B", "C"]]) {
   test("deferring each question leaves chat available with " + ids.length + " pending approvals", () => {
     const queue = useQuestionQueue();
