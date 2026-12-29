@@ -40,6 +40,12 @@ log = logging.getLogger("skein.agent.service")
 
 WorkerRun = Callable[[], Coroutine[Any, Any, None]]
 
+_PLAN_CHOICES = {
+    "批准": ("approve", "按此方案开始实施"),
+    "退回修改": ("request_changes", "填写修改意见，原执行者重新提交方案，仍需你批准"),
+    "驳回": ("reject", "取消这条任务"),
+}
+
 _ROUTER_PREFIX = re.compile(r"^\s*/router(?:\s+|[:：]\s*)(.+)$", re.DOTALL)
 
 
@@ -540,9 +546,13 @@ class SuperAgent:
         if channel.lower() == "system":
             raise ValueError("reserved_event_source")
         clean_text = redact.redact_text(str(text or ""))
-        clean_payload = redact.redact_value(dict(payload or {}))
+        clean_payload = redact.redact_value(payload if isinstance(payload, dict) else {})
         if not isinstance(clean_payload, dict):
             clean_payload = {}
+        # Intake callers can supply their own channel name, including "console".
+        # Only the chat path below can vouch for a signed-in message or card answer.
+        for key in ("chat_origin", "plan_answer"):
+            clean_payload.pop(key, None)
         stripped, prefixed = split_router_prefix(clean_text)
         if prefixed and stripped:
             clean_text = redact.redact_text(stripped)
@@ -642,6 +652,8 @@ class SuperAgent:
         actor: str = "user",
         to_router: bool = False,
         target_project: str = "",
+        question_id: str = "",
+        plan_answer: dict[str, str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Append a user message to a conversation and enqueue it for its Router/worker."""
         thread = self.store.get_thread(thread_id)
@@ -659,7 +671,16 @@ class SuperAgent:
             thread = self.store.update_thread(thread_id, title=clean_text[:40]) or thread
         channel = str(thread.get("channel") or "console")
         external_id = f"msg:{uuid.uuid4().hex}"
-        payload = {"thread_id": thread_id}
+        payload: dict[str, Any] = {
+            "thread_id": thread_id, "chat_origin": "answer" if question_id else "message",
+        }
+        if question_id:
+            payload["question_id"] = question_id
+        if plan_answer:
+            # A signed-in console answer can belong to a thread opened by a trigger.
+            channel = "console"
+            payload["plan_answer"] = plan_answer
+            payload["report_id"] = plan_answer["report"]
         if to_router:
             payload["to_router"] = True
         target = str(target_project or "").strip()[:64]
@@ -1378,6 +1399,8 @@ class SuperAgent:
         if kind:
             action = {**action, "type": kind}
         try:
+            if action.get("event") and str(action["event"]).strip() not in by_id:
+                raise ValueError("event_not_in_batch")
             if kind == "create_session":
                 result, ids = self._action_create_session(action, events, by_id)
             elif kind == "use_session":
@@ -1641,22 +1664,31 @@ class SuperAgent:
             "report_id": "",
         }
 
-    @staticmethod
     def _human_decision_actor(
-        action: dict[str, Any], events: list[dict[str, Any]]
+        self, action: dict[str, Any], events: list[dict[str, Any]]
     ) -> tuple[str, str]:
         ref = str(action.get("event") or "").strip()
         source = next((event for event in events if str(event.get("id")) == ref), None) if ref else None
         if source is None and not ref and len(events) == 1:
             source = events[0]
-        if (
-            isinstance(source, dict)
-            and source.get("type") == models.EVENT_MESSAGE
-            and str(source.get("source") or "") == "console"
+        if not source or source.get("type") != models.EVENT_MESSAGE or source.get("source") != "console":
+            return "", ""
+        payload = source.get("payload")
+        if not isinstance(payload, dict) or payload.get("chat_origin") not in ("message", "answer"):
+            return "", ""
+        report = self.store.get_report(str(action["report"]).strip())
+        if payload["chat_origin"] == "answer" and (
+            "plan_answer" in payload or (report and report["kind"] == models.REPORT_PLAN)
         ):
-            actor = str(source.get("actor") or "").strip()
-            if actor and actor not in ("system", "router", "reviewer", "machine"):
-                return actor, str(source.get("id") or "")
+            answer = models.plan_answer(source)
+            if not answer or any(action.get(k) != answer[k] for k in ("report", "decision", "note")):
+                raise ConflictError("plan_answer_mismatch")
+        work = self.store.get_work(report["work_id"]) if report else None
+        if work and work["thread_id"] != source.get("thread_id"):
+            raise ConflictError("report_thread_mismatch")
+        actor = str(source.get("actor") or "").strip()
+        if actor and actor not in ("system", "router", "reviewer", "machine"):
+            return actor, str(source["id"])
         return "", ""
 
     async def _action_decide_report(
@@ -1827,6 +1859,30 @@ class SuperAgent:
         event = self._event_for_action(action, events, by_id)
         if event is None:
             raise ValueError("event_required")
+        report_id = str(action.get("report") or "").strip()
+        if report_id:
+            # A decision card has server-owned choices. Other questions, including
+            # clarifications about rules, keep the Router's own options.
+            report = self.store.get_report(report_id)
+            work = self.store.get_work(report["work_id"]) if report else None
+            if not (
+                report and report["kind"] == models.REPORT_PLAN
+                and report["status"] == models.REPORT_OPEN
+                and work and work["thread_id"] == event["thread_id"]
+                and event["type"] == "report" and isinstance(event.get("payload"), dict)
+                and event["payload"].get("report_id") == report_id
+            ):
+                raise ConflictError("plan_question_mismatch")
+            action.update(
+                header="方案审批",
+                question=f"{work['code']} · {report['summary']}"[:500],
+                options=[
+                    {"label": label, "description": description, "decision": decision}
+                    for label, (decision, description) in _PLAN_CHOICES.items()
+                ],
+                multi_select=False,
+                allow_text=True,
+            )
         question = " ".join(str(action.get("question") or "").split())[:500]
         if not question:
             raise ValueError("question is required")
@@ -1861,7 +1917,7 @@ class SuperAgent:
                 "question": question,
                 "options": options,
             },
-            {"event_id": event_id, "work_id": "", "session_id": "", "report_id": ""},
+            {"event_id": event_id, "work_id": "", "session_id": "", "report_id": report_id},
         )
 
     def answer_question(
@@ -1894,7 +1950,25 @@ class SuperAgent:
             parts.append(extra)
         thread_id = question["thread_id"]
         content = "回答确认问题（" + (question["header"] or "确认") + "）：" + "；".join(parts)
-        event, message = self.post_message(thread_id, content, actor=actor, to_router=True)
+        plan_answer = None
+        if question.get("report_id"):
+            if len(answers or []) != 1 or not chosen:
+                raise ValueError("answer_required")
+            decision = next(
+                opt.get("decision") for opt in question["options"] if opt["label"] == chosen[0]
+            )
+            if chosen[0] not in _PLAN_CHOICES or decision != _PLAN_CHOICES[chosen[0]][0]:
+                raise ValueError("invalid_plan_answer")
+            if decision == "request_changes" and not extra:
+                raise ValueError("note is required for request_changes")
+            plan_answer = {
+                "report": question["report_id"], "decision": decision,
+                "note": redact.redact_text(extra),
+            }
+        event, message = self.post_message(
+            thread_id, content, actor=actor, to_router=True,
+            question_id=question_id, plan_answer=plan_answer,
+        )
         self.store.record_decision(
             actor=actor,
             action="answer_question",
@@ -2884,7 +2958,8 @@ class SuperAgent:
                     gaps.append(suite.get("reason") or f"Independent examples failed: {suite['name']}")
             detail = " / ".join(gaps) or review.get("reason", "")
             notice = (
-                f". Requirements review {review.get('state')} after {review.get('repairs', 0)} repairs. "
+                f". Overall checks {review.get('state')} after {review.get('repairs', 0)} repairs. "
+                f"Code review: {review.get('quality', {}).get('state', 'not reported')}. "
                 f"{detail[:400]}"
             )
         event, _ = self.store.enqueue_event(
@@ -2893,7 +2968,7 @@ class SuperAgent:
             event_type=models.EVENT_SUBMISSION,
             thread_id=str(work.get("thread_id") or ""),
             actor=str(session_id),
-            text=f"{work['code']} is ready for review ({state or 'verification not reported'}){notice}"
+            text=f"{work['code']} submitted ({state or 'verification not reported'}){notice}"
             f" {' '.join(str(summary or '').split())[:300]}",
             payload={
                 "submission_id": submission["id"],

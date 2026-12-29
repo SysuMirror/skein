@@ -1,4 +1,4 @@
-import { request } from "./api";
+import { controlPath, request } from "./api";
 
 /** The Super Agent core's HTTP surface: conversations, project sessions, works and memory. */
 
@@ -231,6 +231,7 @@ export interface AgentThreadSubscription {
 }
 
 export interface ThreadWork extends Pick<AgentWork, "id" | "code" | "title" | "status" | "session_id"> {
+  preview?: Pick<Delivery, "state" | "head_sha" | "submission_id" | "expires_at" | "reason">;
   project?: string;
   repository?: string;
   project_title: string;
@@ -240,12 +241,14 @@ export interface ThreadWork extends Pick<AgentWork, "id" | "code" | "title" | "s
 }
 
 export interface AgentQuestionOption {
+  decision?: "approve" | "request_changes" | "reject";
   label: string;
   description: string;
   recommended: boolean;
 }
 
 export interface AgentQuestion {
+  report_id?: string;
   id: string;
   thread_id: string;
   event_id: string;
@@ -576,6 +579,11 @@ export function rerunAgentVerification(ref: string): Promise<{ submission: Agent
     `/internal/agent/works/${encodeURIComponent(ref)}/verify`,
     { method: "POST" },
   );
+}
+
+export function previewPath(ref: string, version: Delivery) {
+  const parts = [ref, "preview", version.submission_id, version.head_sha].map(encodeURIComponent);
+  return controlPath("/internal/agent/works/" + parts.join("/"));
 }
 
 export function deliverAgentWork(ref: string, action: "preview" | "release", version: Delivery) {

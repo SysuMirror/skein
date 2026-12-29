@@ -13,9 +13,10 @@ from __future__ import annotations
 import functools
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import Field
 
 from skein import access
@@ -186,6 +187,33 @@ def guarded(
             raise _translate(exc) from exc
 
     return wrapper
+
+
+def _preview_notice(code: str, reason: str, status: int) -> HTMLResponse:
+    """Offer a safe way back without redirecting to, or opening, a newer preview."""
+    message = {
+        "no_pending_submission": "当前没有待验收的提交。请返回任务查看验收结果或修改进度。",
+        "delivery_stale": "待验收的提交已更新。请从任务页打开最新版本的沙箱。",
+        "delivery_gate_blocked": "沙箱可能已过期或尚未就绪。请返回任务查看检查结果和启动选项。",
+        "delivery_disabled": "该项目当前未启用沙箱预览。请返回任务查看验收方式。",
+    }.get(reason, "暂时无法加载沙箱。请返回任务查看预览状态。")
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>沙箱预览不可用</title>
+<style>body{{max-width:32em;margin:12vh auto;padding:0 1.5em;font:1rem/1.65 system-ui}}
+h1{{font-size:1.5rem}}</style>
+<main><h1>沙箱预览不可用</h1><p>{message}</p>
+<a href="/console/#/works/{quote(code, safe='')}">返回任务</a></main></html>""",
+        status_code=status,
+        headers={
+            "Vary": "Accept, Sec-Fetch-Mode",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+            ),
+        },
+    )
 
 
 def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/agent") -> APIRouter:
@@ -556,6 +584,32 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
         work = core.store.get_work(ref)
         if work is None:
             raise ValueError("work_not_found")
+        # Browser navigation gets recovery guidance. API clients and the embedded
+        # preview's POST bridge retain their existing JSON error contract.
+        media = request.headers.get("accept", "").partition(",")[0].strip().lower()
+        navigate = (
+            request.method == "GET"
+            and media == "text/html"
+            and request.headers.get("sec-fetch-mode", "navigate") == "navigate"
+        )
+        try:
+            response = await serve_preview(work, sid, head, request, principal)
+        except (ConflictError, HTTPException) as exc:
+            if not navigate:
+                raise
+            error = exc if isinstance(exc, HTTPException) else _translate(exc)
+            response = _preview_notice(work["code"], error.detail, error.status_code)
+        else:
+            if navigate and response.status_code >= 400:
+                response = _preview_notice(work["code"], "preview_unavailable", response.status_code)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    async def serve_preview(
+        work: dict, sid: str, head: str, request: Request, principal: Any,
+    ) -> Response:
+        ref = work["id"]
         delivery = core.delivery_for_work(work)
         if not delivery:
             raise ConflictError("delivery_disabled")
@@ -577,8 +631,6 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
             response = RedirectResponse(current["preview_url"], status_code=303)
         else:
             raise ConflictError("delivery_gate_blocked")
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
     @router.post("/works/{ref}/delivery/{action}")

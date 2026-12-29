@@ -366,6 +366,7 @@ def build_router_context(
         }
         for work in visible_work_rows
     ]
+    store.attach_previews(works)
     reports = []
     for report in store.list_open_reports(limit=200):
         if str(report["work_id"]) not in focus_work_ids:

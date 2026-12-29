@@ -77,14 +77,10 @@ class Delivery:
             "state": "waiting", "head_sha": sub["head_sha"], "submission_id": sub["id"],
         }
 
-        if data["state"] == "ready" and self.expired(data):
+        if data["state"] == "ready" and models.preview_expired(data):
             data.pop("preview_url", None)
             data["state"] = "expired"
         return data
-
-    @staticmethod
-    def expired(data: dict) -> bool:
-        return "expires_at" in data and data["expires_at"] <= time.time()
 
     def public(self, sub: dict) -> dict:
         data = self.current(sub)

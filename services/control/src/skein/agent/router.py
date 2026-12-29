@@ -1,7 +1,7 @@
 """The single Router loop for the Super Agent core.
 
-There is no separate chat/intake/tick loop: all events are claimed from one durable queue,
-rendered into one bounded context bundle, and handled by one model turn with one JSON envelope.
+All events are claimed from one durable queue. Explicit plan choices supply a single
+action directly. Other turns use one bounded model context and one JSON envelope.
 Replies and actions are recorded against the same turn and event ids.
 """
 
@@ -42,6 +42,12 @@ class RouterLoop:
             return None
         turn_id, events = claimed
         event_ids = [str(event["id"]) for event in events]
+        answer = models.plan_answer(events[0])
+        if answer:
+            # claim_events isolates the choice. No model, clarification gate or
+            # accompanying action can reinterpret the client's decision.
+            action = {"type": "decide_report", "event": event_ids[0], **answer}
+            return await self._apply_turn(turn_id, events, {"actions": [action]}, plan=answer)
         if self._model_client is None:
             error = "no model configured"
             outcome = self._store.fail_turn(turn_id, event_ids, error)
@@ -117,7 +123,19 @@ class RouterLoop:
             outcome = self._store.fail_turn(turn_id, event_ids, error)
             return {"turn_id": turn_id, "ok": False, "error": error, "events": event_ids, **outcome}
 
+        return await self._apply_turn(
+            turn_id, events, parsed, bundle=bundle, read_rounds=read_rounds,
+            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+        )
+
+    async def _apply_turn(
+        self, turn_id: str, events: list[dict[str, Any]], parsed: dict[str, Any], *,
+        plan: dict[str, str] | None = None, bundle: dict[str, Any] | None = None,
+        read_rounds: int = 0, prompt_tokens: int = 0, completion_tokens: int = 0,
+    ) -> dict[str, Any]:
+        bundle = bundle or {}
         by_id = {str(event["id"]): event for event in events}
+        event_ids = list(by_id)
         action_results: list[dict[str, Any]] = []
         action_failures: list[dict[str, Any]] = []
         action_successes: list[dict[str, Any]] = []
@@ -148,6 +166,8 @@ class RouterLoop:
                          "action": action_type or "unknown"}
                     )
                 prepared = kept
+            elif not plan:
+                prepared = self._plan_actions(prepared)
             for action in prepared:
                 action_type = models.action_kind(action)
                 if action_type in READ_TOOLS:
@@ -189,14 +209,24 @@ class RouterLoop:
                             "resumed": bool(result.get("resumed")),
                         }
                     )
-        # Record the reply only after real action results exist. When any side effect
-        # failed, defer the reply to the corrective notice turn so the client never sees
-        # a claim of success that conflicted with the actual result.
-        if side_effect_failed:
+        # A card has an exact outcome, including when a concurrent decision won.
+        # Never ask the model to retry it or invent an acknowledgement.
+        if plan:
+            reply = "方案处理未成功，请打开任务详情查看最新状态。"
+            if not side_effect_failed:
+                reply = {
+                    "approve": "方案已批准，已通知执行者开始实施。",
+                    "request_changes": "方案已退回，原执行者会按意见修改后再次提交审批。",
+                    "reject": "方案已驳回，任务已取消。",
+                }[plan["decision"]]
+                reply = f"{action_results[0]['work_code']} · {reply}"
+            reply_results = self._record_replies({"reply": reply}, by_id, events, turn_id=turn_id)
+        elif side_effect_failed:
+            # Defer the model reply to a corrective notice on an action failure.
             reply_results: list[dict[str, Any]] = []
         else:
             reply_results = self._record_replies(parsed, by_id, events, turn_id=turn_id)
-        if action_failures:
+        if action_failures and not plan:
             thread_id = next(
                 (str(event.get("thread_id") or "") for event in events if event.get("thread_id")),
                 "",
@@ -227,6 +257,37 @@ class RouterLoop:
     @property
     def _model_client(self) -> ChatModel | None:
         return getattr(self._core, "model_client", None)
+
+    def _plan_actions(self, actions: list[dict]) -> list[dict]:
+        """A free-form revision takes precedence over replacing the same work."""
+        # Resolve work identities while all reports are still open, independent of
+        # the order in which the model returned correct_work and decide_report.
+        plans = {}
+        work_ids = set()
+        for action in actions:
+            if (
+                models.action_kind(action) != "decide_report"
+                or str(action.get("decision") or "").strip().lower() != "request_changes"
+            ):
+                continue
+            report_id = str(action.get("report") or "").strip()
+            report = self._store.get_report(report_id)
+            if report and report["kind"] == models.REPORT_PLAN and report["status"] == models.REPORT_OPEN:
+                plans.setdefault(report_id, action)
+                work_ids.add(report["work_id"])
+        if not plans:
+            return actions
+        kept = list(plans.values())
+        for action in actions:
+            kind = models.action_kind(action)
+            if kind == "decide_report" and str(action.get("report") or "").strip() in plans:
+                continue
+            if kind in ("correct_work", "cancel_work", "steer_worker"):
+                work = self._store.get_work(str(action.get("work") or ""))
+                if work and work["id"] in work_ids:
+                    continue
+            kept.append(action)
+        return kept
 
     def _read_actions(self, parsed: dict[str, Any]) -> list[dict[str, Any]]:
         raw = parsed.get("actions")

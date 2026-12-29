@@ -68,6 +68,44 @@ def open_preview(core, wid, sub, actor="person"):
     core.delivery.mark_opened(wid, sub["id"], sub["head_sha"], actor)
 
 
+def test_chat_and_router_share_only_the_current_preview(delivery):
+    from skein.agent.context import build_router_context
+
+    core, wid, _ = delivery
+    thread = core.store.get_work(wid)["thread_id"]
+
+    async def submit():
+        await core.dispatch_work(wid)
+        await core.wait_workers()
+
+    asyncio.run(submit())
+    sub = core.store.pending_submission_for_work(wid)
+    event, _ = core.post_message(thread, "Preview status?", to_router=True)
+
+    def snapshot():
+        chat = core.get_thread_detail(thread)["works"][0]
+        context = build_router_context(core.store, [event])["works"][0]
+        assert chat.get("preview") == context.get("preview")
+        return chat.get("preview")
+
+    expected = {"state": "ready", "head_sha": FIRST, "submission_id": sub["id"]}
+    assert snapshot() == expected
+    other = core.create_thread(title="other", actor="person")
+    assert not core.get_thread_detail(other["id"])["works"]
+    core.store.save_delivery(sub, "system", {
+        **expected, "state": "preview_failed", "reason": "build failed",
+        "preview_url": "private", "preview_opened_by": "private",
+    })
+    assert snapshot() == {**expected, "state": "preview_failed", "reason": "build failed"}
+    core.store.save_delivery(sub, "system", {**expected, "expires_at": 1})
+    assert snapshot()["state"] == "expired"
+    core.store.save_delivery(sub, "system", {**expected, "head_sha": SECOND})
+    assert snapshot() is None
+    core.store.save_delivery(sub, "system", expected)
+    asyncio.run(core.review(wid, "reject", note="finished", **version(sub)))
+    assert snapshot() is None
+
+
 def test_first_successful_rerun_starts_waiting_preview_once(delivery, monkeypatch):
     core, wid, _ = delivery
 
@@ -248,9 +286,8 @@ def test_busy_verdict_excludes_concurrent_mutations(delivery, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_preview_route_requires_human_reviewer_and_bound_revision(delivery, rigs):
-    from helpers import machine, signed_in
-
+@pytest.fixture()
+def ready_preview(delivery, rigs):
     core, wid, _ = delivery
 
     async def prepare():
@@ -258,13 +295,19 @@ def test_preview_route_requires_human_reviewer_and_bound_revision(delivery, rigs
         await core.wait_workers()
 
     asyncio.run(prepare())
-    sub = core.store.latest_submission_for_work(wid)
-    client = rigs(agent=core).client
+    sub = core.store.pending_submission_for_work(wid)
+    url = f"/internal/agent/works/{wid}/preview/{sub['id']}/{FIRST}"
+    return core, wid, sub, rigs(agent=core).client, url
+
+
+def test_preview_route_requires_human_reviewer_and_bound_revision(ready_preview):
+    from helpers import machine, signed_in
+
+    _, wid, _, client, url = ready_preview
     path = f"/internal/agent/works/{wid}"
     member = signed_in("reader", "member")
     admin = signed_in("person", "admin")
     assert "preview_url" not in client.get(path, headers=member).json()["delivery"]
-    url = path + f"/preview/{sub['id']}/{FIRST}"
     assert client.get(url).status_code == 401
     for headers in [machine(), member]:
         assert client.get(url, headers=headers).status_code == 403
@@ -275,6 +318,66 @@ def test_preview_route_requires_human_reviewer_and_bound_revision(delivery, rigs
     assert opened.headers["location"] == "https://preview.invalid/" + FIRST
     assert opened.headers["cache-control"] == "no-store"
     assert opened.headers["referrer-policy"] == "no-referrer"
+
+
+def test_preview_navigation_returns_to_work_without_opening_another_revision(ready_preview):
+    from helpers import machine, signed_in
+
+    core, wid, old, client, url = ready_preview
+    admin = signed_in("person", "admin")
+    html = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+    for headers, status in [({}, 401), (machine(), 403), (signed_in("reader"), 403)]:
+        assert client.get(url, headers={**headers, **html}).status_code == status
+
+    # The fake delivery adapter requests a new submission on first integration.
+    async def revise():
+        open_preview(core, wid, old)
+        await core.review(wid, "approve", **version(old))
+        await core.wait_workers()
+
+    asyncio.run(revise())
+    new = core.store.pending_submission_for_work(wid)
+    assert new["head_sha"] == SECOND
+    stale = client.get(url, headers={**admin, **html})
+    assert stale.status_code == 409
+    assert stale.headers["content-type"].startswith("text/html")
+    assert stale.headers["cache-control"] == "no-store"
+    assert stale.headers["referrer-policy"] == "no-referrer"
+    assert "提交已更新" in stale.text
+    assert f'/console/#/works/{core.store.get_work(wid)["code"]}' in stale.text
+    assert "preview.invalid" not in stale.text
+    assert not core.delivery.preview_verified(new, core.delivery.current(new))
+    assert client.get(url, headers=admin).json() == {"detail": "delivery_stale"}
+    post = client.post(url, headers={**admin, **html}, json={})
+    assert post.json() == {"detail": "delivery_stale"}
+    fetch = client.get(url, headers={**admin, **html, "Sec-Fetch-Mode": "cors"})
+    assert fetch.json() == {"detail": "delivery_stale"}
+
+    asyncio.run(core.cancel_work(wid, actor="person"))
+    ended = client.get(url, headers={**admin, **html})
+    assert ended.status_code == 409
+    assert "没有待验收的提交" in ended.text and "返回任务" in ended.text
+    assert client.get(url, headers=admin).json() == {"detail": "no_pending_submission"}
+
+
+@pytest.mark.parametrize("status", [502, 503])
+def test_unavailable_embedded_preview_does_not_record_a_visit(ready_preview, status):
+    from fastapi.responses import Response
+    from helpers import signed_in
+
+    async def unavailable(*args):
+        if status == 502:
+            raise RuntimeError("adapter diagnostic")
+        return Response("adapter diagnostic", status_code=status)
+
+    core, _, sub, client, url = ready_preview
+    core.delivery.preview_handler = unavailable
+    core.store.save_delivery(sub, "system", {**core.delivery.current(sub), "embedded": True})
+    admin = signed_in("person", "admin")
+    failed = client.get(url, headers={**admin, "Accept": "text/html", "Sec-Fetch-Mode": "navigate"})
+    assert failed.status_code == status
+    assert "返回任务" in failed.text and "adapter diagnostic" not in failed.text
+    assert not core.delivery.preview_verified(sub, core.delivery.current(sub))
 
 
 def test_embedded_preview_blocks_expired_access_and_reaps_after_restart(delivery, rigs):
@@ -311,6 +414,9 @@ def test_embedded_preview_blocks_expired_access_and_reaps_after_restart(delivery
     assert calls == [(sub["id"], FIRST, "reviewer", b) for b in (None, b"{}")]
     record = core.delivery.current(sub)
     core.store.save_delivery(sub, "system", {**record, "expires_at": int(time.time()) - 1})
+    expired = client.get(url, headers={**admin, "Accept": "text/html"})
+    assert expired.status_code == 409 and "过期" in expired.text and "返回任务" in expired.text
+    assert len(calls) == 2
     assert client.get(url, headers=admin).status_code == 409
     assert client.post(url, headers=admin, json={}).status_code == 409
     with pytest.raises(ConflictError, match="delivery_gate_blocked"):

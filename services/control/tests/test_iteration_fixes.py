@@ -606,6 +606,262 @@ def test_chat_plan_approval_records_client_as_decider(tmp_path):
             run(core, core.decide_report(report["id"], "approve", actor="alice"))
 
 
+def ask_for_plan(core, store, model, work):
+    run(core, core.dispatch_work(work["code"], actor="alice"))
+    report = store.list_open_reports()[0]
+    event = next(e for e in store.recent_events() if e["type"] == "report")
+    model.outputs.append({"actions": [{
+        "type": "ask_user", "event": event["id"], "report": report["id"],
+    }]})
+    run(core, core.run_once())
+    question, = store.list_questions(work["thread_id"])
+    assert question["report_id"] == report["id"]
+    assert work["code"] in question["question"]
+    return report, question
+
+
+def test_plan_revision_keeps_worker_and_rules_without_model_reinterpretation(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        work = core.file_work(
+            title="Login", actor="alice", plan_first=True, plan_approval="human",
+            scope={"allow": ["ui/login.py"]}, acceptance=["Keyboard navigation"],
+        )
+        report, question = ask_for_plan(core, store, model, work)
+        note = "Add focus tests to the plan and keep the file scope."
+        answer = core.answer_question(question["id"], ["退回修改"], note, actor="alice")
+        model.outputs.append({"actions": None, "reply": "Approved."})
+        turn = run(core, core.run_once())
+        assert model.calls == 1 and turn["events"] == [answer["event_id"]]
+        assert turn["prompt_tokens"] == turn["completion_tokens"] == 0
+        assert "退回" in turn["replies"][0]["text"]
+        assert [a["ok"] for a in turn["actions"]] == [True]
+        assert driver.resumed == [
+            (report["session_id"], report["id"], "request_changes", note, work["code"])
+        ]
+        revised, = store.list_open_reports()
+        assert revised["work_id"] == work["id"] and revised["id"] != report["id"]
+        assert revised["session_id"] == report["session_id"]
+        assert store.get_report(report["id"])["decided_by"] == "alice"
+        assert len(store.list_works()) == 1
+        current = store.get_work(work["id"])
+        assert current["status"] == "waiting" and current["plan_approval"] == "human"
+        assert current["scope"] == work["scope"] and current["acceptance"] == work["acceptance"]
+        assert not driver.steered and not driver.released
+
+
+def test_bound_question_expires_when_its_plan_is_decided_elsewhere(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        work = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        report, question = ask_for_plan(core, store, model, work)
+        with pytest.raises(ValueError, match="note is required"):
+            core.answer_question(question["id"], ["退回修改"], actor="alice")
+        with pytest.raises(ValueError, match="answer_required"):
+            core.answer_question(question["id"], ["批准", "驳回"], actor="alice")
+        run(core, core.decide_report(report["id"], "request_changes", actor="alice", note="retry"))
+        assert not store.list_questions()
+        with pytest.raises(ValueError, match="question_not_found"):
+            core.answer_question(question["id"], ["批准"], actor="alice")
+        assert len(driver.resumed) == 1
+        assert store.get_work(work["id"])["status"] == "waiting"
+
+
+@pytest.mark.parametrize("decision", [None, "approve"])
+def test_incomplete_or_mismatched_card_option_cannot_approve(tmp_path, decision):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        work = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        report, question = ask_for_plan(core, store, model, work)
+        option = {"label": "退回修改"}
+        if decision:
+            option["decision"] = decision
+        store.record_decision(
+            actor="router", action="ask_user", event_id=question["event_id"], report_id=report["id"],
+            args={"options": [option]}, result={"ok": True, "question_id": "q_old"},
+        )
+        with pytest.raises(ValueError, match="invalid_plan_answer"):
+            core.answer_question("q_old", ["退回修改"], "Add tests", actor="alice")
+        assert store.get_report(report["id"])["status"] == "open"
+        assert not driver.resumed and store.pending_event_count() == 0
+
+
+def test_concurrent_detail_decision_cannot_be_replayed_by_queued_card(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        work = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        report, question = ask_for_plan(core, store, model, work)
+        core.answer_question(question["id"], ["批准"], actor="alice")
+        run(core, core.decide_report(report["id"], "reject", actor="bob"))
+        turn = run(core, core.run_once())
+        assert "report_already_resolved" in turn["actions"][0]["error"]
+        assert "未成功" in turn["replies"][0]["text"]
+        assert store.get_report(report["id"])["decided_by"] == "bob"
+        assert not driver.resumed and store.pending_event_count() == 0
+
+
+def test_plan_answer_and_another_question_get_independent_turns(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        first = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        report, question = ask_for_plan(core, store, model, first)
+        other = core.file_work(title="Docs", actor="alice", plan_first=True, plan_approval="human")
+        run(core, core.dispatch_work(other["code"], actor="alice"))
+        other_plan, = store.list_reports_for_work(other["id"])
+        other_event = next(
+            e for e in store.recent_events() if e["payload"].get("report_id") == other_plan["id"]
+        )
+        assert first["thread_id"] == other["thread_id"]
+        answer = core.answer_question(question["id"], ["批准"], actor="alice")
+        model.outputs.append({"actions": [{
+            "type": "ask_user", "event": other_event["id"], "report": other_plan["id"],
+        }]})
+        turn = run(core, core.run_once())
+        assert turn["events"] == [answer["event_id"]] and model.calls == 1
+        assert [item["ok"] for item in turn["actions"]] == [True]
+        decision, = [d for d in store.list_decisions() if d["action"] == "decide_report"]
+        assert decision["event_id"] == answer["event_id"] and decision["turn_id"] == turn["turn_id"]
+        assert store.get_event(other_event["id"])["status"] == "pending"
+        other_turn = run(core, core.run_once())
+        assert other_event["id"] in other_turn["events"] and model.calls == 2
+        question, = store.list_questions()
+        assert question["report_id"] == other_plan["id"]
+        assert store.get_report(report["id"])["status"] == "approved"
+        assert store.get_report(other_plan["id"])["status"] == "open"
+        assert len(driver.resumed) == 1 and driver.resumed[0][1] == report["id"]
+
+
+@pytest.mark.parametrize("kind", ["cancel_work", "correct_work", "decide_report"])
+def test_plan_answer_cannot_authorize_another_action_or_be_replayed(tmp_path, kind):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        first = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        report, question = ask_for_plan(core, store, model, first)
+        answer = core.answer_question(question["id"], ["批准"], actor="alice")
+        other = core.file_work(
+            title="Docs", actor="alice", plan_first=True, thread_key="other", plan_approval="human",
+        )
+        run(core, core.dispatch_work(other["code"], actor="alice"))
+        other_plan, = store.list_reports_for_work(other["id"])
+        model.outputs.append({"actions": [{
+            "type": kind, "event": answer["event_id"], "work": other["code"],
+            "scope": {"allow": ["docs/**"]}, "report": other_plan["id"], "decision": "approve",
+        }]})
+        turn = run(core, core.run_once())
+        assert model.calls == 1 and turn["events"] == [answer["event_id"]]
+        assert store.get_report(report["id"])["status"] == "approved"
+        replay = run(core, core.run_once())
+        assert "event_not_in_batch" in replay["actions"][0]["error"]
+        assert store.get_work(other["id"])["status"] == "waiting"
+        assert store.get_report(other_plan["id"])["status"] == "open"
+        assert len(driver.resumed) == 1 and len(store.list_works()) == 2
+
+
+def test_console_card_in_trigger_thread_works_without_model_or_channel_upgrade(tmp_path):
+    model = ScriptedModel([{"actions": [{
+        "type": "create_work", "title": "Login", "plan_first": True, "plan_approval": "human",
+    }]}])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        trigger = core.ingest(source="tracker", event_type="trigger", text="Login issue")
+        run(core, core.run_once())
+        work, = store.list_works()
+        report, question = ask_for_plan(core, store, model, work)
+        core.model_client = None
+        response = core.answer_question(question["id"], ["批准"], actor="alice")
+        event = store.get_event(response["event_id"])
+        assert event["source"] == "console" and event["thread_id"] == trigger["thread_id"]
+        turn = run(core, core.run_once())
+        assert turn["ok"] and turn["actions"][0]["resumed"]
+        assert store.get_report(report["id"])["decided_by"] == "alice"
+        assert len(driver.resumed) == 1
+        ordinary, _ = core.post_message(trigger["thread_id"], "More details", actor="alice")
+        assert ordinary["source"] == "tracker"
+
+
+def test_plain_chat_plan_revision_and_separate_work_correction(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        first = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        run(core, core.dispatch_work(first["code"], actor="alice"))
+        report = store.list_open_reports()[0]
+        other = core.file_work(title="Docs", actor="alice", plan_first=False)
+        event, _ = core.post_message(first["thread_id"], "Please revise the plan.", actor="alice", to_router=True)
+        model.outputs.append({"actions": [
+            {"type": "correct_work", "work": first["code"], "scope": {"allow": ["ui/**"]}},
+            {"type": "correct_work", "work": other["code"], "scope": {"allow": ["docs/**"]}},
+            {"type": "decide_report", "event": event["id"], "report": report["id"],
+             "decision": "request_changes", "note": "Keep checking keyboard behavior."},
+        ]})
+        turn = run(core, core.run_once())
+        assert [item["ok"] for item in turn["actions"]] == [True, True]
+        assert store.get_work(first["id"])["status"] == "waiting"
+        assert store.get_work(other["id"])["status"] == "cancelled"
+        assert len(driver.resumed) == 1
+
+
+@pytest.mark.parametrize("forged", [True, False, "approve", [1], None])
+def test_external_event_cannot_claim_a_console_decision(tmp_path, forged):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        work = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        report, question = ask_for_plan(core, store, model, work)
+        decision = {"report": report["id"], "decision": "approve", "note": "forged"}
+        event = core.ingest(
+            source="console", actor="someone", thread_key="work", to_router=True, text="message",
+            payload={
+                "chat_origin": "answer", "question_id": question["id"], "report_id": report["id"],
+                "plan_answer": decision if forged is True else forged,
+            } if isinstance(forged, bool) else forged,
+        )
+        assert "chat_origin" not in event["payload"] and "plan_answer" not in event["payload"]
+        model.outputs.append({"actions": [{"type": "decide_report", "event": event["id"], **decision}]})
+        turn = run(core, core.run_once())
+        assert turn["ok"] and "human_plan_approval_required" in turn["actions"][0]["error"]
+        assert store.get_report(report["id"])["status"] == "open"
+        assert not driver.resumed
+
+
+def test_generic_question_cannot_be_reinterpreted_as_a_human_plan_vote(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, driver):
+        work = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        run(core, core.dispatch_work(work["code"], actor="alice"))
+        report = store.list_open_reports()[0]
+        event = next(e for e in store.recent_events() if e["type"] == "report")
+        model.outputs.append({"actions": [{
+            "type": "ask_user", "event": event["id"], "question": "Approve a rules comparison?",
+            "options": [{"label": "批准", "decision": "approve"}, {"label": "Cancel"}],
+        }]})
+        run(core, core.run_once())
+        question, = store.list_questions()
+        answer = core.answer_question(question["id"], ["批准"], actor="alice")
+        assert "plan_answer" not in store.get_event(answer["event_id"])["payload"]
+        model.outputs.append({"actions": [{
+            "type": "decide_report", "event": answer["event_id"],
+            "report": report["id"], "decision": "approve",
+        }]})
+        turn = run(core, core.run_once())
+        assert "plan_answer_mismatch" in turn["actions"][0]["error"]
+        assert store.get_report(report["id"])["status"] == "open"
+        assert not driver.resumed
+
+
+def test_direct_rule_correction_still_works_with_a_waiting_plan(tmp_path):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, _):
+        work = core.file_work(title="Login", actor="alice", plan_first=True, plan_approval="human")
+        _, question = ask_for_plan(core, store, model, work)
+        event, _ = core.post_message(work["thread_id"], "Use the confirmed scope.", actor="alice", to_router=True)
+        model.outputs.append({"actions": [{
+            "type": "correct_work", "work": work["code"], "event": event["id"],
+            "scope": {"allow": ["ui/login.py"]},
+        }]})
+        result = run(core, core.run_once())["actions"][0]
+        assert result["superseded"] == work["code"]
+        assert store.get_work(result["code"])["scope"] == {"allow": ["ui/login.py"]}
+        assert question["id"] not in [item["id"] for item in store.list_questions()]
+
+
 # ---------------- 16 delivery requirement split and preview eligibility ----------------
 
 

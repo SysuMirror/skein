@@ -7,6 +7,8 @@ import {
   attachSessionThread,
   createAgentThread,
   detachSessionThread,
+  deliverAgentWork,
+  previewPath,
   fetchAgentSessions,
   fetchAgentSession,
   fetchAgentThread,
@@ -21,6 +23,7 @@ import {
   type AgentProjectSessionDetail,
   type AgentThreadDetail,
   type AgentTodoList,
+  type ThreadWork,
 } from "../coreApi";
 import ErrorBar from "../components/ErrorBar.vue";
 import Icon from "../components/Icon.vue";
@@ -28,9 +31,9 @@ import { usePhone } from "../phone";
 import MobileSheet from "../components/MobileSheet.vue";
 import TraceRail from "../components/TraceRail.vue";
 import StatusTag from "../components/StatusTag.vue";
-import { workStatusLabel, workTone } from "../labels";
+import { deliveryLabels, workStatusLabel, workTone } from "../labels";
 import { useConsoleStore } from "../store";
-import { filterHistory, type HistoryThread } from "../chatHistory";
+import { filterHistory, linkedWorks, questionState, type HistoryThread } from "../chatHistory";
 import { formatShort } from "../time";
 
 const phone = usePhone();
@@ -62,6 +65,8 @@ const message = useMessage();
 const store = useConsoleStore();
 const canChat = computed(() => store.can("agent.chat"));
 const canOperate = computed(() => store.can("work.operate"));
+const canReview = computed(() => store.can("work.review"));
+const retrying = ref(new Set<string>());
 
 const unavailable = ref(false);
 const threads = ref<HistoryThread[]>([]);
@@ -134,16 +139,27 @@ const attachableSessions = computed(() => {
 });
 const activeSubscriptions = computed(() => activeThread.value?.subscriptions ?? []);
 const hasActiveSubscription = computed(() => activeSubscriptions.value.length > 0);
-const byMessage = computed(() => {
-  const linked = new Map<string, NonNullable<AgentThreadDetail["works"]>>();
-  for (const work of activeThread.value?.works ?? []) {
-    if (!work.origin_event_id) continue;
-    const tasks = linked.get(work.origin_event_id) ?? [];
-    tasks.push(work);
-    linked.set(work.origin_event_id, tasks);
+const byMessage = computed(() => linkedWorks(activeThread.value));
+const answerState = computed(() => questionState(activeQuestion.value, questionAnswers.value, questionText.value));
+const previews = computed(() => (activeThread.value?.works ?? []).flatMap(work =>
+  work.preview ? [{ work, version: work.preview }] : [],
+));
+async function retryPreview(work: ThreadWork) {
+  const version = work.preview;
+  const thread = routeThreadId.value;
+  if (!version || !canReview.value || retrying.value.has(work.id)) return;
+  retrying.value.add(work.id);
+  try {
+    await deliverAgentWork(work.code, "preview", version);
+  } catch (err) {
+    if (thread === routeThreadId.value) message.error(errorText(err));
+  } finally {
+    retrying.value.delete(work.id);
+    if (alive && thread === routeThreadId.value) {
+      await loadThreadMessages(thread).catch(err => message.error(errorText(err)));
+    }
   }
-  return linked;
-});
+}
 
 function todoCountForThread(threadId: string): number {
   return (todos.value?.todos ?? []).filter((item) => item.thread_id === threadId).length;
@@ -195,7 +211,9 @@ async function loadThreadMessages(threadId: string, forceScroll = false) {
   const el = scroller.value;
   const follow = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 72;
   const latest = detail.messages.at(-1);
-  const changed = latest?.id !== messages.value.at(-1)?.id;
+  const changed = latest?.id !== messages.value.at(-1)?.id
+    || detail.works?.some(w => w.preview && !previews.value.some(p =>
+      p.version.submission_id === w.preview?.submission_id && p.version.state === w.preview.state));
   activeThread.value = detail;
   messages.value = detail.messages;
   questions.value = detail.questions ?? [];
@@ -410,7 +428,7 @@ async function submitQuestion() {
   if (routeThreadId.value !== question.thread_id) return;
   const text = questionText.value.trim();
   const answers = [...questionAnswers.value];
-  if (!answers.length && !text) return;
+  if (!answerState.value.complete) return;
   questionBusy.value = true;
   const threadId = question.thread_id;
   try {
@@ -518,6 +536,7 @@ watch(routeThreadId, (value, old) => {
 });
 
 watch(() => activeQuestion.value?.id, (id, oldId) => {
+  if (id && isNarrow.value) traceOpen.value = false;
   if (oldId) saveQuestionDraft(oldId);
   const draft = id ? questionDrafts.get(id) : undefined;
   if (draft) {
@@ -671,11 +690,29 @@ onBeforeUnmount(() => {
                 <time>{{ formatShort(item.created_at) }}</time>
               </div>
               <div class="body">{{ item.content }}</div>
-              <button v-for="work in byMessage.get(item.event_id || '')" :key="work.id" class="linked"
+              <button v-for="work in byMessage.get(item.id)" :key="work.id" class="linked"
                       @click="work.status === 'review' ? router.push('/works/' + encodeURIComponent(work.code)) : traceTask(work.code)">
-                <Icon name="trace" :size="15" /><span>{{ work.title }}</span>{{ workStatusLabel(work.status) }}<Icon name="right" :size="13" />
+                <Icon name="trace" :size="15" />{{ work.code }}<span>{{ work.title }}</span>{{ workStatusLabel(work.status) }}<Icon name="right" :size="13" />
               </button>
             </article>
+            <section v-for="{ work, version } in previews" :key="version.submission_id" class="chat-preview" aria-live="polite">
+              <router-link :to="'/works/' + encodeURIComponent(work.code)">{{ work.code }}　{{ work.title }}</router-link>
+              <div>
+                <strong>{{ deliveryLabels[version.state] }}</strong>
+                <code>{{ version.head_sha.slice(0, 8) }}</code>
+                <span v-if="version.expires_at">{{ formatShort(version.expires_at) }} 回收</span>
+              </div>
+              <div v-if="version.reason">{{ version.reason }}</div>
+              <div>
+                <a v-if="canReview && version.state === 'ready'" class="btn btn--primary btn--sm" target="_blank"
+                   rel="noopener noreferrer" :href="previewPath(work.code, version)">打开沙箱 ↗</a>
+                <button v-if="canReview && ['expired', 'preview_failed'].includes(version.state)"
+                        type="button" class="btn btn--sm" :disabled="retrying.has(work.id)" @click="retryPreview(work)">
+                  {{ retrying.has(work.id) ? '正在重试…' : '重新启动沙箱' }}
+                </button>
+                <router-link :to="'/works/' + encodeURIComponent(work.code)">查看检查与验收</router-link>
+              </div>
+            </section>
             <p v-if="pending" class="pending" role="status"><Icon name="flock" />调度助手正在处理…</p>
           </div>
         </div>
@@ -764,12 +801,13 @@ onBeforeUnmount(() => {
           </label>
         </div>
         <label v-if="activeQuestion.allow_text" class="question-text">
-          补充说明
-          <textarea v-model="questionText" rows="2" maxlength="1000" placeholder="可选：补充回答或说明"></textarea>
+          {{ answerState.needsNote ? '修改意见（必填）' : '补充说明' }}
+          <textarea v-model="questionText" rows="2" maxlength="1000" :required="answerState.needsNote"
+            :placeholder="answerState.needsNote ? '请说明方案需要如何调整' : '可选：补充回答或说明'"></textarea>
         </label>
         <footer class="question-actions">
           <button type="button" class="btn" :disabled="questionBusy" @click="dismissQuestion">稍后回答</button>
-          <button type="button" class="btn btn--primary" :disabled="questionBusy || (!questionAnswers.length && !questionText.trim())"
+          <button type="button" class="btn btn--primary" :disabled="questionBusy || !answerState.complete"
             @click="submitQuestion">{{ questionBusy ? "提交中…" : "确认并继续" }}</button>
         </footer>
       </section>
@@ -976,6 +1014,13 @@ article:last-child { margin-bottom: 4px; }
 }
 .linked svg:first-child { color: var(--brand); }
 .linked:hover { background: var(--bg-hover); }
+.chat-preview {
+  margin: 14px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
+  font-size: 13px; overflow-wrap: anywhere; color: var(--text-soft);
+}
+.chat-preview > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.chat-preview > a { color: var(--text); font-weight: 600; }
+.chat-preview code, .chat-preview span { color: var(--muted); }
 .footer { padding-top: 10px; }
 form { padding: 14px 14px 11px; background: var(--bg-elevated); border: 1px solid var(--line-strong); border-radius: 15px; box-shadow: 0 4px 20px #4c31140b, 0 1px 4px #4c311407; }
 textarea { resize: none; font-size: 15px; line-height: 1.65; field-sizing: content; min-height: 58px; max-height: 24dvh; }

@@ -66,7 +66,7 @@ same decision ledger.
 | `agent/store.py` | Shared store (`SCHEMA_VERSION = 2`, fresh-only) for `project_sessions`, `threads`, `thread_sessions`, `messages`, `events`, `works`, `work_projects` (work target project/repository), `work_plan_approval` (human or router plan approval), `worker_sessions`, `subscriptions`, `session_inbox`, `reports`, `submissions`, `submission_targets` (frozen delivery obligation), `memories`, `decisions`, `turns`, `watchdog_findings`, `agent_meta`; partial unique indexes enforce one live session per work, one open plan per work, one pending submission per work; session merge/split moves works, thread links and memories |
 | `agent/context.py` | Bounded Router context bundle (`events`, `threads`, `messages`, executable `projects`, focus `sessions`, `works`, `open_reports`, visible-scope `memories`, `recent_decisions`, `refs`, `budget`, `truncated`) with deterministic clipping; focus sessions (≤3) expand goal/summary/works/memory, payloads clip to 600 chars keeping small keys |
 | `agent/prompts.py` | The Router prompt covers session layers, routing precedence, the JSON envelope (`replies` + `actions`), target selection from `context.projects`, clarification via `ask_user`, subscriptions, read-only tools, proactive feedback and memory rules |
-| `agent/router.py` | The one durable loop step: claim a batch (≤8), call the model, repair empty/prose replies once, run bounded read-only tool rounds (`search` / `inspect` / `recall`, ≤2 rounds, ≤4 each), record replies/actions/tool results; failures requeue with backoff and escalate after five attempts |
+| `agent/router.py` | Claims a batch (≤8) or an individual plan choice, executes actions and records replies and results. Model turns can repair empty/prose replies once and use `search` / `inspect` / `recall` (≤2 rounds, ≤4 each). Failed turns requeue with backoff and escalate after five attempts. |
 | `agent/worker.py` | `WorkerDriver` protocol between the core and an execution plane (`start`, `resume`, `steer`, `release`, optional `verify`); drivers call back with `worker_report` and `worker_submit` |
 | `agent/reviewer.py` | Dedicated read-only acceptance agent, changed-line citations and policy checks |
 | `agent/cases.py` | Designs, cross-checks and freezes independent examples. Repeats observed failures before repair. |
@@ -109,7 +109,19 @@ When the repository or intent is unclear, the Router can use `ask_user`. Answeri
 `POST /internal/agent/questions/{question_id}/answer` posts a new message to the
 conversation. Submission review still requires a separate human decision.
 
-One Router turn claims up to eight due events, builds the bounded context bundle and asks
+A plan card binds the report event to its open plan in the same thread. The server
+supplies the choices. The Router claims a signed-in card answer individually and applies
+one `decide_report` through the usual permission checks and decision ledger. Other
+events remain queued. Returning a plan preserves the work, its rules and its worker.
+Changing those rules requires a separate confirmation.
+
+```text
+Conversation → shared queue → Router ┬─ free text → model actions ───────┐
+                                    └─ plan card → bound decision ────┴→ shared ledger
+Work → pending submission + revision → sandbox → human review → optional integration
+```
+
+A model turn claims up to eight due events, builds the bounded context bundle and asks
 the model for one JSON object: `replies` for events and a small list of `actions` —
 `create_session`, `use_session`, `create_work`, `dispatch_work`, `decide_report`,
 `steer_worker`, `cancel_work`, `ask_user`, `remember`, `subscribe`, `unsubscribe`, `ignore`. When it
@@ -171,7 +183,10 @@ session with queued instructions. The Watchdog retains its read-only role.
 
 - **Delivery.** With `SKEIN_AGENT_DELIVERY` set, a passing submission first becomes a
   candidate preview (immutable branch and draft PR through the operator's trusted adapter).
-  Approval integrates that exact `submission_id` + `head_sha`; integration is serialized and
+  Chat and Router context share a preview summary for the current pending revision.
+  Opening an old link explains how to return to the work without marking a newer
+  preview as visited. Approval requires opening that exact `submission_id` + `head_sha`.
+  Integration is serialized and
   a changed integration tip sends the work back to the same worker for re-verification.
   Release is a separate signed-in decision covering the whole current integration tip.
   Previews expire and are reaped in the background; `preview_only` records a human verdict

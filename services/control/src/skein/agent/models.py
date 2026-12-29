@@ -6,6 +6,7 @@ Three session layers: a Conversation/Thread (person <-> Router), a Project Sessi
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any
@@ -90,6 +91,31 @@ MAX_ACCEPTANCE_CHARS = 500
 MAX_SUMMARY_CHARS = 4000
 MAX_MEMORY_ITEMS_PER_SCOPE = 500
 MAX_DECISION_ROWS = 500
+
+
+def preview_expired(data: dict[str, Any]) -> bool:
+    return "expires_at" in data and data["expires_at"] <= time.time()
+
+
+def plan_answer(event: dict[str, Any]) -> dict[str, str] | None:
+    """Only a structured console choice can supply an exact plan decision."""
+    payload = event.get("payload")
+    if (
+        event.get("type") != EVENT_MESSAGE or event.get("source") != "console"
+        or not isinstance(payload, dict) or payload.get("chat_origin") != "answer"
+        or not payload.get("question_id")
+    ):
+        return None
+    answer = payload.get("plan_answer")
+    if (
+        not isinstance(answer, dict)
+        or not isinstance(answer.get("report"), str) or not answer["report"]
+        or answer["report"] != payload.get("report_id")
+        or answer.get("decision") not in ("approve", "reject", "request_changes")
+        or not isinstance(answer.get("note"), str)
+    ):
+        return None
+    return {key: answer[key] for key in ("report", "decision", "note")}
 
 
 def action_kind(action: dict[str, Any]) -> str:

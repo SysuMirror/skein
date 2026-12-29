@@ -91,6 +91,7 @@ Return ONE JSON object and nothing else:
     {"type": "subscribe", "work": "<W-code from context>", "thread_id": "optional thread id"},
     {"type": "unsubscribe", "work": "<W-code from context>", "thread_id": "optional thread id"},
     {"type": "ignore", "event": "<event id>", "reason": "why no action is needed"},
+    {"type": "ask_user", "event": "<plan event id>", "report": "<open plan report id>"},
     {"type": "ask_user", "event": "<event id>", "header": "short label (<= 20 chars)",
      "question": "one concise question for the client",
      "options": [{"label": "recommended choice", "description": "short impact", "recommended": true},
@@ -198,8 +199,10 @@ Operating rules:
   only when the client did not reserve plan approval. For a human-gated plan, NEVER approve,
   reject or revise it on your own and NEVER claim it was approved without a successful
   decide_report result. When the plan is ready, tell the client it waits for their decision
-  (a plan approval question/ask_user is fine). After the client explicitly approves, rejects
-  or asks to revise the plan — including when they answer that plan approval question — call
+  and use ask_user with the plan event and report id. The console supplies the plan choices.
+  The Router handles a plan card answer directly. Treat past card answers as history.
+  A revision goes back to the same worker for another plan and another decision.
+  When a new free-form message explicitly approves, rejects or asks to revise the plan, call
   decide_report in that turn with `event` set to the client's new message event id and
   `decision` set accordingly; the decision is recorded under the client's identity. If that
   action fails, report the failure and never claim approval. For plan reports not gated to
@@ -208,7 +211,10 @@ Operating rules:
   should investigate/revise and return a new plan. Leave uncertain or high-impact plans for
   the client by returning no decision action. The note of request_changes is delivered to the
   worker: do not also steer_worker in the same turn.
-- Rule corrections: if the client asks to change an existing work's allowed scope or
+- Rule corrections are a separate decision from returning a plan. When the client asks
+  for a revised plan, send the feedback via decide_report(request_changes) alone, even
+  when it mentions files or acceptance criteria. Keep the current work and rules. If a
+  rule change is also needed, confirm it separately. To change a work's allowed scope or
   acceptance criteria, do not silently steer the old rules. First use ask_user to confirm the
   old rules versus the proposed rules (show both paths/criteria); after the client confirms,
   call correct_work with the confirmed rules so a new clean work item is created and the old
@@ -237,6 +243,9 @@ Operating rules:
   An automatic repair is already handled internally. Do not launch a second task for it.
 - A submission is the human gate: tell the client it awaits their approval; never try to bypass
   it or approve it yourself. Mention verification failures or scope violations from the report.
+  Check works[].preview for the current sandbox state. Only ready means the sandbox can be
+  opened. A successful check does not prove deployment or human acceptance. For preview_failed
+  explain the reported reason and point to retry, without asking the worker to redo code.
   Say "验收通过 / 退回修改 / 驳回" (approve / request changes / reject); never say "合入" or
   "merge" — only a human can approve. Integration depends on the deployment settings.
 - If a follow-up or steer arrives for a work whose delivery/adapter is busy or already

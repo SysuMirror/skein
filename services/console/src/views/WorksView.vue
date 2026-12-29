@@ -2,16 +2,17 @@
 import { usePhone } from "../phone";
 import MobileSheet from "../components/MobileSheet.vue";
 import Icon from "../components/Icon.vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useDialog, useMessage } from "naive-ui";
-import { controlPath, errorText, isNotFound } from "../api";
+import { errorText, isNotFound } from "../api";
 import {
   cancelAgentWork,
   correctAgentWork,
   decideAgentReport,
   dispatchAgentWork,
   deliverAgentWork,
+  previewPath,
   fetchAgentReports,
   fetchAgentSessions,
   fetchAgentWork,
@@ -49,6 +50,7 @@ import {
 } from "../labels";
 import { useConsoleStore } from "../store";
 import { formatShort } from "../time";
+import { previewVerified, reviewStatus } from "../review";
 
 const FILTERS = [
   { value: "", label: "全部" },
@@ -428,14 +430,18 @@ function scopeText(work: AgentWork): string {
 
 const workCode = computed(() => detail.value?.work.code ?? "");
 const submission = computed<AgentSubmission | null>(() => detail.value?.latest_submission ?? null);
-const verificationState = computed(() => submission.value?.verification?.state ?? "missing");
-const verificationCommand = computed(() => submission.value?.verification?.command ?? "");
-const verificationExit = computed(() => submission.value?.verification?.exit_code ?? null);
+const scopeState = computed(() => submission.value?.scope_check?.state ?? "skipped");
+const scopeViolations = computed(() => submission.value?.scope_check?.violations ?? []);
+const pendingFollowups = computed(() => detail.value?.followups?.pending ?? 0);
+const review = computed(() => reviewStatus(submission.value?.verification, scopeState.value, pendingFollowups.value));
+const blocker = computed(() => review.value.blocker);
+const gateBlocked = computed(() => !!blocker.value);
+const latestCheck = computed(() => review.value.latest);
+const testState = computed(() => review.value.testState);
 const verificationLog = computed(() => submission.value?.verification?.log_tail ?? "");
 const rerunVerification = computed(() => submission.value?.verification?.rerun ?? null);
-const latestCheck = computed(() => rerunVerification.value ?? submission.value?.verification);
 const audit = computed(() => latestCheck.value?.acceptance);
-const gaps = computed(() => audit.value?.items.filter((i) => i.state !== "met") ?? []);
+const gaps = computed(() => review.value.gaps);
 const quality = computed(() => audit.value?.quality);
 const reviewAreas = { standards: "仓库规范", correctness: "正确性", maintainability: "可维护性", tests: "测试质量", duplication: "重复代码" };
 const verdicts = { pass: "通过", block: "需修改", advice: "建议", uncertain: "待确认" };
@@ -451,40 +457,16 @@ const previousIssues = computed(() =>
     .flatMap((d) => (d.result.quality as CodeReview | undefined)?.checks ?? [])
     .filter((c) => c.verdict === "block"),
 );
-const effectiveVerificationState = computed(
-  () => rerunVerification.value?.state ?? verificationState.value,
-);
-const scopeState = computed(() => submission.value?.scope_check?.state ?? "skipped");
-const scopeViolations = computed(() => submission.value?.scope_check?.violations ?? []);
-const pendingFollowups = computed(() => detail.value?.followups?.pending ?? 0);
-const gateBlocked = computed(
-  () => pendingFollowups.value > 0 || effectiveVerificationState.value === "failed" || scopeState.value === "violated",
-);
-const testState = computed(() => String(audit.value?.tests_state ?? effectiveVerificationState.value));
-const gateReason = computed(() => {
-  if (pendingFollowups.value > 0) return `还有 ${pendingFollowups.value} 条补充指令未送达`;
-  if (audit.value?.independent?.some(suite => suite.state !== "passed")) return "独立测试未通过";
-  if (quality.value?.state === "failed") {
-    const block = quality.value.checks?.find(check => check.verdict === "block");
-    return block?.reason ? `代码审查未通过：${block.reason}` : "代码审查有未解决的问题";
-  }
-  if (audit.value?.state === "failed") {
-    const gap = gaps.value.find(item => item.state !== "met");
-    const detail = gap?.evidence || audit.value.reason || "";
-    return detail ? `需求复核未通过：${detail}` : "需求复核未通过";
-  }
-  if (scopeState.value === "violated") return "改动超出允许范围";
-  if (testState.value === "failed") return "验证命令未通过";
-  return "验收未通过";
-});
 const deliveryHeading = computed(() => {
   const item = delivery.value;
   if (!item) return "";
   if (gateBlocked.value && item.state === "waiting") return "自动验收未通过，待处理";
   return deliveryLabels[item.state] ?? item.state;
 });
-function scrollToDecision() {
-  document.getElementById("review-decision")?.scrollIntoView({ behavior: "smooth", block: "center" });
+async function scrollToReview() {
+  if (detailTab.value !== "overview") setDetailTab("overview");
+  await nextTick();
+  document.getElementById("submission-review")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 const canRerunVerification = computed(
   () =>
@@ -625,17 +607,12 @@ async function rerunVerify(work: AgentWork) {
   busy.value = `verify:${work.code}`;
   try {
     const result = await rerunAgentVerification(work.code);
-    const state =
-      result.submission.verification?.rerun?.state ??
-      result.submission.verification?.state ??
-      "missing";
-    message.success(
-      state === "passed"
-        ? "重新验证通过"
-        : state === "failed"
-          ? "重新验证未通过"
-          : "重新验证未执行检查",
+    const { latest, blocker } = reviewStatus(
+      result.submission.verification, result.submission.scope_check?.state, pendingFollowups.value,
     );
+    if (blocker) message.warning(blocker.title);
+    else if (latest?.state === "passed") message.success("重新验证通过");
+    else message.info("重新验证未执行检查");
     await refreshAll();
   } catch (err) {
     message.error(errorText(err));
@@ -654,30 +631,22 @@ const deliveryError = computed(() => {
 const previewLink = computed(() => {
   const d = delivery.value;
   if (!canReview.value || deliveryError.value || d?.state !== "ready") return "";
-  const parts = [workCode.value, "preview", d.submission_id, d.head_sha].map(encodeURIComponent);
-  return controlPath("/internal/agent/works/" + parts.join("/"));
+  return previewPath(workCode.value, d);
 });
-const previewVerified = computed(() => {
-  const d = delivery.value;
-  return !!d && d.state === "ready"
-    && d.preview_opened_sha === d.head_sha
-    && d.preview_opened_submission === d.submission_id;
-});
+const openedCurrentPreview = computed(() => previewVerified(delivery.value, submission.value));
 const canIntegrate = computed(() => {
   const d = delivery.value;
   if (deliveryError.value) return false;
   if (!d) return true;
   if (gateBlocked.value) return false;
-  if (d.state === "ready") return previewVerified.value;
+  if (d.state === "ready") return openedCurrentPreview.value;
   return ["integrating", "integrate_failed", "integrated", "conflict", "stale"].includes(d.state);
 });
 const approveTitle = computed(() => {
   if (deliveryError.value) return deliveryError.value;
-  if (!canIntegrate.value) {
-    const d = delivery.value;
-    if (d?.state === "ready") return "请先打开本次预览并核对交互，再通过并合入";
-    return gateReason.value;
-  }
+  if (blocker.value) return blocker.value.title;
+  if (!canIntegrate.value && delivery.value?.state === "ready") return "请先打开本次预览并核对交互";
+  if (!canIntegrate.value) return delivery.value?.reason || deliveryHeading.value;
   return "";
 });
 function schedulePreviewRefresh() {
@@ -1018,6 +987,7 @@ onBeforeUnmount(() => {
             </span>
             <span class="work-row__title">{{ work.title }}</span>
             <span class="work-row__meta">
+              <span class="mono">{{ work.code }}</span>
               <span>{{ formatShort(work.updated_at) }}</span>
               <span v-if="!phone && work.acceptance.length">{{ work.acceptance.length }} 条验收</span>
             </span>
@@ -1040,7 +1010,7 @@ onBeforeUnmount(() => {
           <header class="detail__hero">
             <div class="detail__hero-main">
               <div class="detail__title">
-                <span v-if="!phone" class="code mono">{{ detail.work.code }}</span>
+                <span class="code mono">{{ detail.work.code }}</span>
                 <StatusTag
                   :status="detail.work.status"
                   :label="workStatusLabel(detail.work.status)"
@@ -1071,11 +1041,11 @@ onBeforeUnmount(() => {
             </div>
           </header>
 
-          <p v-if="submission && submission.status === 'pending' && detail.work.status === 'review' && gateBlocked"
+          <p v-if="submission && submission.status === 'pending' && detail.work.status === 'review' && blocker"
             class="gate-banner" role="alert">
-            <strong>{{ gateReason }}</strong>
-            <span>下方「验收评审」列出具体问题；可退回修改让原执行者继续，或驳回结束这次提交。</span>
-            <button v-if="canReview" type="button" class="btn btn--sm" @click="scrollToDecision">查看处理</button>
+            <strong>{{ blocker.title }}</strong>
+            <span>{{ blocker.hint }}</span>
+            <button type="button" class="btn btn--sm" @click="scrollToReview">查看提交验收</button>
           </p>
           <p v-if="deliveryError" class="gate-banner" role="alert">
             <strong>交付环境不可用</strong>
@@ -1086,7 +1056,7 @@ onBeforeUnmount(() => {
             <span v-if="delivery.state === 'ready' && delivery.expires_at" class="muted">
               {{ formatShort(delivery.expires_at) }} 回收
             </span>
-            <span v-if="delivery.state === 'ready' && previewVerified" class="muted">已打开本次预览{{ delivery.preview_opened_by ? ' · ' + delivery.preview_opened_by : '' }}</span>
+            <span v-if="openedCurrentPreview" class="muted">已打开本次预览{{ delivery.preview_opened_by ? ' · ' + delivery.preview_opened_by : '' }}</span>
             <span v-else-if="delivery.reason" class="muted">{{ delivery.reason }}</span>
             <a v-if="previewLink" class="btn btn--primary" :href="previewLink" data-preview-link
                target="_blank" rel="noopener noreferrer" @click="schedulePreviewRefresh">进入验收 · 打开沙箱 ↗</a>
@@ -1280,7 +1250,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <section v-if="submission" class="submission">
+          <section v-if="submission" id="submission-review" class="submission">
             <header class="submission__head">
               <h4>提交验收</h4>
               <StatusTag :status="submission.status" :label="submissionStatusLabel(submission.status)" />
@@ -1361,12 +1331,14 @@ onBeforeUnmount(() => {
                 </div>
               </details>
             </details>
-            <details v-if="audit" class="fold audit" :open="!!gaps.length || !!audit.reason">
+            <p v-if="audit?.reason && (submission.status !== 'pending' || audit.reason !== blocker?.title)" class="gate-warning">
+              {{ audit.reason }}
+            </p>
+            <details v-if="audit" class="fold audit" :open="!!gaps.length">
               <summary>
                 需求复核 · {{ gaps.length ? gaps.length + " 项待核对" : audit.items.length ? "已覆盖" : "待核对" }}
                 <span v-if="audit.repairs" class="muted"> · 自动返工 {{ audit.repairs }} 次</span>
               </summary>
-              <p v-if="audit.reason" class="gate-warning">{{ audit.reason }}</p>
               <details v-for="item in audit.items" :key="item.id" class="audit__row" :open="item.state !== 'met'">
                 <summary>
                   <span :class="['chip', item.state === 'met' ? 'chip--ok' : 'chip--bad']">
@@ -1408,12 +1380,9 @@ onBeforeUnmount(() => {
                   <p v-else-if="!submission.changed_files?.length" class="check-card__meta">没有可验收的文件改动</p>
                 </template>
                 <template v-else>
-                  <p v-if="verificationCommand" class="mono muted check-card__cmd">{{ verificationCommand }}</p>
-                  <p v-if="verificationExit !== null" class="muted check-card__meta">退出码 {{ verificationExit }}</p>
-                  <p v-if="testState === 'passed' && gateBlocked" class="check-card__meta">
-                    测试命令通过；阻塞项来自上方验收评审结果。
-                  </p>
-                  <p v-else-if="!verificationCommand" class="muted check-card__meta">没有配置验证命令</p>
+                  <p v-if="latestCheck?.command" class="mono muted check-card__cmd">{{ latestCheck.command }}</p>
+                  <p v-else-if="testState === 'skipped'" class="muted check-card__meta">没有配置验证命令</p>
+                  <p v-if="latestCheck?.exit_code != null" class="muted check-card__meta">退出码 {{ latestCheck.exit_code }}</p>
                 </template>
               </div>
               <div class="check-card">
@@ -1436,12 +1405,8 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <p v-if="gateBlocked && submission.status === 'pending'" class="gate-warning" role="status">
-              <template v-if="pendingFollowups">还有 {{ pendingFollowups }} 条补充未送达。请退回修改，让原执行者一并处理。</template>
-              <template v-else-if="audit?.independent?.some(s => s.state !== 'passed')">独立测试未通过，请核对用例和运行结果。</template>
-              <template v-else-if="quality?.state === 'failed'">代码审查有未解决的问题，请核对依据或退回修改。</template>
-              <template v-else-if="audit?.state === 'failed'">需求复核未通过，请核对证据或退回修改。</template>
-              <template v-else>验证未通过或改动超出范围，请核对后再决定是否通过。</template>
+            <p v-if="blocker && submission.status === 'pending'" class="gate-warning" role="status">
+              {{ blocker.title }} {{ blocker.hint }}
             </p>
             <details v-if="verificationLog" class="fold">
               <summary>{{ rerunVerification ? "首次验证日志" : "验证日志" }}</summary>
@@ -1471,7 +1436,7 @@ onBeforeUnmount(() => {
               <pre class="pre--text">{{ submission.summary }}</pre>
             </details>
 
-            <div v-if="submission.status === 'pending' && canReview" id="review-decision" class="decide">
+            <div v-if="submission.status === 'pending' && canReview" class="decide">
               <textarea
                 v-model="reviewNote"
                 class="textarea"
@@ -1487,6 +1452,15 @@ onBeforeUnmount(() => {
                 <input v-model="reviewOverride" type="checkbox" :disabled="busy === `review:${workCode}`" />
                 <span>仍然通过验收（需说明理由，将记入调度记录）</span>
               </label>
+              <p v-if="deliveryError" class="muted hint-inline">{{ deliveryError }}</p>
+              <p v-else-if="delivery" class="muted hint-inline">
+                <template v-if="delivery.state === 'ready' && !openedCurrentPreview">请先打开本次预览并核对交互。</template>
+                <template v-if="delivery.preview_only">通过后只记录验收结论并回收沙箱，不合入分支。</template>
+                <template v-else>通过后将把 {{ delivery.head_sha.slice(0, 8) }} 合入集成分支，发布需单独确认。基线变化时会退回修改并重新验收。</template>
+              </p>
+              <p v-else class="muted hint-inline">
+                通过验收只记录结论。退回修改后，原执行者会按你的意见重新提交。
+              </p>
               <div class="decide__actions">
                 <button
                   type="button"
@@ -1495,7 +1469,7 @@ onBeforeUnmount(() => {
                   :title="approveTitle"
                   @click="reviewWork('approve')"
                 >
-                  {{ delivery && !delivery.preview_only ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}
+                  {{ delivery && !delivery.preview_only ? "通过并合入集成分支" : "通过验收" }}
                 </button>
                 <button
                   type="button"
@@ -1514,13 +1488,6 @@ onBeforeUnmount(() => {
                   驳回
                 </button>
               </div>
-              <p v-if="delivery?.preview_only" class="muted hint-inline">本次只记录验收结论。通过后将回收环境，结束当前体验。</p>
-              <p v-else-if="delivery" class="muted hint-inline">
-                打开当前版本体验后再合入。基线变化会自动退回原执行者，修改后需重新验收。发布需单独确认。
-              </p>
-              <p v-else class="muted hint-inline">
-                通过验收只记录结论。退回修改后，原执行者会按你的意见重新提交。
-              </p>
             </div>
             <p v-else-if="submission.status !== 'pending'" class="muted resolved-line">
               {{
@@ -1632,6 +1599,7 @@ onBeforeUnmount(() => {
 .gate-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:12px 0 0;padding:10px 12px;border:1px solid rgba(240,138,155,.55);border-radius:10px;background:rgba(240,138,155,.08);font-size:13px;line-height:1.55}
 .gate-banner strong{color:var(--bad)}
 .gate-banner span{color:var(--text-soft);flex:1 1 260px}
+.gate-banner, .gate-warning { overflow-wrap: anywhere; }
 
 .works-page {
   max-width: 1440px;

@@ -1445,7 +1445,16 @@ class AgentStore:
             # An implicit action (e.g. create_session) belongs to one conversation.
             # Keep the oldest ready thread and leave the others pending for later turns.
             thread_id = rows[0]["thread_id"]
-            event_ids = [str(row["id"]) for row in rows if row["thread_id"] == thread_id]
+            event_ids = []
+            for row in rows:
+                if row["thread_id"] != thread_id:
+                    continue
+                # One explicit plan choice owns a turn. Leave all other events
+                # pending, including unrelated questions in the same thread.
+                if row["type"] == models.EVENT_MESSAGE and models.plan_answer(self._event(row)):
+                    event_ids = [str(row["id"])]
+                    break
+                event_ids.append(str(row["id"]))
             batch_id = _new_id("batch")
             turn_id = _new_id("turn")
             marks = ",".join("?" for _ in event_ids)
@@ -1781,7 +1790,9 @@ class AgentStore:
                 works[row["id"]]["runs"].append({
                     "id": row["run_id"], "status": row["run_status"], "updated_at": row["updated_at"]
                 })
-        return list(works.values())
+        linked = list(works.values())
+        self.attach_previews(linked)
+        return linked
 
     def list_works(
         self,
@@ -2142,6 +2153,41 @@ class AgentStore:
             "SELECT value FROM agent_meta WHERE key = ?", ("delivery:" + sid,)
         ).fetchone()
         return _json_object(row["value"]) if row else None
+
+    def attach_previews(self, works: list[dict[str, Any]]) -> None:
+        """Project the pending version onto already-scoped conversation/Router rows.
+
+        Never share provider URLs, reviewer identities or adapter configuration here.
+        Read each batch in one query even for conversations spanning many projects.
+        """
+        pending = {w["id"]: w for w in works if w["status"] == models.WORK_REVIEW}
+        ids = list(pending)
+        for start in range(0, len(ids), 400):
+            batch = ids[start:start + 400]
+            rows = self._conn.execute(
+                "SELECT s.work_id, s.id, s.head_sha, m.value FROM submissions s"
+                " JOIN agent_meta m ON m.key = CONCAT('delivery:', s.id)"
+                " WHERE s.status = 'pending' AND s.work_id IN ("
+                + ",".join("?" for _ in batch) + ")",
+                tuple(batch),
+            )
+            for row in rows:
+                data = _json_object(row["value"])
+                if (data.get("submission_id") != row["id"]
+                        or data.get("head_sha") != row["head_sha"]):
+                    continue
+                state = data.get("state")
+                if state not in ("preparing", "ready", "preview_failed", "expired", "expiring",
+                                 "expire_failed"):
+                    continue
+                if state == "ready" and models.preview_expired(data):
+                    state = "expired"
+                summary = {"state": state, "submission_id": row["id"], "head_sha": row["head_sha"]}
+                if state == "preview_failed" and data.get("reason"):
+                    summary["reason"] = str(data["reason"])[:300]
+                if state == "ready" and "expires_at" in data:
+                    summary["expires_at"] = data["expires_at"]
+                pending[row["work_id"]]["preview"] = summary
 
     def save_delivery(self, sub: dict, actor: str, data: dict) -> None:
         with self.tx() as tx:
@@ -2699,8 +2745,9 @@ class AgentStore:
         rows = self._conn.execute(
             "SELECT d.id AS decision_id, d.action AS action, d.args AS args,"
             " d.result AS result, d.event_id AS event_id, d.created_at AS created_at,"
-            " e.thread_id AS thread_id"
+            " e.thread_id AS thread_id, d.report_id AS report_id, r.status AS report_status"
             " FROM decisions d JOIN events e ON e.id = d.event_id"
+            " LEFT JOIN reports r ON r.id = d.report_id"
             " WHERE d.action IN ('ask_user', 'answer_question')"
             " ORDER BY d.created_at ASC, d.rowid ASC"
         ).fetchall()
@@ -2719,6 +2766,9 @@ class AgentStore:
             question_id = str(result.get("question_id") or row["decision_id"])
             if not result.get("ok", True) or question_id in answered:
                 continue
+            # A plan may already have been decided from its work detail.
+            if row["report_id"] and row["report_status"] != models.REPORT_OPEN:
+                continue
             item_thread = str(row["thread_id"] or "")
             if thread_id and item_thread != thread_id:
                 continue
@@ -2729,9 +2779,11 @@ class AgentStore:
                         "label": str(option["label"]).strip()[:80],
                         "description": str(option.get("description") or "").strip()[:200],
                         "recommended": bool(option.get("recommended")),
+                        **({"decision": option.get("decision")} if row["report_id"] else {}),
                     })
             items.append({
                 "id": question_id,
+                "report_id": str(row["report_id"] or ""),
                 "thread_id": item_thread,
                 "event_id": str(row["event_id"] or ""),
                 "header": str(args.get("header") or "").strip()[:24],
