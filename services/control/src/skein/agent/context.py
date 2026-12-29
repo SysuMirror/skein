@@ -182,6 +182,7 @@ def build_router_context(
     max_reports: int = 8,
     max_decisions: int = 6,
     architecture: dict[str, Any] | None = None,
+    workspace: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the Router's current workspace context within a character budget."""
     budget = max(1_000, int(max_chars))
@@ -326,6 +327,7 @@ def build_router_context(
     ]
 
     bundle: dict[str, Any] = {
+        **({"workspace": workspace} if workspace else {}),
         **({"architecture": architecture} if architecture else {}),
         "events": event_items,
         "threads": thread_items,

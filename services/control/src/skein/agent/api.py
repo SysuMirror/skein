@@ -59,6 +59,11 @@ class MessageIn(StrictModel):
     to_router: bool = False
 
 
+class QuestionAnswerIn(StrictModel):
+    answers: list[str] = Field(default_factory=list, max_length=8)
+    text: str = Field(default="", max_length=1000)
+
+
 class SessionIn(StrictModel):
     title: str = Field(min_length=1, max_length=200)
     goal: str = Field(default="", max_length=4000)
@@ -291,6 +296,26 @@ def create_agent_router(core: Any, require: Any, *, prefix: str = "/internal/age
             thread_id, body.text, actor=principal.label, to_router=body.to_router
         )
         return {"event_id": event["id"], "message_id": message["id"], "event": event}
+
+    @router.get("/questions")
+    @guarded
+    async def questions(thread_id: str = "", _: Any = read) -> dict:
+        return {"questions": core.store.list_questions(thread_id.strip())}
+
+    @router.post("/questions/{question_id}/answer", status_code=202)
+    @guarded
+    async def answer_question(
+        question_id: str, body: QuestionAnswerIn, principal: Any = talk
+    ) -> dict:
+        try:
+            return core.answer_question(
+                question_id, body.answers, body.text, actor=principal.label
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            if detail == "question_not_found":
+                raise HTTPException(status_code=404, detail=detail) from None
+            raise HTTPException(status_code=422, detail=detail) from None
 
     # ---------------- project sessions ----------------
 

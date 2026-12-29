@@ -55,6 +55,7 @@ class RouterLoop:
                 thread_messages=int(getattr(self._core, "thread_messages", 12)),
                 memory_inline=int(getattr(self._core, "memory_inline", 12)),
                 architecture=architecture,
+                workspace=getattr(self._core, "workspace", None) or None,
             )
             messages = prompts.router_messages(context.render_for_prompt(bundle))
             parsed, content, prompt_tokens, completion_tokens = await self._complete_json(

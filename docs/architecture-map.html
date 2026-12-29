@@ -274,7 +274,7 @@
       mod: 'events · UNIQUE(source, external_id)', desc: '所有事件（message、trigger、report、submission、worker_failed、work_filed、notice）的唯一队列：幂等去重、attempts、available_at 退避、batch_id。失败 5 次后置 failed 并发出一次性 notice，可经 retry 接口重新入队（notice 自身永久重试）。'},
 
     router: {label: 'Router 单循环', sub: '认领批次 · 一个 JSON（replies + actions）', x: 630, y: 84, w: 280, h: 74,
-      mod: 'agent/router.py · agent/prompts.py', desc: '唯一的常驻经理：每次认领 ≤8 条到期事件（含 Pulse 生成的单个 tick），组装有界上下文，调用一次模型得到一个 JSON（replies + 最多 20 个 actions）。空回复重试一次、散文修复一次、失败退避；回合由锁串行；所有回复/动作/工具结果进同一账本。每回合主动扫描待决定上报/待验收提交/阻塞/失败/notice/watchdog，在相关对话里主动反馈需要客户处理的事，其余保持安静并汇总为跨会话待办（§4.2.3）。路由优先级：to_router → 订阅直通 → Router → 项目会话归属（§4.2.4）。'},
+      mod: 'agent/router.py · agent/prompts.py', desc: '唯一的常驻经理：每次认领 ≤8 条到期事件（不确定或目标仓库与当前 workspace 不符时可用 ask_user 弹窗确认）（含 Pulse 生成的单个 tick），组装有界上下文，调用一次模型得到一个 JSON（replies + 最多 20 个 actions）。空回复重试一次、散文修复一次、失败退避；回合由锁串行；所有回复/动作/工具结果进同一账本。每回合主动扫描待决定上报/待验收提交/阻塞/失败/notice/watchdog，在相关对话里主动反馈需要客户处理的事，其余保持安静并汇总为跨会话待办（§4.2.3）。路由优先级：to_router → 订阅直通 → Router → 项目会话归属（§4.2.4）。'},
     context: {label: 'Context Bundle · Inline & Spill', sub: '按会话消息/摘要 · payload 截断 · 预算', x: 630, y: 188, w: 280, h: 78,
       mod: 'agent/context.py', desc: '按当前批次涉及的对话/项目会话组装：对话摘要 + 最近消息；挂接项目会话全部列 code/title，但只有焦点会话（@S-… / 当前 Work 所属 / 有待办，最多 3 个）展开 goal/summary/Works/会话记忆；open_reports、按可见域与配额过滤的记忆（global + 焦点 session + 当前 work，≤12 条、pinned 优先，recall ≤10 条）、最近决策；长文截断保留引用 ID 与续读入口（Spill），超预算先丢最旧的工作项/上报/消息/记忆/决策，保留最新，payload 截到 600 字符。默认 12k 字符预算，记录 truncated/actual_chars。'},
     tools: {label: '只读工具 / 链式召回', sub: 'search · inspect · recall（≤2 轮）', x: 630, y: 296, w: 280, h: 60,

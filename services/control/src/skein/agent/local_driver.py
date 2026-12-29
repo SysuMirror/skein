@@ -343,8 +343,8 @@ class LocalWorktreeWorkerDriver:
             "\nWorkspace rule: only inspect or change the repository checkout provided for this "
             "work item. If the request clearly targets a different repository, product, or "
             "codebase that is not present here (different repo name, missing files/components), "
-            "never substitute a similar file or guess — stop without editing and state the "
-            "repository mismatch in your final message."
+            "never substitute a similar file or guess — stop without editing, put the "
+            "repository mismatch first in your final message, and do not create a commit."
         )
         return brief
 
@@ -592,6 +592,22 @@ SKEIN_PLAN: {{"summary":"short plan summary","analysis":"...","steps":["..."],"f
             info["base"] = info.pop("required_base")
             self._state_path(session.id).write_text(json.dumps(info), encoding="utf-8")
         changed = await self._changed_files(worktree, info["base"])
+        if not changed:
+            await self.core.worker_report(
+                session.id,
+                kind="blocker",
+                summary=(run.text or "").strip()[-2000:]
+                or "The worker finished without changing any file.",
+                proposal={
+                    "reason": "no_changes",
+                    "branch": info["branch"],
+                    "next_step": (
+                        "Confirm the target repository/component or missing detail, "
+                        "then resume this work."
+                    ),
+                },
+            )
+            return
         verification = await self._run_verify(worktree, home, changed)
         if getattr(self.core, "acceptance_mode", "off") != "off":
             feedback = await acceptance.assess(self.core, self, work, session.id, head, changed, verification)

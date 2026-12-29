@@ -390,6 +390,32 @@ const pendingFollowups = computed(() => detail.value?.followups?.pending ?? 0);
 const gateBlocked = computed(
   () => pendingFollowups.value > 0 || effectiveVerificationState.value === "failed" || scopeState.value === "violated",
 );
+const testState = computed(() => String(audit.value?.tests_state ?? effectiveVerificationState.value));
+const gateReason = computed(() => {
+  if (pendingFollowups.value > 0) return `还有 ${pendingFollowups.value} 条补充指令未送达`;
+  if (audit.value?.independent?.some(suite => suite.state !== "passed")) return "独立测试未通过";
+  if (quality.value?.state === "failed") {
+    const block = quality.value.checks?.find(check => check.verdict === "block");
+    return block?.reason ? `代码审查未通过：${block.reason}` : "代码审查有未解决的问题";
+  }
+  if (audit.value?.state === "failed") {
+    const gap = gaps.value.find(item => item.state !== "met");
+    const detail = gap?.evidence || audit.value.reason || "";
+    return detail ? `需求复核未通过：${detail}` : "需求复核未通过";
+  }
+  if (scopeState.value === "violated") return "改动超出允许范围";
+  if (testState.value === "failed") return "验证命令未通过";
+  return "验收未通过";
+});
+const deliveryHeading = computed(() => {
+  const item = delivery.value;
+  if (!item) return "";
+  if (gateBlocked.value && item.state === "waiting") return "自动验收未通过，待处理";
+  return deliveryLabels[item.state] ?? item.state;
+});
+function scrollToDecision() {
+  document.getElementById("review-decision")?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
 const canRerunVerification = computed(
   () =>
     canOperate.value &&
@@ -907,8 +933,14 @@ onBeforeUnmount(() => {
             </div>
           </header>
 
+          <p v-if="submission && submission.status === 'pending' && detail.work.status === 'review' && gateBlocked"
+            class="gate-banner" role="alert">
+            <strong>{{ gateReason }}</strong>
+            <span>下方「验收评审」列出具体问题；可退回修改让原执行者继续，或驳回结束这次提交。</span>
+            <button v-if="canReview" type="button" class="btn btn--sm" @click="scrollToDecision">查看处理</button>
+          </p>
           <div v-if="delivery && submission && ['pending', 'approved'].includes(submission.status)" class="delivery">
-            <strong>{{ deliveryLabels[delivery.state] }} · {{ delivery.head_sha.slice(0, 8) }}</strong>
+            <strong>{{ deliveryHeading }} · {{ delivery.head_sha.slice(0, 8) }}</strong>
             <span v-if="delivery.state === 'ready' && delivery.expires_at" class="muted">
               {{ formatShort(delivery.expires_at) }} 回收
             </span>
@@ -1159,7 +1191,8 @@ onBeforeUnmount(() => {
             <div class="check-grid">
               <div class="check-card">
                 <div class="check-card__head">
-                  <StatusTag :status="effectiveVerificationState" :label="verificationLabel(effectiveVerificationState)" />
+                  <StatusTag :status="testState" :label="verificationLabel(testState)" />
+                  <span class="muted check-card__label">测试检查</span>
                   <button
                     v-if="canRerunVerification"
                     type="button"
@@ -1187,6 +1220,9 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <p v-if="verificationCommand" class="mono muted check-card__cmd">{{ verificationCommand }}</p>
                   <p v-if="verificationExit !== null" class="muted check-card__meta">退出码 {{ verificationExit }}</p>
+                  <p v-if="testState === 'passed' && gateBlocked" class="check-card__meta">
+                    测试命令通过；阻塞项来自上方验收评审结果。
+                  </p>
                   <p v-else-if="!verificationCommand" class="muted check-card__meta">没有配置验证命令</p>
                 </template>
               </div>
@@ -1238,7 +1274,7 @@ onBeforeUnmount(() => {
               <pre class="pre--text">{{ submission.summary }}</pre>
             </details>
 
-            <div v-if="submission.status === 'pending' && canReview" class="decide">
+            <div v-if="submission.status === 'pending' && canReview" id="review-decision" class="decide">
               <textarea
                 v-model="reviewNote"
                 class="textarea"
@@ -1259,6 +1295,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="btn btn--primary"
                   :disabled="!!busy || !canIntegrate"
+                  :title="!canIntegrate ? gateReason : ''"
                   @click="reviewWork('approve')"
                 >
                   {{ delivery && !delivery.preview_only ? (delivery.state === 'ready' ? '通过并合入' : '验收并核对合入') : '通过验收' }}
@@ -1387,6 +1424,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.gate-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:12px 0 0;padding:10px 12px;border:1px solid rgba(240,138,155,.55);border-radius:10px;background:rgba(240,138,155,.08);font-size:13px;line-height:1.55}
+.gate-banner strong{color:var(--bad)}
+.gate-banner span{color:var(--text-soft);flex:1 1 260px}
+
 .works-page {
   max-width: 1440px;
 }

@@ -151,6 +151,10 @@ def build(cfg: Config | None = None) -> tuple:
                 repo=profile.config.agent_repo,
                 resolver=(lambda key=key: hub.architecture_context(key)) if hub else None,
             )
+            project.workspace = {
+                "project": profile.title,
+                "repository": str(profile.config.agent_repo or ""),
+            }
             if hub:
                 project.worker_note_provider = lambda key=key: hub.worker_logs_note(key)
             projects[key] = (profile.title, project)
@@ -162,6 +166,7 @@ def build(cfg: Config | None = None) -> tuple:
                 repo=cfg.agent_repo,
                 resolver=(lambda: hub.architecture_context("")) if hub else None,
             )
+            agent.workspace = {"project": "", "repository": str(cfg.agent_repo or "")}
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"invalid configuration: {exc}") from exc
 

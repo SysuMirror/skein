@@ -245,3 +245,53 @@ def test_progress_includes_repeated_dirty_edits_but_ignores_ignored_files(tmp_pa
     assert asyncio.run(driver._progress(repo)) == before
     target.write_text("more progress", encoding="utf-8")
     assert asyncio.run(driver._progress(repo)) != before
+
+
+def test_worker_without_changes_reports_blocker_instead_of_submitting(tmp_path):
+    repo, _, verify_command, _ = _fake_agent_repo(tmp_path)
+    agent = tmp_path / "noop_agent.py"
+    agent.write_text(
+        "print('Repository mismatch first: the request targets another repository; no files changed')\n",
+        encoding="utf-8",
+    )
+    driver = LocalWorktreeWorkerDriver(
+        repo_path=repo,
+        worktree_root=tmp_path / "worktrees",
+        agent_command=[sys.executable, "-u", str(agent), "{prompt}"],
+        verify_command=verify_command,
+    )
+    store = AgentStore.open(tmp_path / "driver.db")
+    core = SuperAgent(store, model_client=ScriptedModel([]), driver=driver, pulse_interval_s=0)
+    try:
+        thread = store.ensure_thread("console", "primary")
+        session = store.create_project_session(title="Mismatch")
+        store.attach_thread(str(session["id"]), str(thread["id"]))
+        work = store.create_work(
+            session_id=str(session["id"]), thread_id=str(thread["id"]), title="Edit UniSSO",
+            summary="Change another repository's login page", acceptance=["placeholder changed"],
+            scope={}, plan_first=False,
+        )
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        settle(core)
+        reports = store.list_open_reports(limit=5)
+        assert any(
+            report["kind"] == "blocker" and "Repository mismatch" in report["summary"]
+            for report in reports
+        )
+        assert store.pending_submission_for_work(work["id"]) is None
+    finally:
+        core.close()
+
+
+def test_router_context_includes_workspace(tmp_path):
+    from skein.agent import context
+
+    store = AgentStore.open(tmp_path / "ctx.db")
+    try:
+        bundle = context.build_router_context(
+            store, [], workspace={"project": "狼人杀", "repository": "werewolf-mvp"},
+        )
+        assert bundle["workspace"] == {"project": "狼人杀", "repository": "werewolf-mvp"}
+        assert "workspace" not in context.build_router_context(store, [])
+    finally:
+        store.close()

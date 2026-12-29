@@ -233,10 +233,29 @@ export interface ThreadWork extends Pick<AgentWork, "id" | "code" | "title" | "s
   runs: Pick<AgentSession, "id" | "status" | "updated_at">[];
 }
 
+export interface AgentQuestionOption {
+  label: string;
+  description: string;
+  recommended: boolean;
+}
+
+export interface AgentQuestion {
+  id: string;
+  thread_id: string;
+  event_id: string;
+  header: string;
+  question: string;
+  options: AgentQuestionOption[];
+  multi_select: boolean;
+  allow_text: boolean;
+  created_at: number;
+}
+
 export interface AgentThreadDetail extends AgentThread {
   works?: ThreadWork[];
   messages: AgentMessage[];
   subscriptions?: AgentThreadSubscription[];
+  questions?: AgentQuestion[];
 }
 
 export interface AgentProjectSession {
@@ -660,6 +679,16 @@ export function postAgentMessage(
   return request(`/internal/agent/threads/${encodeURIComponent(threadId)}/messages`, {
     method: "POST",
     body: JSON.stringify({ text, to_router: toRouter }),
+  });
+}
+
+export function answerAgentQuestion(
+  questionId: string,
+  payload: { answers: string[]; text?: string },
+): Promise<{ question_id: string; thread_id: string; answer: string; event_id: string; message_id: string }> {
+  return request(`/internal/agent/questions/${encodeURIComponent(questionId)}/answer`, {
+    method: "POST",
+    body: JSON.stringify({ answers: payload.answers, text: payload.text ?? "" }),
   });
 }
 

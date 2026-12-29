@@ -2551,6 +2551,55 @@ class AgentStore:
     def recent_decisions(self, *, limit: int = 6) -> list[dict[str, Any]]:
         return self.list_decisions(limit=models.bounded_limit(limit, 6, 50))
 
+    def list_questions(self, thread_id: str = "") -> list[dict[str, Any]]:
+        """Open structured questions asked by the Router (ask_user decisions)."""
+        rows = self._conn.execute(
+            "SELECT d.id AS decision_id, d.action AS action, d.args AS args,"
+            " d.result AS result, d.event_id AS event_id, d.created_at AS created_at,"
+            " e.thread_id AS thread_id"
+            " FROM decisions d JOIN events e ON e.id = d.event_id"
+            " WHERE d.action IN ('ask_user', 'answer_question')"
+            " ORDER BY d.created_at ASC, d.rowid ASC"
+        ).fetchall()
+        answered: set[str] = set()
+        asked: list[Any] = []
+        for row in rows:
+            args = _json_object(row["args"])
+            if str(row["action"]) == "answer_question":
+                answered.add(str(args.get("question_id") or ""))
+            else:
+                asked.append(row)
+        items: list[dict[str, Any]] = []
+        for row in asked:
+            args = _json_object(row["args"])
+            result = _json_object(row["result"])
+            question_id = str(result.get("question_id") or row["decision_id"])
+            if not result.get("ok", True) or question_id in answered:
+                continue
+            item_thread = str(row["thread_id"] or "")
+            if thread_id and item_thread != thread_id:
+                continue
+            options = []
+            for option in args.get("options") or []:
+                if isinstance(option, dict) and str(option.get("label") or "").strip():
+                    options.append({
+                        "label": str(option["label"]).strip()[:80],
+                        "description": str(option.get("description") or "").strip()[:200],
+                        "recommended": bool(option.get("recommended")),
+                    })
+            items.append({
+                "id": question_id,
+                "thread_id": item_thread,
+                "event_id": str(row["event_id"] or ""),
+                "header": str(args.get("header") or "").strip()[:24],
+                "question": str(args.get("question") or "").strip()[:500],
+                "options": options,
+                "multi_select": bool(args.get("multi_select")) and len(options) > 1,
+                "allow_text": bool(args.get("allow_text", True)) or not options,
+                "created_at": float(row["created_at"] or 0),
+            })
+        return items
+
     def recent_decisions_since(self, since: float, *, action: str = "", limit: int = 200) -> list[dict[str, Any]]:
         clauses = ["created_at >= ?"]
         params: list[Any] = [since]

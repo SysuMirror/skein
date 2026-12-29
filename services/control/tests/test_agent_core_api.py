@@ -340,3 +340,49 @@ def test_watchdog_routes(rigs, agent):
     asyncio.run(agent.run_watchdog_once())
     open_now = client.get(f"{BASE}/watchdog/findings", params={"status": "open"}, headers=MEMBER).json()["findings"]
     assert all(f["key"] != "failed_events" for f in open_now)
+
+
+def test_router_ask_user_question_and_answer_flow(rigs, agent):
+    rig = rigs(agent=agent)
+    client = rig.client
+    thread = client.post(f"{BASE}/threads", json={"title": "仓库确认"}, headers=ADMIN).json()["thread"]
+    event, _ = agent.post_message(thread["id"], "帮我改 UniSSO 登录页", actor="u1")
+    result = asyncio.run(agent.apply_router_action(
+        {
+            "type": "ask_user",
+            "event": event["id"],
+            "header": "仓库确认",
+            "question": "当前项目是狼人杀，要在哪个仓库执行？",
+            "options": [
+                {"label": "切换到 UniSSO 项目", "description": "先切换项目再派工", "recommended": True},
+                {"label": "仍在狼人杀执行"},
+            ],
+            "allow_text": True,
+        },
+        [event],
+        turn_id="turn",
+    ))
+    assert result["ok"] is True and result["question_id"].startswith("q_")
+    detail = client.get(f"{BASE}/threads/{thread['id']}", headers=MEMBER).json()
+    assert len(detail["questions"]) == 1
+    question = detail["questions"][0]
+    assert question["header"] == "仓库确认"
+    assert question["options"][0]["recommended"] is True
+    assert client.get(f"{BASE}/questions", params={"thread_id": thread["id"]}, headers=MEMBER).json()["questions"][0]["id"] == question["id"]
+
+    assert client.post(
+        f"{BASE}/questions/{question['id']}/answer", json={"answers": ["切换到 UniSSO 项目"]}, headers=MEMBER
+    ).status_code == 403
+    answered = client.post(
+        f"{BASE}/questions/{question['id']}/answer",
+        json={"answers": ["切换到 UniSSO 项目"], "text": "改 unisso 仓库"},
+        headers=ADMIN,
+    )
+    assert answered.status_code == 202, answered.text
+    assert answered.json()["event_id"].startswith("ev_")
+    detail = client.get(f"{BASE}/threads/{thread['id']}", headers=MEMBER).json()
+    assert detail["questions"] == []
+    assert any("切换到 UniSSO 项目" in message["content"] for message in detail["messages"])
+    assert client.post(
+        f"{BASE}/questions/{question['id']}/answer", json={"answers": ["切换到 UniSSO 项目"]}, headers=ADMIN
+    ).status_code == 404

@@ -111,6 +111,7 @@ class SuperAgent:
         self.watchdog_model = str(watchdog_model or "").strip()
         self.architecture_provider = architecture_provider
         self.worker_note_provider = worker_note_provider
+        self.workspace: dict[str, Any] = {}
         self.router = RouterLoop(self, store, model_client, model)
         if driver is not None and hasattr(driver, "bind"):
             driver.bind(self)
@@ -397,6 +398,7 @@ class SuperAgent:
             raise ValueError("thread_not_found")
         data = self.thread_summary(thread)
         data["messages"] = self.store.thread_messages(thread_id, limit=200)
+        data["questions"] = self.store.list_questions(thread_id)
         data["works"] = self.store.thread_works(thread_id)
         data["subscriptions"] = [
             {
@@ -1010,6 +1012,8 @@ class SuperAgent:
                 result, ids = self._action_unsubscribe(action, events, by_id)
             elif kind == "ignore":
                 result, ids = self._action_ignore(action, events, by_id)
+            elif kind == "ask_user":
+                result, ids = self._action_ask_user(action, events, by_id)
             else:
                 raise ValueError(f"unknown action type: {kind or '(empty)'}")
             ok = not result.get("error")
@@ -1391,6 +1395,92 @@ class SuperAgent:
             },
             ids,
         )
+
+    def _action_ask_user(
+        self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        event = self._event_for_action(action, events, by_id)
+        if event is None:
+            raise ValueError("event_required")
+        question = " ".join(str(action.get("question") or "").split())[:500]
+        if not question:
+            raise ValueError("question is required")
+        options: list[dict[str, Any]] = []
+        raw_options = action.get("options")
+        if isinstance(raw_options, list):
+            for item in raw_options[:4]:
+                if isinstance(item, str):
+                    label, description, recommended = item, "", False
+                elif isinstance(item, dict):
+                    label = str(item.get("label") or "")
+                    description = str(item.get("description") or "")
+                    recommended = bool(item.get("recommended"))
+                else:
+                    continue
+                label = " ".join(label.split())[:80]
+                description = " ".join(description.split())[:200]
+                if label and not any(option["label"] == label for option in options):
+                    options.append({
+                        "label": label, "description": description,
+                        "recommended": recommended,
+                    })
+        if len(options) == 1:
+            options.append({"label": "其他（请说明）", "description": "", "recommended": False})
+        question_id = "q_" + uuid.uuid4().hex[:12]
+        event_id = str(event["id"])
+        return (
+            {
+                "question_id": question_id,
+                "thread_id": str(event.get("thread_id") or ""),
+                "event_id": event_id,
+                "question": question,
+                "options": options,
+            },
+            {"event_id": event_id, "work_id": "", "session_id": "", "report_id": ""},
+        )
+
+    def answer_question(
+        self, question_id: str, answers: list[str] | None, text: str = "", *, actor: str = "user"
+    ) -> dict[str, Any]:
+        questions = self.store.list_questions()
+        question = next((item for item in questions if item["id"] == question_id), None)
+        if question is None:
+            raise ValueError("question_not_found")
+        labels = {option["label"] for option in question["options"]}
+        chosen = [str(item).strip() for item in (answers or []) if str(item).strip()]
+        chosen = [item for item in chosen if item in labels]
+        if not question["multi_select"]:
+            chosen = chosen[:1]
+        else:
+            chosen = chosen[:8]
+        extra = " ".join(str(text or "").split())[:1000]
+        if not chosen and not extra:
+            raise ValueError("answer_required")
+        parts = list(chosen)
+        if extra:
+            parts.append(extra)
+        thread_id = question["thread_id"]
+        content = "回答确认问题（" + (question["header"] or "确认") + "）：" + "；".join(parts)
+        event, message = self.post_message(thread_id, content, actor=actor, to_router=True)
+        self.store.record_decision(
+            actor=actor,
+            action="answer_question",
+            args={
+                "question_id": question_id,
+                "thread_id": thread_id,
+                "answers": chosen,
+                "text": extra,
+            },
+            result={"ok": True, "event_id": str(event["id"])},
+            event_id=question["event_id"],
+        )
+        return {
+            "question_id": question_id,
+            "thread_id": thread_id,
+            "answer": content,
+            "event_id": str(event["id"]),
+            "message_id": str(message["id"]) if message else "",
+        }
 
     def _action_ignore(
         self, action: dict[str, Any], events: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]

@@ -12,9 +12,11 @@ import {
   fetchAgentThread,
   fetchAgentThreads,
   fetchAgentTodos,
+  answerAgentQuestion,
   postAgentMessage,
   updateAgentThread,
   type AgentMessage,
+  type AgentQuestion,
   type AgentProjectSession,
   type AgentProjectSessionDetail,
   type AgentThreadDetail,
@@ -78,6 +80,11 @@ const sending = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const scroller = ref<HTMLElement | null>(null);
+const questions = ref<AgentQuestion[]>([]);
+const questionAnswers = ref<string[]>([]);
+const questionText = ref("");
+const questionBusy = ref(false);
+const questionHidden = ref("");
 
 const drawerOpen = ref(false);
 const drawerLoading = ref(false);
@@ -96,6 +103,9 @@ const projects = computed(() => chatProjects(store.projects));
 const currentProject = computed(() => new URLSearchParams(location.search).get("project")
   || projects.value.find(p => p.default)?.id || "");
 const projectTitle = computed(() => projects.value.find(p => p.id === currentProject.value)?.title);
+const activeQuestion = computed(() =>
+  questions.value.find(item => item.id !== questionHidden.value) ?? null,
+);
 const scope = ref("*");
 const filteredProject = computed(() => projects.value.find(p => p.id === scope.value));
 const choosingProject = ref(false);
@@ -177,6 +187,7 @@ async function loadThreadMessages(threadId: string, forceScroll = false) {
   const changed = latest?.id !== messages.value.at(-1)?.id;
   activeThread.value = detail;
   messages.value = detail.messages;
+  questions.value = detail.questions ?? [];
   loading.value = false;
   if (pending.value && (Date.now() >= pendingUntil || latest?.role === "assistant")) pending.value = false;
   if (forceScroll || (changed && follow)) await scrollBottom();
@@ -364,6 +375,48 @@ function openThread(threadId: string) {
   void selectThread(threadId);
 }
 
+function pickQuestionOption(label: string) {
+  const question = activeQuestion.value;
+  if (!question) return;
+  if (question.multi_select) {
+    questionAnswers.value = questionAnswers.value.includes(label)
+      ? questionAnswers.value.filter(item => item !== label)
+      : [...questionAnswers.value, label];
+  } else {
+    questionAnswers.value = [label];
+  }
+}
+
+function dismissQuestion() {
+  if (activeQuestion.value) questionHidden.value = activeQuestion.value.id;
+}
+
+async function submitQuestion() {
+  const question = activeQuestion.value;
+  if (!question || questionBusy.value) return;
+  const text = questionText.value.trim();
+  if (!questionAnswers.value.length && !text) return;
+  questionBusy.value = true;
+  try {
+    await answerAgentQuestion(question.id, { answers: [...questionAnswers.value], text });
+    questionAnswers.value = [];
+    questionText.value = "";
+    questionHidden.value = "";
+    pending.value = true;
+    pendingUntil = Date.now() + 30000;
+    if (routeThreadId.value) await loadThreadMessages(routeThreadId.value, true);
+    void refreshThreads();
+    if (alive) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(poll, 1500);
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "提交回答失败");
+  } finally {
+    questionBusy.value = false;
+  }
+}
+
 async function send() {
   const body = draft.value.trim();
   if (!body || sending.value || !canChat.value || loading.value) return;
@@ -373,7 +426,7 @@ async function send() {
   const viaRouter = toRouter.value || !hasActiveSubscription.value;
   try {
     if (!id) {
-      const created = await createAgentThread("");
+      const created = await createAgentThread("", currentProject.value || undefined);
       if (routeThreadId.value || !alive) return;
       id = created.thread.id;
       drafts.set(id, draft.value);
@@ -440,6 +493,17 @@ watch(routeThreadId, (value, old) => {
   else loading.value = false;
 });
 
+watch(() => activeQuestion.value?.id, (id) => {
+  questionAnswers.value = [];
+  questionText.value = "";
+  const question = activeQuestion.value;
+  const recommended = question?.options.find(option => option.recommended);
+  if (recommended) questionAnswers.value = [recommended.label];
+  if (!id && !questions.value.length) questionHidden.value = "";
+});
+watch(() => activeThread.value?.id, () => {
+  questionHidden.value = "";
+});
 watch(() => projects.value.map(p => [p.id, p.title]).flat().join("\0"), () => {
   if (!filteredProject.value) scope.value = "*";
   void refreshThreads();
@@ -539,8 +603,7 @@ onBeforeUnmount(() => {
           <Icon name="panel" />
         </button>
         <h1 :title="activeThread?.title">{{ activeThread?.title || "新对话" }}</h1>
-        <span v-if="projectTitle && (phone || !historyOpen || projects.length > 1)" class="target-project"
-          :title="projectTitle">{{ projectTitle }}</span>
+        <span v-if="projectTitle" class="target-project" :title="`当前项目：${projectTitle}`">当前项目 · {{ projectTitle }}</span>
         <template v-if="!phone">
           <button v-if="activeThread && canChat" class="icon-btn" title="重命名" @click="renameThread"><Icon name="edit" /></button>
           <button v-if="activeThread && canChat" class="icon-btn" :title="activeThread.archived_at ? '恢复对话' : '归档对话'" @click="archiveThread">
@@ -578,6 +641,7 @@ onBeforeUnmount(() => {
             </svg>
             <h2>开始一段对话</h2>
             <p>说说要改什么，以及怎样才算完成。</p>
+            <p v-if="projectTitle" class="target-hint">将在「{{ projectTitle }}」项目中处理</p>
           </div>
           <div v-else class="reading">
             <details v-if="activeThread?.summary" class="summary">
@@ -599,6 +663,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="footer">
+          <button v-if="questions.length && !activeQuestion && canChat" type="button" class="question-pending"
+            @click="questionHidden = ''">
+            <Icon name="info" :size="16" />有待确认的问题 · 打开确认
+          </button>
           <p v-if="phone && !toRouter" class="direct">本条消息发给全部订阅的执行会话（{{ activeSubscriptions.length }}）</p>
           <p v-if="notice" class="muted" role="status">{{ notice }}</p>
           <ErrorBar v-if="error" :message="error" @retry="refresh" />
@@ -651,6 +719,36 @@ onBeforeUnmount(() => {
           </form>
         </div>
       </template>
+    </div>
+    <div v-if="activeQuestion && canChat" class="question-overlay" @click.self="dismissQuestion">
+      <section class="question-dialog" role="dialog" aria-modal="true" aria-labelledby="question-title">
+        <p class="question-eyebrow">{{ activeQuestion.header || "需要确认" }}</p>
+        <h2 id="question-title">{{ activeQuestion.question }}</h2>
+        <div v-if="activeQuestion.options.length" class="question-options">
+          <label v-for="option in activeQuestion.options" :key="option.label"
+            class="question-option" :class="{ on: questionAnswers.includes(option.label) }">
+            <input
+              :type="activeQuestion.multi_select ? 'checkbox' : 'radio'"
+              :name="'question-' + activeQuestion.id"
+              :checked="questionAnswers.includes(option.label)"
+              @change="pickQuestionOption(option.label)"
+            />
+            <span>
+              <b>{{ option.label }} <em v-if="option.recommended" class="question-rec">推荐</em></b>
+              <small v-if="option.description">{{ option.description }}</small>
+            </span>
+          </label>
+        </div>
+        <label v-if="activeQuestion.allow_text" class="question-text">
+          补充说明
+          <textarea v-model="questionText" rows="2" maxlength="1000" placeholder="可选：补充回答或说明"></textarea>
+        </label>
+        <footer class="question-actions">
+          <button type="button" class="btn" :disabled="questionBusy" @click="dismissQuestion">稍后回答</button>
+          <button type="button" class="btn btn--primary" :disabled="questionBusy || (!questionAnswers.length && !questionText.trim())"
+            @click="submitQuestion">{{ questionBusy ? "提交中…" : "确认并继续" }}</button>
+        </footer>
+      </section>
     </div>
     <TraceRail v-if="traceOpen" ref="rail" :key="routeThreadId" class="tracking"
       :thread="activeThread" :todos="todos" @project="openSessionDrawer" @close="traceOpen = false" />
@@ -767,6 +865,24 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.target-hint{margin-top:6px;font-size:12px;color:var(--muted)}
+.question-pending{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;border:1px solid var(--line-strong);border-radius:999px;background:var(--bg-elevated);color:var(--text);font:inherit;font-size:12.5px;padding:6px 12px;cursor:pointer;margin-bottom:6px}
+.question-overlay{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.38);display:flex;align-items:center;justify-content:center;padding:18px}
+.question-dialog{width:min(520px,100%);max-height:min(82vh,640px);overflow:auto;background:var(--bg-elevated);border:1px solid var(--line-strong);border-radius:16px;padding:20px;display:grid;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.question-eyebrow{margin:0;font-size:12px;letter-spacing:.04em;color:var(--muted)}
+.question-dialog h2{margin:0;font-size:16px;line-height:1.55}
+.question-options{display:grid;gap:8px}
+.question-option{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.question-option.on{border-color:var(--brand);background:var(--bg-hover)}
+.question-option input{margin-top:3px}
+.question-option span{display:grid;gap:3px}
+.question-option b{font-size:13.5px;font-weight:600}
+.question-option small{font-size:12px;color:var(--muted);line-height:1.5}
+.question-rec{font-style:normal;font-size:11px;font-weight:600;color:var(--brand);margin-left:4px}
+.question-text{display:grid;gap:6px;font-size:12.5px;color:var(--muted)}
+.question-text textarea{width:100%;box-sizing:border-box;font:inherit;font-size:13px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-sunken);color:var(--text);resize:vertical}
+.question-actions{display:flex;justify-content:flex-end;gap:8px}
+
 .history-filter { position: relative; display: grid; place-items: center; flex: none; width: 34px; height: 34px; margin: -8px -8px -8px 0; border-radius: 6px; }
 .history-filter select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
 .history-filter:hover, .history-filter:focus-within { color: var(--text); background: var(--bg-hover); }

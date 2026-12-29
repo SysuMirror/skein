@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Confirmation dialogs for uncertain Router decisions.** The Router context now carries
+  `workspace` (`project` title and `repository` path); a new `ask_user` action asks one
+  blocking structured question (header, 2–4 options with an optional recommended choice,
+  multi-select and free-text) when the request names another repository/product, the target
+  is ambiguous, or the next step is risky. The console shows the question as a modal dialog,
+  stores it durably until answered, and posts the answer back as the next Router message.
+  Router prompts no longer turn preview/merge/release process requests into acceptance
+  criteria, and acceptance review requires the named page/component to match the diff.
+  Workers that make no file changes (for example after stopping on a repository mismatch)
+  report a blocker instead of submitting an empty change; the work review page shows the
+  blocking reason up front and separates test results from acceptance findings.
 - **Worker model window and workspace guard.** `SKEIN_MODEL_CONTEXT_TOKENS` projects the
   configured model's real context window into worker environments as
   `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (no warning or 1M assumption for unrecognized gateway

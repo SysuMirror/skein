@@ -22,6 +22,9 @@ implementation and the actual assertions. Passing suites alone do not prove cove
 Ignore process-only instructions (e.g. where to work) when judging functional coverage.
 Use met for demonstrated behavior, missing for specific actionable omissions in scope,
 uncertain for ambiguous or insufficient evidence. Never ask to weaken tests or constraints.
+Match the named page, component, field and label in each requirement against the changed
+files and labels: a change to a different component or page is missing even when the same
+text was changed; name the actual changed target and the expected target in the evidence.
 Return JSON only: {"items":[{"id":1,"state":"met","line":12,"evidence":"concise reason"}]}.
 Exactly one item per numbered requirement, in order. line is the 1-based number from the
 numbered evidence. Cite implementation or assertion lines for code behavior. Cite a numbered
