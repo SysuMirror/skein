@@ -49,7 +49,8 @@ def hub(tmp_path, monkeypatch):
         )
 
     async def discover(repo, branch, policy):
-        return {"sha": state["sha"], "services": mod.detect({"api/app/main.py"})}
+        sha = state.get("shas", {}).get(branch, state["sha"])
+        return {"sha": sha, "services": mod.detect({"api/app/main.py"})}
 
     async def invoke(resource, data, credential=""):
         if data["operation"] == "model":
@@ -65,11 +66,12 @@ def hub(tmp_path, monkeypatch):
     return state, config
 
 
-def wait_architecture(client, path, statuses=("ready", "failed"), timeout=5.0):
+def wait_architecture(client, path, statuses=("ready", "failed"), timeout=5.0, role=""):
     deadline = time.time() + timeout
     payload = None
+    url = path + "/architecture" + (f"?role={role}" if role else "")
     while time.time() < deadline:
-        payload = client.get(path + "/architecture").json()
+        payload = client.get(url).json()
         if payload["architecture"]["status"] in statuses:
             return payload
         time.sleep(0.05)
@@ -317,3 +319,95 @@ def test_modeling_policy_accepts_omitted_command_but_rejects_empty(hub):
     bad_native = config(extra={"modeling": {"repositories": [], "command": None}})
     with pytest.raises(SystemExit):
         build(bad_native)
+
+
+def test_import_with_develop_branch_and_group_models_both(hub):
+    state, config = hub
+    state["shas"] = {"dev": "b" * 40}
+    with TestClient(build(config())[0]) as client:
+        client.headers.update(ADMIN)
+        created = client.post(BASE + "/import", json={
+            **IMPORT, "develop_branch": "dev", "group": "sse_market",
+            "group_title": "SSE_Market",
+        })
+        assert created.status_code == 201, created.text
+        project = created.json()
+        assert project["group"] == {"id": "sse_market", "title": "SSE_Market"}
+        assert project["develop_branch"] == "dev"
+        path = BASE + "/" + project["id"]
+
+        main_detail = wait_architecture(client, path)
+        dev_detail = wait_architecture(client, path, role="develop")
+        assert main_detail["architecture"]["branch"] == "develop"
+        assert dev_detail["architecture"]["role"] == "develop"
+        assert dev_detail["architecture"]["branch"] == "dev"
+        assert dev_detail["architecture"]["status"] == "ready"
+        assert dev_detail["architecture"]["sha"] == "b" * 40
+        branches = {item["role"]: item for item in main_detail["architecture"]["branches"]}
+        assert branches["main"]["branch"] == "develop"
+        assert branches["develop"]["branch"] == "dev"
+        assert branches["develop"]["status"] == "ready"
+        calls = state["model_calls"]
+        assert {(item["branch"], item["sha"]) for item in calls} == {
+            ("develop", "a" * 40), ("dev", "b" * 40),
+        }
+
+        other = client.post(BASE + "/import", json={
+            **OTHER, "group": "sse_market", "group_title": "SSE_Market",
+        })
+        assert other.status_code == 201, other.text
+        wait_architecture(client, BASE + "/" + other.json()["id"])
+        index = client.get(BASE).json()
+        assert len(index["groups"]) == 1
+        group = index["groups"][0]
+        assert group["id"] == "sse_market"
+        assert group["title"] == "SSE_Market"
+        assert group["summary"]["repositories"] == 2
+        assert group["summary"]["modeled"] == 2
+        assert group["summary"]["diagrams"] == 4
+        assert {item["id"] for item in group["repositories"]} == {
+            project["id"], other.json()["id"],
+        }
+
+
+def test_group_and_develop_branch_on_existing_project(hub):
+    state, config = hub
+    with TestClient(build(config())[0]) as client:
+        client.headers.update(ADMIN)
+        project = client.post(BASE + "/import", json=IMPORT).json()
+        path = BASE + "/" + project["id"]
+        wait_architecture(client, path)
+        grouped = client.post(path + "/group", json={"id": "sse_market", "title": "SSE_Market"})
+        assert grouped.status_code == 200, grouped.text
+        assert grouped.json()["group"] == {"id": "sse_market", "title": "SSE_Market"}
+
+        state["shas"] = {"dev": "c" * 40}
+        state["model_calls"].clear()
+        developed = client.post(path + "/develop", json={"branch": "dev"})
+        assert developed.status_code == 200, developed.text
+        assert developed.json()["develop_branch"] == "dev"
+        detail = wait_architecture(client, path, role="develop")
+        assert detail["architecture"]["status"] == "ready"
+        assert detail["architecture"]["sha"] == "c" * 40
+        assert state["model_calls"][-1]["branch"] == "dev"
+        # The main branch model is still the default baseline.
+        main = client.get(path + "/architecture").json()["architecture"]
+        assert main["role"] == "main"
+        assert main["sha"] == "a" * 40
+
+        bad_group = client.post(path + "/group", json={"id": "Bad ID!", "title": "x"})
+        assert bad_group.status_code == 422
+        same_branch = client.post(path + "/develop", json={"branch": "develop"})
+        assert same_branch.status_code == 422
+
+
+def test_group_and_develop_routes_require_project_manage(hub):
+    _, config = hub
+    with TestClient(build(config())[0]) as client:
+        client.headers.update(ADMIN)
+        project = client.post(BASE + "/import", json=IMPORT).json()
+        wait_architecture(client, BASE + "/" + project["id"])
+        client.headers.update(signed_in("bob", "member"))
+        assert client.post(BASE + "/" + project["id"] + "/group", json={"id": "sse_market"}).status_code == 403
+        assert client.post(BASE + "/" + project["id"] + "/develop", json={"branch": "dev"}).status_code == 403
+        assert client.post(BASE + "/" + project["id"] + "/architecture/refresh?role=develop").status_code == 403

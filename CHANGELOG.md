@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Project groups and branch-scoped architecture models.** Project Hub repositories can
+  belong to a top-level project (`group` / `group_title` on import, `POST
+  /internal/hub/{key}/group`, aggregated `groups` in `GET /internal/hub`) so several
+  repositories share one project view while each keeps its own model. Each repository now
+  tracks a main branch and an optional development branch with independent head commits,
+  snapshots, revisions and run history (`develop_branch` on import, `POST
+  /internal/hub/{key}/develop`, `role=main|develop` on architecture read/refresh). The main
+  branch remains the default and the baseline injected into worker briefs.
 - **Built-in architecture modeling.** A Project Hub `modeling` policy block without a
   `command` now uses the control plane's own modeler (`skein/modeling.py`) instead of an
   external adapter: it reads the repository at the imported commit (manifest plus bounded

@@ -185,6 +185,29 @@ state they continue from the original code. Repositories whose checkout already 
 - `POST /internal/hub/{key}/architecture/refresh` starts a background modeling run
   (`trigger: "manual"`); it answers `409` when the policy does not authorize the repository.
 
+### Projects and branches
+
+A repository entry can belong to a top-level project so several repositories share one
+project view while each keeps its own `.arch` model. `POST /internal/hub/{key}/group` sets
+or clears membership (`{"id": "sse_market", "title": "SSE_Market"}`, lowercase id using
+letters, digits, `-` and `_`); `POST /internal/hub/import` accepts the same `group` and
+`group_title` fields. `GET /internal/hub` returns `groups` alongside `projects`, aggregating
+member repositories with per-branch status and counts of modeled repositories, diagrams and
+open annotations. Setting a title renames every visible member of that group.
+
+Every repository supports two architecture tracks: a **main branch** (`branch`, the
+baseline that worker briefs and `architecture_context` use as the original version) and an
+optional **development branch** (`develop_branch`). Each track records its own head `sha`,
+snapshot, revision and run history; a failed or stale run on one track never hides the
+other. `POST /internal/hub/import` accepts `develop_branch` to model both branches on
+import; `POST /internal/hub/{key}/develop` with `{"branch": "develop"}` adds or refreshes
+the development track on an existing repository and schedules its modeling. Read and
+refresh a track with `GET /internal/hub/{key}/architecture?role=main|develop` and
+`POST /internal/hub/{key}/architecture/refresh?role=main|develop`; `role` defaults to
+`main`. `GET .../architecture` also lists both branch tracks under `branches`, and project
+views expose `group`, `develop_branch` and the branch summary list. Native and adapter
+modeling receive the branch name and that branch's head commit.
+
 ### Repository links
 
 Two projects can be related to reflect a shared environment or coupling:

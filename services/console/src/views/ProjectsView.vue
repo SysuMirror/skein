@@ -27,8 +27,14 @@ type ProjectLink = {
   note: string; direction: "out" | "in" | "derived"; source: "manual" | "derived";
   environment?: string; by: string; at: number;
 };
+type ProjectGroup = { id: string; title: string };
+type BranchMeta = {
+  role: string; label: string; branch: string; sha: string;
+  architecture: ArchitectureMeta;
+};
 type Project = {
   id: string; repository: string; title: string; branch: string; sha: string; runtime: string;
+  group?: ProjectGroup; develop_branch?: string; branches?: BranchMeta[];
   connections: Connection[]; services: { path: string; stack: string[]; suggestions?: string[] }[];
   draft?: Plan; history: Plan[]; architecture: ArchitectureMeta; links: ProjectLink[];
 };
@@ -42,6 +48,7 @@ type ArchDiagram = {
 };
 type ArchitectureDetail = Omit<ArchitectureMeta, "summary"> & {
   summary: ArchitectureMeta["summary"];
+  role?: string; branch?: string;
   diagrams: ArchDiagram[];
   history: {
     trigger: string; status: string; sha: string; started_at: number; finished_at: number;
@@ -55,7 +62,7 @@ const projects = ref<Project[]>([]);
 const current = ref<Project>();
 const connection = ref("");
 const selected = computed(() => current.value?.connections.find(c => c.id === connection.value));
-const form = ref({ title: "", repository: "", branch: "develop" });
+const form = ref({ title: "", repository: "", branch: "develop", develop_branch: "", group_title: "" });
 const showImport = ref(false);
 const busy = ref("");
 const error = ref("");
@@ -77,6 +84,37 @@ const facts: Record<string, string> = {
 const previewPath = (path: string) => path.startsWith("/") ? controlPath(path) : path;
 const endpoint = () => "/internal/hub/" + current.value!.id;
 const post = <T,>(url: string, args: object) => request<T>(url, { method: "POST", body: JSON.stringify(args) });
+const projectGroups = computed(() => {
+  const out: { id: string; title: string; projects: Project[] }[] = [];
+  const byId = new Map<string, { id: string; title: string; projects: Project[] }>();
+  for (const p of projects.value) {
+    const group = p.group?.id ? p.group : { id: "__ungrouped", title: "未分组" };
+    let bucket = byId.get(group.id);
+    if (!bucket) {
+      bucket = { id: group.id, title: group.title, projects: [] };
+      byId.set(group.id, bucket);
+      out.push(bucket);
+    }
+    bucket.projects.push(p);
+  }
+  return out;
+});
+const groupSiblings = computed(() => {
+  const gid = current.value?.group?.id;
+  return gid ? projects.value.filter(p => p.group?.id === gid) : [];
+});
+const groupSummary = computed(() => {
+  let modeled = 0; let diagrams = 0; let open = 0;
+  for (const p of groupSiblings.value) {
+    const main = (p.branches || []).find(b => b.role === "main")?.architecture || p.architecture;
+    if (main?.status === "ready") {
+      modeled += 1;
+      diagrams += main.summary?.total ?? 0;
+      open += main.summary?.open_annotations ?? 0;
+    }
+  }
+  return { repositories: groupSiblings.value.length, modeled, diagrams, open };
+});
 
 // 3 top-level tabs: 架构模型 · 工单架构改动 · 仓库设置
 const TAB_ARCH = 0;
@@ -93,6 +131,7 @@ const tab = ref(TAB_ARCH);
 
 // ---------- architecture model ----------
 const arch = ref<ArchitectureDetail | null>(null);
+const archRole = ref<"main" | "develop">("main");
 const archBusy = ref(false);
 const archError = ref("");
 const archPath = ref("");
@@ -178,10 +217,12 @@ async function loadArchitecture(poll = false) {
   if (!poll) archBusy.value = true;
   archError.value = "";
   try {
+    const role = archRole.value;
+    const roleQuery = role === "main" ? "" : "?role=" + role;
     const result = await request<{ project: Project; architecture: ArchitectureDetail }>(
-      "/internal/hub/" + project.id + "/architecture",
+      "/internal/hub/" + project.id + "/architecture" + roleQuery,
     );
-    if (current.value?.id !== project.id) return;
+    if (current.value?.id !== project.id || archRole.value !== role) return;
     projects.value = projects.value.map(item => item.id === result.project.id ? result.project : item);
     current.value = result.project;
     arch.value = result.architecture;
@@ -241,9 +282,20 @@ function jumpToProject(link: ProjectLink) {
   const target = projects.value.find(item => item.id === link.target);
   if (target) select(target);
 }
+function switchBranch(role: "main" | "develop") {
+  if (archRole.value === role) return;
+  clearArchTimer();
+  archRole.value = role;
+  archPath.value = "";
+  arch.value = null;
+  void loadArchitecture();
+}
 function modelNow() {
+  const roleQuery = archRole.value === "main" ? "" : "?role=" + archRole.value;
   return run("请求后台建模", async () => {
-    const result = await post<{ project: Project; architecture: ArchitectureDetail }>(endpoint() + "/architecture/refresh", {});
+    const result = await post<{ project: Project; architecture: ArchitectureDetail }>(
+      endpoint() + "/architecture/refresh" + roleQuery, {},
+    );
     updateProject(result.project);
     arch.value = result.architecture;
     clearArchTimer();
@@ -268,6 +320,7 @@ function select(p: Project, targetTab = TAB_ARCH) {
   boxes.value = [];
   logs.value = undefined;
   arch.value = null;
+  archRole.value = "main";
   archPath.value = "";
   annOpen.value = true;
   works.value = [];
@@ -290,9 +343,19 @@ onMounted(refresh);
 onBeforeUnmount(clearArchTimer);
 function onboard() {
   return run("只读扫描目录", async () => {
-    const p = await post<Project>("/internal/hub/import", form.value);
+    const groupTitle = form.value.group_title.trim();
+    const groupId = groupTitle.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+    if (groupTitle && !groupId) throw new Error("所属项目名称请使用字母、数字、下划线或连字符");
+    const p = await post<Project>("/internal/hub/import", {
+      title: form.value.title,
+      repository: form.value.repository,
+      branch: form.value.branch,
+      develop_branch: form.value.develop_branch.trim(),
+      group: groupId,
+      group_title: groupTitle,
+    });
     projects.value.push(p); select(p);
-    form.value = { title: "", repository: "", branch: "develop" };
+    form.value = { title: "", repository: "", branch: "develop", develop_branch: "", group_title: "" };
   });
 }
 function change(action: string, args: object) {
@@ -371,7 +434,9 @@ function formatTime(ts: number) {
         <p>先读取目录和分支版本，扫描不会运行仓库脚本，也不会推送代码。导入后会按操作者策略在后台建立 <code>.arch</code> 架构模型。</p>
         <label>项目名称<input v-model.trim="form.title" maxlength="60" placeholder="团队使用的名字" required /></label>
         <label>仓库<input v-model.trim="form.repository" placeholder="组织/仓库名" required /></label>
-        <label>测试分支<input v-model.trim="form.branch" required /></label>
+        <label>主分支<input v-model.trim="form.branch" required /></label>
+        <label>开发分支（可选）<input v-model.trim="form.develop_branch" maxlength="120" placeholder="例如 develop" /></label>
+        <label>所属项目（可选）<input v-model.trim="form.group_title" maxlength="60" placeholder="例如 SSE_Market" /></label>
         <button class="btn btn--primary" type="submit">扫描并导入</button>
       </form>
 
@@ -379,13 +444,30 @@ function formatTime(ts: number) {
         <div class="ws-head">
           <div class="ws-title">
             <select aria-label="当前项目" :value="current.id" @change="select(projects.find(p => p.id === ($event.target as HTMLSelectElement).value)!)">
-              <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.title }}</option>
+              <optgroup v-for="g in projectGroups" :key="g.id" :label="g.title">
+                <option v-for="p in g.projects" :key="p.id" :value="p.id">{{ p.title }}</option>
+              </optgroup>
             </select>
-            <span class="ws-meta">{{ current.repository }} · {{ current.branch }} · {{ current.sha.slice(0, 8) }}</span>
+            <span class="ws-meta">{{ current.repository }} · 主分支 {{ current.branch }} · {{ current.sha.slice(0, 8) }}<template v-if="current.develop_branch"> · 开发分支 {{ current.develop_branch }}</template></span>
           </div>
           <div class="line">
             <button v-if="current.runtime" class="btn" @click="jump('/chat')">进入项目对话 →</button>
           </div>
+        </div>
+
+        <div v-if="current.group?.id" class="group-bar">
+          <span class="ws-meta">所属项目 <b>{{ current.group.title }}</b> · {{ groupSummary.repositories }} 个仓库 · 主分支已建模 {{ groupSummary.modeled }} / {{ groupSummary.repositories }} · {{ groupSummary.diagrams }} 张图谱 · 未解决批注 {{ groupSummary.open }}</span>
+          <span class="group-repos">
+            <button
+              v-for="p in groupSiblings"
+              :key="p.id"
+              type="button"
+              class="btn"
+              :class="{ on: p.id === current.id }"
+              :aria-current="p.id === current.id ? 'true' : undefined"
+              @click="p.id !== current.id && select(p)"
+            >{{ p.title }}</button>
+          </span>
         </div>
 
         <nav class="ws-tabs" role="tablist" aria-label="项目功能">
@@ -405,6 +487,18 @@ function formatTime(ts: number) {
 
         <!-- 架构模型 -->
         <section v-if="tab === TAB_ARCH" class="pane">
+          <div v-if="current.develop_branch && current.branches?.length" class="branch-tabs" role="tablist" aria-label="架构分支">
+            <button
+              v-for="b in current.branches"
+              :key="b.role"
+              type="button"
+              role="tab"
+              :aria-selected="archRole === b.role"
+              :class="{ on: archRole === b.role }"
+              :disabled="archBusy && archRole !== b.role"
+              @click="switchBranch(b.role as 'main' | 'develop')"
+            >{{ b.label }} · {{ b.branch }} · {{ archStatusLabel[b.architecture.status] || "未建模" }}</button>
+          </div>
           <div class="arch-bar">
             <div class="arch-bar__info">
               <span class="arch-pill" :class="'arch-pill--' + (arch?.status || current.architecture.status)">
@@ -701,6 +795,13 @@ function formatTime(ts: number) {
 </template>
 
 <style scoped>
+.group-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 18px;border-bottom:1px solid var(--line);background:var(--bg-sunken)}
+.group-repos{display:inline-flex;flex-wrap:wrap;gap:6px}
+.group-repos .btn.on{background:var(--bg-elevated);color:var(--text);font-weight:600}
+.branch-tabs{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:10px;background:var(--bg-sunken);align-self:start;max-width:100%}
+.branch-tabs button{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;font-weight:550;padding:6px 11px;cursor:pointer}
+.branch-tabs button:hover{color:var(--text)}
+.branch-tabs button.on{background:var(--bg-elevated);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .hub{max-width:1100px;margin:auto;padding-bottom:32px;color:var(--text)}
 fieldset{margin:0;padding:0;min-width:0;border:0}
 .line{display:flex;align-items:center;gap:8px}

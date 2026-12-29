@@ -51,12 +51,26 @@ CHECKS = {
 }
 REPO = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}")
 REF = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9._/-]{0,119}")
+GROUP_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
+Role = Literal["main", "develop"]
 
 
 class ImportInput(StrictModel):
     repository: str = Field(max_length=160)
     branch: str = Field(max_length=120)
     title: str = Field(min_length=1, max_length=60)
+    develop_branch: str = Field(default="", max_length=120)
+    group: str = Field(default="", max_length=64)
+    group_title: str = Field(default="", max_length=60)
+
+
+class DevelopInput(StrictModel):
+    branch: str = Field(min_length=1, max_length=120)
+
+
+class GroupInput(StrictModel):
+    id: str = Field(default="", max_length=64)
+    title: str = Field(default="", max_length=60)
 
 
 class Proposal(StrictModel):
@@ -342,22 +356,64 @@ class Hub:
         root = resource.get("checkout_root")
         return str(Path(root) / p["id"]) if root and resource.get("profile") else ""
 
-    def architecture_meta(self, p: dict) -> dict:
-        arch = p.get("architecture") or self._empty_architecture()
+    def architecture_meta(self, p: dict, role: Role = "main") -> dict:
+        arch = self.role_architecture(p, role)
         return {
             key: arch.get(key, default)
             for key, default in self._empty_architecture().items()
             if key not in ("snapshot", "history")
         } | {"history": list(arch.get("history") or [])[-10:]}
 
-    def architecture_detail(self, p: dict) -> dict:
-        arch = p.get("architecture") or self._empty_architecture()
+    @staticmethod
+    def role_branch(p: dict, role: Role = "main") -> str:
+        return p["branch"] if role == "main" else str(p.get("develop_branch") or "")
+
+    @staticmethod
+    def role_sha(p: dict, role: Role = "main") -> str:
+        return p["sha"] if role == "main" else str(p.get("develop_sha") or "")
+
+    def role_architecture(self, p: dict, role: Role = "main") -> dict:
+        key = "architecture" if role == "main" else "develop_architecture"
+        return p.get(key) or self._empty_architecture()
+
+    def set_role_architecture(self, p: dict, role: Role, arch: dict) -> None:
+        p["architecture" if role == "main" else "develop_architecture"] = arch
+
+    def branches_meta(self, p: dict) -> list[dict]:
+        allowed = self.modeling_allowed(p)
+        items = []
+        for role in ("main", "develop"):
+            branch = self.role_branch(p, role)
+            if not branch:
+                continue
+            items.append({
+                "role": role,
+                "label": "主分支" if role == "main" else "开发分支",
+                "branch": branch,
+                "sha": self.role_sha(p, role),
+                "architecture": {
+                    **{k: v for k, v in self.architecture_meta(p, role).items() if k != "history"},
+                    "modeling_available": allowed,
+                },
+            })
+        return items
+
+    def architecture_detail(self, p: dict, role: Role = "main") -> dict:
+        arch = self.role_architecture(p, role)
         snapshot = arch.get("snapshot") if isinstance(arch.get("snapshot"), dict) else {}
         return {
-            **self.architecture_meta(p),
+            **self.architecture_meta(p, role),
+            "role": role,
+            "branch": self.role_branch(p, role),
             "diagrams": snapshot.get("diagrams", []) if arch.get("status") == "ready" else [],
             "summary": snapshot.get("summary") or arch.get("summary") or {},
             "modeling_available": self.modeling_allowed(p),
+            "branches": [
+                {k: v for k, v in item.items() if k != "architecture"}
+                | {"status": item["architecture"].get("status", "absent"),
+                   "revision": item["architecture"].get("revision", "")}
+                for item in self.branches_meta(p)
+            ],
         }
 
     def architecture_context(self, key: str) -> dict | None:
@@ -365,7 +421,7 @@ class Hub:
             return None
         for item in self.all():
             if item["id"] == key or item.get("runtime") == key:
-                arch = item.get("architecture") or {}
+                arch = self.role_architecture(item, "main")
                 if arch.get("status") == "ready":
                     return architecture.context_from_snapshot(
                         arch.get("snapshot"), source="modeling"
@@ -373,21 +429,31 @@ class Hub:
                 return None
         return None
 
-    def start_modeling(self, key: str, trigger: str, actor: str) -> dict:
-        running = self.tasks.get(key)
+    def start_modeling(
+        self, key: str, trigger: str, actor: str, role: Role = "main",
+    ) -> dict:
+        task_key = f"{key}:{role}"
+        running = self.tasks.get(task_key)
         if running is not None and not running.done():
             return self.project_by_id(key)
         p = self.project_by_id(key)
+        if role == "develop" and not p.get("develop_branch"):
+            raise HTTPException(409, "未配置开发分支")
         if not self.modeling_allowed(p):
             raise HTTPException(409, "未授权该仓库的架构建模")
-        arch = dict(self._empty_architecture(), **(p.get("architecture") or {}))
+        sha = self.role_sha(p, role)
+        if not sha:
+            raise HTTPException(409, "分支版本未登记")
+        arch = dict(self._empty_architecture(), **self.role_architecture(p, role))
         arch.update({
             "status": "modeling", "trigger": trigger, "started_at": int(time.time()),
-            "finished_at": 0, "error": "", "sha": p["sha"],
+            "finished_at": 0, "error": "", "sha": sha,
         })
-        p["architecture"] = arch
-        self.save(p, actor, f"model_started:{trigger}")
-        self.tasks[key] = asyncio.create_task(self._run_modeling(key, trigger, str(p["sha"])))
+        self.set_role_architecture(p, role, arch)
+        self.save(p, actor, f"model_started:{trigger}" + ("" if role == "main" else f":{role}"))
+        self.tasks[task_key] = asyncio.create_task(
+            self._run_modeling(key, trigger, sha, role)
+        )
         return p
 
     async def _native_modeling(self, data: dict) -> dict:
@@ -417,18 +483,22 @@ class Hub:
             checkout=str(data.get("checkout") or ""),
         )
 
-    async def _run_modeling(self, key: str, trigger: str, sha: str) -> None:
+    async def _run_modeling(
+        self, key: str, trigger: str, sha: str, role: Role = "main",
+    ) -> None:
         error = ""
         snapshot: dict = {}
         try:
             p = self.project_by_id(key)
             data = {
-                "operation": "model", "repository": p["repository"], "branch": p["branch"],
+                "operation": "model", "repository": p["repository"],
+                "branch": self.role_branch(p, role),
                 "project": key, "sha": sha, "trigger": trigger,
             }
-            checkout = self.checkout_for(p)
-            if checkout:
-                data["checkout"] = checkout
+            if role == "main":
+                checkout = self.checkout_for(p)
+                if checkout:
+                    data["checkout"] = checkout
             command = (self.modeling or {}).get("command")
             if command:
                 raw = await invoke({"command": command}, data)
@@ -454,9 +524,9 @@ class Hub:
             p = self.project_by_id(key)
         except HTTPException:
             return
-        arch = dict(self._empty_architecture(), **(p.get("architecture") or {}))
+        arch = dict(self._empty_architecture(), **self.role_architecture(p, role))
         now = int(time.time())
-        if p["sha"] != sha and not error:
+        if self.role_sha(p, role) != sha and not error:
             error = "分支已更新，请重新建模"
         if error:
             arch.update(status="failed", updated_at=now, finished_at=now, error=error)
@@ -474,10 +544,11 @@ class Hub:
             "diagrams": int((snapshot.get("summary") or {}).get("total") or 0) if not error else 0,
         })
         arch["history"] = history[-10:]
-        p["architecture"] = arch
+        self.set_role_architecture(p, role, arch)
         self.save(p, "system", "model_failed" if error else "modeled")
-        if self.tasks.get(key) is asyncio.current_task():
-            self.tasks.pop(key, None)
+        task_key = f"{key}:{role}"
+        if self.tasks.get(task_key) is asyncio.current_task():
+            self.tasks.pop(task_key, None)
 
     async def aclose(self) -> None:
         tasks = list(self.tasks.values())
@@ -554,6 +625,83 @@ class Hub:
         self.save(p, actor.sub, "unlink")
         return p
 
+    @staticmethod
+    def normalize_group(group_id: str, group_title: str, fallback: str = "") -> dict:
+        gid = str(group_id or "").strip().lower()
+        if not gid:
+            return {}
+        if not GROUP_ID.fullmatch(gid):
+            raise HTTPException(422, "项目分组标识只能使用小写字母、数字、- 和 _")
+        title = " ".join(str(group_title or "").split())[:60] or fallback or gid
+        return {"id": gid, "title": title}
+
+    def set_group(self, key: str, body: GroupInput, actor) -> dict:
+        p = self.project(key, actor)
+        current = p.get("group") or {}
+        title = body.title
+        if body.id and not title and current.get("id") == body.id.strip().lower():
+            title = current.get("title", "")
+        group = self.normalize_group(body.id, title)
+        if group:
+            for other in self.all():
+                other_group = other.get("group") or {}
+                if other["id"] != key and other_group.get("id") == group["id"]:
+                    other["group"] = {**other_group, "title": group["title"]}
+                    self.save(other, actor.sub, "group")
+            p["group"] = group
+        else:
+            p.pop("group", None)
+        self.save(p, actor.sub, "group" if group else "ungroup")
+        return p
+
+    def groups_view(self, actor) -> list[dict]:
+        buckets: dict[str, dict] = {}
+        for p in self.all():
+            if not access.project_visible(actor, p["owner"]):
+                continue
+            group = p.get("group") or {}
+            gid = group.get("id")
+            if not gid:
+                continue
+            bucket = buckets.setdefault(gid, {
+                "id": gid, "title": group.get("title") or gid, "repositories": [],
+                "summary": {"repositories": 0, "modeled": 0, "diagrams": 0,
+                            "open_annotations": 0, "modeling": 0, "failed": 0},
+            })
+            branches = []
+            for role in ("main", "develop"):
+                branch = self.role_branch(p, role)
+                if not branch:
+                    continue
+                meta = self.architecture_meta(p, role)
+                summary = meta.get("summary") or {}
+                branches.append({
+                    "role": role, "branch": branch, "sha": self.role_sha(p, role),
+                    "status": meta["status"], "revision": meta["revision"],
+                    "error": meta["error"],
+                    "total": int(summary.get("total") or 0),
+                    "open_annotations": int(summary.get("open_annotations") or 0),
+                })
+            main_meta = self.architecture_meta(p, "main")
+            main_summary = main_meta.get("summary") or {}
+            bucket["repositories"].append({
+                "id": p["id"], "title": p["title"], "repository": p["repository"],
+                "branch": p["branch"], "sha": p["sha"],
+                "develop_branch": p.get("develop_branch", ""),
+                "branches": branches,
+            })
+            summary = bucket["summary"]
+            summary["repositories"] += 1
+            if main_meta["status"] == "ready":
+                summary["modeled"] += 1
+                summary["diagrams"] += int(main_summary.get("total") or 0)
+                summary["open_annotations"] += int(main_summary.get("open_annotations") or 0)
+            if any(item["status"] == "modeling" for item in branches):
+                summary["modeling"] += 1
+            if any(item["status"] == "failed" for item in branches):
+                summary["failed"] += 1
+        return list(buckets.values())
+
     def view(self, p: dict, actor=None) -> dict:
         def public(plan):
             return {k: v for k, v in plan.items() if k != "fingerprint"} if plan else None
@@ -561,6 +709,9 @@ class Hub:
         links = self.links_view(p, actor) if actor is not None else []
         return {
             **{k: p[k] for k in ("id", "title", "repository", "branch", "sha", "services", "runtime")},
+            "group": p.get("group") or {},
+            "develop_branch": p.get("develop_branch", ""),
+            "branches": self.branches_meta(p),
             "history": [public(plan) for plan in p["history"]], "draft": public(p.get("draft")),
             "connections": [
                 {"id": k, "title": r["title"], "modes": r["modes"], "logs": bool(r.get("logs")),
@@ -602,9 +753,13 @@ class Hub:
 
         @router.get("")
         async def index(actor=manage):
-            return {"projects": [
-                self.view(p, actor) for p in self.all() if access.project_visible(actor, p["owner"])
-            ]}
+            return {
+                "projects": [
+                    self.view(p, actor) for p in self.all()
+                    if access.project_visible(actor, p["owner"])
+                ],
+                "groups": self.groups_view(actor),
+            }
 
         @router.post("/import", status_code=201)
         async def onboard(body: ImportInput, actor=manage):
@@ -619,7 +774,22 @@ class Hub:
                  "architecture": self._empty_architecture(), "links": []}
             if not p["title"] or not self.allowed(p):
                 raise HTTPException(403, "未授权该仓库或分支，请联系连接管理员")
+            group = self.normalize_group(body.group, body.group_title)
+            if group:
+                for other in self.all():
+                    if (other.get("group") or {}).get("id") == group["id"]:
+                        other["group"] = {**other["group"], "title": group["title"]}
+                        self.save(other, actor.sub, "group")
+                p["group"] = group
             p.update(await discover(repo, body.branch, self.policy))
+            develop_branch = body.develop_branch.strip()
+            if develop_branch:
+                if develop_branch == body.branch:
+                    raise HTTPException(422, "开发分支不能与主分支相同")
+                dev = await discover(repo, develop_branch, self.policy)
+                p["develop_branch"] = develop_branch
+                p["develop_sha"] = dev["sha"]
+                p["develop_architecture"] = self._empty_architecture()
             try:
                 self.save(p, actor.sub, "import")
             except (sqlite3.IntegrityError, IntegrityError):
@@ -627,6 +797,8 @@ class Hub:
             self.locks[p["id"]] = asyncio.Lock()
             if self.modeling_allowed(p):
                 p = self.start_modeling(p["id"], "import", actor.sub)
+                if p.get("develop_branch"):
+                    p = self.start_modeling(p["id"], "import", actor.sub, "develop")
             return self.view(p, actor)
 
         @router.post("/{key}/plan")
@@ -797,15 +969,47 @@ class Hub:
                 return self.view(p, actor)
 
         @router.get("/{key}/architecture")
-        async def architecture_get(key: str, actor=manage):
+        async def architecture_get(
+            key: str, role: Role = "main", actor=manage,
+        ):
             p = self.project(key, actor)
-            return {"project": self.view(p, actor), "architecture": self.architecture_detail(p)}
+            if role == "develop" and not p.get("develop_branch"):
+                raise HTTPException(404, "未配置开发分支")
+            return {
+                "project": self.view(p, actor),
+                "architecture": self.architecture_detail(p, role),
+            }
 
         @router.post("/{key}/architecture/refresh")
-        async def architecture_refresh(key: str, actor=manage):
+        async def architecture_refresh(
+            key: str, role: Role = "main", actor=manage,
+        ):
             self.project(key, actor)
-            p = self.start_modeling(key, "manual", actor.sub)
-            return {"project": self.view(p, actor), "architecture": self.architecture_detail(p)}
+            p = self.start_modeling(key, "manual", actor.sub, role)
+            return {
+                "project": self.view(p, actor),
+                "architecture": self.architecture_detail(p, role),
+            }
+
+        @router.post("/{key}/develop")
+        async def develop_branch(key: str, body: DevelopInput, actor=manage):
+            p = self.project(key, actor)
+            branch = body.branch.strip()
+            if branch == p["branch"]:
+                raise HTTPException(422, "开发分支不能与主分支相同")
+            scan = await discover(p["repository"], branch, self.policy)
+            p["develop_branch"] = branch
+            p["develop_sha"] = scan["sha"]
+            p["develop_architecture"] = self._empty_architecture()
+            self.save(p, actor.sub, "develop_branch")
+            if self.modeling_allowed(p):
+                p = self.start_modeling(key, "manual", actor.sub, "develop")
+            return self.view(p, actor)
+
+        @router.post("/{key}/group")
+        async def group_set(key: str, body: GroupInput, actor=manage):
+            p = self.set_group(key, body, actor)
+            return self.view(p, actor)
 
         @router.post("/{key}/links", status_code=201)
         async def link_create(key: str, body: LinkInput, actor=manage):
