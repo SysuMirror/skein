@@ -49,6 +49,7 @@ def snapshot_from_dict(kind: str, data: dict[str, Any]) -> Snapshot:
             origin_event_id=str(payload.get("origin_event_id") or ""),
             session_memory=payload["session_memory"],
             architecture=dict(payload.get("architecture") or {}),
+            runtime_note=str(payload.get("runtime_note") or ""),
         )
     if kind == "report":
         return ReportSnapshot(

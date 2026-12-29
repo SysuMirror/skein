@@ -194,6 +194,8 @@ def create_app(
             repo=profile.config.agent_repo,
             resolver=(lambda: hub.architecture_context(key)) if hub else None,
         )
+        if hub:
+            instance.worker_note_provider = lambda key=key: hub.worker_logs_note(key)
         await start_agent(instance)
         owners[key] = owner
         instances.append(instance)

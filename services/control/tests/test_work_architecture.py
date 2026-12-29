@@ -87,6 +87,35 @@ def test_worker_brief_carries_ready_architecture_and_falls_back(tmp_path):
         assert fallback._brief(work).architecture == {}
 
 
+def test_worker_brief_carries_runtime_log_note(tmp_path):
+    work = {
+        "id": "w1", "code": "W-1", "session_id": "s1", "thread_id": "t1",
+        "title": "title", "summary": "sum", "status": "open", "plan_first": False,
+    }
+    core = _core(tmp_path, worker_note_provider=lambda _work: "Run pod logs for team/app")
+    brief = core._brief(work)
+    assert brief.runtime_note == "Run pod logs for team/app"
+
+    def failing(_work):
+        raise RuntimeError("hint offline")
+
+    assert _core(tmp_path, worker_note_provider=failing)._brief(work).runtime_note == ""
+
+
+def test_driver_brief_includes_runtime_access_note():
+    work = WorkSnapshot(
+        id="w1", code="W-1", session_id="s1", thread_id="", title="标题",
+        summary="概要", status="active", runtime_note="Run pod logs --repo a/b",
+    )
+    brief = LocalWorktreeWorkerDriver._work_brief(work)
+    assert "Runtime access" in brief and "Run pod logs --repo a/b" in brief
+    plain = WorkSnapshot(
+        id="w1", code="W-1", session_id="s1", thread_id="", title="标题",
+        summary="概要", status="active",
+    )
+    assert "Runtime access" not in LocalWorktreeWorkerDriver._work_brief(plain)
+
+
 def test_driver_brief_includes_architecture_only_when_present():
     base = {
         "id": "w1", "code": "W-1", "session_id": "s1", "thread_id": "", "title": "标题",

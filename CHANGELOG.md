@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Pod log connections and worker log hints.** Project Hub logs connections can now be
+  queried for imported projects without an applied plan (`POST /internal/hub/{key}/logs` with
+  an allowed `logs` connection), and a connection may declare a `worker_hint` with
+  `{repository}` / `{branch}` / `{project}` placeholders. Connected projects inject the
+  rendered hint into worker briefs (`Runtime access`, marked as read-only untrusted data),
+  while Hub log results stay bounded integer counts. `WorkSnapshot.runtime_note` carries the
+  hint through local, container and daemon drivers.
 - **Chinese architecture-layer diagram names.** Built-in modeling plans and validates
   architecture-layer files as `全景边界.mmd`, `领域概念.mmd` and `业务流-<场景>.mmd`; the
   architecture parser classifies these Chinese names (plus Chinese impl aliases) and keeps

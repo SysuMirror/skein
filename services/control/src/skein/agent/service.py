@@ -85,6 +85,7 @@ class SuperAgent:
         watchdog_interval_s: float = 60.0,
         watchdog_model: str = "",
         architecture_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+        worker_note_provider: Callable[[dict[str, Any]], str | None] | None = None,
     ) -> None:
         self.store = store
         self.model_client = model_client
@@ -109,6 +110,7 @@ class SuperAgent:
         self.watchdog_interval_s = max(0.0, float(watchdog_interval_s))
         self.watchdog_model = str(watchdog_model or "").strip()
         self.architecture_provider = architecture_provider
+        self.worker_note_provider = worker_note_provider
         self.router = RouterLoop(self, store, model_client, model)
         if driver is not None and hasattr(driver, "bind"):
             driver.bind(self)
@@ -1670,10 +1672,18 @@ class SuperAgent:
             and context_data.get("text")
         ):
             context_data = {}
+        runtime_note = ""
+        note_provider = self.worker_note_provider
+        if callable(note_provider):
+            try:
+                runtime_note = str(note_provider(work) or "").strip()
+            except Exception:  # noqa: BLE001 - a runtime hint must not block dispatch
+                runtime_note = ""
         return work_snapshot(
             work,
             session_memory=self._session_memory(str(work.get("session_id") or "")),
             architecture=context_data,
+            runtime_note=runtime_note[:1200],
         )
 
     def _require_autonomy(self, thread_id: str, work_code: str, kind: str) -> None:

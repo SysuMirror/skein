@@ -231,6 +231,7 @@ class WorkSnapshot:
     origin_event_id: str = ""
     session_memory: tuple[str, ...] = ()
     architecture: dict[str, Any] = field(default_factory=dict)
+    runtime_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,7 @@ def work_snapshot(
     *,
     session_memory: list[str] | tuple[str, ...] = (),
     architecture: dict[str, Any] | None = None,
+    runtime_note: str = "",
 ) -> WorkSnapshot:
     return WorkSnapshot(
         id=str(work["id"]),
@@ -275,6 +277,7 @@ def work_snapshot(
         origin_event_id=str(work.get("origin_event_id") or ""),
         session_memory=tuple(session_memory),
         architecture=dict(architecture or {}),
+        runtime_note=str(runtime_note or ""),
     )
 
 

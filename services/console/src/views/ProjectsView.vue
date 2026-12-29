@@ -74,7 +74,11 @@ const boxes = ref<Sandbox[]>([]);
 const saved = computed(() => current.value?.history.slice(-1)[0]);
 const draft = computed(() => current.value?.draft);
 const plan = computed(() => draft.value || saved.value);
-const logConnection = computed(() => current.value?.connections.find(c => c.id === (saved.value || draft.value)?.connection));
+const logConnection = computed(() => {
+  const chosen = current.value?.connections.find(c => c.id === (saved.value || draft.value)?.connection);
+  if (chosen?.logs) return chosen;
+  return current.value?.connections.find(c => c.logs) || chosen;
+});
 const labels = { inspect: "只读检查", frontend: "前端联调", stack: "整套验收" };
 const examples = { inspect: "只核对版本，不部署", frontend: "只跑前端，接测试后端", stack: "前后端一起跑，数据隔离" };
 const facts: Record<string, string> = {
@@ -769,7 +773,7 @@ function formatTime(ts: number) {
 
           <!-- 节点日志 -->
           <template v-else-if="repoSub === REPO_LOGS">
-            <p v-if="!logConnection?.logs" class="empty-line">请先在「联调方案」选择支持日志查询的授权连接并生成方案。</p>
+            <p v-if="!logConnection?.logs" class="empty-line">当前仓库没有配置支持日志查询的授权连接。</p>
             <template v-else>
               <p class="ws-meta">{{ logConnection.title }} · 仅返回最近样本的统计信息，原始内容留在节点。</p>
               <form @submit.prevent="query" autocomplete="off" class="logs-form">

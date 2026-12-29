@@ -233,6 +233,9 @@ class Hub:
                 and (not res.get("runtime") or (not res.get("profile")
                      and len(res["repositories"]) == 1 and REPO.fullmatch(res["repositories"][0])))
                 and (not res.get("profile") or Path(res.get("checkout_root", "")).is_absolute())
+                and (not res.get("worker_hint") or (
+                    isinstance(res["worker_hint"], str) and len(res["worker_hint"]) <= 1200
+                ))
                 and (not (res.get("runtime") or res.get("profile")) or
                      (len(res["modes"]) == 1 and "inspect" not in res["modes"]
                       and isinstance(res.get("branches"), list) and len(res["branches"]) == 1))
@@ -419,6 +422,26 @@ class Hub:
                 for item in self.branches_meta(p)
             ],
         }
+
+    def worker_logs_note(self, key: str) -> str:
+        """Short worker-facing hint for reading live deployment logs, from a logs connection."""
+        if not key:
+            return ""
+        for item in self.all():
+            if item["id"] == key or item.get("runtime") == key:
+                for resource in self.allowed(item).values():
+                    if not resource.get("logs"):
+                        continue
+                    hint = str(resource.get("worker_hint") or "").strip()
+                    if not hint:
+                        continue
+                    return (
+                        hint.replace("{repository}", str(item["repository"]))
+                        .replace("{branch}", str(item["branch"]))
+                        .replace("{project}", str(item["id"]))
+                    )
+                return ""
+        return ""
 
     def architecture_context(self, key: str) -> dict | None:
         if not key:
@@ -1030,9 +1053,22 @@ class Hub:
         async def logs(key: str, body: LogInput, actor=logs_access):
             p = self.project(key, actor)
             plan = p["history"][-1] if p["history"] else p.get("draft")
-            if not plan or body.connection != plan["connection"]:
-                raise HTTPException(409, "请核对项目连接")
-            resource = self.resource(p, plan)
+            if plan:
+                if body.connection != plan["connection"]:
+                    raise HTTPException(409, "请核对项目连接")
+                resource = self.resource(p, plan)
+                data = payload(p, plan, "logs")
+            else:
+                # Imported projects without an applied plan can still query any
+                # allowed connection that carries the logs capability.
+                resource = self.allowed(p).get(body.connection)
+                if resource is None:
+                    raise HTTPException(409, "请核对项目连接")
+                data = {
+                    "operation": "logs", "repository": p["repository"], "branch": p["branch"],
+                    "project": p["id"], "sha": p["sha"], "mode": "inspect",
+                    "trial": "", "connection": body.connection,
+                }
             if not resource.get("logs"):
                 raise HTTPException(403, "未授权日志查询")
             password = body.credential.get_secret_value() if body.credential else ""
@@ -1043,7 +1079,7 @@ class Hub:
                     "INSERT INTO audit (at, actor, project, action) VALUES(?,?,?,?)",
                     (int(time.time()), actor.sub, key, "logs"),
                 )
-            result = await invoke(resource, payload(p, plan, "logs"), password)
+            result = await invoke(resource, data, password)
             # Never return raw node output or model-controlled strings to the browser.
             counts = {k: result[k] for k in ("lines", "errors", "warnings", "healthy", "unavailable")
                       if type(result.get(k)) is int and 0 <= result[k] <= 10000}

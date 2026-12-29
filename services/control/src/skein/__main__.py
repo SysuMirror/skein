@@ -151,6 +151,8 @@ def build(cfg: Config | None = None) -> tuple:
                 repo=profile.config.agent_repo,
                 resolver=(lambda key=key: hub.architecture_context(key)) if hub else None,
             )
+            if hub:
+                project.worker_note_provider = lambda key=key: hub.worker_logs_note(key)
             projects[key] = (profile.title, project)
         if default:
             agent = projects[default][1]

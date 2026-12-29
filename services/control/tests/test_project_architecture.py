@@ -58,6 +58,9 @@ def hub(tmp_path, monkeypatch):
             if state["model_error"]:
                 raise state["model_error"]
             return {"files": dict(state.get("files", DIAGRAMS))}
+        if data["operation"] == "logs":
+            state["log_calls"] = state.get("log_calls", []) + [data]
+            return {"lines": 4, "errors": 1, "warnings": 2, "healthy": 1, "unavailable": 0}
         return {"sha": state["sha"], "actual_sha": state["sha"],
                 "checks": dict.fromkeys(mod.CHECKS[data["mode"]], True)}
 
@@ -414,3 +417,39 @@ def test_group_and_develop_routes_require_project_manage(hub):
         assert client.post(BASE + "/" + project["id"] + "/group", json={"id": "sse_market"}).status_code == 403
         assert client.post(BASE + "/" + project["id"] + "/develop", json={"branch": "dev"}).status_code == 403
         assert client.post(BASE + "/" + project["id"] + "/architecture/refresh?role=develop").status_code == 403
+
+
+def test_logs_connection_queries_imported_project_without_plan(hub):
+    state, config = hub
+    cfg = config(logs=True, worker_hint="Read pod logs for {repository}@{branch} ({project})")
+    with TestClient(build(cfg)[0]) as client:
+        client.headers.update(ADMIN)
+        project = client.post(BASE + "/import", json=IMPORT).json()
+        path = BASE + "/" + project["id"]
+        wait_architecture(client, path)
+        assert any(item["logs"] for item in project["connections"])
+
+        result = client.post(path + "/logs", json={"connection": "test"})
+        assert result.status_code == 200, result.text
+        assert result.json()["counts"] == {
+            "lines": 4, "errors": 1, "warnings": 2, "healthy": 1, "unavailable": 0,
+        }
+        call = state["log_calls"][-1]
+        assert call["operation"] == "logs"
+        assert call["repository"] == "team/app"
+        assert call["branch"] == "develop"
+        assert call["project"] == project["id"]
+        assert call["sha"] == state["sha"]
+        assert call["connection"] == "test"
+
+        hub_obj = mod.Hub(cfg)
+        try:
+            note = hub_obj.worker_logs_note(project["id"])
+            assert note == f"Read pod logs for team/app@develop ({project['id']})"
+            assert hub_obj.worker_logs_note("missing") == ""
+        finally:
+            import asyncio
+            asyncio.run(hub_obj.aclose())
+
+        client.headers.update(signed_in("bob", "member"))
+        assert client.post(path + "/logs", json={"connection": "test"}).status_code == 403
