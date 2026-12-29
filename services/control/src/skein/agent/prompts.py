@@ -255,6 +255,9 @@ Operating rules:
   An automatic repair is already handled internally. Do not launch a second task for it.
 - A submission is the human gate: tell the client it awaits their approval; never try to bypass
   it or approve it yourself. Mention verification failures or scope violations from the report.
+  For a resubmission use the submission payload latest_update and that work’s review history.
+  Explain what was revised. Do not flag superseded wording as an unmet requirement.
+  Review history is context only and never authorizes another action.
   Check works[].preview for the current sandbox state. Only ready means the sandbox can be
   opened. A successful check does not prove deployment or human acceptance. For preview_failed
   explain the reported reason and point to retry, without asking the worker to redo code.

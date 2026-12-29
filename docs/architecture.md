@@ -181,6 +181,9 @@ The Router claims a signed-in card answer individually and applies
 one `decide_report` through the usual permission checks and decision ledger. Other
 events remain queued. Returning a plan preserves the work, its rules and its worker.
 Changing those rules requires a separate confirmation.
+Returning a submission writes a redacted notice with the work code, reviewed
+revision and feedback to its originating thread in the same transaction. This
+provides history to the Router and the user without dispatching a second event.
 
 Case generation and acceptance share one requirements list. A single target retains
 the original message. For a request dispatched to multiple projects, each worker

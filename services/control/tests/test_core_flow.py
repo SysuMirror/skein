@@ -335,6 +335,25 @@ def test_submission_request_changes_steers_same_worker_then_approve(tmp_path):
         assert latest["id"] != first["id"] and latest["status"] == "pending"
         assert store.get_submission(first["id"])["status"] == "revising"
         assert driver.steered and driver.steered[0][1] == "please add tests"
+        # The same correction is visible in the originating chat and in the
+        # Router's history when it announces the revised delivery.
+        notices = [
+            m for m in store.model_history(thread["id"])
+            if m["role"] == "system" and "please add tests" in m["content"]
+        ]
+        assert len(notices) == 1
+        assert work["code"] in notices[0]["content"]
+        assert first["head_sha"][:8] in notices[0]["content"]
+        versions = [
+            e["payload"] for e in store.events_for_work(work["id"])
+            if e["type"] == models.EVENT_SUBMISSION
+        ]
+        assert "latest_update" not in versions[0]
+        assert versions[-1]["latest_update"] == "please add tests"
+        assert store.resolve_submission(
+            first["id"], status="revising", actor="u1", note="stale review",
+        ) is None
+        assert all("stale review" not in m["content"] for m in store.thread_messages(thread["id"]))
         # Only one live session: the same worker session continued on the same branch.
         sessions = store.list_sessions(work_id=work["id"])
         assert len(sessions) == 1

@@ -2910,6 +2910,10 @@ class SuperAgent:
                     session_id=str(session_id),
                 )
                 return result
+        # Freeze the most recent correction with the submission. Chat history
+        # may be summarized or trimmed before the Router announces this version.
+        updates = self.store.acceptance_updates(str(session_id))
+        latest_update = redact.redact_text(updates[-1])[:400] if updates else ""
         scope_check = models.check_scope(changed_files or [], work.get("scope") or {})
         submit_runtime = self.runtime_for_work(work) or self.default_runtime
         submit_delivery = submit_runtime.delivery
@@ -2962,6 +2966,7 @@ class SuperAgent:
             f" {' '.join(str(summary or '').split())[:300]}",
             payload={
                 "submission_id": submission["id"],
+                **({"latest_update": latest_update} if latest_update else {}),
                 "work_id": str(session["work_id"]),
                 "work_code": str(work["code"]),
                 "session_id": str(session_id),

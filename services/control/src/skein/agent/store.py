@@ -3039,6 +3039,20 @@ class AgentStore:
                             else models.SESSION_RELEASED),
                 now=now,
             )
+            if status == models.SUBMISSION_REVISING:
+                work = tx.execute(
+                    "SELECT code, thread_id FROM works WHERE id = ?", (row["work_id"],),
+                ).fetchone()
+                if work and work["thread_id"]:
+                    # Keep the review and the chat in one transaction. This is
+                    # history only, never a new request to dispatch or approve.
+                    feedback = redact.redact_text(" ".join(row["review_note"].split()))
+                    self._insert_message_tx(
+                        tx, thread_id=work["thread_id"], role="system", channel="system",
+                        author="system", now=now,
+                        content=f"{work['code']} · 版本 {row['head_sha'][:8]} 已退回修改。"
+                        f"验收意见「{feedback}」",
+                    )
         return self._submission(row)
 
     def set_verification_rerun(
