@@ -200,7 +200,7 @@
       <div class="stepbar"><button id="back" aria-label="上一步">←</button><span id="place"></span><button id="forward" aria-label="下一步">→</button></div>
     </aside>
   </div>
-  <div class="map-note">同一段对话可以调度多个仓库。Router 按仓库拆分工作项，每项使用目标仓库的工作树、验证和交付配置。每个执行会话最多自动返工两轮，消耗同一请求的调度预算。提交由人逐项验收，默认只记录结论。启用交付后，按提交版本预览和合入，发布另行确认。</div>
+  <div class="map-note">同一段对话可以调度多个仓库。外部采集器提交的证据只作为对话记录供人研判，消息可选择只读排查、先出方案或自动调度。Router 按仓库拆分工作项，每项使用目标仓库的工作树、验证和交付配置；同仓涉及相同文件或不同文件的验收要求互斥时，先出方案交本人确认，越界方案不能批准。每个执行会话最多自动返工两轮，消耗同一请求的调度预算；后续更正按时间生效，共享派工按项目隔离验收依据。提交由人逐项验收，默认只记录结论。启用交付后，按提交版本预览和合入，发布另行确认。</div>
 </main>
 <div id="allModules" hidden>
 <div class="top">
@@ -258,47 +258,47 @@
     human: {label: '维护者 · 审查人', sub: '甲方 · signed-in · owner/admin', x: 38, y: 84, w: 214, h: 54,
       mod: 'access.py', desc: '甲方与审批人：在控制台对话里发出需求、审批方案、验收或退回修改提交、复验、派工/指示/取消、维护记忆。机器令牌不能执行人审与对话（HUMAN_ONLY）。'},
     console: {label: 'Console 控制台', sub: '会话侧栏 · 对话 · 项目 · 任务 · 记忆 · 动态', x: 38, y: 156, w: 214, h: 78,
-      mod: 'services/console/src/ · App.vue · ChatView.vue · ProjectsView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（v2.0 视觉重构）：左侧全局对话列表（搜索/新建/重命名/归档、待办角标；一个对话可调度多个项目与任务），按对话和目标仓库保留草稿与模式，主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部项目会话标签打开逐层抽屉（目标/摘要/工作项/关联对话/会话记忆，工作项直达执行轨迹）；项目页（/projects，project.manage）合并为单一工作区卡片 + 三个顶层标签（架构模型/工单架构改动/仓库设置，仓库设置内再分关联仓库/联调方案/验收沙箱/节点日志/配置历史）：后台建模状态与刷新、按层浏览 .arch 图谱目录，选中图谱用 Mermaid 渲染为可视化图形并可在图形/源码间切换、批注与回复同屏展示，工单架构改动列表直达任务架构改动标签，关联仓库支持跳转/增删关联；并导入仓库、生成方案、节点试跑并打开预览、查询脱敏日志与预览沙箱、恢复历史方案、应用草稿、启用或重试执行连接；对话与任务统一走全局 /internal/agent，工单记录目标项目并在新建任务时选择目标仓库；工作项页含概览/执行轨迹/架构改动/决策账本四标签（架构改动按工单、提交和版本核对后展示图谱文件状态、节点增改删、批注变化，并可在改动后 Mermaid 图形预览与行级对比间切换）、路径 对话→项目会话→工作项→Worker Session→时间线、范围重叠提醒、验收/复验/门禁 override、交付预览/合入/发布；记忆（global/session/work 作用域、置顶/编辑），流水（失败重试、Watchdog findings），关于。亮/暗主题与响应式。'},
+      mod: 'services/console/src/ · App.vue · ChatView.vue · ProjectsView.vue · WorksView.vue · MemoriesView.vue · ActivityView.vue · AboutView.vue', desc: '单页应用（v2.0 视觉重构）：左侧全局对话列表（搜索/新建/重命名/归档、待办角标；一个对话可调度多个项目与任务），按对话和目标仓库保留草稿与模式（清空目标时可带走空槽草稿，已有草稿不丢），主区消息流（乐观发送 + 处理中 + 增量轮询 + 隐藏标签暂停），对话头部项目会话标签打开逐层抽屉（目标/摘要/工作项/关联对话/会话记忆，工作项直达执行轨迹）；项目页（/projects，project.manage）合并为单一工作区卡片 + 三个顶层标签（架构模型/工单架构改动/仓库设置，仓库设置内再分关联仓库/联调方案/验收沙箱/节点日志/配置历史）：后台建模状态与刷新、按层浏览 .arch 图谱目录，选中图谱用 Mermaid 渲染为可视化图形并可在图形/源码间切换、批注与回复同屏展示，工单架构改动列表直达任务架构改动标签，关联仓库支持跳转/增删关联；并导入仓库、生成方案、节点试跑并打开预览、查询脱敏日志与预览沙箱、恢复历史方案、应用草稿、启用或重试执行连接；对话与任务统一走全局 /internal/agent，工单记录目标项目并在新建任务时选择目标仓库；工作项页含概览/执行轨迹/架构改动/决策账本四标签（架构改动按工单、提交和版本核对后展示图谱文件状态、节点增改删、批注变化，并可在改动后 Mermaid 图形预览与行级对比间切换）、评审视图按工单、提交、版本绑定并丢弃过期响应（出错可刷新任务重试）、排队等待容量的方案决定显示已记录状态、路径 对话→项目会话→工作项→Worker Session→时间线、范围重叠提醒、验收/复验/门禁 override、交付预览/合入/发布；记忆（global/session/work 作用域、置顶/编辑），流水（失败重试、Watchdog findings），关于。亮/暗主题与响应式。'},
     extr: {label: '外部来源', sub: '论坛反馈 · 群聊 · 代码审查 · CI', x: 38, y: 252, w: 214, h: 70, kind: 'dashed',
       mod: '控制面外的采集作业', desc: '采集端负责限定公开范围、脱敏和缺陷分类。先查询可调度项目，再用专用凭据提交明确属于其中一个项目的摘要。可信自动化可另走通用事件入口。'},
     intake: {label: '事件接入', sub: '校验 · 去重 · 限流 · 区分权限', x: 38, y: 346, w: 214, h: 66,
-      mod: 'agent/feedback.py · redact.py · access.py', desc: '反馈按来源条目去重，按项目和根帖归入对话，仅供人查阅。旧评论重放不会重复建单。选择只读研判时只传当前摘要，不开放工具。通用事件按来源策略处理，允许投递的事件才进入订阅或调度。'},
+      mod: 'agent/feedback.py · redact.py · access.py', desc: '反馈采集使用专用凭据，只拥有 feedback.file：GET /internal/agent/feedback/projects 只返回可执行项目；POST /internal/agent/feedback 接收项目、帖子/评论/回复 id 与摘要，按来源限流并脱敏（凭据行、链接、邮箱、长号码），事件、无派工回执与对话消息在同一事务写入，重放同一来源条目返回原回执。证据按项目与根帖归入各自对话，评论跟随主帖，新评论不会授权对运行中任务的操作；采集器不能对话、读工单、审批或调用通用事件入口。消息可选 auto / investigate / plan：只读排查与先出方案绕过订阅、各自占用独立回合；只读排查可读相关记录并给出结论，附带 feedback_event_id 时只分析该对话证据且不开放工具；原文与研判结论不进入后续 Router 提示词。通用事件按来源策略处理，允许投递的事件才进入订阅或调度。'},
 
     thread: {label: 'Thread / 对话（新）', sub: '人 ↔ Router · channel+external_key · 标题 · 摘要', x: 318, y: 84, w: 244, h: 74,
       mod: 'threads · thread_sessions（对话 ↔ 项目会话多对多）', desc: '用户 ↔ Router 的对话：一个控制台对话、一个 IM 话题、一个 PR 评论串都是 Thread。保存 channel、external_key、标题、滚动摘要与摘要位置、归档状态、最后活跃时间；经 thread_sessions 与项目会话多对多挂接（一个对话可挂 0…N 个项目会话，一个项目会话可挂多个对话）。默认单用户多渠道入口（控制台 / 站内反馈 / 论坛自动捕捉）。'},
     message: {label: '消息与异步回复', sub: 'user / assistant / system · 202 立即返回', x: 318, y: 176, w: 244, h: 70,
-      mod: 'messages（分页 after/before）', desc: '一条 Thread 内的连续对话：用户消息立即接受（202）并落库，不等 Router；Router 的回复、系统 notice（预算耗尽、事件永久失败、Watchdog 发现）都作为消息落到同一 Thread。控制台按 after 增量拉取；连续多条未认领消息会合并进同一个 Router 回合。'},
+      mod: 'messages（分页 after/before）', desc: '一条 Thread 内的连续对话：用户消息立即接受（202）并落库，不等 Router；可指定 target_project 限定本对话内的目标、mode（auto / investigate / plan）或附 feedback_event_id。Router 的回复、系统 notice（预算耗尽、事件永久失败、Watchdog 发现）都作为消息落到同一 Thread。控制台按 after 增量拉取；连续多条未认领消息会合并进同一个 Router 回合。'},
     subs: {label: '订阅与直通', sub: '来源对话 · 目标仓库 · session_inbox', x: 318, y: 264, w: 244, h: 72,
       mod: 'subscriptions · session_inbox', desc: '直通只投给当前对话中已订阅的活跃执行者。选中仓库时进一步限定收件人。指令写入 session_inbox，账本记录 direct_through。没有收件人、指定调度助手、只读排查或先出方案时交给 Router。共享目标或历史记录不会获得直通权限。'},
     events: {label: '单一事件流 events', sub: 'pending → processing → done / failed', x: 318, y: 356, w: 244, h: 74,
       mod: 'events · UNIQUE(source, external_id)', desc: '所有事件（message、trigger、report、submission、worker_failed、work_filed、notice）的唯一队列：幂等去重、attempts、available_at 退避、batch_id。失败 5 次后置 failed 并发出一次性 notice，可经 retry 接口重新入队（notice 自身永久重试）。'},
 
     router: {label: '统一调度', sub: '只读排查 · 先出方案 · 自动调度', x: 630, y: 84, w: 280, h: 74,
-      mod: 'agent/router.py · agent/prompts.py · agent/coordination.py', desc: '只读排查给出证据与未知项，先出方案须本人批准。调度器按仓库拆分任务，跨对话检查在途工单。涉及相同文件时先审批。文件不同时，对照目标和验收标准。要求互斥或比对结果不可靠时，审批卡列出对照工单，请人决定如何处理。排队任务启动前再次检查。'},
+      mod: 'agent/router.py · agent/prompts.py · agent/coordination.py', desc: '请求分三种处理：只读排查只回结论、不执行动作；先出方案只接受新工单并强制人审，模型输出被限制为 create_work（plan_first）或 ask_user，格式异常须整体修复后才建单；自动调度按仓库拆分任务。规划回合只用当前事件一次、项目目录和请求之前最多 12 条消息，后续消息、无关工单和架构快照不进入。跨对话检查同仓库（含别名）在途工单：涉及相同文件时先审批；文件不同时按产品行为比对——把双方要求都实施后用户会看到什么，兼容结论必须分别引用双方需求并给出依据（同结果 / 互不影响 / 条件不相交，阶段不同不算依据），缺失、无效、迟到或不确定的结果交人审；未配置模型时只识别默认值相反的明确矛盾；新派工复查无依据的旧兼容结论。排队任务启动前再次检查；显式方案卡的决定按张单独认领，不与其他事件同批。'},
     context: {label: 'Context Bundle · Inline & Spill', sub: '按会话消息/摘要 · payload 截断 · 预算', x: 630, y: 188, w: 280, h: 78,
-      mod: 'agent/context.py', desc: '按当前批次涉及的对话/项目会话组装：对话摘要 + 最近消息；挂接项目会话全部列 code/title，但只有焦点会话（@S-… / 当前 Work 所属 / 有待办，最多 3 个）展开 goal/summary/Works/会话记忆；open_reports、按可见域与配额过滤的记忆（global + 焦点 session + 当前 work，≤12 条、pinned 优先，recall ≤10 条）、最近决策；长文截断保留引用 ID 与续读入口（Spill），超预算先丢最旧的工作项/上报/消息/记忆/决策，保留最新，payload 截到 600 字符。默认 12k 字符预算，记录 truncated/actual_chars。'},
+      mod: 'agent/context.py', desc: '按当前批次涉及的对话/项目会话组装：对话摘要 + 最近消息；挂接项目会话全部列 code/title，但只有焦点会话（@S-… / 当前 Work 所属 / 有待办，最多 3 个）展开 goal/summary/Works/会话记忆；open_reports、按可见域与配额过滤的记忆（global + 焦点 session + 当前 work，≤12 条、pinned 优先，recall ≤10 条）、最近决策；长文截断保留引用 ID 与续读入口（Spill），超预算先丢最旧的工作项/上报/消息/记忆/决策，保留最新，payload 截到 600 字符。默认 12k 字符预算，记录 truncated/actual_chars。先出方案回合不走通用上下文：只用当前事件、项目目录和请求之前最多 12 条消息。'},
     tools: {label: '只读工具 / 链式召回', sub: 'search · inspect · recall（≤2 轮）', x: 630, y: 296, w: 280, h: 60,
       mod: 'agent/service.py read_tool', desc: '模型可按需展开被 Spill 的内容：search 搜工作项/记忆，inspect 取工作项/上报/提交/会话/事件完整视图，recall 按作用域取记忆；返回值内联下一跳对象 ID 与摘要（链式召回）。最多两轮、每轮最多 4 个调用；每个调用与结果都记账。'},
     actions: {label: '动作 · 自主预算 · 失败升级', sub: 'create_session / use_session / create_work … remember · ≤6', x: 630, y: 386, w: 280, h: 66,
-      mod: 'agent/service.py apply_router_action · agent/models.py', desc: 'Router 用 create_session、use_session 关联目标，用 ask_user 澄清需求。create_work 继承消息指定的仓库。dispatch_work、decide_report、steer_worker、cancel_work、subscribe、unsubscribe 等动作须匹配来源对话和指定仓库。同批消息涉及不同目标时须指定来源事件。来源或目标不明确时请求澄清。remember 按全局、项目会话或工单记忆，ignore 忽略事件并记账。'},
+      mod: 'agent/router.py bind_action / service.py apply_router_action · agent/models.py', desc: 'Router 用 create_session、use_session 关联目标，用 ask_user 澄清需求。create_work 继承消息指定的仓库，冲突目标被拒绝；同一批有多条新请求（message / trigger，建单通知不算新请求）或不同目标时，每个工单动作必须带来源事件 ID。dispatch_work、decide_report、steer_worker、cancel_work、correct_work、subscribe、unsubscribe 等动作须匹配来源对话和指定仓库。来源或目标不明确时请求澄清，不自动发重试通知。建单与派工意图同事件保存（dispatch 检查点）：中断后恢复时复用已落库工单，核对首次派工是否待执行，只继续该事件余下的 create_work；审批、取消、指示、更正和交付动作不会随建单恢复重放。remember 按全局、项目会话或工单记忆，ignore 忽略事件并记账。'},
 
     psession: {label: 'Project Session 项目会话', sub: 'S-XXXXXX · 跨仓目标、摘要与记忆', x: 970, y: 78, w: 260, h: 60, kind: 'accent',
       mod: 'project_sessions · thread_sessions（多对多）', desc: '一个项目会话组织一个持续目标下的工作项、摘要与会话记忆。对话和项目会话多对多，一个对话可以推动多个目标，同一目标也能从多个对话继续。比如一次前后端联动可归入同一目标，由两个工作项分别在各自仓库执行。Hub 的项目分组负责归集仓库。'},
     work: {label: 'Work 工作项', sub: 'W-XXXXXX · 一个目标仓库', x: 970, y: 154, w: 260, h: 56,
-      mod: 'works · work_projects · agent/service.py', desc: '工单与来源对话、所属目标、验收标准、允许修改的范围和目标仓库一同保存。Router 和人工提单共用 _select_runtime。未指定仓库时，只有一个注册目标就选它，有多个则返回 project_required，没有则使用环境默认配置。执行失败后工单回到 open。'},
+      mod: 'works · work_projects · work_plan_approval · agent/service.py', desc: '工单与来源对话、所属目标、验收标准、允许修改的范围和目标仓库一同保存；plan_first 与 work_plan_approval（human / router）决定方案是否必须由人审批。Router 和人工提单共用 _select_runtime。未指定仓库时，只有一个注册目标就选它，有多个则返回 project_required，没有则使用环境默认配置。执行失败后工单回到 open。'},
     gates: {label: '方案闸门 · 提交闸门', sub: 'approve / request_changes / reject（人审）· scope/验证门禁', x: 970, y: 226, w: 260, h: 68,
-      mod: 'agent/service.py decide_report / review · agent/delivery.py', desc: '人审方案须逐张选择或在工单详情决定。纯文本无权代批，越界方案不能批准。批准后有空位才开始实施；request_changes（note 必填）→同 Worker 重出方案；reject→取消。提交闸门：默认 approve→done 并释放 worktree（只记结论，不合入）。启用交付后独立验收→登录并核对提交版本→打开限时预览（GET /works/{ref}/preview/{submission_id}/{head_sha}，需 work.review）→按提交批准→串行合入→单独确认发布；过期自动回收，任务保留；preview_only 只记结论不合入。基线变化退回同一执行者重验，禁止越过门禁；reject→取消；request_changes（note 必填）→同一 session 同分支重交。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked；交付模式下无 override。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
+      mod: 'agent/service.py decide_report / review · agent/delivery.py', desc: '人审方案逐张出卡，卡的身份由产生它的上报决定：修订得到新卡和新草稿。只有明确选择卡片或在工单详情以登录人身份决定才能批准、退回或驳回；纯文本无权代批，即使只有一张待审方案。方案声明的 proposal.files 按与验证相同的 allow/deny 规则检查，越界方案不能批准，须修订或驳回（卡片与决定接口都执行，旧的开敞上报同样适用）；旧式叙述方案可省略文件列表，实际 diff 仍在实施后过范围检查。批准后有空位才开始实施；request_changes（note 必填）→同 Worker 重出方案，保留工单、规则与执行者，改规则需另行确认；reject→取消。提交闸门：默认 approve→done 并释放 worktree（只记结论，不合入）。启用交付后独立验收→登录并核对提交版本→打开限时预览（GET /works/{ref}/preview/{submission_id}/{head_sha}，需 work.review）→按提交批准→串行合入→单独确认发布；过期自动回收，任务保留；preview_only 只记结论不合入。基线变化退回同一执行者重验，禁止越过门禁；reject→取消；request_changes（note 必填）→同一 session 同分支重交，并在同一事务向来源对话写入脱敏 notice（工单号、被审版本与意见），不另派事件。有效验证（rerun 优先）为 failed 或 scope_check violated 时 approve 必须 override:true + note（记 gate_overrides），否则 409 gate_blocked；交付模式下无 override。决定可能以 work_status=queued、resumed=false 保存并等待容量。提交验收只能由已登录人决定（work.review，HUMAN_ONLY）。'},
     session: {label: 'Worker Session', sub: '每 Work 一个 live · session_inbox 排队 · 独立上下文', x: 970, y: 310, w: 260, h: 58,
-      mod: 'worker_sessions · session_inbox · subscriptions', desc: 'Worker 对一项工作的持续投入：同一 Work 同时最多一个 active/waiting/submitted 会话；同一项目会话里的多个 Work 由多个 Worker 并行（按目标仓库限制并发，默认每个目标 2 个）。steer 与直通 follow-up 一律 202 写入 session_inbox（不再 409 worker_busy），当前 run 结束后合并为下一轮输入；waiting/submitted 时保留，取消清空。后台任务不阻塞 Router；异常关闭 open 上报、session failed、工作回 open、worker_failed 带连续失败次数。'},
+      mod: 'worker_sessions · session_inbox · subscriptions', desc: 'Worker 对一项工作的持续投入：同一 Work 同时最多一个 active/waiting/submitted 会话；同一项目会话里的多个 Work 由多个 Worker 并行（按目标仓库限制并发，默认每个目标 2 个）。steer 与直通 follow-up 一律 202 写入 session_inbox（不再 409 worker_busy），当前 run 结束后合并为下一轮输入；waiting/submitted 时保留，取消清空。已投递的追加指令、方案退回意见与提交退改意见构成一份按时间排序的历史（acceptance_updates），重启后实现与验收仍复用；后来的更正优先于初始需求但不得扩大范围。后台任务不阻塞 Router；异常关闭 open 上报、session failed、工作回 open、worker_failed 带连续失败次数。'},
     reports: {label: 'Report / Plan · 及时上报', sub: 'plan · progress · concern · proposal · blocker', x: 970, y: 384, w: 260, h: 54,
       mod: 'reports（单 open plan / work）', desc: 'Worker 及时向上的汇报：plan 带结构化 proposal（分析/步骤/文件/风险/验证）并等待决定；progress（进展）、concern（疑虑）、proposal（提议）、blocker（阻塞）在运行中随时上报，写入 reports 与账本并发 report 事件给 Router，用于主动反馈与待办（§4.2.3）。批准/退回/驳回记 decision、note、actor、时间。Router 可在预算内决定方案，人始终可决定。'},
     submissions: {label: 'Submission · Verification · Scope', sub: 'branch · base_sha · files · verify/rerun · scope_check', x: 970, y: 454, w: 260, h: 64,
-      mod: 'submissions · verification.rerun · scope_check · architecture', desc: '可验收的提交：分支、head、base_sha（落后 HEAD 时提示旧基线）、改动文件、摘要、验证结果（state/command/exit_code/log_tail）、scope_check（changed_files 对照 Work allow/deny glob：passed/violated/skipped）、审核 override 标记，以及 architecture 架构改动证据（分支相对基线的 .arch/*.mmd 节点/批注/行级差异与提交时建模是否就绪；GET /works/{ref}/architecture 与 /architecture/works）。验收人可重新验证（POST /works/{ref}/verify，work.operate），新结果存 verification.rerun 并记 verify 决策，原报告不覆盖。'},
+      mod: 'submissions · verification.rerun · scope_check · submission_targets · architecture', desc: '可验收的提交：分支、head、base_sha（落后 HEAD 时提示旧基线）、改动文件、摘要、验证结果（state/command/exit_code/log_tail）、scope_check（changed_files 对照 Work allow/deny glob：passed/violated/skipped）、审核 override 标记，以及 architecture 架构改动证据（分支相对基线的 .arch/*.mmd 节点/批注/行级差异与提交时建模是否就绪；GET /works/{ref}/architecture 与 /architecture/works）。submission_targets 冻结提交的交付义务，目标 runtime 或交付配置不可用或变化时拒绝验收。退改会在同一事务向来源对话写入脱敏 notice（工单号、被审版本、意见），不派第二个事件。共享派发时验收与用例只使用本项目自己的 brief、标准与更正。验收人可重新验证（POST /works/{ref}/verify，work.operate），新结果存 verification.rerun 并记 verify 决策，原报告不覆盖。'},
 
     driver: {label: 'WorkerDriver 协议', sub: 'start · resume · steer · release · verify（可选）', x: 1295, y: 84, w: 260, h: 70,
       mod: 'agent/worker.py', desc: '核心与执行面的边界：Driver 只接收快照，通过 core.worker_report / core.worker_submit 回调；不直接写数据库，也不做并发调度（上限、queued、session_inbox 与 Pulse 都在核心）。steer 承载一切后续指令（手动 steer 与订阅直通都经核心排队后调用）；verify 可选用于复验。实现可以是本机、容器或远程 daemon，核心无需变化。'},
     local: {label: 'LocalWorktreeWorkerDriver', sub: '每会话 worktree + home · OS-only 环境', x: 1295, y: 176, w: 260, h: 74,
-      mod: 'agent/local_driver.py', desc: '本机参考实现：每 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home；agent 与验证命令只拿操作系统环境 + SKEIN_AGENT_ENV 按名透传；PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现提交；进程树终止（taskkill /T、killpg）；sidecar 状态跨重启续跑；可在实现停滞时保留工作树并等待恢复决策；release 清理 worktree/home；待验收时可在同一 worktree 复验；架构建模就绪时把有界的 .arch 图谱上下文注入 Worker brief，否则保持原代码路径，并在提交时采集 .arch 节点/批注/行级改动作为证据。卫生隔离，不是安全沙箱。'},
+      mod: 'agent/local_driver.py', desc: '本机参考实现：每 session 一个 git worktree（分支 agent/{code}-{sid}）与独立 home；agent 与验证命令只拿操作系统环境 + SKEIN_AGENT_ENV 按名透传；PLAN_ONLY 解析 SKEIN_PLAN:，批准后实现提交；进程树终止（taskkill /T、killpg）；sidecar 状态跨重启续跑；可在实现停滞时保留工作树并等待恢复决策；release 清理 worktree/home；待验收时可在同一 worktree 复验；架构建模就绪时把有界的 .arch 图谱上下文注入 Worker brief，否则保持原代码路径，并在提交时采集 .arch 节点/批注/行级改动作为证据。Worker brief 携带按时间排序的更正且后者优先；方案修订对照更正做一次有界修复（未配置模型仍能识别原样重复），仍未解决的标记 revision_unresolved 并不予放行；仅复制改动的方案应把图谱视为只读引用，不得越界改图。卫生隔离，不是安全沙箱。'},
     container: {label: 'ContainerWorkerDriver', sub: '文件系统 / 进程 / 网络边界', x: 1295, y: 272, w: 260, h: 56,
       mod: 'agent/container_driver.py', desc: '同一 WorkerDriver 协议：宿主机 git worktree 与独立 home 绑定挂载进一次性容器（默认 --network none），编码 Agent 与验证命令都在容器内运行；只透传 SKEIN_AGENT_ENV 指定的变量，控制面令牌不进入容器；镜像、运行时（docker/podman）、workdir 与额外参数由配置提供。'},
     daemon: {label: 'RemoteDaemonWorkerDriver', sub: '无状态端侧 daemon · 节点令牌 · 环境留在原地', x: 1295, y: 350, w: 260, h: 70,
@@ -314,9 +314,9 @@
       mod: 'agent/service.py watchdog · watchdog_findings', desc: '独立定时任务：读取脱敏 brief（状态、pending/failed 事件、卡住的会话、连续失败、queued 无驱动、WAL 异常），确定性检查写 open/resolved findings（key 去重、自动恢复）；可选模型研判只生成 finding，不能审批/取消/改权限；默认关闭，配置 SKEIN_WATCHDOG=on 开启；控制台流水页展示并可标记解决。'},
 
     cases: {label: '独立用例与执行器', sub: '盲测 · 核对预期 · 失败复跑', x: 1615, y: 389, w: 290, h: 72,
-      mod: 'agent/cases.py', desc: '根据原始需求和预设接口设计输入。由独立会话或预设的参考程序推导预期结果。控制面保存用例，运行时仅传输入。'},
+      mod: 'agent/cases.py', desc: '根据原始需求和预设接口设计输入。用例生成与验收共用同一需求列表（requirements_for）：单个目标保留原始消息，共享派发时每个项目只用自己的 brief、验收标准与更正。由独立会话或预设的参考程序推导预期结果。控制面保存用例，运行时仅传输入。'},
     reviewer: {label: '验收员', sub: '需求覆盖 · 代码质量 · 自动返工', x: 1615, y: 491, w: 290, h: 72,
-      mod: 'agent/reviewer.py · agent/acceptance.py · agent/verification.py', desc: '分别审查需求和代码质量，引用候选改动行与原有仓库规范。acceptance 决定是否返工并记录缺口，每会话最多两轮返工、共享预算，修复复用同一用例与分支；verification 运行基线与按路径选择的套件，报告未覆盖文件与每项证据，提交与复验走同一闸门；缺证据或不确定结论交人工核对。'},
+      mod: 'agent/reviewer.py · agent/acceptance.py · agent/verification.py', desc: '分别审查需求和代码质量，引用候选改动行与原有仓库规范。用例生成与验收共用同一需求列表（requirements_for）：单个目标保留原始消息，共享派发时每个项目只拿到自己的 brief、验收标准与按时间排序的更正；原消息仅在该事件只发往本项目且派工检查点完成时才作为需求使用。acceptance 决定是否返工并记录缺口，每会话最多两轮返工、共享预算，修复复用同一用例与分支；verification 运行基线与按路径选择的套件，报告未覆盖文件与每项证据，提交与复验走同一闸门；缺证据或不确定结论交人工核对。'},
 
     hub: {label: 'Project Hub · 项目接入', sub: '/internal/hub · 仓库分组、执行连接与架构模型', x: 1985, y: 78, w: 380, h: 80, kind: 'accent',
       mod: 'project_hub.py · modeling.py · architecture.py · project-hub.db · SKEIN_PROJECT_HUB', desc: '可选的项目接入后端（/internal/hub，project.manage 且 HUMAN_ONLY；试跑预览需再持 work.review，日志需 project.logs）。登记仓库/分支后只读扫描文件树推断技术栈（不执行仓库代码）；按操作者配置的连接策略把意图归类为 inspect（只核对已部署版本）/frontend（单文件 UI + 只读测试接口）/stack（独立前后端与数据）并生成不可变草稿（策略指纹校验，策略更新需重出）；有效试跑 30 分钟内且分支/构建产物未变才可应用；执行连接提供 profile.agent 时经 provision 准备独立 checkout 并把项目注册为全局核心的执行 runtime（导入唯一匹配自动启用，POST /{key}/execution 手动启用/重试，失败可见）；历史版本可回退重建草稿。Hub 管理视图按导入者和站点所有者过滤；仓库可归属同一顶层项目分组（/internal/hub 返回 groups 聚合视图），每个仓库维护主分支与可选开发分支两套 .arch 模型与运行历史（默认角色 main 作为原版本基线）；导入/应用后可按操作者 modeling 策略在后台建模 .arch/*.mmd（状态 absent/modeling/ready/failed，快照与运行历史存注册表）：未配置 command 时使用内置建模 modeling.py，由平台模型读取仓库生成图谱并校验修复，配置 command 时使用受信任外部适配器，并支持手动关联（coupled/depends-on/shared-environment）与同连接自动派生的共享环境兄弟项目，控制台可一键跳转对应仓库。'},
@@ -338,9 +338,9 @@
     memory: {label: '记忆 Memory', sub: 'global 全局 / session 项目会话 / work 工作项', x: 600, y: 656, w: 240, h: 84,
       mod: 'memories（scope, scope_id, tags, source, created_by, pinned）', desc: 'Router 的持久笔记，可见域即边界：global（所有对话/项目会话/入口可见）、session（绑定项目会话 S-XXXXXX，仅该会话 Router 上下文与其中 Work 的 Worker brief 可见）、work（可选，绑定 W-XXXXXX）。默认单用户多渠道入口，暂不做权限级划分，保留 source/created_by。精确去重（同域同内容更新）、pinned 必内联、每域软上限 500、上下文内联 ≤12 条（SKEIN_MEMORY_INLINE），Worker brief 只注入所属会话记忆（≤10 条）。HTTP 增删查改（memory.manage）与控制台记忆页；remember/forget 记账。'},
     ops: {label: '运维与可观测', sub: 'health · /metrics · /internal/logs · backup', x: 840, y: 656, w: 260, h: 84,
-      mod: 'api.py · metrics.py · logbuf.py · background.py · middlewares.py · config.py · db.py · schemas.py · __main__.py', desc: '/health/live、/health/ready、/metrics（works/sessions/reports/submissions/events/failed_events/queued/turns/uptime）。部署切换还要核对已认领的事件数 skein_events_processing、进程内活动数 skein_operations_active、实际运行版本和就绪状态。/internal/logs 日志环与 JSON 行日志；BodyLimit 413、SameSite 防跨站；TaskSupervisor 托管后台循环（Router run_forever、Pulse 定时调度、Preview reaper、Watchdog）；config.py 单入口解析全部 SKEIN_* 键并做启动校验，StrictModel 拒绝未知字段，python -m skein [serve|version]；__main__.build 组装单一全局内核并把就绪 Hub 项目注册为 runtime，create_app 只挂载全局 /internal/agent 与 Project Hub，动态启用直接注册 runtime；install-control.sh、backup-skein.sh / restore-skein.py、nginx、compose、CI。'},
+      mod: 'api.py · metrics.py · logbuf.py · background.py · middlewares.py · config.py · db.py · schemas.py · __main__.py · deploy/scripts/live_release.py', desc: '/health/live、/health/ready、/metrics（works/sessions/reports/submissions/events/failed_events/queued/turns/uptime）。部署切换还要核对已认领的事件数 skein_events_processing、进程内活动数 skein_operations_active、实际运行版本和就绪状态。发布切换由 deploy/scripts/live_release.py 负责：常驻网关与共享请求锁；构建后快照发布目录、预热导入，再取独占锁核对 skein_events_pending / skein_events_processing / skein_works_queued / skein_operations_active 及活动任务与会话均为零，切换唯一控制进程并核对就绪、/console 与实际服务快照，失败恢复上一版或 last-good；中断的切换可由 last-good 恢复。控制台构建按源码/配置/Node/Vite/依赖指纹缓存，在临时目录构建并先替换哈希分片、最后替换 index。/internal/logs 日志环与 JSON 行日志；BodyLimit 413、SameSite 防跨站；TaskSupervisor 托管后台循环（Router run_forever、Pulse 定时调度、Preview reaper、Watchdog）；config.py 单入口解析全部 SKEIN_* 键并做启动校验，StrictModel 拒绝未知字段，python -m skein [serve|version]；__main__.build 组装单一全局内核并把就绪 Hub 项目注册为 runtime，create_app 只挂载全局 /internal/agent 与 Project Hub，动态启用直接注册 runtime；install-control.sh、backup-skein.sh / restore-skein.py、nginx、compose、CI。'},
     auth: {label: 'Auth + access.py', sub: '外部认证 · require(...) · HUMAN_ONLY', x: 1130, y: 656, w: 280, h: 84,
-      mod: 'auth.py · auth_middleware.py · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌（仅 /internal/*）或外部认证（http/headers/module 插件）；权限矩阵是唯一判断源（成员：read、work.file；管理员/负责人：work.operate、memory.manage、work.review、agent.chat、project.manage、project.logs）；每个路由用 require(...) 声明，项目路由另按 owner 过滤（project_visible：仅导入管理员与站点 owner）；work.review、agent.chat 与项目接入/日志仅限已登录人（HUMAN_ONLY）。'},
+      mod: 'auth.py · auth_middleware.py · access.py', desc: '每个请求只解析一次身份：X-Skein-Token 机器令牌（仅 /internal/*）、外部认证（http/headers/module 插件）或反馈采集凭据（collector）；权限矩阵是唯一判断源（成员：read、work.file；管理员/负责人：work.operate、memory.manage、work.review、agent.chat、project.manage、project.logs；采集器：仅 feedback.file，可列目标与交证据）；每个路由用 require(...) 声明，项目路由另按 owner 过滤（project_visible：仅导入管理员与站点 owner）；work.review、agent.chat 与项目接入/日志仅限已登录人（HUMAN_ONLY）。'},
 
     inv1: {label: '单 live session · 单 open 方案 · 单 pending 提交', x: 40, y: 772, w: 350, h: 40, kind: 'pill',
       mod: 'partial unique indexes', desc: '每个工作项同时最多一个活跃 Worker 会话、一个 open 的 plan 上报、一个 pending 提交；冲突返回 409 而不是覆盖。'},
@@ -351,7 +351,7 @@
     inv4: {label: '自主预算 ≤ 6 / 客户请求', x: 910, y: 772, w: 240, h: 40, kind: 'pill',
       mod: 'MAX_AUTONOMOUS_LAUNCHES', desc: '每个客户请求最多支付 6 次 Router 自主启动（建单派工/派工/方案批准或退回/steer）；用尽后拒绝并发一次性 notice，人工决定不受限。'},
     inv5: {label: '人审验收 · 发布单独确认', x: 1170, y: 772, w: 260, h: 40, kind: 'pill',
-      mod: 'access.py HUMAN_ONLY', desc: '人审方案只能通过方案卡或工单详情明确决定。仅明确授权调度器审批的方案可由 Router 决定。提交须由本人验收，默认只记结论。启用集成时按验收版本合入，发布需要单独确认。'},
+      mod: 'access.py HUMAN_ONLY', desc: '人审方案只能通过方案卡或工单详情明确决定；越界方案（proposal.files 超出 allow/deny）不能批准。仅明确授权调度器审批的方案可由 Router 决定。提交须由本人验收，默认只记结论。启用集成时按验收版本合入，发布需要单独确认。'},
     inv6: {label: 'schema v2 · 启动校验版本', x: 1450, y: 772, w: 300, h: 40, kind: 'pill',
       mod: 'agent/store.py SCHEMA_VERSION', desc: '启动时校验 agent_meta.schema_version，版本不匹配则拒绝打开。旧版按项目拆分的数据库不会自动合并。'},
     inv7: {label: 'Inline & Spill · 链式召回', x: 40, y: 828, w: 260, h: 40, kind: 'pill',
@@ -385,7 +385,13 @@
     inv21: {label: '交付按提交版本绑定 · 串行合入 · 过期自动回收', x: 1330, y: 940, w: 420, h: 40, kind: 'pill',
       mod: 'agent/delivery.py · serialized · run_reaper', desc: '预览、合入、关闭、发布与过期动作只认 submission_id + head_sha；合入与发布串行执行（work 级互斥 + 全局队列）；基线漂移或冲突退回同一 Worker 重验；过期预览由 reaper 每 30 秒幂等回收，回收不删除待验收提交。'},
     inv22: {label: '项目接入 HUMAN_ONLY · 策略由操作者拥有', x: 1770, y: 940, w: 400, h: 40, kind: 'pill',
-      mod: 'access.py PROJECT_MANAGE / PROJECT_LOGS · SKEIN_PROJECT_HUB', desc: '项目接入与日志摘要仅限已登录管理员/负责人，机器令牌不可用；可执行命令、仓库范围、连接模式、凭据与预览运行环境全部来自操作者策略，管理员只能选择现有能力，不能提供命令、地址或端口。'}
+      mod: 'access.py PROJECT_MANAGE / PROJECT_LOGS · SKEIN_PROJECT_HUB', desc: '项目接入与日志摘要仅限已登录管理员/负责人，机器令牌不可用；可执行命令、仓库范围、连接模式、凭据与预览运行环境全部来自操作者策略，管理员只能选择现有能力，不能提供命令、地址或端口。'},
+    inv23: {label: '跨工单比对引用依据 · 缺证据交人审', x: 1770, y: 772, w: 420, h: 40, kind: 'pill',
+      mod: 'agent/coordination.py compare_goals', desc: '同仓库（含别名）的在途工单：明确文件重叠先审批；文件不同按产品行为比对，兼容结论必须分别引用双方需求并给出依据（同结果 / 互不影响 / 条件不相交），缺失、无效、迟到或不确定的结果交人审；未配置模型只识别默认值相反的明确矛盾；新派工复查无依据的旧兼容结论。'},
+    inv24: {label: '更正按时间生效 · 重启后保留 · 后者优先', x: 1920, y: 884, w: 460, h: 40, kind: 'pill',
+      mod: 'store.acceptance_updates · acceptance.py · local_driver.py', desc: '已投递的追加指令、方案退回意见与提交退改意见按时间组成一份历史（最旧在前），实现与验收重启后复用；后来的更正优先于初始需求但不得扩大范围。方案修订对照更正检查含义，未配置模型时仍能识别原样重复；未解决的更正标 revision_unresolved 且不放行。'},
+    inv25: {label: '证据进对话 · 新评论不授权动作', x: 1920, y: 828, w: 460, h: 40, kind: 'pill',
+      mod: 'agent/feedback.py · record_feedback', desc: '采集器用专用凭据按项目与根帖提交脱敏摘要，已处理事件、中性回执与对话消息同事务写入，重放返回原回执；采集器不能对话、读工单、审批或调用通用事件入口。评论跟随主帖，新评论不会授权对一个运行中任务的操作。'}
   };
 
   var EDGES = [
@@ -725,13 +731,13 @@
   function journey() {
     const get = id => document.getElementById(id);
     const steps = [
-      ['提出需求','目标与约束','person','用户','在对话中说明希望观察到的行为。后续更正会一并进入验收依据。','用户消息','原文与事件记录','agent/service.py'],
-      ['分派任务','界定范围','core','路由助手','同一目标涉及多个仓库时，按仓库拆成工作项，逐项明确修改范围和验收标准。','原始事件、任务组和可执行仓库','工作项、目标仓库和执行范围','agent/router.py'],
-      ['独立出题','交叉核对预期','review','验收员','执行前设计黑盒用例。可由独立参考程序正序和倒序计算预期，扩展样本后保存。未配置参考程序时，由另一个会话独立核算。','原始需求、补充说明、接口约定','按会话保存的用例和预期','agent/cases.py'],
-      ['实现与修复','隔离工作区','worker','执行助手','在专属工作树实现需求并补回归测试。返工时只收到失败样例和具体问题，继续使用同一分支。','工作项、范围、已确认的问题','候选提交与改动文件','agent/local_driver.py'],
+      ['提出需求','目标与约束','person','用户','在对话中说明希望观察到的行为，并选择只读排查、先出方案或自动调度。外部采集的证据只作参考，后续更正按时间生效并进入验收依据。','用户消息（可附反馈证据）','原文、事件与处理方式记录','agent/service.py · agent/feedback.py'],
+      ['分派任务','界定范围','core','路由助手','同一目标涉及多个仓库时，按仓库拆成工作项，逐项明确修改范围和验收标准。先出方案时须本人逐张确认，越界方案不能批准；同仓要求互斥时也只出方案。','原始事件、任务组和可执行仓库','工作项、目标仓库、执行范围或方案决定','agent/router.py · agent/coordination.py'],
+      ['独立出题','交叉核对预期','review','验收员','执行前设计黑盒用例。可由独立参考程序正序和倒序计算预期，扩展样本后保存。未配置参考程序时，由另一个会话独立核算。共享派发时每个仓库只用自己的需求、标准与更正。','原始需求、补充说明、接口约定','按会话保存的用例和预期','agent/cases.py'],
+      ['实现与修复','隔离工作区','worker','执行助手','在专属工作树实现需求并补回归测试。返工时只收到失败样例、具体问题与按时间排序的更正（后者优先），继续使用同一分支与用例。','工作项、范围、已确认的问题与更正','候选提交与改动文件','agent/local_driver.py'],
       ['运行测试','复现失败样例','review','验证程序','运行仓库测试。按改动路径选择预设程序，输入用例数据，在控制面比对结果。先核对参考程序的结果是否变化，失败时复跑。模型给出的预期还要经过独立复算和匿名比较。','候选版本、已保存的用例','测试记录、预期与实际值','agent/verification.py · agent/cases.py'],
       ['独立审查','需求与代码','review','验收员','分别核查需求遗漏和代码质量。读取修改前的仓库规范，并引用具体改动行。','需求、差异、测试证据、原始规范','覆盖情况、阻断问题和建议','agent/acceptance.py · agent/reviewer.py'],
-      ['决定去向','通过或退回','core','控制面','根据测试、审查、执行范围和剩余预算决定返工或送审。每轮结论都写入决策记录。','复核证据与返工历史','返工说明或待审提交','agent/acceptance.py'],
+      ['决定去向','通过或退回','core','控制面','根据测试、审查、执行范围和剩余预算决定返工或送审。后续更正优先于初始需求；未解决的更正不予放行。每轮结论都写入决策记录。','复核证据与返工历史','返工说明或待审提交','agent/acceptance.py · agent/local_driver.py'],
       ['人工验收','最终决定','person','维护者','核对候选提交与证据，决定接受、退回或拒绝；默认只记录结论。启用交付后先打开按版本限时的预览，批准只合入该提交，发布需对当前集成分支另行确认。绕过失败检查需要明确说明原因。','候选版本、证据、预览与审查意见','人工决定、集成与审计记录','agent/service.py · agent/delivery.py · access.py']
     ];
     const outcomes = {
