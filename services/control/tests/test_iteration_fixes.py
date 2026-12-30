@@ -869,6 +869,218 @@ def test_direct_rule_correction_still_works_with_a_waiting_plan(tmp_path):
         assert question["id"] not in [item["id"] for item in store.list_questions()]
 
 
+# ---------------- 15b in-place extension keeps the same work, worker and session ----------------
+
+
+def test_amend_work_changes_rules_in_place_and_queues_the_same_worker(tmp_path):
+    with make_core(tmp_path) as (core, store, driver):
+        thread, session = make_thread_session(core)
+        event, _ = core.post_message(thread["id"], "给登录页加提示", actor="u1")
+        work = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="登录页提示",
+            summary="修改提示", acceptance=["请输入注册邮箱"],
+            scope={"allow": ["src/**"]}, plan_first=True, origin_event_id=event["id"],
+        )
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        assert store.get_work(work["id"])["status"] == "waiting"
+        worker_session = store.live_session_for_work(work["id"])["id"]
+        sessions_before = [s["id"] for s in store.list_sessions(limit=None)]
+        result = run(core, core.amend_work(
+            work["code"], actor="router",
+            acceptance=["请输入注册邮箱", "保留用户名登录"],
+            scope={"allow": ["src/**", "docs/**"]},
+            text="补充：保留用户名登录，并同步架构文档。",
+        ))
+        amended = store.get_work(work["id"])
+        assert amended["id"] == work["id"] and amended["status"] == "waiting"
+        assert amended["acceptance"] == ["请输入注册邮箱", "保留用户名登录"]
+        assert amended["scope"] == {"allow": ["src/**", "docs/**"]}
+        assert [w["code"] for w in store.list_works()] == [work["code"]]
+        assert [s["id"] for s in store.list_sessions(limit=None)] == sessions_before
+        assert result["steered"] is True and result["queued"] is True
+        assert [item["text"] for item in store.pending_inbox(worker_session)] == [
+            "补充：保留用户名登录，并同步架构文档。"
+        ]
+        decision = next(d for d in store.list_decisions() if d["action"] == "amend_work")
+        assert decision["work_id"] == work["id"]
+        # Resuming the same worker carries the queued instruction into the plan revision.
+        report = store.list_open_reports()[0]
+        run(core, core.decide_report(
+            report["id"], "request_changes", note="按更新后的规则出方案", actor="alice",
+        ))
+        resumed_session, _, _, note, code = driver.resumed[-1]
+        assert resumed_session == worker_session and code == work["code"]
+        assert "按更新后的规则出方案" in note and "补充：保留用户名登录" in note
+
+
+def test_amend_work_on_open_work_applies_to_the_next_dispatch(tmp_path):
+    with make_core(tmp_path) as (core, store, driver):
+        thread, session = make_thread_session(core)
+        work = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="登录页提示",
+            summary="修改提示", acceptance=["请输入注册邮箱"],
+            scope={"allow": ["src/**"]}, plan_first=False,
+        )
+        result = run(core, core.amend_work(
+            work["code"], actor="router", acceptance=["请输入注册邮箱或用户名"],
+        ))
+        assert result["steered"] is False and result["session_id"] == ""
+        assert store.get_work(work["id"])["acceptance"] == ["请输入注册邮箱或用户名"]
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        assert driver.work_briefs[0].acceptance == ["请输入注册邮箱或用户名"]
+
+
+def test_amend_work_refuses_review_and_closed_works(tmp_path):
+    with make_core(tmp_path) as (core, store, _):
+        thread, session = make_thread_session(core)
+        work = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="Login", plan_first=False,
+        )
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        assert store.get_work(work["id"])["status"] == "review"
+        with pytest.raises(ConflictError, match="work_in_review"):
+            run(core, core.amend_work(work["code"], actor="router", acceptance=["B"]))
+        run(core, core.review(work["code"], "reject", actor="alice"))
+        with pytest.raises(ConflictError, match="work_already_closed"):
+            run(core, core.amend_work(work["code"], actor="router", acceptance=["B"]))
+        other = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="Notes", plan_first=False,
+        )
+        with pytest.raises(ValueError, match="nothing_to_amend"):
+            run(core, core.amend_work(other["code"], actor="router"))
+
+
+def test_clarified_expansion_amends_the_same_work_and_follows_the_chosen_option(tmp_path):
+    model = ScriptedModel([])
+    seen = []
+    with make_core(tmp_path, model=model) as (core, store, _driver):
+        thread, session = make_thread_session(core, title="回复拟人化")
+        event, _ = core.post_message(thread["id"], "把回复拟人化的分层架构理顺", actor="u1")
+        work = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="回复拟人化优化",
+            summary="评论区回复去 AI 味", acceptance=["回复更自然"],
+            scope={"allow": ["bot/**"]}, plan_first=True, origin_event_id=event["id"],
+        )
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        msg, _ = core.post_message(thread["id"], "补充：要做 LangGraph 分层重构", actor="u1", to_router=True)
+        model.outputs.append({"replies": [{"event": msg["id"], "text": "需要确认范围"}], "actions": [{
+            "type": "ask_user", "event": msg["id"], "header": "重构范围确认",
+            "question": "是在当前任务上扩大范围，还是作为单独的新任务来做？",
+            "options": [
+                {"label": "扩展现有任务", "description": "同一任务继续", "recommended": True},
+                {"label": "作为单独新任务", "description": "新建任务"},
+            ],
+        }]})
+        run(core, core.run_once())
+        question, = store.list_questions(thread["id"])
+        answer = core.answer_question(question["id"], ["扩展现有任务"], actor="u1")
+        answered = store.get_event(answer["event_id"])
+        assert answered["payload"]["question_answer"]["answers"] == ["扩展现有任务"]
+        assert answered["payload"]["question_answer"]["options"] == ["扩展现有任务", "作为单独新任务"]
+
+        def handler(messages):
+            seen.append(context_of(messages))
+            return {
+                "replies": [{"event": answer["event_id"], "text": "已在原任务上扩展范围。"}],
+                "actions": [{
+                    "type": "amend_work", "event": answer["event_id"], "work": work["code"],
+                    "acceptance": ["回复更自然", "按分层架构重构"],
+                    "scope": {"allow": ["bot/**", "bot/graph/**"]},
+                    "text": "把 LangGraph 分层架构一并纳入本次重构。",
+                }],
+            }
+
+        core.model_client = FunctionModel(handler)
+        turn = run(core, core.run_once())
+        assert turn["ok"] and turn["actions"][0]["ok"]
+        assert seen[0]["events"][0]["payload"]["question_answer"]["answers"] == ["扩展现有任务"]
+        amended = store.get_work(work["id"])
+        assert amended["status"] == "waiting"
+        assert amended["acceptance"] == ["回复更自然", "按分层架构重构"]
+        assert amended["scope"] == {"allow": ["bot/**", "bot/graph/**"]}
+        assert [w["code"] for w in store.list_works()] == [work["code"]]
+        assert [s["title"] for s in store.list_project_sessions()] == ["回复拟人化"]
+        live = store.live_session_for_work(work["id"])
+        assert [item["text"] for item in store.pending_inbox(live["id"])] == [
+            "把 LangGraph 分层架构一并纳入本次重构。"
+        ]
+        assert not any(e["type"] == "notice" for e in store.recent_events(limit=20))
+        assert store.autonomous_launches(thread["id"]) == 1
+
+
+@pytest.mark.parametrize("order", ["correct_first", "steer_first"])
+def test_replacing_a_work_drops_a_parallel_steer_instead_of_failing(tmp_path, order):
+    model = ScriptedModel([])
+    with make_core(tmp_path, model=model) as (core, store, _driver):
+        thread, session = make_thread_session(core)
+        event, _ = core.post_message(thread["id"], "改写登录页", actor="u1")
+        work = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="登录页提示",
+            summary="修改提示", acceptance=["请输入注册邮箱"],
+            scope={"allow": ["src/**"]}, plan_first=True, origin_event_id=event["id"],
+        )
+        run(core, core.dispatch_work(work["code"], actor="u1"))
+        msg, _ = core.post_message(thread["id"], "范围改为仅登录页", actor="u1", to_router=True)
+        replace = {
+            "type": "correct_work", "event": msg["id"], "work": work["code"],
+            "scope": {"allow": ["frontend/login/**"]},
+        }
+        steer = {
+            "type": "steer_worker", "event": msg["id"], "work": work["code"], "text": "仅改登录页",
+        }
+        actions = [replace, steer] if order == "correct_first" else [steer, replace]
+        model.outputs.append({
+            "replies": [{"event": msg["id"], "text": "已按新范围重建任务。"}],
+            "actions": actions,
+        })
+        turn = run(core, core.run_once())
+        assert turn["ok"] and len(turn["actions"]) == 1
+        assert turn["actions"][0]["superseded"] == work["code"]
+        assert store.get_work(work["id"])["status"] == "cancelled"
+        assert [w["code"] for w in store.list_works() if w["status"] != "cancelled"] == [
+            turn["actions"][0]["code"]
+        ]
+        assert [d for d in store.list_decisions() if d["action"] == "steer_worker"] == []
+        assert not any(e["type"] == "notice" for e in store.recent_events(limit=20))
+        assert not any(
+            m["role"] == "system" and "部分操作未能执行" in m["content"]
+            for m in store.thread_messages(thread["id"], limit=20)
+        )
+        assert store.reply_for_event(msg["id"]) == "已按新范围重建任务。"
+
+
+def test_clipped_payload_keeps_the_structured_question_answer():
+    answer = {
+        "question_id": "q_abc", "header": "范围确认", "question": "长" * 400,
+        "options": ["扩展现有任务 W-123456", "作为单独新任务"],
+        "answers": ["扩展现有任务 W-123456"],
+    }
+    payload = {
+        "thread_id": "th_1", "chat_origin": "answer", "question_id": "q_abc",
+        "question_answer": answer,
+        "plan_answer": {"report": "rp_1", "decision": "approve", "note": "n"},
+    }
+    clipped = context._clip_payload(payload)
+    assert clipped["_truncated"] is True
+    assert clipped["question_answer"]["answers"] == ["扩展现有任务 W-123456"]
+    assert clipped["question_answer"]["options"] == ["扩展现有任务 W-123456", "作为单独新任务"]
+    assert len(clipped["question_answer"]["question"]) < 400
+
+
+def test_repeated_rule_correction_does_not_stack_the_session_suffix(tmp_path):
+    with make_core(tmp_path) as (core, store, _):
+        thread, session = make_thread_session(core, title="登录页提示")
+        work = store.create_work(
+            session_id=session["id"], thread_id=thread["id"], title="登录页提示", plan_first=False,
+        )
+        first = run(core, core.correct_work(work["code"], actor="person", title="登录页提示"))
+        second = run(core, core.correct_work(first["code"], actor="person", title="登录页提示"))
+        assert first["code"] != work["code"] and second["code"] != first["code"]
+        titles = [s["title"] for s in store.list_project_sessions()]
+        assert titles.count("登录页提示（修正）") == 2
+        assert "登录页提示（修正）（修正）" not in titles
+
+
 # ---------------- 16 delivery requirement split and preview eligibility ----------------
 
 

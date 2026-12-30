@@ -128,8 +128,21 @@ a repository enables the single matching execution connection automatically; whe
 connections match, the console's 项目 page offers the choice and a 启用执行 button.
 Execution state is exposed on every project as `execution`:
 `status` (`absent` / `ready` / `failed`), `connection`, `title`, `error`, `sha`,
-`enabled_at`, `ready` and the authorized `choices`. A failed enable or activation keeps the
-project unready and records the visible error for retry.
+`enabled_at`, `synced_at`, `sync_error`, `ready` and the authorized `choices`. A failed
+enable or activation keeps the project unready and records the visible error for retry.
+
+**Sync before use.** The registered main-branch `sha` is not frozen at import. Before a
+worker starts (dispatch and queued promotion) and on every architecture refresh, the Hub
+re-reads the remote branch head through the repository API and advances the Hub-owned
+checkout at `checkout_root/<project id>` to it with `git fetch origin <branch>` and
+`git reset --hard` (the checkout needs a usable `origin` remote and clean tracked files).
+A moved tip updates `sha` and `execution.sha`, records `execution.synced_at` and schedules
+background modeling for that branch. A dirty or missing checkout, or a failed fetch, leaves
+the last known sha in place and records the reason in `execution.sync_error`: dispatch still
+proceeds on the existing checkout and reports the receipt as `repo_sync`, while a manual
+refresh answers `502`. An unchanged remote is a no-op. After a delivery integration the same
+refresh runs with trigger `delivery`, so Skein's own merged changes reach the next worker
+and the model without waiting for a manual refresh.
 
 Ready projects are registered at startup as execution runtimes on the one global Super
 Agent: one conversation list, one Router, one store and one `/internal/agent` API cover all
@@ -147,6 +160,51 @@ Use one control process. Operator policy changes require a restart. Never reassi
 connection ID to a different trust boundary. Project configuration, trial results and actor
 IDs persist, credentials and chat messages do not. A trial must still be valid and less than
 30 minutes old when saved.
+
+### Push webhook
+
+To refresh the checkout and the architecture model when a branch moves without waiting for
+the next dispatch or a manual refresh, configure a shared HMAC secret in the Hub policy and
+have your git host (through its own webhook gateway or a small adapter) call
+`POST /webhooks/repo`:
+
+```json
+{
+  "webhook": {"secret_file": "/etc/skein/webhook-secret"}
+}
+```
+
+The route is public (no console session or machine token) and authenticates each request by
+HMAC-SHA256 over the exact raw body, sent as `X-Skein-Signature-256: sha256=<hex>`
+(`X-Hub-Signature-256` is accepted as an alias). The secret is read from `secret_file` on
+every request, so it rotates without a restart; without a `webhook` block the route answers
+`404`, an unreadable or empty secret file `503`, and a bad or missing signature `401`. The
+body is a bounded (64 KiB) neutral JSON object — no vendor format:
+
+```json
+{"repository": "team/app", "branch": "main", "sha": "<optional 40-hex commit>"}
+```
+
+For every registered project whose repository matches (case-insensitive) and whose main or
+development branch matches `branch`, the Hub runs the same refresh as dispatch with trigger
+`webhook`: the remote head is re-read, the checkout advanced, the registered `sha` /
+`develop_sha` updated and background modeling scheduled when the tip moved (or the snapshot
+did not match). When `sha` equals the already registered commit the entry is a fast no-op
+(`skipped: "up_to_date"`), so retries and duplicate deliveries are idempotent; unknown
+repositories or branches match nothing. The response lists one result per matched branch:
+
+```json
+{"ok": true, "matched": 1, "results": [
+  {"project": "p-...", "role": "main", "sha": "…", "previous": "…",
+   "synced": true, "changed": true, "modeling": true, "error": "", "skipped": ""}
+]}
+```
+
+Provider-specific signature and payload handling stays outside the core: the example
+adapter in [examples/adapters/webhook/repo_push.py](../examples/adapters/webhook/repo_push.py)
+verifies a GitHub-style push webhook and re-signs the neutral body for this route. Always
+validate the provider's signature and repository identity at your gateway (see
+[delivery.md](delivery.md#trust-boundary)).
 
 ### Background architecture modeling
 
@@ -191,8 +249,8 @@ For a trusted external adapter, keep the `command` form instead of the built-in 
 ```
 
 The same runner contract applies (`operation: "model"`), with input fields `repository`,
-`branch`, `project`, `sha`, `trigger` (`import`, `apply` or `manual`) and `checkout` when
-execution is ready. The runner returns
+`branch`, `project`, `sha`, `trigger` (`import`, `apply`, `manual`, `dispatch`, `delivery`
+or `webhook`) and `checkout` when execution is ready. The runner returns
 `{"sha": "...", "files": {"context.mmd": "...", "impl/seq-x.mmd": "..."}}`; paths are
 relative to `.arch/` and only `.mmd` files are accepted. Skein validates and parses the
 returned sources (Mermaid entities, `%% @review` / `%% @reply` threads, size limits), stores
@@ -203,12 +261,19 @@ A project is modeled only when its repository matches `modeling.repositories`. S
 `absent`, `modeling`, `ready` and `failed`. While a model is `ready`, workers receive a
 bounded architecture context in their brief and keep the diagrams in sync; in every other
 state they continue from the original code. Repositories whose checkout already contains
-`.arch/*.mmd` still provide that fallback context without a modeling adapter.
+`.arch/*.mmd` still provide that fallback context without a modeling adapter. A snapshot
+records the commit it was built for; `GET .../architecture` reports `stale: true` when the
+branch has moved past it. Worker briefs then prefer the synced checkout's current
+`.arch/*.mmd`; only when the checkout has none does the older snapshot reach the worker,
+with an explicit warning to follow the code and record disagreements as `kind=drift`.
 
 - `GET /internal/hub/{key}/architecture` returns the project view plus the parsed diagrams
-  (path, kind, layer, source, annotation threads, entity count), summary and run history.
-- `POST /internal/hub/{key}/architecture/refresh` starts a background modeling run
-  (`trigger: "manual"`); it answers `409` when the policy does not authorize the repository.
+  (path, kind, layer, source, annotation threads, entity count), summary, run history and
+  `stale`.
+- `POST /internal/hub/{key}/architecture/refresh` re-reads the remote branch head and
+  advances the checkout first (`sync`), then always starts a background modeling run
+  (`trigger: "manual"`); it answers `409` when the policy does not authorize the repository
+  and `502` when the remote cannot be reached or the checkout cannot be updated.
 
 ### Deployment pod logs and worker hints
 

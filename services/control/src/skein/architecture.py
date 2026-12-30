@@ -869,21 +869,25 @@ def make_provider(
     repo: str = "",
     resolver: Callable[[], dict[str, Any] | None] | None = None,
 ) -> Callable[[dict[str, Any]], dict[str, Any] | None]:
-    """Worker-brief architecture provider: a ready model first, then the checkout's ``.arch/``.
+    """Worker-brief architecture provider: a current model first, then the checkout's ``.arch/``.
 
+    A model built for an older commit is marked ``stale``; the checkout's ``.arch/*.mmd``
+    (synced to the branch tip) then wins, and a stale snapshot is used only without one.
     Returns ``None`` whenever no architecture model is complete, so workers keep
     working from the original code exactly as before modeling existed.
     """
 
     def provide(_work: dict[str, Any]) -> dict[str, Any] | None:
+        context: dict[str, Any] | None = None
         if resolver is not None:
             try:
                 context = resolver()
             except Exception:  # noqa: BLE001 - never block dispatch on the registry
                 context = None
-            if context:
+            if context and not context.get("stale"):
                 return context
-        return context_from_checkout(repo) if repo else None
+        fallback = context_from_checkout(repo) if repo else None
+        return fallback if fallback is not None else context
 
     return provide
 

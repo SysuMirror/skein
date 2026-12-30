@@ -24,3 +24,22 @@ be subscribed to a worker by the Router for direct-through follow-ups).
 
 The example deliberately listens on `127.0.0.1` and only verifies one signature header;
 put it behind your TLS ingress and adapt the signature and payload mapping to your provider.
+
+## Repository push adapter
+
+`repo_push.py` is the same pattern for repository pushes. It verifies the provider's
+`X-Hub-Signature-256` HMAC over the raw body, maps a branch push to the neutral contract
+(`{"repository", "branch", "sha"}`, ignoring tags and other refs) and re-signs it with the
+Hub webhook secret for `POST /webhooks/repo` on the control plane:
+
+```bash
+WEBHOOK_SECRET=change-me \
+SKEIN_WEBHOOK_SECRET="$(cat /etc/skein/webhook-secret)" \
+SKEIN_CONTROL_URL=http://127.0.0.1:7800 \
+python examples/adapters/webhook/repo_push.py --port 7911
+```
+
+The control plane's Hub policy enables the endpoint with
+`"webhook": {"secret_file": "/etc/skein/webhook-secret"}`; see
+[Project onboarding](../../../docs/project-hub.md#push-webhook). A gateway that already
+validates push events can skip the adapter and sign the neutral body itself.

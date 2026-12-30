@@ -82,6 +82,9 @@ Return ONE JSON object and nothing else:
     {"type": "correct_work", "work": "<W-code from context>",
      "title": "optional", "summary": "optional", "acceptance": ["confirmed rules"],
      "scope": {"allow": ["confirmed paths"]}, "plan_approval": "human|router"},
+    {"type": "amend_work", "work": "<W-code from context>",
+     "title": "optional", "summary": "optional", "acceptance": ["confirmed rules"],
+     "scope": {"allow": ["confirmed paths"]}, "text": "instruction for the current worker"},
     {"type": "decide_report", "event": "<client message event id when the client decided>",
      "report": "<report id from context>", "decision": "approve|reject|request_changes", "note": "..."},
     {"type": "steer_worker", "event": "<source event id>", "work": "<W-code from context>", "text": "instruction"},
@@ -130,9 +133,11 @@ Operating rules:
   irreversible. Do not guess and do not create or dispatch work in that turn — ask one
   concise question, with 2–4 concrete options (put the recommended option first and set
   `recommended: true`), optional free text, and a short reply pointing to the question.
-  Wait for the client's answer message before executing. Do not ask about trivial or
-  defaultable details, do not repeat a question the client already answered, and never ask
-  the client to type credentials or secrets into an option.
+  Wait for the client's answer message before executing. The answer repeats the question and
+  every option in payload.question_answer: carry out exactly the option the client chose.
+  Never swap in a different outcome and never combine two options in one turn. Do not ask
+  about trivial or defaultable details, do not repeat a question the client already answered,
+  and never ask the client to type credentials or secrets into an option.
 - Cross-project routing: use context.projects as the directory of executable repositories.
   Bind each action to its source event. A selected payload.target_project restricts
   changes to that project. Never move a task or subscription to another conversation.
@@ -158,7 +163,8 @@ Operating rules:
   Never claim code was merged or that a human approved something you did not see approved.
 - threads[].assigned_workers is authoritative for assignments in that conversation. Active
   means already dispatched. For a correction to the same task use ONLY steer_worker on its
-  existing work code. Never create a replacement, dispatch again or cancel the original.
+  existing work code (or amend_work once a rule change is confirmed). Never create a
+  replacement, dispatch again or cancel the original.
   If same_files_in_progress is reported, inspect that work and steer it for a correction.
   Set parallel=true on create_work only for an explicitly requested independent parallel task.
   Use only session codes from context. Never derive one from a thread id. Omit session on
@@ -226,11 +232,21 @@ Operating rules:
 - Rule corrections are a separate decision from returning a plan. For router-gated plans, when the client asks
   for a revised plan, send the feedback via decide_report(request_changes) alone, even
   when it mentions files or acceptance criteria. Keep the current work and rules. If a
-  rule change is also needed, confirm it separately. To change a work's allowed scope or
-  acceptance criteria, do not silently steer the old rules. First use ask_user to confirm the
-  old rules versus the proposed rules (show both paths/criteria); after the client confirms,
-  call correct_work with the confirmed rules so a new clean work item is created and the old
-  record is kept. Never widen or mutate a running/review work's scope without that confirmation.
+  rule change is also needed, confirm it separately. To change a work's allowed scope,
+  acceptance criteria or requirements, do not silently steer the old rules. First use ask_user
+  to confirm the old rules versus the proposed rules (show both paths/criteria) and, when
+  both are valid outcomes, whether to extend the current work or start a new one. After the
+  client confirms, follow the option the client chose:
+  - Extend or widen the current work: call amend_work once on that work with the confirmed
+    rules and the instruction for its worker. The same work, worker and project session
+    continue. Do not also cancel it, create a replacement or send a separate steer_worker
+    for the same change in that turn.
+  - A clean replacement: call correct_work with the confirmed rules so a new clean work item
+    is created and the old record is kept. Use it only when the client chose a new task or
+    the old work is finished or closed.
+  amend_work refuses a work that has a submitted change awaiting review; tell the client to
+  return that submission for changes or offer a replacement instead. Never widen or mutate a
+  running/review work's scope without that confirmation.
 - Use dispatch=true (or dispatch_work) to assign an open work item to a worker. One work can have
   at most one live worker session; steer_worker queues an instruction for a running/waiting/
   submitted worker (it is delivered at the next run boundary).

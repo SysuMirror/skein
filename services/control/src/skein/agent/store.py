@@ -2182,6 +2182,33 @@ class AgentStore:
             raise ValueError(f"invalid work status: {to_state}")
         return self._set_status("works", work_id, to_state, from_states)
 
+    def update_work_rules(
+        self,
+        work_id: str,
+        *,
+        title: str,
+        summary: str,
+        acceptance: list[str],
+        scope: dict[str, list[str]],
+    ) -> dict[str, Any] | None:
+        """Amend an open work item's rules in place; closed works are never rewritten."""
+        now = time.time()
+        with self.tx() as tx:
+            tx.execute(
+                "UPDATE works SET title = ?, summary = ?, acceptance = ?, scope = ?, updated_at = ?"
+                " WHERE id = ? AND status NOT IN ('done', 'cancelled')",
+                (
+                    title,
+                    summary,
+                    json.dumps(acceptance, ensure_ascii=False),
+                    json.dumps(scope, ensure_ascii=False),
+                    now,
+                    work_id,
+                ),
+            )
+            row = tx.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
+        return self._work(row) if row is not None else None
+
     # ---------------- worker sessions, subscriptions, inbox ----------------
 
     def start_session(self, work_id: str) -> dict[str, Any]:
@@ -3448,7 +3475,8 @@ class AgentStore:
             "SELECT d.action, d.args, d.result FROM decisions AS d"
             " JOIN works AS w ON w.id = d.work_id"
             " WHERE w.thread_id = ? AND d.actor IN ('router', 'reviewer') AND d.created_at > ?"
-            " AND d.action IN ('create_work', 'dispatch_work', 'steer_worker', 'decide_report', 'acceptance_repair')"
+            " AND d.action IN ('create_work', 'dispatch_work', 'steer_worker', 'amend_work',"
+            " 'decide_report', 'acceptance_repair')"
             " ORDER BY d.created_at ASC, d.rowid ASC",
             (thread_id, since),
         ).fetchall()
@@ -3460,6 +3488,8 @@ class AgentStore:
             action = str(row["action"])
             if action == "create_work":
                 count += 1 if _json_object(row["args"]).get("dispatch") is True else 0
+            elif action == "amend_work":
+                count += 1 if result.get("steered") is True else 0
             elif action == "decide_report":
                 count += 1 if result.get("resumed") is True else 0
             else:

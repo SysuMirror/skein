@@ -95,10 +95,10 @@ same decision ledger.
 | --- | --- |
 | `__main__.py` | `python -m skein [serve\|version]`; assembles one global Super Agent core (`build_agent`) from configuration, builds the unified model profile/client and injects the derived model env into the `local`/`container` driver, registers every Project Hub project whose execution connection is ready as a runtime target on that shared core, runs uvicorn |
 | `frontend_trial.py` | Built-in read-only bridge for single-file UI previews: a sandboxed iframe plus a policy-bound JSON proxy limited to whitelisted GET routes |
-| `project_hub.py` | Optional Project Hub (`/internal/hub`): repository discovery, operator-owned connection policy, drafts, trials and previews, filtered logs, sandbox status, registry and audit in SQLite or MySQL, execution profiles that provision a checkout and register a project runtime on the shared core, top-level project groups spanning several repositories, per-repository main/development branch architecture tracks, background architecture modeling over `.arch/*.mmd` (built-in modeler or trusted adapter), and project links (manual coupling plus derived shared-environment siblings) |
+| `project_hub.py` | Optional Project Hub (`/internal/hub`): repository discovery, operator-owned connection policy, drafts, trials and previews, filtered logs, sandbox status, registry and audit in SQLite or MySQL, execution profiles that provision a checkout and register a project runtime on the shared core, top-level project groups spanning several repositories, per-repository main/development branch architecture tracks, branch sync (`sync_branch`: re-reads the remote head, advances the Hub-owned checkout, updates the registered sha, flags stale snapshots and schedules re-modeling), the HMAC-signed push webhook intake (`/webhooks/repo`) and background architecture modeling over `.arch/*.mmd` (built-in modeler or trusted adapter), and project links (manual coupling plus derived shared-environment siblings) |
 | `modeling.py` | Built-in architecture modeling: reads a repository at a commit (read-only API or applied checkout), asks the configured model for a low-entropy ADD diagram plan and each Mermaid source, and validates/repairs replies against `architecture.py` path, size, diagram-family and annotation rules before the snapshot is stored |
 | `architecture.py` | Living architecture model over `.arch/*.mmd` (ADD / arch-model conventions): two-layer diagram classification (`context`/`domain`/`flow` above, `impl/` below), `%% @review`/`%% @reply` annotation threads, entity extraction, structural + line diffs against a base revision, snapshot summaries, bounded worker-brief context (ready model first, checkout `.arch/` fallback) and per-commit git change collection |
-| `projects.py` | `project_profile`, `build_driver` and `register_project_runtime`: validate a Hub execution profile into per-project execution settings (worktrees, worker driver, verification, acceptance and delivery adapter) and register it as one target on the shared Super Agent |
+| `projects.py` | `project_profile`, `build_driver` and `register_project_runtime`: validate a Hub execution profile into per-project execution settings (worktrees, worker driver, verification, acceptance and delivery adapter) and register it as one target on the shared Super Agent with its architecture, log-hint and branch-sync providers |
 | `config.py` | Every environment key, read in one place (validation for auth, drivers, containers, daemon, intake limits, watchdog) |
 | `db.py` | Database connection layer: SQLite by default (WAL, sqlite3.Row, helper functions) and optional MySQL via PyMySQL with `?`/dialect translation, per-store table prefixes and sqlite3-compatible rows; fresh MySQL schema DDL for AgentStore and Project Hub |
 | `api.py` | `create_app`: health, metrics, session (ready project targets and hub capability), `/internal/logs`, the one agent router under `/internal/agent`, optional Project Hub routes (which register project runtimes on the same core), static console; lifespan runs `recover()` and starts the single Router/Pulse/delivery-reaper/Watchdog loops, shutdown calls `aclose()` |
@@ -129,7 +129,7 @@ same decision ledger.
 | `agent/container_driver.py` | `ContainerWorkerDriver`: same protocol; bind-mounts the host worktree and session home into an ephemeral container (`--network none` by default), runs agent and verification inside, forwards the inherited unified model env plus configured names |
 | `agent/remote_daemon_driver.py`, `agent/daemon.py` | `RemoteDaemonWorkerDriver` plus the stateless edge daemon (`python -m skein.agent.daemon`): node bearer token, snapshot-in/callbacks-out HTTP protocol, local worktree execution on the worker machine |
 | `agent/delivery.py` | Optional [delivery gate](delivery.md): revision-bound candidate previews, serialized integration, a separate human release of the whole integration tip, durable preview expiry reaped in the background, embedded/preview-only modes and the trusted external adapter contract |
-| `agent/service.py` | `SuperAgent` facade and shared runtime registry: one conversation list, Router and store for all projects; each registered project supplies its own worker driver, verification, acceptance, delivery, architecture provider and worker log note (work target stored in `work_projects`), per-work architecture history and the list of works that changed `.arch`, human-gated plan approval, per-submission delivery obligations with fail-closed review, work-level runtime locks, rule correction (`correct_work`), ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
+| `agent/service.py` | `SuperAgent` facade and shared runtime registry: one conversation list, Router and store for all projects; each registered project supplies its own worker driver, verification, acceptance, delivery, architecture provider and worker log note (work target stored in `work_projects`), per-work architecture history and the list of works that changed `.arch`, human-gated plan approval, per-submission delivery obligations with fail-closed review, work-level runtime locks, repository branch sync before starting a worker and after a delivery integration, rule corrections (`amend_work` in place, `correct_work` replacing), ingest `/router` prefix and routing precedence, threads/project-session CRUD and merge/split, `file_work`, Router actions and proactive feedback, Pulse/todos, queueing and concurrency cap, tracked background worker runs, worker reports/submissions, `decide_report`/`review`/`verify_submission`/`cancel_work` gates with override ledger, inbox steering, scoped memory, rolling summaries, context read tools, startup `recover`, `run_forever`, Watchdog loops |
 | `agent/api.py` | One global HTTP router under `/internal/agent` for all project targets: state, todos, events/retry, decisions, chat, threads/messages, sessions/merge/split/attach/detach, works (file, list, detail, correct, architecture changes, dispatch, steer, cancel, verify, review, delivery preview/release, authenticated preview entry), architecture works list, reports and decisions, memories CRUD, watchdog brief/findings; every route declares `require(...)` |
 | `services/console/src/` | Vue 3 + naive-ui console: 项目 (`/projects`: architecture status/diagrams/annotations, linked repositories with jump, onboarding trials), 对话 (`/chat/:threadId?`, one global conversation list spanning projects), 任务 (`/works/:ref?` with 架构改动 tab and target project picker), 记忆 (`/memories`), 动态 (`/activity`), 使用说明 (`/about`) |
 
@@ -170,7 +170,9 @@ when several are available.
 
 When the repository or intent is unclear, the Router can use `ask_user`. Answering
 `POST /internal/agent/questions/{question_id}/answer` posts a new message to the
-conversation with the original target. Submission review requires a separate human decision.
+conversation with the original target and carries the question, its options and the chosen
+labels in `payload.question_answer`, so the next Router turn executes exactly the option the
+client picked. Submission review requires a separate human decision.
 
 Each open human-gated plan has one card derived from its worker event and report.
 The report determines the card identity, so a revision starts with a fresh choice and draft.
@@ -180,7 +182,12 @@ when only one plan is waiting. A plan outside the allowed scope cannot be approv
 The Router claims a signed-in card answer individually and applies
 one `decide_report` through the usual permission checks and decision ledger. Other
 events remain queued. Returning a plan preserves the work, its rules and its worker.
-Changing those rules requires a separate confirmation.
+Changing those rules requires a separate confirmation. After the client confirms, an
+extension amends the same work in place (`amend_work`: updated rules plus the instruction
+for the live worker, same work code and session), while a replacement creates a new clean
+work and keeps the old record (`correct_work`). Actions a batch closes (`correct_work`,
+`cancel_work`) drop parallel `steer_worker`, `amend_work` or `dispatch_work` for the same
+work before anything runs.
 Returning a submission writes a redacted notice with the work code, reviewed
 revision and feedback to its originating thread in the same transaction. This
 provides history to the Router and the user without dispatching a second event.
@@ -199,7 +206,8 @@ Work → pending submission + revision → sandbox → human review → optional
 A model turn claims up to eight due events, builds the bounded context bundle and asks
 the model for one JSON object: `replies` for events and a small list of `actions` —
 `create_session`, `use_session`, `create_work`, `dispatch_work`, `decide_report`,
-`steer_worker`, `cancel_work`, `ask_user`, `remember`, `subscribe`, `unsubscribe`, `ignore`. When it
+`steer_worker`, `amend_work`, `correct_work`, `cancel_work`, `ask_user`, `remember`,
+`subscribe`, `unsubscribe`, `ignore`. When it
 needs more than the preloaded context it can first call read-only `search`, `inspect` and
 `recall` tools for up to two rounds; each call and result is recorded in the ledger. Empty
 replies are retried once and non-JSON prose is repaired once before the turn fails. A failed
@@ -301,7 +309,12 @@ session with queued instructions. The Watchdog retains its read-only role.
   Work items may declare `plan_approval: "human"`; then only a signed-in human decision
   resolves the plan report. Submissions freeze their delivery obligation in
   `submission_targets`, and review refuses to proceed when the target runtime or delivery
-  configuration is unavailable or changed. Clarification turns (`ask_user`) suppress all
+  configuration is unavailable or changed. Before a worker starts (dispatch and queued
+  promotion) the runtime's sync provider re-reads the remote branch head and advances the
+  Hub-owned checkout, updating the registered sha and scheduling modeling when it moved; a
+  successful delivery integration triggers the same refresh. Worker briefs prefer a current
+  model and fall back to the synced checkout's `.arch/*.mmd` when the snapshot is stale.
+  Clarification turns (`ask_user`) suppress all
   write actions in that Router turn. Context decisions/works/reports are scoped to the
   conversation's focus sessions, while the project directory stays compact unless a project
   is explicitly relevant.
@@ -317,16 +330,21 @@ session with queued instructions. The Watchdog retains its read-only role.
   that policy. A configured `modeling.command` selects a trusted adapter. Both produce
   `.arch/*.mmd` sources. The control plane validates paths and sizes, stores a parsed snapshot (diagrams,
   entities, annotation threads, summary) and exposes status `absent`/`modeling`/`ready`/
-  `failed`. Once ready, worker briefs embed a bounded architecture context with ADD working
+  `failed`. Re-modeling is scheduled whenever the branch tip moves (pre-use sync, delivery
+  integration, hub push webhook, manual refresh; the manual refresh route re-reads the
+  remote head first) and a snapshot built for an older commit is marked `stale`. Once ready, worker briefs embed a
+  bounded architecture context with ADD working
   rules (read diagrams first, keep `.arch/*.mmd` in sync in the same commit, mark staged work
   with `kind=impl` annotations, record drift as `kind=drift`, apply Rule of Two, keep one
   living model and touch only the diagrams the change needs). Plan, implement, resume and
   steer prompts add phase-specific architecture notes; independent code review asks that
   diagrams stay language-agnostic when `.arch` files change; the Router context carries a
-  compact architecture summary (source, revision, diagram index) and its prompt requires
+  compact architecture summary (source, revision, diagram index, stale) and its prompt requires
   architecture-aware acceptance criteria and diagram-change callouts in submission notices.
-  Worker briefs prefer the ready main-branch snapshot, then the checkout's `.arch/*.mmd`,
-  then the code-based brief. Generating a Hub snapshot leaves the checkout unchanged.
+  Worker briefs prefer a current main-branch snapshot; a stale snapshot yields to the synced
+  checkout's `.arch/*.mmd` and, without those files, reaches the worker with an explicit
+  staleness warning. Without any model the code-based brief applies. Generating a Hub
+  snapshot leaves the checkout unchanged.
   Each submission records the `.arch` diff against its base commit (file status,
   added/modified/removed nodes, line diff, annotation changes, annotation-stripped after
   body) plus the content revisions of the whole `.arch` tree at base and head
@@ -485,7 +503,8 @@ owner through `access.project_visible` (the importing administrator or a site ow
 
 - Public: `/health/live`, `/health/ready`, `/metrics`, `/console/`, `/api/session`
   (includes registered execution targets for authenticated users and whether they can manage the Hub),
-  `/api/session/logout`.
+  `/api/session/logout`, and `POST /webhooks/repo` (Hub push notification, HMAC-signed with
+  the policy's `webhook.secret_file`; present only when the Hub policy configures it).
 - Internal agent (`/internal/agent`, authenticated; one global surface for all project
   targets, with each work carrying its project id): reads
   (`state`, `todos`, `events`, `decisions`, `works`, `works/{ref}` with submissions,

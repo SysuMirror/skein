@@ -12,6 +12,7 @@ follow-up instructions in a per-session inbox, and limits concurrency with a FIF
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -86,6 +87,7 @@ class ProjectRuntime:
         max_concurrent: int = 2,
         architecture_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
         worker_note_provider: Callable[[dict[str, Any]], str | None] | None = None,
+        sync_provider: Callable[..., Any] | None = None,
     ) -> None:
         self.key = str(key or "")
         self.title = str(title or "")
@@ -111,6 +113,7 @@ class ProjectRuntime:
         self.max_concurrent = max(1, int(max_concurrent or 1))
         self.architecture_provider = architecture_provider
         self.worker_note_provider = worker_note_provider
+        self.sync_provider = sync_provider
         self.core = RuntimeCore(agent, self)
         if self.driver is not None:
             if hasattr(self.driver, "bind"):
@@ -130,7 +133,7 @@ class ProjectRuntime:
             return {}
         return {
             key: ctx.get(key)
-            for key in ("status", "source", "revision", "summary", "diagrams")
+            for key in ("status", "source", "revision", "summary", "diagrams", "stale")
             if ctx.get(key) is not None
         }
 
@@ -323,6 +326,7 @@ class SuperAgent:
         max_concurrent: int = 2,
         architecture_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
         worker_note_provider: Callable[[dict[str, Any]], str | None] | None = None,
+        sync_provider: Callable[..., Any] | None = None,
     ) -> ProjectRuntime:
         """Add or replace one repository execution target on the shared core."""
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", key):
@@ -335,6 +339,7 @@ class SuperAgent:
             case_runners=case_runners, max_concurrent=max_concurrent,
             architecture_provider=architecture_provider,
             worker_note_provider=worker_note_provider,
+            sync_provider=sync_provider,
         )
         self._runtimes[key] = runtime
         return runtime
@@ -660,6 +665,7 @@ class SuperAgent:
         feedback_event_id: str = "",
         question_id: str = "",
         plan_answer: dict[str, str] | None = None,
+        question_answer: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Append a user message to a conversation and enqueue it for its Router/worker."""
         thread = self.store.get_thread(thread_id)
@@ -702,6 +708,8 @@ class SuperAgent:
             payload["feedback_event_id"] = feedback_event_id
         if question_id:
             payload["question_id"] = question_id
+        if question_answer:
+            payload["question_answer"] = question_answer
         if plan_answer:
             # A signed-in console answer can belong to a thread opened by a trigger.
             channel = "console"
@@ -1460,6 +1468,9 @@ class SuperAgent:
             elif kind == "steer_worker":
                 source_id = source["id"] if source and source["type"] == models.EVENT_MESSAGE else ""
                 result, ids = await self._action_steer_worker(action, source_id)
+            elif kind == "amend_work":
+                source_id = source["id"] if source and source["type"] == models.EVENT_MESSAGE else ""
+                result, ids = await self._action_amend_work(action, source_id)
             elif kind == "cancel_work":
                 result, ids = await self._action_cancel_work(action)
             elif kind == "remember":
@@ -1746,6 +1757,29 @@ class SuperAgent:
             "report_id": "",
         }
 
+    async def _action_amend_work(
+        self, action: dict[str, Any], source_id: str
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        work_ref = str(action.get("work") or "").strip()
+        if not work_ref:
+            raise ValueError("work is required")
+        result = await self._amend_work(
+            work_ref,
+            title=action.get("title") if isinstance(action.get("title"), str) else None,
+            summary=action.get("summary") if isinstance(action.get("summary"), str) else None,
+            acceptance=action.get("acceptance") if isinstance(action.get("acceptance"), list) else None,
+            scope=action.get("scope") if isinstance(action.get("scope"), dict) else None,
+            text=str(action.get("text") or ""),
+            autonomous=True,
+            source_id=source_id,
+        )
+        return result, {
+            "event_id": source_id,
+            "work_id": result["work_id"],
+            "session_id": result["session_id"],
+            "report_id": "",
+        }
+
     async def _action_cancel_work(
         self, action: dict[str, Any]
     ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -1939,9 +1973,23 @@ class SuperAgent:
         # Resolving a clarification is a continuation of the same targeted request.
         original = self.store.get_event(question["event_id"])
         target_project = str(original["payload"].get("target_project") or "") if original else ""
+        question_answer: dict[str, Any] = {
+            "question_id": question_id,
+            "header": str(question.get("header") or ""),
+            "question": str(question.get("question") or ""),
+            "options": [
+                str(option.get("label") or "")
+                for option in question.get("options") or []
+                if str(option.get("label") or "")
+            ],
+            "answers": chosen,
+        }
+        if extra:
+            question_answer["text"] = redact.redact_text(extra)
         event, message = self.post_message(
             thread_id, content, actor=actor, to_router=True,
             question_id=question_id, plan_answer=plan_answer, target_project=target_project,
+            question_answer=question_answer,
         )
         self.store.record_decision(
             actor=actor,
@@ -2568,7 +2616,7 @@ class SuperAgent:
             return {}
         return {
             key: ctx.get(key)
-            for key in ("status", "source", "revision", "summary", "diagrams")
+            for key in ("status", "source", "revision", "summary", "diagrams", "stale")
             if ctx.get(key) is not None
         }
 
@@ -2692,6 +2740,20 @@ class SuperAgent:
             work.update(plan_first=True, plan_approval="human")
         return [item["code"] for item in overlaps], note
 
+    async def _sync_repo(self, runtime: ProjectRuntime, *, trigger: str = "dispatch") -> dict[str, Any]:
+        """Bring the target repository's checkout to the remote head before a worker starts."""
+        provider = runtime.sync_provider
+        if not callable(provider):
+            return {}
+        try:
+            outcome = provider(trigger=trigger)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
+        except Exception as exc:  # noqa: BLE001 - a failed sync never blocks the worker
+            log.warning("repository sync for %s failed: %s", runtime.key, exc)
+            return {"synced": False, "error": "sync_failed"}
+        return dict(outcome) if isinstance(outcome, dict) else {}
+
     def _start_work_now(self, work: dict[str, Any], note: str) -> tuple[dict[str, Any], dict[str, Any]]:
         runtime = self.runtime_for_work(work)
         if runtime is None:
@@ -2730,7 +2792,8 @@ class SuperAgent:
         if autonomous:
             self._require_autonomy(str(work["thread_id"] or ""), str(work["code"]), "dispatch")
         overlap, note = self._coordinate_work(work)
-        if not self._has_slot(runtime):
+
+        def queued() -> dict[str, Any]:
             if not self.store.update_work_status(
                 str(work["id"]), models.WORK_QUEUED, from_states=(models.WORK_OPEN,)
             ):
@@ -2747,6 +2810,14 @@ class SuperAgent:
                 "plan_first": work["plan_first"],
                 "plan_approval": work["plan_approval"],
             }
+
+        if not self._has_slot(runtime):
+            return queued()
+        sync = await self._sync_repo(runtime)
+        if self._closing or self.runtime_for_work(work) is not runtime:
+            raise WorkerUnavailable("project_runtime_unavailable")
+        if not self._has_slot(runtime):
+            return queued()
         session, work_now = self._start_work_now(work, note)
         return {
             "work_id": str(work["id"]),
@@ -2759,6 +2830,7 @@ class SuperAgent:
             "coordination_note": note,
             "plan_first": work_now["plan_first"],
             "plan_approval": work_now["plan_approval"],
+            **({"repo_sync": sync} if sync else {}),
         }
 
     async def dispatch_work(self, work_ref: str, *, actor: str = "router") -> dict[str, Any]:
@@ -2790,6 +2862,7 @@ class SuperAgent:
                 if not self._has_slot(runtime):
                     continue
                 try:
+                    sync: dict[str, Any] = {}
                     session = self.store.live_session_for_work(work["id"])
                     if session:
                         if not self._resume_if_available(work, session):
@@ -2797,6 +2870,9 @@ class SuperAgent:
                         work_now = {**work, "status": models.WORK_ACTIVE}
                     else:
                         await coordination.check_goals(self.store, self.model_client, self.model, work)
+                        if self.runtime_for_work(work) is not runtime or not self._has_slot(runtime):
+                            continue
+                        sync = await self._sync_repo(runtime)
                         if self.runtime_for_work(work) is not runtime or not self._has_slot(runtime):
                             continue
                         _, note = self._coordinate_work(work)
@@ -2810,7 +2886,9 @@ class SuperAgent:
                     actor="system",
                     action="work_promoted",
                     args={"work": work["code"], "from": models.WORK_QUEUED},
-                    result={"ok": True, "work_status": str(work_now["status"]), "session_id": str(session["id"])},
+                    result={"ok": True, "work_status": str(work_now["status"]),
+                            "session_id": str(session["id"]),
+                            **({"repo_sync": sync} if sync else {})},
                     work_id=str(work["id"]),
                     session_id=str(session["id"]),
                 )
@@ -3176,6 +3254,121 @@ class SuperAgent:
         return result
 
     @serialized
+    async def _amend_work(
+        self,
+        work_ref: str,
+        *,
+        title: str | None = None,
+        summary: str | None = None,
+        acceptance: list[str] | None = None,
+        scope: dict[str, Any] | None = None,
+        text: str = "",
+        autonomous: bool = False,
+        source_id: str = "",
+    ) -> dict[str, Any]:
+        """Change a live work's rules in place; the same work, worker and session continue."""
+        work = self.store.get_work(work_ref)
+        if work is None:
+            raise ValueError("work_not_found")
+        work_id = str(work["id"])
+        if work["status"] in (models.WORK_DONE, models.WORK_CANCELLED):
+            raise ConflictError(f"work_already_closed:{work['status']}")
+        if work["status"] == models.WORK_REVIEW or self.store.pending_submission_for_work(work_id):
+            # A pending submission is reviewed against the rules it was submitted under.
+            raise ConflictError("work_in_review")
+        clean_title = " ".join(str(title if title is not None else work["title"]).split())[:200]
+        if not clean_title:
+            raise ValueError("work title is required")
+        clean_summary = str(
+            summary if summary is not None else work.get("summary") or ""
+        )[: models.MAX_SUMMARY_CHARS]
+        clean_acceptance = models.clean_acceptance(
+            acceptance if acceptance is not None else work.get("acceptance") or []
+        )
+        clean_scope = models.clean_scope(scope if scope is not None else work.get("scope") or {})
+        instruction = " ".join(str(text or "").split())[:4000]
+        changed = (
+            clean_title != str(work["title"])
+            or clean_summary != str(work.get("summary") or "")
+            or clean_acceptance != list(work.get("acceptance") or [])
+            or clean_scope != dict(work.get("scope") or {})
+        )
+        if not changed and not instruction:
+            raise ValueError("nothing_to_amend")
+        session = self.store.live_session_for_work(work_id)
+        live = session is not None and session["status"] in models.LIVE_SESSION_STATUSES
+        if live:
+            runtime = self.runtime_for_work(work)
+            if runtime is None or runtime.driver is None:
+                raise WorkerUnavailable("worker_driver_not_configured")
+            if autonomous:
+                self._require_autonomy(
+                    str(work["thread_id"] or ""), str(work["code"]), "amend_work",
+                )
+        updated = self.store.update_work_rules(
+            work_id,
+            title=clean_title,
+            summary=clean_summary,
+            acceptance=clean_acceptance,
+            scope=clean_scope,
+        ) or work
+        result: dict[str, Any] = {
+            "work_id": work_id,
+            "work_code": str(updated["code"]),
+            "work_status": str(updated["status"]),
+            "session_id": "",
+            "queued": False,
+            "steered": False,
+            "title": clean_title,
+            "summary": clean_summary,
+            "acceptance": clean_acceptance,
+            "scope": clean_scope,
+        }
+        if live:
+            steer_text = instruction or (
+                "The manager/client updated this work item's rules. Apply the updated summary, "
+                "acceptance criteria and scope in the brief above to the remaining work."
+            )
+            self.store.enqueue_inbox(
+                str(session["id"]), steer_text, kind="steer", source_event_id=source_id,
+            )
+            result.update(
+                session_id=str(session["id"]),
+                queued=not self._drain_inbox_and_run(str(session["id"])),
+                steered=True,
+            )
+        return result
+
+    async def amend_work(
+        self,
+        work_ref: str,
+        *,
+        actor: str = "router",
+        title: str | None = None,
+        summary: str | None = None,
+        acceptance: list[str] | None = None,
+        scope: dict[str, Any] | None = None,
+        text: str = "",
+        source_id: str = "",
+    ) -> dict[str, Any]:
+        result = await self._amend_work(
+            work_ref, title=title, summary=summary, acceptance=acceptance, scope=scope,
+            text=text, source_id=source_id,
+        )
+        self.store.record_decision(
+            actor=actor,
+            action="amend_work",
+            args={
+                "work": work_ref, "title": title, "summary": summary,
+                "acceptance": acceptance, "scope": scope, "text": text,
+            },
+            result={"ok": True, **{k: v for k, v in result.items() if k != "ok"}},
+            work_id=result["work_id"],
+            session_id=result["session_id"],
+        )
+        return result
+
+    @serialized
     async def deliver(
         self, work_ref: str, action: str, *, actor: str, head_sha: str, submission_id: str,
     ) -> dict:
@@ -3296,6 +3489,9 @@ class SuperAgent:
         )
         if resolved is None:
             raise ConflictError("submission_already_resolved")
+        if value == "approve" and delivery is not None:
+            # Integration moved the remote tip; refresh the checkout and the model.
+            await self._sync_repo(runtime, trigger="delivery")
         resumed = value == "request_changes" and self._resume_if_available(work, session)
         work_now = self.store.get_work(str(work["id"])) or work
         session_now = self.store.get_session(str(submission["session_id"])) or session
@@ -3471,6 +3667,14 @@ class SuperAgent:
         )
         return result
 
+    @staticmethod
+    def _corrected_session_title(old_session: dict[str, Any] | None, fallback: str) -> str:
+        """Never stack the suffix when a corrected group is corrected again."""
+        base = str((old_session or {}).get("title") or fallback)
+        while base.endswith("（修正）"):
+            base = base[: -len("（修正）")]
+        return base or fallback
+
     async def correct_work(
         self,
         work_ref: str,
@@ -3505,7 +3709,7 @@ class SuperAgent:
         if clean_approval not in ("human", "router"):
             raise ValueError("invalid plan approval")
         session = self.store.create_project_session(
-            title=f"{(old_session or {}).get('title') or clean_title}（修正）"[:200],
+            title=f"{self._corrected_session_title(old_session, clean_title)}（修正）"[:200],
             goal=clean_summary,
         )
         if thread_id:

@@ -8,12 +8,12 @@ the code uses it.
 
 The one persistent manager. It reads a batch of events, replies to people and acts through a
 small action vocabulary (`create_session`, `use_session`, `create_work`, `dispatch_work`,
-`decide_report`, `steer_worker`, `cancel_work`, `remember`, `subscribe`, `unsubscribe`,
-`ignore`). It can look things up with read-only tools (`search`, `inspect`, `recall`) before
-answering. It may approve or return a plan, assign work, answer and escalate; it never
-approves a submission, never cancels unless asked or clearly obsolete, and never merges. It
-is not a separate agent per channel or project: chat, reports and worker outcomes all reach
-the same Router through the same stream.
+`decide_report`, `steer_worker`, `amend_work`, `correct_work`, `cancel_work`, `remember`,
+`subscribe`, `unsubscribe`, `ignore`, `ask_user`). It can look things up with read-only
+tools (`search`, `inspect`, `recall`) before answering. It may approve or return a plan,
+assign work, answer and escalate; it never approves a submission, never cancels unless asked
+or clearly obsolete, and never merges. It is not a separate agent per channel or project:
+chat, reports and worker outcomes all reach the same Router through the same stream.
 
 ## Event
 
@@ -62,6 +62,12 @@ The unit a person tracks: a code (`W-XXXXXX`), title, summary, acceptance criter
 must submit a plan before implementing. Every work belongs to exactly one project session
 (`session_id`) and records the conversation that started it (`thread_id`).
 
+A confirmed rule change either amends the work in place (`amend_work`: same work code,
+worker and project session; the updated rules and instruction reach the live worker through
+its inbox) or replaces it with a new clean work and a new project session (`correct_work`;
+the old work is cancelled and kept). `amend_work` refuses a work whose submission is
+awaiting review.
+
 ## Worker session and worker
 
 A **worker session** is one worker's continuous engagement with a work item: at most one
@@ -70,6 +76,11 @@ and returned submissions and ends `released` or `failed`. A **worker** is the co
 running inside that session under the configured `WorkerDriver` — a local worktree process,
 an ephemeral container, or a remote stateless daemon. Workers do not talk to people, do not
 merge, and do not approve anything.
+
+For Project Hub targets, the control plane re-reads the remote branch head and advances the
+Hub-owned checkout before a worker session starts (and after a delivery integration), so a
+new session branches from the current branch tip; a moved tip also re-models the living
+architecture model, and worker briefs treat a snapshot built for an older commit as stale.
 
 Each session has a `session_inbox` for queued input: `steer` instructions and direct-through
 follow-ups are accepted `202`, kept while the worker is running, waiting or submitted, and

@@ -225,7 +225,7 @@ def test_ordinary_question_still_reaches_the_model_when_two_plans_wait(pair):
 
 
 @pytest.mark.parametrize("kind", [
-    "dispatch_work", "cancel_work", "correct_work", "steer_worker", "decide_report",
+    "dispatch_work", "cancel_work", "correct_work", "amend_work", "steer_worker", "decide_report",
     "subscribe", "unsubscribe", "remember",
 ])
 def test_selected_project_binds_every_work_action_in_the_same_thread(pair, kind):

@@ -161,7 +161,7 @@ def test_direct_opposites_match_without_keyword_false_positives(core):
     assert core.store.get_work(second["id"])["status"] == "waiting"
 
 
-@pytest.mark.parametrize("kind", ["cancel_work", "correct_work", "steer_worker", "decide_report"])
+@pytest.mark.parametrize("kind", ["cancel_work", "correct_work", "amend_work", "steer_worker", "decide_report"])
 def test_overlap_code_does_not_authorize_router_writes_in_another_chat(core, kind):
     first, second = pair(core, plan=True)
     core.model_client.outputs.append({"checks": [conflict(first)]})

@@ -187,6 +187,7 @@ def create_app(
 
     if hub:
         app.include_router(hub.routes(require, agent, activate))
+        app.include_router(hub.webhook_routes())
 
     @app.get("/internal/logs", dependencies=[require(access.READ)])
     def internal_logs(limit: int = 200, level: str = "", component: str = "") -> dict:

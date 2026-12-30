@@ -8,6 +8,41 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Hub push webhook.** An opt-in `webhook: {"secret_file": "..."}` block in the Project Hub
+  policy enables `POST /webhooks/repo` (outside the authenticated `/internal` surface),
+  authenticated by an HMAC-SHA256 signature over the exact raw body
+  (`X-Skein-Signature-256: sha256=<hex>`, `X-Hub-Signature-256` accepted as an alias; the
+  secret is read per request so it rotates without a restart). The bounded neutral JSON body
+  `{"repository", "branch", "sha"}` matches registered projects by repository and main or
+  development branch and runs the same `sync_branch` refresh as dispatch with trigger
+  `webhook` (checkout advance, registered sha update, re-modeling when the tip moved);
+  an already registered `sha` is an idempotent `up_to_date` no-op, unknown repositories or
+  branches match nothing, and responses list one bounded receipt per matched branch.
+  Provider-specific push payloads stay outside the core: a standard-library
+  `examples/adapters/webhook/repo_push.py` verifies a GitHub-style push webhook and
+  re-signs the neutral body.
+- **Repository sync before use and modeling refresh on branch movement.** Before a worker
+  starts (dispatch and queued promotion) the runtime's sync provider re-reads the remote
+  branch head through the repository API and fast-forwards the Hub-owned checkout
+  (`git fetch origin <branch>` + `git reset --hard`; a dirty checkout is refused and
+  reported through `execution.sync_error`). A moved tip updates the registered `sha` and
+  `execution.sha`, records `synced_at` and schedules background modeling with trigger
+  `dispatch`; a successful delivery integration triggers the same refresh (`delivery`).
+  `POST /internal/hub/{key}/architecture/refresh` now re-discovers the remote head before
+  modeling, a modeling run for an older commit no longer blocks re-modeling the new head,
+  and snapshots built for an older commit are flagged `stale` in the API, the Router
+  summary and worker briefs (the synced checkout's `.arch/*.mmd` wins; without those files
+  the snapshot is included with a staleness warning).
+- **In-place rule amendment and structured clarification answers.** A new Router action
+  `amend_work` changes a live work item's title, summary, acceptance criteria or scope
+  without replacing it: the same work code, worker and project session continue, and the
+  updated rules plus the instruction reach the live worker through its inbox (an open work
+  without a worker applies them on its next dispatch). It refuses works whose submission
+  awaits review and works already done or cancelled. `answer_question` now carries the
+  question, every option and the chosen labels in `payload.question_answer` (kept readable
+  when the event payload is clipped), and the Router prompt requires carrying out exactly
+  the option the client chose. `correct_work` remains the clean-replacement path and no
+  longer stacks「（修正）」when a corrected group is corrected again.
 - **Confirmation dialogs for uncertain Router decisions.** The Router context now carries
   `workspace` (`project` title and `repository` path); a new `ask_user` action asks one
   blocking structured question (header, 2–4 options with an optional recommended choice,
@@ -197,6 +232,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Conflicting correction actions in one Router turn.** When a batch replaces or cancels a
+  work (`correct_work`, `cancel_work`), parallel `steer_worker`, `amend_work` or
+  `dispatch_work` actions for the same work are dropped before execution instead of failing
+  after the worker is gone and surfacing a misleading "部分操作未能执行" notice. The Router
+  prompt now tells rule changes to confirm extend-versus-replace with `ask_user` and then
+  call `amend_work` or `correct_work` according to the chosen option, resolving the
+  contradiction between "never replace a running task" and "always correct by replacing".
 - CI's private-adapter contract test no longer depends on pytest-asyncio.
 - **Console build after a checkout refresh.** `deploy/scripts/build-console.sh` is now the
   shared console build path used by `deploy.sh` (and callable by private deploy wrappers

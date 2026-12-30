@@ -53,6 +53,21 @@ def _clip_proposal(proposal: dict[str, Any], limit: int) -> dict[str, Any]:
     return {"summary": _clip(summary, max(1, limit - 20))}
 
 
+def _clip_answer(value: object, limit: int) -> dict[str, Any] | None:
+    """Keep a structured clarification answer readable when the payload is clipped."""
+    if not isinstance(value, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in ("question_id", "header", "question", "text"):
+        if isinstance(value.get(key), str) and value[key]:
+            out[key] = _clip(value[key], max(1, limit // 3 if key == "question" else 120))
+    for key in ("options", "answers"):
+        items = value.get(key)
+        if isinstance(items, list):
+            out[key] = [str(item)[:120] for item in items[:8] if str(item).strip()]
+    return out or None
+
+
 def _clip_payload(payload: object, limit: int = MAX_EVENT_PAYLOAD) -> dict[str, Any]:
     if not isinstance(payload, dict) or not payload:
         return {}
@@ -67,6 +82,10 @@ def _clip_payload(payload: object, limit: int = MAX_EVENT_PAYLOAD) -> dict[str, 
             item: Any = value[:150]
         elif isinstance(value, (int, float, bool)) or value is None:
             item = value
+        elif key in ("question_answer", "plan_answer"):
+            item = _clip_answer(value, limit)
+            if item is None:
+                continue
         else:
             continue
         cost = _size(key) + _size(item) + 2

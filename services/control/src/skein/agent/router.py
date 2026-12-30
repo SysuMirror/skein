@@ -260,7 +260,8 @@ class RouterLoop:
             return self._event_for_action(action, events, by_id)
         if kind not in (
             "create_session", "use_session", "create_work", "dispatch_work", "decide_report",
-            "steer_worker", "cancel_work", "correct_work", "subscribe", "unsubscribe", "remember",
+            "steer_worker", "cancel_work", "correct_work", "amend_work", "subscribe",
+            "unsubscribe", "remember",
         ):
             return None
 
@@ -436,6 +437,7 @@ class RouterLoop:
                 prepared = kept
             if not plan:
                 prepared = self._plan_actions(prepared)
+                prepared = self._drop_closed_work_actions(prepared)
             for i, action in enumerate(prepared):
                 action_type = models.action_kind(action)
                 if action_type in READ_TOOLS:
@@ -589,6 +591,29 @@ class RouterLoop:
             if kind in ("correct_work", "cancel_work", "steer_worker"):
                 work = self._store.get_work(str(action.get("work") or ""))
                 if work and work["id"] in work_ids:
+                    continue
+            kept.append(action)
+        return kept
+
+    def _drop_closed_work_actions(self, actions: list[dict]) -> list[dict]:
+        """A work closed by this batch cannot also be steered, amended or dispatched.
+
+        Replacing or cancelling a work releases its live worker; a parallel instruction
+        for the same work could only fail after the fact and misreport the outcome.
+        """
+        closed: set[str] = set()
+        for action in actions:
+            if models.action_kind(action) in ("correct_work", "cancel_work"):
+                work = self._store.get_work(str(action.get("work") or ""))
+                if work is not None:
+                    closed.add(str(work["id"]))
+        if not closed:
+            return actions
+        kept: list[dict] = []
+        for action in actions:
+            if models.action_kind(action) in ("steer_worker", "amend_work", "dispatch_work"):
+                work = self._store.get_work(str(action.get("work") or ""))
+                if work is not None and str(work["id"]) in closed:
                     continue
             kept.append(action)
         return kept

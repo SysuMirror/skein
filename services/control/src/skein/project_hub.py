@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -219,6 +220,29 @@ def fingerprint(resource: dict) -> str:
     return hashlib.sha256(json.dumps(resource, sort_keys=True).encode()).hexdigest()
 
 
+def valid_webhook_signature(secret: str, body: bytes, signature: str) -> bool:
+    """Verify ``sha256=<hex>`` HMAC-SHA256 over the exact raw request body."""
+    if not secret or not signature:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature.strip())
+
+
+async def webhook_body(request: Request, limit: int = 64 * 1024) -> bytes:
+    """Read a webhook request body with a hard limit; 413 above it without buffering."""
+    declared = str(request.headers.get("content-length") or "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(413, "payload_too_large")
+    chunks: list[bytes] = []
+    seen = 0
+    async for chunk in request.stream():
+        seen += len(chunk)
+        if seen > limit:
+            raise HTTPException(413, "payload_too_large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 class Hub:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -271,6 +295,15 @@ class Hub:
                 ))
             ):
                 raise ValueError("invalid modeling resource")
+        if "webhook" in self.policy:
+            webhook = self.policy.get("webhook")
+            if not (
+                isinstance(webhook, dict)
+                and isinstance(webhook.get("secret_file"), str)
+                and webhook["secret_file"]
+                and Path(webhook["secret_file"]).is_absolute()
+            ):
+                raise ValueError("invalid webhook resource")
         if cfg.mysql_host:
             self.db = open_mysql(
                 host=cfg.mysql_host,
@@ -417,17 +450,23 @@ class Hub:
     def architecture_detail(self, p: dict, role: Role = "main") -> dict:
         arch = self.role_architecture(p, role)
         snapshot = arch.get("snapshot") if isinstance(arch.get("snapshot"), dict) else {}
+        built, current = str(arch.get("sha") or ""), self.role_sha(p, role)
         return {
             **self.architecture_meta(p, role),
             "role": role,
             "branch": self.role_branch(p, role),
+            "stale": bool(built and current and built != current),
             "diagrams": snapshot.get("diagrams", []) if arch.get("status") == "ready" else [],
             "summary": snapshot.get("summary") or arch.get("summary") or {},
             "modeling_available": self.modeling_allowed(p),
             "branches": [
                 {k: v for k, v in item.items() if k != "architecture"}
                 | {"status": item["architecture"].get("status", "absent"),
-                   "revision": item["architecture"].get("revision", "")}
+                   "revision": item["architecture"].get("revision", ""),
+                   "stale": bool(
+                       item["architecture"].get("sha")
+                       and item["sha"] and item["architecture"]["sha"] != item["sha"]
+                   )}
                 for item in self.branches_meta(p)
             ],
         }
@@ -458,11 +497,25 @@ class Hub:
         for item in self.all():
             if item["id"] == key:
                 arch = self.role_architecture(item, "main")
-                if arch.get("status") == "ready":
-                    return architecture.context_from_snapshot(
-                        arch.get("snapshot"), source="modeling"
+                if arch.get("status") != "ready":
+                    return None
+                context = architecture.context_from_snapshot(
+                    arch.get("snapshot"), source="modeling"
+                )
+                if context is None:
+                    return None
+                built = str(arch.get("sha") or "")
+                current = str(item.get("sha") or "")
+                if built and current and built != current:
+                    context["stale"] = True
+                    context["text"] = (
+                        f"Note: this architecture model was built for an older commit "
+                        f"({built[:12]}) than the current branch ({current[:12]}). It may not "
+                        "match the code yet; prefer the checkout's .arch/*.mmd when newer and "
+                        "record disagreements as kind=drift instead of bypassing the model.\n"
+                        + str(context.get("text") or "")
                     )
-                return None
+                return context
         return None
 
     def execution_choices(self, p: dict) -> dict[str, dict]:
@@ -487,6 +540,8 @@ class Hub:
             "error": str(execution.get("error") or ""),
             "sha": str(execution.get("sha") or ""),
             "enabled_at": int(execution.get("enabled_at") or 0),
+            "synced_at": int(execution.get("synced_at") or 0),
+            "sync_error": str(execution.get("sync_error") or ""),
             "ready": self.execution_ready(p),
             "choices": [
                 {"id": key, "title": str(res.get("title") or key)}
@@ -547,9 +602,6 @@ class Hub:
         self, key: str, trigger: str, actor: str, role: Role = "main",
     ) -> dict:
         task_key = f"{key}:{role}"
-        running = self.tasks.get(task_key)
-        if running is not None and not running.done():
-            return self.project_by_id(key)
         p = self.project_by_id(key)
         if role == "develop" and not p.get("develop_branch"):
             raise HTTPException(409, "未配置开发分支")
@@ -558,6 +610,14 @@ class Hub:
         sha = self.role_sha(p, role)
         if not sha:
             raise HTTPException(409, "分支版本未登记")
+        running = self.tasks.get(task_key)
+        if running is not None and not running.done():
+            arch = self.role_architecture(p, role)
+            if arch.get("status") == "modeling" and arch.get("sha") == sha:
+                return p
+            # A run for an older commit must not block modeling the new head.
+            running.cancel()
+        self.tasks.pop(task_key, None)
         arch = dict(self._empty_architecture(), **self.role_architecture(p, role))
         arch.update({
             "status": "modeling", "trigger": trigger, "started_at": int(time.time()),
@@ -865,6 +925,200 @@ class Hub:
         if proc.returncode or raw.strip() != sha.encode():
             raise HTTPException(409, "工作目录版本不匹配")
 
+    async def _git_run(self, repo: str, *args: str, timeout: float = 60.0) -> tuple[int, str]:
+        proc = await asyncio.create_subprocess_exec(
+            "git", "-C", repo, *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            raw, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return 1, ""
+        return int(proc.returncode or 0), raw.decode(errors="replace").strip()
+
+    async def _checkout_head(self, repo: str) -> str:
+        code, out = await self._git_run(repo, "rev-parse", "--verify", "HEAD")
+        return out if code == 0 and re.fullmatch("[a-f0-9]{40}", out) else ""
+
+    async def _sync_checkout(self, checkout: str, branch: str, remote: str) -> tuple[str, str]:
+        """Fast-forward the Hub-owned checkout to the remote tip; returns (sha, error)."""
+        repo = Path(checkout)
+        if not checkout or repo.is_symlink() or not (repo / ".git").is_dir():
+            return "", "checkout_unavailable"
+        if remote and await self._checkout_head(str(repo)) == remote:
+            return remote, ""
+        code, status = await self._git_run(str(repo), "status", "--porcelain", "--untracked-files=no")
+        if code or status:
+            return "", "checkout_dirty"
+        code, _ = await self._git_run(str(repo), "fetch", "--no-tags", "--quiet", "origin", branch)
+        if code:
+            return "", "sync_failed"
+        code, target = await self._git_run(str(repo), "rev-parse", "--verify", "FETCH_HEAD")
+        if code or not re.fullmatch("[a-f0-9]{40}", target):
+            return "", "sync_failed"
+        code, _ = await self._git_run(str(repo), "reset", "--hard", "--quiet", target)
+        if code or await self._checkout_head(str(repo)) != target:
+            return "", "sync_failed"
+        return target, ""
+
+    async def sync_branch(
+        self, key: str, *, actor: str = "system", role: Role = "main",
+        trigger: str = "dispatch", force: bool = False,
+    ) -> dict:
+        """Bring the registered branch sha and checkout up to the remote head.
+
+        Re-models the branch when its tip moved (or always with ``force``). Never
+        raises for an unreachable remote or a dirty checkout: the last known state is
+        kept and the caller receives a receipt describing what happened.
+        """
+        receipt: dict = {
+            "synced": False, "changed": False, "sha": "", "previous": "",
+            "modeling": False, "error": "", "detail": "",
+        }
+        try:
+            self.project_by_id(key)
+        except HTTPException:
+            receipt.update(error="project_not_found", detail="项目不可用")
+            return receipt
+        async with self.locks.setdefault(key, asyncio.Lock()):
+            p = self.project_by_id(key)
+            branch = self.role_branch(p, role)
+            if role == "develop" and not branch:
+                receipt.update(error="branch_unconfigured", detail="未配置开发分支")
+                return receipt
+            previous = self.role_sha(p, role)
+            receipt.update(previous=previous, sha=previous)
+            try:
+                scan = await discover(p["repository"], branch, self.policy)
+            except HTTPException as exc:
+                receipt.update(error="remote_unavailable", detail=str(exc.detail))
+                return receipt
+            remote = str(scan.get("sha") or "")
+            target = remote
+            checkout = self.checkout_for(p) if role == "main" else ""
+            if checkout and remote:
+                target, sync_error = await self._sync_checkout(checkout, branch, remote)
+                if sync_error:
+                    detail = {
+                        "checkout_unavailable": "工作目录不可用",
+                        "checkout_dirty": "工作目录有未提交的改动，未同步",
+                        "sync_failed": "无法从远端更新工作目录",
+                    }[sync_error]
+                    execution = dict(p.get("execution") or {})
+                    execution["sync_error"] = detail
+                    p["execution"] = execution
+                    self.save(p, actor, f"sync_failed:{trigger}")
+                    receipt.update(error=sync_error, detail=detail)
+                    return receipt
+            changed = bool(target) and target != previous
+            execution = dict(p.get("execution") or {})
+            dirty = False
+            if changed:
+                if role == "main":
+                    p["sha"] = target
+                    if execution.get("status") == "ready":
+                        execution["sha"] = target
+                else:
+                    p["develop_sha"] = target
+                dirty = True
+            if role == "main" and execution.get("status") == "ready" and (
+                execution.pop("sync_error", None) is not None or changed
+            ):
+                execution["synced_at"] = int(time.time())
+                p["execution"] = execution
+                dirty = True
+            if dirty:
+                self.save(p, actor, f"synced:{trigger}" + ("" if role == "main" else f":{role}"))
+            arch = self.role_architecture(p, role)
+            needs_model = bool(target) and self.modeling_allowed(p) and (
+                force or changed or arch.get("status") != "ready" or arch.get("sha") != target
+            )
+            if needs_model:
+                try:
+                    self.start_modeling(key, trigger, actor, role)
+                    receipt["modeling"] = True
+                except HTTPException as exc:
+                    receipt.update(error="modeling_unavailable", detail=str(exc.detail))
+            receipt.update(synced=not receipt["error"], changed=changed, sha=target or previous)
+            return receipt
+
+    def webhook_secret(self) -> str:
+        """Shared HMAC secret for push notifications; read per request for rotation."""
+        config = self.policy.get("webhook")
+        if not isinstance(config, dict) or not config.get("secret_file"):
+            raise HTTPException(404, "webhook_not_configured")
+        try:
+            secret = Path(str(config["secret_file"])).read_text(encoding="utf-8").strip()
+        except OSError:
+            raise HTTPException(503, "webhook_secret_unavailable") from None
+        if not secret:
+            raise HTTPException(503, "webhook_secret_unavailable")
+        return secret
+
+    def webhook_routes(self) -> APIRouter:
+        """Public push-notification intake: neutral JSON, HMAC-signed, no vendor format."""
+        router = APIRouter(prefix="/webhooks")
+
+        @router.post("/repo")
+        async def repo_push(request: Request):
+            secret = self.webhook_secret()
+            body = await webhook_body(request)
+            signature = str(
+                request.headers.get("x-skein-signature-256")
+                or request.headers.get("x-hub-signature-256")
+                or ""
+            )
+            if not valid_webhook_signature(secret, body, signature):
+                raise HTTPException(401, "invalid_signature")
+            try:
+                data = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                raise HTTPException(422, "invalid_payload") from None
+            if not isinstance(data, dict):
+                raise HTTPException(422, "invalid_payload")
+            repository = str(data.get("repository") or "").strip()
+            branch = str(data.get("branch") or "").strip()
+            sha = str(data.get("sha") or "").strip().lower()
+            if (
+                not REPO.fullmatch(repository) or not REF.fullmatch(branch)
+                or ".." in branch or "//" in branch
+                or (sha and not re.fullmatch("[a-f0-9]{40}", sha))
+            ):
+                raise HTTPException(422, "invalid_payload")
+            results = []
+            for p in self.all():
+                if str(p.get("repository") or "").lower() != repository.lower():
+                    continue
+                for role in ("main", "develop"):
+                    if self.role_branch(p, role) != branch:
+                        continue
+                    registered = self.role_sha(p, role)
+                    if sha and registered == sha:
+                        results.append({
+                            "project": p["id"], "role": role, "sha": registered,
+                            "previous": registered, "synced": True, "changed": False,
+                            "modeling": False, "error": "", "skipped": "up_to_date",
+                        })
+                        continue
+                    receipt = await self.sync_branch(
+                        p["id"], actor="webhook", role=role, trigger="webhook",
+                    )
+                    results.append({
+                        "project": p["id"], "role": role,
+                        "sha": str(receipt.get("sha") or registered),
+                        "previous": str(receipt.get("previous") or registered),
+                        "synced": bool(receipt.get("synced")),
+                        "changed": bool(receipt.get("changed")),
+                        "modeling": bool(receipt.get("modeling")),
+                        "error": str(receipt.get("error") or ""),
+                        "skipped": "",
+                    })
+            return {"ok": True, "matched": len(results), "results": results}
+
+        return router
+
     def routes(self, require, agent, activate):
         router = APIRouter(prefix="/internal/hub")
         manage = require(access.PROJECT_MANAGE)
@@ -1091,7 +1345,20 @@ class Hub:
             key: str, role: Role = "main", actor=manage,
         ):
             self.project(key, actor)
-            p = self.start_modeling(key, "manual", actor.sub, role)
+            p = self.project_by_id(key)
+            if role == "develop" and not p.get("develop_branch"):
+                raise HTTPException(409, "未配置开发分支")
+            if not self.modeling_allowed(p):
+                raise HTTPException(409, "未授权该仓库的架构建模")
+            receipt = await self.sync_branch(
+                key, actor=actor.sub, role=role, trigger="manual", force=True,
+            )
+            if receipt.get("error"):
+                status = 409 if receipt["error"] in (
+                    "branch_unconfigured", "modeling_unavailable",
+                ) else 502
+                raise HTTPException(status, receipt.get("detail") or "无法刷新分支")
+            p = self.project_by_id(key)
             return {
                 "project": self.view(p, actor),
                 "architecture": self.architecture_detail(p, role),

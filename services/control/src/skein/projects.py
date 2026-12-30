@@ -146,6 +146,12 @@ def register_project_runtime(agent: Any, hub: Any, item: dict, profile: Project)
         resolver=(lambda key=key: hub.architecture_context(key)) if hub is not None else None,
     )
     note_provider = (lambda key=key: hub.worker_logs_note(key)) if hub is not None else None
+    sync_provider = None
+    if hub is not None:
+        async def _sync(trigger: str = "dispatch", key: str = key) -> dict[str, Any]:
+            return await hub.sync_branch(key, actor="system", trigger=trigger)
+
+        sync_provider = _sync
     return agent.register_project(
         key,
         title,
@@ -160,6 +166,7 @@ def register_project_runtime(agent: Any, hub: Any, item: dict, profile: Project)
         max_concurrent=profile.config.agent_max_concurrent,
         architecture_provider=provider,
         worker_note_provider=note_provider,
+        sync_provider=sync_provider,
     )
 
 
