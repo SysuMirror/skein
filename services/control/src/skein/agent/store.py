@@ -2411,6 +2411,19 @@ class AgentStore:
         ).fetchone()
         return _json_object(row["value"]) if row else None
 
+    def delivery_records(self) -> list[dict[str, Any]]:
+        """Every stored preview state paired with its submission id."""
+        rows = self._conn.execute(
+            "SELECT key, value FROM agent_meta WHERE key LIKE 'delivery:%'"
+        ).fetchall()
+        records = []
+        for row in rows:
+            records.append({
+                **_json_object(row["value"]),
+                "submission_id": str(row["key"])[9:],
+            })
+        return records
+
     def attach_previews(self, works: list[dict[str, Any]]) -> None:
         """Project the pending version onto already-scoped conversation/Router rows.
 

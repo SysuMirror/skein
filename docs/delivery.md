@@ -101,15 +101,19 @@ passing checks and a live deployment. Every entry is audited. Read-only clients
 receive deployment status without the target URL. The response is never cached.
 Redirect destinations must enforce their own login on every request.
 
-The command can return an integer `expires_at` in Unix seconds, up to 31 days in
-the future. Access stops at that instant. The control process looks for due
-environments at startup and every 30 seconds. Implement the idempotent `expire`
-action to stop processes, close connections and delete per-preview storage.
+The control process expires every ready preview seven days after it became ready.
+The command can return an earlier integer `expires_at` in Unix seconds, validated
+up to 31 days in the future; the earlier of the two limits applies. Access stops at
+that instant. The control process looks for due environments at startup and every
+30 seconds. Each project keeps at most three ready previews. When a new preview
+becomes ready beyond that limit, the least recently used preview (last opened,
+otherwise created) is expired. Implement the idempotent `expire` action to stop
+processes, close connections and delete per-preview storage.
 Return `{"state":"expired","head_sha":"..."}`. Keep the pending submission and PR.
 An interrupted cleanup is retried after restart. Set an independent host deadline
-as well so the runtime exits if control is down. A reviewer can start it again.
-The Git provider can return a pair of URL and deadline from `preview` and implement
-`expire(branch, sha)`.
+as well so the runtime exits if control is down. A reviewer can start an expired,
+evicted or failed preview again from the work detail. The Git provider can return a
+pair of URL and deadline from `preview` and implement `expire(branch, sha)`.
 
 For an existing artifact that requires a human verdict only, the adapter can
 explicitly return `preview_only: true`. The PR URL is optional in this mode.
@@ -225,4 +229,5 @@ For embedded previews only, add `"preview_handler": "trusted_module:serve"` alon
 path. Its async callable receives submission ID, head SHA, authenticated subject and request
 body bytes (`None` for GET) and returns a Starlette response. Never serve untrusted scripts
 in the control origin. Isolate guests and validate all messages. The Git adapter accepts
-`(None, expires_at)` from the provider for this mode.
+`(None, expires_at)` from the provider for this mode; the control plane still caps the
+deadline at the seven-day preview TTL and enforces the per-project LRU limit.

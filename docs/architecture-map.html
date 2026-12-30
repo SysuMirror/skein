@@ -327,7 +327,7 @@
     catalog: {label: 'ProjectRuntime 仓库执行配置', sub: '工作树 · 驱动 · 并发 · 验证 · 验收 · 交付', x: 1985, y: 334, w: 380, h: 78, kind: 'accent',
       mod: 'projects.py register_project_runtime · __main__.py build · api.py', desc: '导入仓库时，若只有一个授权的执行连接匹配，Hub 自动启用它。管理员也可以手动启用或重试。provision 准备工作目录并核验 HEAD，随后在同一 SuperAgent 注册执行配置。重启时重新注册已就绪的仓库。每个工作项按 work_projects 选用相应驱动、验证、验收、交付、架构上下文与日志提示。'},
     delivery: {label: 'Delivery 交付门禁', sub: '预览 → 按提交合入 → 整条集成分支发布 · 过期回收', x: 1985, y: 426, w: 380, h: 78,
-      mod: 'agent/delivery.py', desc: '可选交付模式（SKEIN_AGENT_DELIVERY 指向可信启动器）：提交通过有效验证与独立验收、无范围违例且无待处理指示时先生成候选预览（不可变分支 + 草案 PR）；批准精确合入该 head_sha，串行执行（asyncio 队列 + work 级互斥），基线漂移/冲突退回同一 Worker 并重验；发布是覆盖当前整条集成 tip 的独立人工决定。确认只认 submission_id + head_sha，过期预览由 reaper 每 30 秒幂等回收。preview_only 只记录人工结论不合入；嵌入预览走 preview_handler。'},
+      mod: 'agent/delivery.py', desc: '可选交付模式（SKEIN_AGENT_DELIVERY 指向可信启动器）：提交通过有效验证与独立验收、无范围违例且无待处理指示时先生成候选预览（不可变分支 + 草案 PR）；批准精确合入该 head_sha，串行执行（asyncio 队列 + work 级互斥），基线漂移/冲突退回同一 Worker 并重验；发布是覆盖当前整条集成 tip 的独立人工决定。确认只认 submission_id + head_sha。预览自就绪起 TTL 7 天（适配器可返回更短的 expires_at，控制面不会超过 7 天）；每个项目最多保留 3 份就绪预览，超出时按最近使用（上次打开优先，其次就绪时间）淘汰最久未用的一份并回收产物，淘汰或过期后可从工单页重新启动验收环境；过期预览由 reaper 每 30 秒幂等回收。preview_only 只记录人工结论不合入；嵌入预览走 preview_handler。'},
     hadapter: {label: '可信交付适配器（外部程序）', sub: 'preview · integrate · close · release · expire', x: 1985, y: 516, w: 380, h: 66,
       mod: 'agent/delivery.py _call · deploy/scripts/git_delivery.py · preview_sandbox.py', desc: '控制面以独立进程调用操作者提供的命令（仅 PATH/SYSTEMROOT/LANG，stdin JSON，stdout ≤8KiB，180 秒超时），每个成功响应必须回显 head_sha；仓库地址、凭据、分支保护、部署与回滚留在私有部署层。参考实现 git_delivery.py 约定 fast-forward 合入与受保护镜像；preview_sandbox.py 在 Linux 用户/网络/PID 命名空间中运行预览。预览入口 /works/{ref}/preview/{submission_id}/{head_sha} 需已登录 work.review，只读客户端只拿到部署状态。'},
 
@@ -383,7 +383,7 @@
     inv20: {label: '预览需登录 work.review · 只读代理仅白名单 GET', x: 890, y: 940, w: 420, h: 40, kind: 'pill',
       mod: 'frontend_trial.py · delivery.open_preview · preview_handler', desc: '交付预览入口需已登录人且持 work.review，每次打开审计，只读客户端只拿到部署状态；内置前端桥只允许 read_api 白名单精确路径的 GET，无凭据/查询参数/重定向，响应有大小上限，候选 UI 在不透明沙箱中运行。'},
     inv21: {label: '交付按提交版本绑定 · 串行合入 · 过期自动回收', x: 1330, y: 940, w: 420, h: 40, kind: 'pill',
-      mod: 'agent/delivery.py · serialized · run_reaper', desc: '预览、合入、关闭、发布与过期动作只认 submission_id + head_sha；合入与发布串行执行（work 级互斥 + 全局队列）；基线漂移或冲突退回同一 Worker 重验；过期预览由 reaper 每 30 秒幂等回收，回收不删除待验收提交。'},
+      mod: 'agent/delivery.py · serialized · run_reaper', desc: '预览、合入、关闭、发布与过期动作只认 submission_id + head_sha；合入与发布串行执行（work 级互斥 + 全局队列）；基线漂移或冲突退回同一 Worker 重验；预览 TTL 7 天，每项目至多 3 份就绪预览按 LRU 淘汰（到期或淘汰后仍保留待验收提交，可重新启动）；过期预览由 reaper 每 30 秒幂等回收，回收不删除待验收提交。'},
     inv22: {label: '项目接入 HUMAN_ONLY · 策略由操作者拥有', x: 1770, y: 940, w: 400, h: 40, kind: 'pill',
       mod: 'access.py PROJECT_MANAGE / PROJECT_LOGS · SKEIN_PROJECT_HUB', desc: '项目接入与日志摘要仅限已登录管理员/负责人，机器令牌不可用；可执行命令、仓库范围、连接模式、凭据与预览运行环境全部来自操作者策略，管理员只能选择现有能力，不能提供命令、地址或端口。'},
     inv23: {label: '跨工单比对引用依据 · 缺证据交人审', x: 1770, y: 772, w: 420, h: 40, kind: 'pill',

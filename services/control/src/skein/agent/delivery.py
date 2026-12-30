@@ -11,6 +11,7 @@ import re
 import signal
 import time
 from functools import wraps
+from typing import Any
 from urllib.parse import urlsplit
 
 from skein.agent import models
@@ -19,6 +20,9 @@ from skein.agent.store import AgentStore, ConflictError
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _WAITING = {"preview": "preparing", "integrate": "integrating", "release": "releasing",
             "close": "closing", "expire": "expiring"}
+PREVIEW_TTL = 7 * 86400
+MAX_READY_PREVIEWS = 3
+log = logging.getLogger(__name__)
 
 
 def serialized(method):
@@ -153,9 +157,10 @@ class Delivery:
             try:
                 await self.execute("expire", sub, "system")
             except ConflictError:
-                logging.getLogger(__name__).warning("Preview cleanup failed for %s", sid)
+                log.warning("Preview cleanup failed for %s", sid)
             finally:
                 self.busy.discard(sub["work_id"])
+        await self._enforce_preview_limit()
 
     async def run_reaper(self) -> None:
         while True:
@@ -218,7 +223,8 @@ class Delivery:
             reason = str(result.get("reason") or "").strip()[:300]
             return {"state": state, **({"reason": reason} if reason else {})}
         if action == "preview" and state == "ready" and result.get("smoke") is True:
-            ready = {"state": state}
+            now = time.time()
+            ready = {"state": state, "ready_at": int(now)}
             if result.get("embedded") is True:
                 if not self.preview_handler or "expires_at" not in result:
                     raise ValueError
@@ -229,11 +235,14 @@ class Delivery:
                 ready["preview_only"] = True
             if "pr_url" in result or not ready.get("preview_only"):
                 ready["pr_url"] = _link(result["pr_url"])
+            expiry = int(now) + PREVIEW_TTL
             if "expires_at" in result:
-                expiry = result["expires_at"]
-                if type(expiry) is not int or not time.time() < expiry <= time.time() + 31 * 86400:
+                value = result["expires_at"]
+                if type(value) is not int or not now < value <= now + 31 * 86400:
                     raise ValueError
-                ready["expires_at"] = expiry
+                # An adapter may stop a preview earlier, never later than the core TTL.
+                expiry = min(value, expiry)
+            ready["expires_at"] = expiry
             return ready
         if action == "integrate" and state == "preview_failed":
             # Explicit confirmation that the provider has not attempted a push.
@@ -250,7 +259,7 @@ class Delivery:
     async def execute(self, action: str, sub: dict, actor: str) -> dict:
         old = self.current(sub)
         data = {k: old[k] for k in ("submission_id", "head_sha", "pr_url", "preview_only") if k in old}
-        if action == "expire":
+        if action == "expire" and "expires_at" in old:
             data["expires_at"] = old["expires_at"]
         self.store.save_delivery(sub, actor, {**data, "state": _WAITING[action]})
         try:
@@ -269,7 +278,47 @@ class Delivery:
             "waiting", "preparing", "preview_failed", "ready", "expired", "expiring", "expire_failed",
         ):
             raise ConflictError("delivery_busy")
-        return await self.execute("preview", sub, actor)
+        result = await self.execute("preview", sub, actor)
+        if result.get("state") == "ready":
+            await self._enforce_preview_limit(keep=str(sub["id"]))
+        return result
+
+    def _live_previews(self) -> list[dict[str, Any]]:
+        """Ready previews of this project, least recently used first."""
+        live = []
+        for data in self.store.delivery_records():
+            if str(data.get("state") or "") != "ready" or models.preview_expired(data):
+                continue
+            sid = str(data.get("submission_id") or "")
+            sub = self.store.get_submission(sid)
+            if not sub:
+                continue
+            work = self.store.get_work(str(sub["work_id"]))
+            if not work or str(work.get("project") or "") != self.project:
+                continue
+            used = max(float(data.get("preview_opened_at") or 0), float(data.get("ready_at") or 0))
+            live.append({"submission_id": sid, "sub": sub, "used": used})
+        live.sort(key=lambda item: (item["used"], item["submission_id"]))
+        return live
+
+    async def _enforce_preview_limit(self, keep: str = "") -> None:
+        live = self._live_previews()
+        excess = len(live) - MAX_READY_PREVIEWS
+        for item in live:
+            if excess <= 0:
+                break
+            sid, sub = item["submission_id"], item["sub"]
+            work_id = str(sub["work_id"])
+            if sid == keep or work_id in self.busy:
+                continue
+            self.busy.add(work_id)
+            try:
+                await self.execute("expire", sub, "system")
+                excess -= 1
+            except ConflictError:
+                log.warning("Preview eviction failed for %s", sid)
+            finally:
+                self.busy.discard(work_id)
 
     async def integrate(self, sub: dict, actor: str) -> dict:
         async with self.queue:

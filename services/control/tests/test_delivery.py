@@ -88,7 +88,8 @@ def test_chat_and_router_share_only_the_current_preview(delivery):
         assert chat.get("preview") == context.get("preview")
         return chat.get("preview")
 
-    expected = {"state": "ready", "head_sha": FIRST, "submission_id": sub["id"]}
+    expected = {"state": "ready", "head_sha": FIRST, "submission_id": sub["id"],
+                "expires_at": core.store.delivery_state(sub["id"])["expires_at"]}
     assert snapshot() == expected
     other = core.create_thread(title="other", actor="person")
     assert not core.get_thread_detail(other["id"])["works"]
@@ -96,7 +97,9 @@ def test_chat_and_router_share_only_the_current_preview(delivery):
         **expected, "state": "preview_failed", "reason": "build failed",
         "preview_url": "private", "preview_opened_by": "private",
     })
-    assert snapshot() == {**expected, "state": "preview_failed", "reason": "build failed"}
+    assert snapshot() == {
+        "state": "preview_failed", "head_sha": FIRST, "submission_id": sub["id"], "reason": "build failed",
+    }
     core.store.save_delivery(sub, "system", {**expected, "expires_at": 1})
     assert snapshot()["state"] == "expired"
     core.store.save_delivery(sub, "system", {**expected, "head_sha": SECOND})
@@ -431,3 +434,81 @@ def test_embedded_preview_blocks_expired_access_and_reaps_after_restart(delivery
     assert asyncio.run(core.review(wid, "approve", **version(sub)))["work_status"] == "done"
     assert client.get(url, headers=admin).status_code == 409
     assert fresh.current(sub)["state"] == "closed"
+
+
+def test_preview_ttl_defaults_to_seven_days_and_caps_longer_adapter_deadlines(delivery):
+    import time
+
+    from skein.agent.delivery import PREVIEW_TTL
+
+    core, wid, adapter = delivery
+    original = adapter.read_text()
+
+    async def submit():
+        await core.dispatch_work(wid)
+        await core.wait_workers()
+
+    before = int(time.time())
+    asyncio.run(submit())
+    sub = core.store.pending_submission_for_work(wid)
+    state = core.delivery.current(sub)
+    assert state["state"] == "ready"
+    assert before + PREVIEW_TTL <= state["expires_at"] <= int(time.time()) + PREVIEW_TTL
+
+    adapter.write_text(original.replace(
+        "smoke=True,", 'smoke=True, expires_at=int(__import__("time").time())+20*86400,'))
+    capped = asyncio.run(core.deliver(wid, "preview", **version(sub)))
+    assert capped["state"] == "ready"
+    assert int(time.time()) + PREVIEW_TTL - 5 <= capped["expires_at"] <= int(time.time()) + PREVIEW_TTL
+
+    adapter.write_text(original.replace(
+        "smoke=True,", 'smoke=True, expires_at=int(__import__("time").time())+600,'))
+    shorter = asyncio.run(core.deliver(wid, "preview", **version(sub)))
+    assert shorter["state"] == "ready"
+    assert int(time.time()) + 595 <= shorter["expires_at"] <= int(time.time()) + 605
+
+
+def test_preview_limit_evicts_the_least_recently_used_and_relaunches_on_demand(delivery):
+    import time
+
+    from skein.agent import delivery as delivery_module
+
+    core, _, adapter = delivery
+    adapter.write_text(adapter.read_text().replace(
+        'close="closed"', 'expire="expired", close="closed"'))
+
+    async def dispatch(ids):
+        for wid in ids:
+            await core.dispatch_work(wid)
+            await core.wait_workers()
+
+    works = [
+        core.file_work(title=f"lru {i}", actor="person", plan_first=False, thread_key=f"lru-{i}")["id"]
+        for i in range(3)
+    ]
+    asyncio.run(dispatch(works))
+    subs = [core.store.pending_submission_for_work(wid) for wid in works]
+    assert all(core.store.delivery_state(sub["id"])["state"] == "ready" for sub in subs)
+    expiry = int(time.time()) + delivery_module.PREVIEW_TTL
+    for rank, sub in enumerate(subs, 1):
+        record = core.store.delivery_state(sub["id"])
+        core.store.save_delivery(sub, "system", {
+            **record, "ready_at": 1000 * rank, "preview_opened_at": 0, "expires_at": expiry,
+        })
+    opened = core.store.delivery_state(subs[0]["id"])
+    core.store.save_delivery(subs[0], "system", {**opened, "preview_opened_at": 5000})
+
+    fourth = core.file_work(title="lru 3", actor="person", plan_first=False, thread_key="lru-3")
+    asyncio.run(dispatch([fourth["id"]]))
+    fourth_sub = core.store.pending_submission_for_work(fourth["id"])
+    assert core.store.delivery_state(fourth_sub["id"])["state"] == "ready"
+    assert core.store.delivery_state(subs[1]["id"])["state"] == "expired"
+    assert core.store.delivery_state(subs[0]["id"])["state"] == "ready"
+    assert core.store.delivery_state(subs[2]["id"])["state"] == "ready"
+    assert len(core.delivery._live_previews()) == delivery_module.MAX_READY_PREVIEWS
+
+    relaunched = asyncio.run(core.deliver(works[1], "preview", **version(subs[1])))
+    assert relaunched["state"] == "ready"
+    assert core.store.delivery_state(subs[1]["id"])["state"] == "ready"
+    assert len(core.delivery._live_previews()) == delivery_module.MAX_READY_PREVIEWS
+    assert core.store.delivery_state(subs[2]["id"])["state"] == "expired"
