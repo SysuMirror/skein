@@ -275,10 +275,12 @@ class OrderedWorker(PlanFirstWorker):
         self.log = log
         self.gates: dict[str, asyncio.Event] = {}
 
+    def gate(self, code: str) -> asyncio.Event:
+        return self.gates.setdefault(code, asyncio.Event())
+
     async def start(self, session, work):
         self.log.append(("start", work.code))
-        gate = self.gates.setdefault(work.code, asyncio.Event())
-        await gate.wait()
+        await self.gate(work.code).wait()
         await super().start(session, work)
 
 
@@ -313,13 +315,13 @@ def test_dispatch_and_queued_promotion_sync_the_repository_before_start(tmp_path
         async def scenario():
             dispatched = await core.dispatch_work(first["code"], actor="u1")
             queued = await core.dispatch_work(second["code"], actor="u1")
-            driver.gates[first["code"]].set()
+            driver.gate(first["code"]).set()
             for _ in range(300):
                 if ("start", second["code"]) in log:
                     break
                 await asyncio.sleep(0.01)
             assert ("start", second["code"]) in log
-            driver.gates[second["code"]].set()
+            driver.gate(second["code"]).set()
             while await core.wait_workers():
                 pass
             return dispatched, queued
